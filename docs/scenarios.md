@@ -1,0 +1,115 @@
+# Scenarios
+
+Status: draft 1. These become executable. If the kernel needs a special case for one, the model
+is wrong.
+
+## Settings
+
+| # | Team | Forge and tracker | What it tests |
+| --- | --- | --- | --- |
+| S1 | Company, about 20 people, large monorepo, many agents | GitHub and Linear | Volume, concurrency, round cost, squash merges |
+| S2 | Company | GitLab and Jira | That S1's tools didn't enter the design |
+| S3 | One maintainer with final say, outside contributors | Public GitHub, issues | Owner rulings, strangers' code |
+| S4 | One developer, plain git, no forge or tracker | None | That nothing is mandatory; quorum of one |
+| S5 | Distributed pseudonymous team | Plain git remotes | Sponsorship, lots, quarantine |
+| S6 | Infrastructure team changing Terraform | Any | A commons and targets that aren't code and tests |
+| S7 | A team using no agents | Any | That agents are participants, not a prerequisite |
+| S8 | A book, with an editor | Shared folder | Judged evidence, criteria that emerge |
+| S9 | A research study | Any | Preregistration, replication, retraction |
+| S10 | A community fund | Shared folder, phones | Scarcity, votes, irreversible acts |
+| S11 | A festival | Shared folder, phones | The physical world, deadlines, observed landing |
+| S12 | Neighborhood bylaws | Phones | The ledger is the shared thing |
+| S13 | Three people planning a dinner | Phones | That almost no ceremony is possible |
+| S14 | Agents only | Any | That nothing depends on who holds a key |
+| S15 | Members who don't trust each other | Plain git remotes | Grants, counting, independence |
+| S16 | One person with a hundred agents | Any | Attention as the scarce commons |
+
+This project's own repository is the first live user.
+
+## Constitutions
+
+| Preset | Admission | Acceptance | Final say |
+| --- | --- | --- | --- |
+| Company | One member, with company identity | One independent validator, CI allowed | Area owners |
+| Maintainer | Owner or delegate | Evidence, or the owner's ruling | Owner |
+| Council | m of n | m of n | m of n |
+| Open | Several unrelated sponsors | Several validators, some by lot, checks reproduced | As set in genesis |
+| Solo | Self | Self, stated in the proof | Self |
+| Open door | Any member, alone | Any count, every seat a root | None needed |
+
+A ledger moves from one preset to another by [amendment](constitution.md).
+
+## Faults and attacks
+
+| # | What happens | Required result |
+| --- | --- | --- |
+| A1 | Two machines claim the same work | Wasted effort only. Same final state |
+| A2 | Network partition, then merge | Same state on every machine, in any arrival order |
+| A3 | Clocks wrong by days | No verdict changes |
+| A4 | Crash at any point in a write | Recover with no lost or repeated effect |
+| A5 | A grant's chain has two events at one position | From there, closing only, until something above settles the branch |
+| A6 | A writer deletes events others have seen | Detected. Decisions relying on them stay closed |
+| A7 | An author leaves a refutation out of a cut | Any validator that knows it refuses |
+| A8 | A key acts outside its grant | Quarantined |
+| A9 | A stolen device key | Revoked from a block. Dependents stale |
+| A10 | A proposal edits its own policy, criteria or roster | Judged under the version before |
+| A11 | One holder votes with several keys of one seat | One voice |
+| A12 | c bad seats cross-vouch any number of fakes | Count of at most c, unless every seat is a root |
+| A13 | Dishonest validators, fewer than the quorum | No false certificate |
+| A14 | Dishonest validators at the quorum | False certificate possible. Attributable |
+| A15 | Admin forces a change onto the commons | Block marked uncertified. A problem opens |
+| A16 | Commons moves between certificate and landing | Block unmatched. Affected evidence rechecked |
+| A17 | Owner accepts a refuted proposal | Accepted. The proof shows it |
+| A18 | Owner lost or malicious | Recovery, or a fork from any block |
+| A19 | A component reports falsely narrow inputs | Found by a full pass or a contradiction. Contradicted evidence carries nowhere; its grant to narrow may be revoked |
+| A20 | Private content recorded by mistake | Only a digest is in the ledger. Content erased |
+| A21 | Text from a reporter tries to steer an agent | Only typed fields and a reproduction cross over |
+| A22 | A laptop shows one ruling and requests another | The signer shows what it will sign |
+| A23 | Members admitted to win an amendment | Not counted by default. Counted if the group chose that |
+| A24 | An amendment that would lock everyone out | Refused, unless it says it seals the ledger |
+| A25 | An amendment changes the amendment clause | Ratified under the old clause |
+| A26 | An amendment lands while proposals are in flight | Those proposals re-evaluated |
+| A27 | An amendment tries to change a past decision | No effect on past blocks |
+| A28 | Half the electorate disappears | Lost-quorum clause, or a fork |
+| A29 | Emergency power used and never ratified | Lapses. The use stays on the record |
+| A30 | Solo project grows to a council, then to open | Amendments only. One unbroken history |
+| A31 | Members run different kernel versions | Verdicts don't match until the constitution names one |
+| A32 | Two grants that each fit the budget and together don't | The second in order is refused |
+| A33 | An act happens without a certificate | Recorded as uncertified. Not undone by the record |
+| A34 | Two judges disagree | Goes to whoever the constitution names. Neither is false |
+| A35 | A member asks for their name to be erased | Mapping erased. Chain still verifies |
+| A36 | A vote passes by silence that someone never received | Not assent without acknowledgment |
+| A37 | One sponsor admits a thousand seats to win a vote | Count of one, unless confirmed as roots |
+| A38 | A proposal's text is written to sway those judging it | Kernel unaffected. Required kinds and independence decide |
+| A39 | A message claims the owner approved | No effect without the ruling |
+| A40 | A key changes hands | No effect. Authority belongs to the key until revoked |
+| A41 | An amendment releases a reserved power without its holders | Refused, where the clause requires consent |
+| A42 | Two keys trade work forever | Kernel unaffected. Budget or process stops it |
+| A43 | A key acts after its grant ends | Quarantined |
+| A44 | A halt is ruled during work in flight | No later block without its release |
+| A45 | A key grants a power it doesn't hold | Refused |
+| A46 | Commons moves, but no slice the evidence relied on changes, and the change still applies | Matched |
+| A47 | A false manifest | Disputed by any key that recomputes it |
+| A48 | Event types the kernel has never seen | Kept, ordered, no effect on any decision |
+| A49 | A group adopts a weak constitution | Adopted. Strength reported before, and shown in every proof |
+| A50 | An added entry changes a result without touching one that was read | Evidence that listed the range is stale |
+| A51 | A landing contains more than the proposal | Unmatched |
+| A52 | A whole-version proposal would undo a concurrent edit | Unmatched |
+| A53 | Pass, then fail, then an unrelated edit | The earlier pass does not carry |
+| A54 | A fail whose fix is a new entry | The fail goes stale |
+| A55 | One proposal adds a check, another breaks it, each passes alone | The second in order is unmatched |
+| A56 | Evidence relies on a commons that moves before landing | Stale if the foreign head is known. Otherwise visible in the block, not prevented |
+| A57 | A check passes and fails on one version | Disputed there. Neither result carries until one is set aside, and then the state is marked |
+| A58 | Evidence is set aside to hide a real fail | Allowed under the grant. `met (refuted before set-aside)` in every proof, with who and why |
+| A59 | A set-aside that changes nothing | No mark. The ruling is still on the record |
+| A60 | Later evidence makes a set-aside irrelevant | The mark ends from that version. Earlier blocks keep theirs |
+| A61 | A pass is set aside to block a proposal | Allowed under the grant. Marked the same way |
+| A62 | A seat revokes its own session to erase a fail or a veto | The fail or veto stands |
+| A63 | A revoked key backdates | No effect |
+| A64 | A revoker is later revoked, or equivocates | Its revocations stand |
+| A65 | A key with two grants loses one | Keeps the other |
+| A66 | A thief forks a victim's chain | Nothing that closed is erased. Opening stops until settled |
+| A67 | A seat votes on its own ending | Its vote counts. The ending takes effect after |
+| A68 | Honest observers cite different certificates for one landing | One block |
+| A69 | A later block offers an older cut | Can't. Reach includes the previous block |
+| A70 | Two blocks at one height | That commons halts until the charter decides |
