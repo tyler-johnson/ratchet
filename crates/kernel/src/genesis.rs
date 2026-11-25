@@ -1,39 +1,21 @@
-//! Genesis (§9), as far as seats need it.
+//! Genesis (§9).
 
-use crate::cbor::{self, Map, Value};
-use crate::id::{Digest, GENESIS, SEAT};
-use crate::key::PublicKey;
-use crate::scope::Cap;
+use crate::cbor::{self, Value};
+use crate::charter::{Entry, Text, read_entry};
+use crate::event::Change;
+use crate::id::{Digest, ENTRY, GENESIS, SEAT};
 use crate::shape;
-use std::collections::BTreeMap;
 
 /// The protocol this kernel reads.
 pub const PROTOCOL: i64 = 1;
-
-/// A seat: a voice. The charter entry that set it, under its name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Seat {
-    /// Its name on the charter, without `seat/`.
-    pub name: Vec<u8>,
-    /// The key that holds it.
-    pub key: PublicKey,
-    /// What it may do.
-    pub caps: Vec<Cap>,
-    /// Whether it may make shares.
-    pub may_share: bool,
-}
 
 /// The start of a ledger. Unsigned: its digest is the ledger's id, and founders agree by signing after it.
 #[derive(Clone, Debug)]
 pub struct Genesis {
     /// The ledger's id.
     pub id: Digest,
-    /// The first charter's entries.
-    pub charter: BTreeMap<Vec<u8>, Vec<u8>>,
-    /// The seats among them, by seat id.
-    pub seats: BTreeMap<Digest, Seat>,
-    /// The commons besides the charter.
-    pub commons: Vec<Vec<u8>>,
+    /// The first charter.
+    pub(crate) text: Text,
 }
 
 impl Genesis {
@@ -44,30 +26,40 @@ impl Genesis {
         let hash = shape::int(map.take(1)?)?;
         let versions = shape::list(map.take(2)?, shape::text)?;
         let entries = shape::map(map.take(3)?)?;
-        let commons = shape::list(map.take(4)?, shape::bytes)?;
-        let _purpose = shape::optional(map.take(6), shape::digest)?;
-        let nonce = shape::bytes(map.take(7)?)?;
+        let _purpose = shape::optional(map.take(5), shape::digest)?;
+        let nonce = shape::bytes(map.take(6)?)?;
         // A fork's parent isn't read yet, so a genesis with one is refused like any unknown key.
         let known = map.is_empty() && protocol == PROTOCOL && hash == 1;
-        if !known || versions.is_empty() || nonce.len() < 16 || !shape::rising(&commons) {
+        if !known || versions.is_empty() || nonce.len() < 16 {
             return None;
         }
-        let id = Digest::of(GENESIS, bytes);
-        let mut charter = BTreeMap::new();
-        let mut seats = BTreeMap::new();
+        let mut set: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         for (name, content) in entries.into_entries() {
             let (name, content) = (shape::bytes(name)?, shape::bytes(content)?);
-            if let Some(seat) = name.strip_prefix(b"seat/") {
-                seats.insert(seat_id(&id, seat), read_seat(seat, &content)?);
+            // Nothing has ended yet.
+            if matches!(read_entry(&name, &content)?, Entry::Ended(_)) {
+                return None;
             }
-            charter.insert(name, content);
+            set.push((name, content));
         }
+        set.sort();
+        let entry = |(name, content): &(Vec<u8>, Vec<u8>)| -> Change {
+            (name.clone(), None, Some(Digest::of(ENTRY, content)))
+        };
+        let change: Vec<Change> = set.iter().map(entry).collect();
+        let contents: Vec<Vec<u8>> = set.into_iter().map(|(_, content)| content).collect();
         Some(Genesis {
-            id,
-            charter,
-            seats,
-            commons,
+            id: Digest::of(GENESIS, bytes),
+            text: Text::default().with(&change, &contents)?,
         })
+    }
+
+    /// The ids of the first seats, by name.
+    pub fn seats(&self) -> Vec<(Vec<u8>, Digest)> {
+        let names = self.text.seats.keys();
+        names
+            .map(|name| (name.clone(), seat_id(&self.id, name)))
+            .collect()
     }
 }
 
@@ -75,15 +67,4 @@ impl Genesis {
 pub fn seat_id(block: &Digest, name: &[u8]) -> Digest {
     let parts = vec![block.value(), Value::Bytes(name.to_vec())];
     Digest::of(SEAT, &cbor::encode(&Value::Array(parts)))
-}
-
-fn read_seat(name: &[u8], content: &[u8]) -> Option<Seat> {
-    let mut map: Map = shape::map(cbor::decode(content).ok()?)?;
-    let seat = Seat {
-        name: name.to_vec(),
-        key: shape::key(map.take(0)?)?,
-        caps: shape::caps(map.take(1)?)?,
-        may_share: shape::boolean(map.take(2)?)?,
-    };
-    map.is_empty().then_some(seat)
 }

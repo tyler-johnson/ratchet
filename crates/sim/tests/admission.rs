@@ -9,7 +9,7 @@
 
 use kernel::cbor::{self, Map, Value, encode};
 use kernel::ledger::{MAX_PATH, Why};
-use kernel::{Authority, Body, Digest, Ending, Event, Genesis, Ledger, Level, Refused, Target};
+use kernel::{Body, Digest, Ending, Event, Genesis, Ledger, Level, Refused, Target};
 use sim::make::fields;
 use sim::{Draft, Signer, cap, share, unshare};
 
@@ -37,7 +37,7 @@ impl Bench {
     fn new(caps: Vec<Value>, may_share: bool) -> Self {
         let seat = share(&Signer::new(SEAT).public(), caps, may_share, None);
         let genesis = Genesis::read(&sim::genesis(&[("a", seat)])).unwrap();
-        let seat = *genesis.seats.keys().next().unwrap();
+        let seat = genesis.seats()[0].1;
         Bench {
             ledger: Ledger::new(genesis),
             seat,
@@ -88,8 +88,9 @@ impl Bench {
     }
 
     fn level(&self, id: &Digest) -> Level {
-        let reach = self.ledger.everything();
-        Authority::new(&self.ledger, &reach).level(id).unwrap()
+        let lines = self.ledger.lines();
+        assert_eq!(lines.len(), 1);
+        self.ledger.line(&lines[0]).unwrap().level(id).unwrap()
     }
 
     fn share(
@@ -226,7 +227,7 @@ fn nothing_is_admitted_before_what_it_refers_to() {
     assert_eq!(b.admit(&draft, SEAT), Err(Refused::Missing(vec![p])));
     let draft = b.draft(p, None, "x", note());
     assert_eq!(b.admit(&draft, SEAT), Err(Refused::Missing(vec![p])));
-    assert_eq!(b.ledger.reach(&[p]), None);
+    assert!(b.ledger.reach(&[p]).is_none());
 }
 
 /// Every way to get one field wrong.
@@ -283,11 +284,12 @@ fn bodies_are_read_strictly() {
         ("share", with(2, int(1))),
         ("share", with(3, array(vec![]))),
         ("share", ending(vec![])),
-        ("share", ending(vec![int(2), int(0)])),
-        ("share", ending(vec![int(2), int(-1)])),
-        ("share", ending(vec![int(2), int(1), int(1)])),
-        ("share", ending(vec![int(3), int(1)])),
+        ("share", ending(vec![int(1), int(0)])),
+        ("share", ending(vec![int(1), int(-1)])),
+        ("share", ending(vec![int(1), int(1), int(1)])),
+        ("share", ending(vec![int(2), int(1)])),
         ("share", ending(vec![int(0), bytes(b"main")])),
+        ("share", ending(vec![int(0), bytes(b"main"), int(0)])),
         ("share", ending(vec![int(1), no.clone()])),
         ("share", bad_cap(vec![from(), to(), null(), from()])),
         ("share", bad_cap(vec![from(), to(), null(), from(), from()])),
@@ -349,8 +351,7 @@ fn bodies_are_read_strictly() {
     for (kind, body) in [
         ("share", with(2, no)),
         ("share", ending(vec![int(0), bytes(b"main"), int(4)])),
-        ("share", ending(vec![int(1), int(-5)])),
-        ("share", ending(vec![int(2), int(1)])),
+        ("share", ending(vec![int(1), int(1)])),
         (
             "share",
             bad_cap(vec![from(), null(), bytes(b"main"), from(), to()]),
@@ -461,8 +462,7 @@ fn genesis_is_read_strictly() {
     let seat = || share(&Signer::new(1).public(), all(), true, None);
     let good = sim::genesis(&[("a", seat()), ("b", seat())]);
     let genesis = Genesis::read(&good).unwrap();
-    assert_eq!((genesis.seats.len(), genesis.charter.len()), (2, 2));
-    assert_eq!(genesis.commons, vec![b"main".to_vec()]);
+    assert_eq!(genesis.seats().len(), 2);
     let Value::Map(map) = cbor::decode(&good).unwrap() else {
         panic!()
     };
@@ -474,29 +474,30 @@ fn genesis_is_read_strictly() {
         }
         Genesis::read(&encode(&Value::Map(map)))
     };
-    for key in [0, 1, 2, 3, 4, 7] {
+    for key in [0, 1, 2, 3, 6] {
         assert!(read(key, None).is_none(), "{key} is required");
     }
-    let list = |items: &[&[u8]]| Some(Value::Array(items.iter().map(|i| bytes(i)).collect()));
     assert!(read(0, Some(Value::Int(2))).is_none(), "another protocol");
     assert!(read(1, Some(Value::Int(2))).is_none(), "another hash");
     assert!(read(2, Some(Value::Array(vec![]))).is_none(), "no kernel");
-    assert!(read(5, Some(Value::Null)).is_none(), "a fork, for now");
-    assert!(read(6, Some(Value::Null)).is_none());
-    assert!(read(6, Some(some_digest(1).value())).is_some());
-    assert!(read(8, Some(Value::Null)).is_none());
-    assert!(read(7, Some(Value::Bytes(vec![1; 15]))).is_none());
-    assert!(read(4, list(&[b"a", b"b"])).is_some());
-    assert!(read(4, list(&[b"b", b"a"])).is_none());
-    assert!(read(4, list(&[b"a", b"a"])).is_none());
+    assert!(read(4, Some(Value::Null)).is_none(), "a fork, for now");
+    assert!(read(5, Some(Value::Null)).is_none());
+    assert!(read(5, Some(some_digest(1).value())).is_some());
+    assert!(read(7, Some(Value::Null)).is_none());
+    assert!(read(6, Some(Value::Bytes(vec![1; 15]))).is_none());
     // A seat has no endings, and isn't a share in any other way either.
     let capped = share(&Signer::new(1).public(), all(), true, Some(4));
     assert!(Genesis::read(&sim::genesis(&[("a", capped)])).is_none());
     assert!(Genesis::read(&sim::genesis(&[("a", note())])).is_none());
-    let without = share(&Signer::new(1).public(), all(), false, None);
-    let genesis = Genesis::read(&sim::genesis(&[("a", without)])).unwrap();
-    let seat = genesis.seats.values().next().unwrap();
-    assert_eq!((seat.name.as_slice(), seat.may_share), (&b"a"[..], false));
+    // Entries the kernel reads must read; nothing has ended yet; other names hold anything.
+    let entry = |name: &str, content: Value| (name.to_string(), encode(&content));
+    let only = |e: (String, Vec<u8>)| Genesis::read(&sim::genesis_of(&[e]));
+    assert!(only(entry("rule/main", Value::Int(0))).is_none());
+    assert!(only(entry("commons/main", Value::Int(0))).is_none());
+    assert!(only(entry("commons/charter", sim::make::fields([]))).is_none());
+    let ended = sim::make::fields([(0, some_digest(1).value()), (1, sim::make::fields([]))]);
+    assert!(only(entry("ended/a", ended)).is_none());
+    assert!(only(entry("policy/anything", Value::Int(0))).is_some());
 }
 
 #[test]
@@ -683,7 +684,7 @@ fn caps_on_a_chain() {
         SEAT,
         Some(grant),
         "share",
-        with(vec![end(&[2, 5]), end(&[2, 1])]),
+        with(vec![end(&[1, 5]), end(&[1, 1])]),
     );
     let Body::Share(said) = &b.ledger.event(&least).unwrap().body else {
         panic!()
@@ -693,11 +694,13 @@ fn caps_on_a_chain() {
         vec![Ending::MaxEvents(5), Ending::MaxEvents(1)]
     );
     assert_eq!(said.max_events(), Some(1));
-    let timed = b.add(seat, SEAT, Some(least), "share", with(vec![end(&[1, 5])]));
+    // An ending by block, before its block: the share stands.
+    let tick = Value::Array(vec![Value::Int(0), bytes(b"main"), Value::Int(5)]);
+    let timed = b.add(seat, SEAT, Some(least), "share", with(vec![tick]));
     let under = b.add(timed, 4, None, "proposal", proposal(&["a"]));
     assert_eq!(
         (b.level(&timed), b.level(&under)),
-        (Level::None, Level::None)
+        (Level::Full, Level::Full)
     );
 }
 
@@ -763,8 +766,7 @@ fn levels_outside_a_reach_are_not_there() {
         unshare(&grant, &[(grant, early)]),
     );
     let late = b.add(grant, 1, Some(early), "proposal", proposal(&["b"]));
-    let reach = b.ledger.reach(&[late]).unwrap();
-    let before = Authority::new(&b.ledger, &reach);
+    let before = b.ledger.reach(&[late]).unwrap();
     assert_eq!(before.level(&revoke), None);
     assert_eq!(before.level(&some_digest(1)), None);
     assert_eq!(
@@ -786,16 +788,14 @@ fn honor_is_for_the_chain_it_names() {
     let other = b.share(parent, 1, Some(child), 3, all());
     let act = b.add(child, 2, None, "proposal", proposal(&["a"]));
     // Names the child's act, but for the other's chain.
-    let honor = [(parent, other), (other, act)];
-    b.add(
+    let draft = b.draft(
         seat,
-        SEAT,
         Some(parent),
         "unshare",
-        unshare(&parent, &honor),
+        unshare(&parent, &[(parent, other), (other, act)]),
     );
-    assert_eq!(b.level(&child), Level::Full);
-    assert_eq!(b.level(&act), Level::Closing);
+    assert_eq!(b.admit(&draft, SEAT), NEVER(Why::Honor));
+    assert_eq!(b.level(&act), Level::Full);
 }
 
 #[test]

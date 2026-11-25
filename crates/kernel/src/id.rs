@@ -11,6 +11,12 @@ use std::fmt;
 pub const EVENT: &str = "application/vnd.x.event.v1+cbor";
 /// The purpose of a genesis's bytes.
 pub const GENESIS: &str = "application/vnd.x.genesis.v1+cbor";
+/// The purpose of a manifest node's bytes.
+pub const TRIE: &str = "application/vnd.x.trie.v1+cbor";
+/// The purpose of a charter entry's content.
+pub const ENTRY: &str = "application/vnd.x.entry.v1+cbor";
+/// The purpose of a block id's bytes.
+pub const BLOCK: &str = "application/vnd.x.block.v1+cbor";
 /// The purpose of a seat id's bytes.
 pub const SEAT: &str = "application/vnd.x.seat.v1+cbor";
 

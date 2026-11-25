@@ -50,15 +50,19 @@
 | P21 | Events are strict deterministic CBOR, signed with DSSE's encoding | JSON parsers disagree, and kernels can't |
 | P22 | Seats are ordered by the charter; shares are not | Admission can't loop, and agents start offline |
 | P23 | Capabilities are rectangles of action and name ranges | Attenuation is four comparisons |
-| P24 | Revocation names what still stands, and always stands itself | Stops backdating without a clock, and nothing un-revokes |
+| P24 | Revocation names what still stands; one dropped by a firm cut only takes away opening | Stops backdating without a clock, and nothing un-revokes |
 | P25 | Constitution, roster and policy are one commons, the charter | They must agree |
 | P26 | Genesis is unsigned; founders agree by signing after it | Consent is explicit, and the id is just a digest |
 | P27 | Losing authority ends opening, never closing | Otherwise revoking a session erases its fails |
-| P28 | State is computed in an event's reach, once | Otherwise "already" has two answers or none |
+| P28 | Validity is computed in an event's own reach, once; levels in the set being judged | Otherwise "already" has two answers or none |
 | P29 | One chain per grant, not per key | Revoking one grant can't disturb another |
-| P30 | The charter in force is computed from reach | Old rules can't be cited |
+| P30 | The charter in force is the last charter block in reach | Old rules can't be cited |
 | P31 | A broken chain link isn't an event, and neither is what cites it | A gap hid a second branch |
-| P32 | The kernel is checked by a model, an oracle and a reader that share no code with it, and by breaking it | Each caught what the others missed |
+| P32 | The kernel is checked by a model, a second model from the text alone, and a reader that share no code with it, and by breaking it | Each caught what the others missed |
+| P33 | The kernel never chooses between rival charters. A fork is two lines, and an event can't stand on both | Every way of choosing broke: it was consensus, and partial |
+| P34 | Closing survives where a charter block reached it, or where someone who could have done the same cited it | The revoker alone deciding let seats erase their sessions' fails |
+| P35 | Pins in charter blocks are final | One observer could otherwise freeze or rewrite another commons |
+| P36 | Time is a commons; `at-time` is gone | The kernel needs no other clock |
 
 ## Open
 
@@ -73,9 +77,9 @@
 | O8 | How far does checkpointing let old events be dropped locally? | Digests stay, bodies may go |
 | O9 | How does a team with an existing history start? | Genesis at a commons version; earlier history as observations |
 | O10 | Who publishes the phone app? | Follows from decision 18 |
-| O11 | Validation windows and some waits are about real time. What stands in for a trusted clock? | Blocks and acknowledgments first; time attested by several principals where real time is needed |
+| O11 | Validation windows and some waits are about real time. What stands in for a trusted clock? | A commons whose blocks are ticks (P36) |
 | O12 | Which second domain? | The community fund: scarcity, votes and irreversible acts together |
-| O13 | Can a grant's end be anything but a block? | Block or evidence; a budget running out is evidence |
+| O13 | Can a grant's end be anything but a block? | Block or `max-events`; a budget running out is evidence |
 | O14 | Secret ballots | Out of the first version |
 | O15 | Does the process document change, or become the engineering domain's description? | Keep it, as that domain's |
 | O16 | How is a constitution's strength computed for every clause, not only counts? | Fewest seats that can open each decision, by the counting rule; hard cases say "unknown" |

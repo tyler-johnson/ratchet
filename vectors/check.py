@@ -99,7 +99,8 @@ gb=h(v['genesis']['bytes']); g=decode(gb); gid=digest(T%'genesis',gb); assert gi
 enc_bytes=lambda b: (bytes([0x40+len(b)]) if len(b)<24 else bytes([0x58,len(b)]))+b
 keys={}
 for name,content in g[3].items():
-    assert name.startswith(b'seat/'); sid=digest(T%'seat',b'\x82'+enc_bytes(gid)+enc_bytes(name[5:]))
+    if not name.startswith(b'seat/'): continue
+    sid=digest(T%'seat',b'\x82'+enc_bytes(gid)+enc_bytes(name[5:]))
     assert sid==h(v['seats'][name[5:].decode()]); keys[sid]=decode(content)[0]
 known={}; used=set()
 for row in v['events']:

@@ -1,7 +1,10 @@
 //! Events and their bodies (§3, §6).
+//!
+//! Reading is all or nothing: whatever isn't exactly an event of a known shape isn't one.
 
 use crate::cbor::{self, Map, Value};
-use crate::id::{Digest, EVENT};
+use crate::charter::{self, CHARTER};
+use crate::id::{BLOCK, Digest, ENTRY, EVENT};
 use crate::key::{PublicKey, Signature};
 use crate::scope::{Cap, Range, Region};
 use crate::shape;
@@ -11,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const WIRE_EVENT: i64 = 1;
 /// How many events `seen` may list.
 pub const MAX_SEEN: usize = 64;
+/// How long a name may be.
+pub const MAX_NAME: usize = 1024;
 /// How long an inline body may be, encoded.
 pub const MAX_BODY: usize = 64 * 1024;
 
@@ -43,14 +48,7 @@ pub enum Body {
     /// The end of a share.
     Unshare(Unshare),
     /// A change to a commons.
-    Proposal {
-        /// Which commons.
-        commons: Vec<u8>,
-        /// The root it starts from.
-        base: Digest,
-        /// What it changes, by name.
-        change: Vec<Change>,
-    },
+    Proposal(Proposal),
     /// A granted power, used.
     Ruling {
         /// Which power.
@@ -60,10 +58,77 @@ pub enum Body {
         /// Why, by digest.
         reason: Digest,
     },
+    /// A new charter.
+    Charter(CharterBlock),
+    /// A report that another commons moved.
+    Block(Report),
     /// A kind this kernel doesn't know. Kept, and has no effect.
     Unknown(Value),
     /// The same, given by digest.
     UnknownDigest(Digest),
+}
+
+/// A change to a commons, offered for decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    /// Which commons.
+    pub commons: Vec<u8>,
+    /// The root it starts from.
+    pub base: Digest,
+    /// What it changes, by name.
+    pub change: Vec<Change>,
+    /// For the charter, the content of each entry it sets, in order.
+    pub contents: Vec<Vec<u8>>,
+}
+
+/// A charter block. The event is the block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharterBlock {
+    /// The charter block before it, or the ledger's id for genesis.
+    pub prev: Digest,
+    /// What it changes.
+    pub change: Vec<Change>,
+    /// The charter's root after it.
+    pub root: Digest,
+    /// The proposal it carries out.
+    pub proposal: Option<Digest>,
+    /// A block of every other commons.
+    pub pins: BTreeMap<Vec<u8>, Digest>,
+}
+
+/// A block on another commons, as one observer reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Which commons.
+    pub commons: Vec<u8>,
+    /// How many blocks are below it.
+    pub height: u64,
+    /// The block before it, or the ledger's id for genesis.
+    pub prev: Digest,
+    /// What it changes.
+    pub change: Vec<Change>,
+    /// The commons' root after it.
+    pub root: Digest,
+    /// What an outside system calls it.
+    pub outside: Option<Vec<u8>>,
+    /// The proposal it carries out.
+    pub proposal: Option<Digest>,
+}
+
+impl Report {
+    /// The block's id. Observers who saw the same thing agree on it.
+    pub fn id(&self) -> Digest {
+        let outside = self.outside.clone().map_or(Value::Null, Value::Bytes);
+        let height = i64::try_from(self.height).map_or(Value::Null, Value::Int);
+        let parts = vec![
+            Value::Bytes(self.commons.clone()),
+            height,
+            self.prev.value(),
+            self.root.value(),
+            outside,
+        ];
+        Digest::of(BLOCK, &cbor::encode(&Value::Array(parts)))
+    }
 }
 
 /// One name's change: the digest it had and the digest it gets. `None` is absence.
@@ -96,8 +161,6 @@ pub struct Share {
 pub enum Ending {
     /// The block that reaches a height on a commons.
     AtBlock(Vec<u8>, u64),
-    /// A time, as the charter attests it.
-    AtTime(i64),
     /// A number of events on its chain.
     MaxEvents(u64),
 }
@@ -114,12 +177,13 @@ impl Share {
             .min()
     }
 
-    /// Whether this kernel can judge every ending. Blocks and time aren't here yet, and what can't be
-    /// judged fails closed.
-    pub fn judgeable(&self) -> bool {
-        self.endings
-            .iter()
-            .all(|ending| matches!(ending, Ending::MaxEvents(_)))
+    /// The blocks that end it.
+    pub fn at_blocks(&self) -> Vec<(Vec<u8>, u64)> {
+        let at = |ending: &Ending| match ending {
+            Ending::AtBlock(commons, height) => Some((commons.clone(), *height)),
+            Ending::MaxEvents(_) => None,
+        };
+        self.endings.iter().filter_map(at).collect()
     }
 }
 
@@ -135,15 +199,27 @@ pub struct Unshare {
 impl Body {
     /// Every event or grant the body names.
     pub fn names(&self) -> Vec<Digest> {
+        let pairs = |honor: &BTreeMap<Digest, Digest>| -> Vec<Digest> {
+            honor
+                .iter()
+                .flat_map(|(grant, event)| [*grant, *event])
+                .collect()
+        };
         match self {
-            Body::Unshare(u) => {
-                let honor = u.honor.iter().flat_map(|(grant, event)| [*grant, *event]);
-                std::iter::once(u.share).chain(honor).collect()
-            }
+            Body::Unshare(unshare) => [vec![unshare.share], pairs(&unshare.honor)].concat(),
             Body::Ruling {
                 target: Target::Event(event),
                 ..
             } => vec![*event],
+            Body::Proposal(proposal) => charter::endings(proposal)
+                .iter()
+                .flat_map(|(_, ended)| pairs(&ended.honor))
+                .collect(),
+            Body::Charter(block) => [Some(block.prev), block.proposal]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Body::Block(report) => report.proposal.into_iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -216,20 +292,23 @@ fn read_body(kind: &str, value: Value) -> Option<Body> {
     let body = match kind {
         "share" => Body::Share(read_share(&mut map)?),
         "unshare" => Body::Unshare(read_unshare(&mut map)?),
-        "proposal" => {
-            let commons = shape::bytes(map.take(0)?)?;
-            let base = shape::digest(map.take(1)?)?;
-            let change = shape::list(map.take(2)?, read_change)?;
-            let names: Vec<&[u8]> = change.iter().map(|(name, ..)| name.as_slice()).collect();
-            if names.is_empty() || !shape::rising(&names) {
-                return None;
-            }
-            Body::Proposal {
-                commons,
-                base,
-                change,
-            }
-        }
+        "proposal" => Body::Proposal(read_proposal(&mut map)?),
+        "charter" => Body::Charter(CharterBlock {
+            prev: shape::digest(map.take(0)?)?,
+            change: read_changes(map.take(1)?)?,
+            root: shape::digest(map.take(2)?)?,
+            proposal: shape::or_null(map.take(3)?, shape::digest)?,
+            pins: read_pins(map.take(4)?)?,
+        }),
+        "block" => Body::Block(Report {
+            commons: shape::bytes(map.take(0)?).filter(|commons| commons != CHARTER)?,
+            height: shape::natural(map.take(1)?)?,
+            prev: shape::digest(map.take(2)?)?,
+            change: read_changes(map.take(3)?).filter(|change| !change.is_empty())?,
+            root: shape::digest(map.take(4)?)?,
+            outside: shape::or_null(map.take(5)?, shape::bytes)?,
+            proposal: shape::or_null(map.take(6)?, shape::digest)?,
+        }),
         "ruling" => Body::Ruling {
             action: shape::bytes(map.take(0)?)?,
             target: read_target(map.take(1)?)?,
@@ -241,7 +320,10 @@ fn read_body(kind: &str, value: Value) -> Option<Body> {
 }
 
 fn is_known(kind: &str) -> bool {
-    matches!(kind, "share" | "unshare" | "proposal" | "ruling")
+    matches!(
+        kind,
+        "share" | "unshare" | "proposal" | "ruling" | "charter" | "block"
+    )
 }
 
 fn read_share(map: &mut Map) -> Option<Share> {
@@ -259,28 +341,68 @@ fn read_share(map: &mut Map) -> Option<Share> {
 fn read_ending(value: Value) -> Option<Ending> {
     let mut parts = shape::array(value)?.into_iter();
     let ending = match shape::int(parts.next()?)? {
-        0 => Ending::AtBlock(shape::bytes(parts.next()?)?, shape::natural(parts.next()?)?),
-        1 => Ending::AtTime(shape::int(parts.next()?)?),
-        2 => Ending::MaxEvents(shape::natural(parts.next()?).filter(|n| *n > 0)?),
+        0 => {
+            let commons = shape::bytes(parts.next()?)?;
+            Ending::AtBlock(commons, shape::natural(parts.next()?).filter(|n| *n > 0)?)
+        }
+        1 => Ending::MaxEvents(shape::natural(parts.next()?).filter(|n| *n > 0)?),
         _ => return None,
     };
     parts.next().is_none().then_some(ending)
 }
 
 fn read_unshare(map: &mut Map) -> Option<Unshare> {
-    let share = shape::digest(map.take(0)?)?;
-    let mut honor = BTreeMap::new();
-    for (grant, event) in shape::map(map.take(1)?)?.into_entries() {
-        honor.insert(shape::digest(grant)?, shape::digest(event)?);
-    }
-    Some(Unshare { share, honor })
+    Some(Unshare {
+        share: shape::digest(map.take(0)?)?,
+        honor: read_honor(map.take(1)?)?,
+    })
+}
+
+/// A map from chains to the last event honored on each.
+pub(crate) fn read_honor(value: Value) -> Option<BTreeMap<Digest, Digest>> {
+    let pair = |(grant, event)| Some((shape::digest(grant)?, shape::digest(event)?));
+    shape::map(value)?.into_entries().map(pair).collect()
+}
+
+fn read_proposal(map: &mut Map) -> Option<Proposal> {
+    let commons = shape::bytes(map.take(0)?)?;
+    let base = shape::digest(map.take(1)?)?;
+    let change = read_changes(map.take(2)?).filter(|change| !change.is_empty())?;
+    let contents = shape::optional(map.take(3), |value| shape::list(value, shape::bytes))?;
+    // The charter's proposals carry what they set, and no others do.
+    let set: Option<Vec<Digest>> =
+        (commons == CHARTER).then(|| change.iter().filter_map(|(_, _, to)| *to).collect());
+    let digests = |contents: &Vec<Vec<u8>>| -> Vec<Digest> {
+        contents
+            .iter()
+            .map(|content| Digest::of(ENTRY, content))
+            .collect()
+    };
+    (contents.as_ref().map(digests) == set).then(|| Proposal {
+        commons,
+        base,
+        change,
+        contents: contents.unwrap_or_default(),
+    })
+}
+
+fn read_changes(value: Value) -> Option<Vec<Change>> {
+    let change = shape::list(value, read_change)?;
+    let names: Vec<&[u8]> = change.iter().map(|(name, ..)| name.as_slice()).collect();
+    shape::rising(&names).then_some(change)
+}
+
+fn read_pins(value: Value) -> Option<BTreeMap<Vec<u8>, Digest>> {
+    let pin = |(commons, block)| Some((shape::bytes(commons)?, shape::digest(block)?));
+    shape::map(value)?.into_entries().map(pin).collect()
 }
 
 fn read_change(value: Value) -> Option<Change> {
     let [name, from, to] = shape::tuple(value)?;
     let from = shape::or_null(from, shape::digest)?;
     let to = shape::or_null(to, shape::digest)?;
-    (from != to).then_some((shape::bytes(name)?, from, to))
+    let name = shape::bytes(name).filter(|name| name.len() <= MAX_NAME)?;
+    (from != to).then_some((name, from, to))
 }
 
 fn read_target(value: Value) -> Option<Target> {

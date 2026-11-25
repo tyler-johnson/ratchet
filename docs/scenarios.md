@@ -104,15 +104,21 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A59 | A set-aside that changes nothing | No mark. The ruling is still on the record |
 | A60 | Later evidence makes a set-aside irrelevant | The mark ends from that version. Earlier blocks keep theirs |
 | A61 | A pass is set aside to block a proposal | Allowed under the grant. Marked the same way |
-| A62 | A seat revokes its own session to erase a fail or a veto | The fail or veto stands |
+| A62 | A seat revokes its own session to erase a fail or a veto | It stands if a charter block reached it, or someone still standing who could have done the same cited it |
 | A63 | A revoked key backdates | No effect |
-| A64 | A revoker is later revoked, or equivocates | Its revocations stand |
+| A64 | A revoker is later revoked, or equivocates | Its revocations take away opening. A dropped one does nothing else |
 | A65 | A key with two grants loses one | Keeps the other |
-| A66 | A thief forks a victim's chain | Nothing that closed is erased. Opening stops until settled |
+| A66 | A thief forks a victim's chain | Nothing that closed is erased. Opening stops until a revocation settles it |
 | A67 | A seat votes on its own ending | Its vote counts. The ending takes effect after |
-| A68 | Honest observers cite different certificates for one landing | One block |
-| A69 | A later block offers an older cut | Can't. Reach includes the previous block |
-| A70 | Two blocks at one height | That commons halts until the charter decides |
+| A68 | Honest observers report one landing with different views | One block. Its status needs all first reports matched |
+| A69 | Two charter blocks on one block | A fork: two lines. No event can stand on both |
+| A70 | Two blocks at one height of another commons | It halts until a charter block pins one |
 | A71 | A gap in a chain, to hide a second branch | Not an event, nor is anything that cites it |
 | A72 | A capped share counts `seq` backwards | Same |
 | A73 | One key spelled two ways, to pass as two | One encoding per key |
+| A74 | A revoked laptop that ordered the charter backdates a block | It can extend the line until a checkpoint. The group goes on from the block before |
+| A75 | A former orderer, with an honest member's losing vote, tries to undo their removal | Nothing to undo: no votes. At most a fork nobody need follow |
+| A76 | An old approved proposal is landed again | Carried out once |
+| A77 | An ended key and an idle session with no powers try to veto old proposals | Citing lends no power |
+| A78 | A stolen clock key is found after its key was rotated | `ended/` set later. Once pinned, ticks stay |
+| A79 | One orderer leaves a veto out of a charter block's reach | Not prevented. Members pause before building on it ([blocks](blocks.md) §7) |

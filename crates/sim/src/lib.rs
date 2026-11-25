@@ -10,5 +10,5 @@
 pub mod make;
 pub mod rng;
 
-pub use make::{Draft, Signer, cap, genesis, share, unshare};
+pub use make::{Draft, Signer, cap, genesis, genesis_of, share, unshare};
 pub use rng::Rng;

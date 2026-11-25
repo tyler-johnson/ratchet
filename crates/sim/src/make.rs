@@ -77,7 +77,7 @@ pub fn cap(actions: (&str, &str), names: (&str, &str)) -> Value {
 
 /// A share's body, or a seat's content.
 pub fn share(key: &PublicKey, caps: Vec<Value>, may_share: bool, max: Option<i64>) -> Value {
-    let ending = |max| Value::Array(vec![Value::Int(2), Value::Int(max)]);
+    let ending = |max| Value::Array(vec![Value::Int(1), Value::Int(max)]);
     let mut entries = vec![
         (0, key.value()),
         (1, Value::Array(caps)),
@@ -99,20 +99,30 @@ pub fn unshare(share: &Digest, honor: &[(Digest, Digest)]) -> Value {
     fields([(0, share.value()), (1, Value::Map(map))])
 }
 
-/// Genesis bytes with these seats, each a name and its content.
+/// Genesis bytes with these seats, each a name and its content, and a commons called `main`.
 pub fn genesis(seats: &[(&str, Value)]) -> Vec<u8> {
+    let mut entries: Vec<(String, Vec<u8>)> = seats
+        .iter()
+        .map(|(seat, content)| (format!("seat/{seat}"), cbor::encode(content)))
+        .collect();
+    entries.push(("commons/main".into(), cbor::encode(&fields([]))));
+    entries.push(("rule/charter".into(), cbor::encode(&Value::Int(1))));
+    entries.push(("rule/main".into(), cbor::encode(&Value::Int(1))));
+    genesis_of(&entries)
+}
+
+/// Genesis bytes with these charter entries.
+pub fn genesis_of(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut charter = Map::new();
-    for (seat, content) in seats {
-        let key = name(&format!("seat/{seat}"));
-        assert!(charter.insert(key, Value::Bytes(cbor::encode(content))));
+    for (entry, content) in entries {
+        assert!(charter.insert(name(entry), Value::Bytes(content.clone())));
     }
     cbor::encode(&fields([
         (0, Value::Int(kernel::genesis::PROTOCOL)),
         (1, Value::Int(1)),
         (2, Value::Array(vec![Value::Text("0".into())])),
         (3, Value::Map(charter)),
-        (4, Value::Array(vec![name("main")])),
-        (7, Value::Bytes(vec![9; 16])),
+        (6, Value::Bytes(vec![9; 16])),
     ]))
 }
 

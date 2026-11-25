@@ -167,8 +167,9 @@ word. Anything richer, such as ranked voting, is a tally that arrives as evidenc
 1. **Verdict.** A key runs the kernel and signs the proposal, decision, rules, kernel version, **cut**
    (the last event considered from each key) and result.
 2. **Certificate.** Enough matching verdicts under the constitution. Unordered.
-3. **Block.** Made when the commons moves: previous block, new manifest, certificate, and a Merkle
-   root of the events relied on.
+3. **Block.** Made when the commons moves. On the charter a block is an event, judged once, and two on
+   one block are a fork. On other commons observers report blocks, and the charter pins them. The rules
+   are in [blocks](blocks.md).
 
 - **The cut rule.** A key that knows an event outside the cut that would change the result must not
   sign, and says which event.
@@ -182,8 +183,7 @@ word. Anything richer, such as ranked voting, is a tally that arrives as evidenc
   Merging one entry is a new proposal, or needs evidence from a key granted to attest merges. A block
   names the head of every other commons its evidence read. Otherwise it is `unmatched` and the affected
   obligations reopen.
-- **Orderer.** Each commons declares one: an outside system, the transport's compare-and-swap, a key,
-  or a threshold of keys. Order matters only within one commons.
+- **Orderer.** Whoever holds `order` on a commons reports its blocks. Order matters only within one commons.
 - **Acts.** A certificate permits the act, and its block is the record that it happened.
 - **No certificate.** A commons that moves without one gets a block marked `uncertified`.
 

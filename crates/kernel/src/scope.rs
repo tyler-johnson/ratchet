@@ -18,6 +18,14 @@ impl Range {
         Some(Range { from, to })
     }
 
+    /// The range holding everything.
+    pub fn all() -> Self {
+        Range {
+            from: Vec::new(),
+            to: None,
+        }
+    }
+
     /// The range holding exactly one byte string.
     pub fn only(one: &[u8]) -> Self {
         let mut next = one.to_vec();
