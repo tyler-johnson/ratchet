@@ -57,6 +57,8 @@
 | P28 | State is computed in an event's reach, once | Otherwise "already" has two answers or none |
 | P29 | One chain per grant, not per key | Revoking one grant can't disturb another |
 | P30 | The charter in force is computed from reach | Old rules can't be cited |
+| P31 | A broken chain link isn't an event, and neither is what cites it | A gap hid a second branch |
+| P32 | The kernel is checked by a model, an oracle and a reader that share no code with it, and by breaking it | Each caught what the others missed |
 
 ## Open
 

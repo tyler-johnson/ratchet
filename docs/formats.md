@@ -1,7 +1,7 @@
 # Formats
 
-Status: draft 2. Proposed as normative. Draft 1 was attacked by an independent reviewer, who broke it in
-seven places that matter. Section 10 says what changed and what is still untested.
+Status: draft 3. Proposed as normative. Sections 1 to 4 are implemented in `crates/kernel`, along with as
+much of 6 and 9 as they need. Section 10 says what was found on the way and what is still untested.
 
 Notation is CDDL-like. `x` is a placeholder for the project's name, which **must be settled before any
 real ledger exists**, because it is inside every signature.
@@ -12,8 +12,9 @@ real ledger exists**, because it is inside every signature.
 whether they were signed. A decoder rejects anything that isn't the one valid encoding of its value:
 unsorted or repeated map keys, long integers, indefinite lengths, trailing bytes. Also rejected:
 floating point, tags, simple values other than true, false and null, integers outside signed 64 bits,
-nesting past 32, and unknown keys in a kind the kernel knows. Maps use small integer keys. Text is
-UTF-8 and compared as bytes, never normalized. Names are byte strings.
+nesting past 32, and unknown keys in a kind the kernel knows. Maps use small integer keys,
+except where they map digests or names. A key is an integer, a byte string or text, and nothing else.
+Text is UTF-8 and compared as bytes, never normalized. Names and actions are byte strings.
 
 JSON was rejected for this. Parsers differ on repeated keys, large numbers and escapes, and JSON can't
 carry names that aren't text. Tools print events as JSON. That form is never signed or hashed.
@@ -30,7 +31,8 @@ On the wire an event is `[type-number, body, signature]`, with the body exactly 
 verifies, then decodes **those same bytes**. DSSE allows encodings other than its JSON envelope.
 
 **Ids:** `id = H(PAE(type, body))`. The signature is left out, since some schemes allow two valid
-signatures on one message.
+signatures on one message. A **digest** is a byte string: the algorithm's number, then the hash. SHA-256
+is 1.
 
 **One signer per event.** Thresholds are rules over several events. An exported proof may use DSSE's
 multiple signatures.
@@ -45,7 +47,8 @@ multiple signatures.
 | Reserved | ML-DSA | Post-quantum |
 
 - **The algorithm belongs to the key,** never to the signature. A grant carries `[alg, public]`, in one
-  fixed encoding: P-256 compressed, Ed25519 canonical and not of small order. A security key's record
+  fixed encoding: Ed25519 is 1, canonical and not of small order; P-256 is 2, compressed, and must encode
+  back to the same bytes. SEC1 has a second 33-byte form, and libraries read it. A security key's record
   includes its application, and a WebAuthn key's its site and origin. Otherwise one key could pass as
   several.
 - **Verification is specified to the edge cases.** Ed25519 libraries disagree on some signatures, and a
@@ -72,12 +75,26 @@ event = { 0: ledger-id, 1: kind, 2: under, 3: seq, 4: prev / null,
 | --- | --- |
 | `under` | The grant this acts under: a seat or a share. **The grant names the key,** so the event doesn't |
 | `seq`, `prev` | One chain **per grant**, from 0, with no gaps |
-| `seen` | Latest events known from others. At most 64. Leaving out what is implied is advice |
+| `seen` | Latest events known from others. At most 64, in rising order, none twice. Leaving out what is implied is advice |
 | body | Kinds the kernel knows are inline, at most 64 KiB. Only reasons, slices, manifest entries and unknown kinds may be digests |
 | `claimed-time` | Never read by the kernel |
 
 A key with two grants has two chains, and revoking one leaves the other. Kinds are text. Unknown ones are
 kept and have no effect.
+
+**What is an event.** Bytes are an event only if all of these hold:
+
+1. They are the one encoding of one, in this ledger, and a known kind's body reads exactly.
+2. Everything they refer to is an event. A seat may be named too, and adds nothing.
+3. `under` is a seat or a share, and its key signed them.
+4. `prev` is null and `seq` is 0, or `prev` is the event at `seq - 1` **of the same grant**.
+
+Anything else isn't an event, and **neither is whatever cites it.** A kernel holds bytes with a missing
+reference until it arrives. The other failures are final. None of this depends on what else is held, so
+kernels can't disagree about it.
+
+Rule 4 is what makes equivocation visible. With gaps allowed, one chain could have two branches and no two
+events at one `seq`, and a share with a `max-events` ending could count backwards forever.
 
 **Reach.** An event reaches itself, its `prev`, its `seen`, its grant, and every event its body names.
 Reach is fixed forever, because ids are hashes. **Everything below is computed inside some event's
@@ -105,16 +122,19 @@ other. The ended id stays as a tombstone.
 
 ```
 cap   = [ action-from, action-to / null, commons / null, name-from, name-to / null ]
-share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [* ending] }
+share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [+ ending] }
+ending = [0, commons, height] / [1, time] / [2, max-events]
 ```
 
 Actions are names too, such as `evidence/test` or `rule/waive`. A capability is a rectangle: a range of
-actions over a range of names. A null end is open. A null commons means every one, later ones included.
+actions over a range of names. A null end is open, and an empty range is
+malformed. A null commons means every one, later ones included.
 
 > A share is valid only if each of its capabilities lies inside a **single** capability of its parent,
 > and its parent may share.
 
-Two adjacent capabilities don't combine. One act whose scope spans both needs a grant that does.
+Two adjacent capabilities don't combine. One act whose scope spans both needs a grant that does. An act's
+action and each of its regions must likewise lie inside a single capability.
 Paths are at most 16 shares deep.
 
 ### What an event is worth
@@ -171,7 +191,7 @@ An ending acts as a revocation that honors everything in the ending's reach.
 | `at-time` | The attestations that meet the charter's rule for time |
 | `max-events` | The chain's length. Such a share may not share further |
 
-Endings bind everything below. Budgets in tokens or money are evidence, not endings.
+A kernel that can't judge an ending treats the share as worth nothing. Endings bind everything below. Budgets in tokens or money are evidence, not endings.
 
 ## 5. Commons and manifests
 
@@ -204,6 +224,14 @@ fills in, so an old one can't be cited.
 | `share`, `unshare` | Section 4 | Section 4 |
 | `vouch` | A seat, for [counting](counting.md) | `vouch` |
 | `attest` | A grant or seat, an attribute, a value digest | `attest/<attribute>` |
+
+A **region** is a commons and a range of its names. A ruling's target is a region, or a proposal, whose
+regions are the names it changes.
+
+```
+proposal = { 0: commons, 1: base-root, 2: [+ [name, from-digest / null, to-digest / null]] }  names rising
+ruling   = { 0: action, 1: [0, proposal-id] / [1, commons, name-from, name-to / null], 2: reason-digest }
+```
 
 A **cut** is a list of event ids standing for their reach. A cut usually names one recent block and a few
 heads.
@@ -259,6 +287,9 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: charter entries, 4: 
 ```
 
 - **The ledger id is genesis's digest,** and it appears in every event.
+- **Charter entries** map a name to its content, as bytes. A seat's content is a share's without endings.
+  A seat's id is `H(PAE(seat-type, [block-id, name]))`, and genesis's block id is the ledger id.
+- The protocol is 1, commons are in rising order, and the nonce is at least 16 bytes.
 - **Genesis is unsigned.** A founder agrees by signing a first event. Founders who never do don't count
   in any total, and the strength report names them.
 - **A fork's `parent`** is the old ledger id, a cut of it, and one block per commons. Old events are
@@ -266,38 +297,54 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: charter entries, 4: 
 
 ## 10. Checked, and not
 
-Draft 1's test looked stronger than it was: **7 of 14 deliberately broken rules passed it.** It has been
-replaced by `research/authority/authority2.py`, which compares the rules with a separately written
-oracle, attacks them, and must catch its own mutants.
+Three things check sections 1 to 4, and none shares code with another:
+
+| | |
+| --- | --- |
+| `research/authority/authority2.py` | A model of the rules and an oracle written from the prose. They must agree, withstand attack, and catch every deliberately broken version |
+| `crates/kernel` | Must give every event in the model's worlds the level the model gives it, with real keys, encodings and signatures, in any arrival order and inside smaller reaches |
+| `vectors/check.py` | Reads what the Rust wrote with its own CBOR, hashing and curve arithmetic |
 
 | Test | Result |
 | --- | --- |
-| Rules against the oracle, 3,000 random worlds, 45,223 events | 0 differences |
-| Adding any event but a revocation raises some event's level | 0 |
-| New events by a revoked share and its descendants, 9,192 tried | None could open or close anything, or touch anyone outside |
-| A revocation or a fork erases something that closed | 0 |
-| Directed cases from the review | 10 of 10 |
-| Deliberately broken rules caught | 26 of 26 |
+| Model against oracle, 3,000 worlds, 44,423 events | 0 differences |
+| Model: raising a level by adding events, acting after revocation, erasing what closed, two full branches on one chain, escaping a cap | 0 |
+| Directed cases | 13 of 13 |
+| Deliberately broken models caught | 29 of 29 |
+| Kernel against model, 5,000 worlds, 113,411 levels | 0 differences |
+| Deliberately broken kernels caught | 51 of 51 rules, and 283 of 289 operators and bodies. The other 6 are `|` against `^` on bits that can't overlap |
+| Values damaged at random, 160,000 | Nothing accepted had a second encoding |
+| Ed25519 with every torsion component on key and `R`, 64 pairs | All accepted, as ZIP-215 says |
 
-The oracle has the same author as the rules, so a shared misunderstanding would pass both.
+The model and its oracle have one author. **A mistake in both is what the port found:** each of these
+passed the model, the oracle and every mutant before it.
 
-**Not tested:** blocks and status, endings by block and time, seats and rotation, the charter in force,
-state roots, real encodings and signatures.
+| Found by writing the code | Now |
+| --- | --- |
+| A gap in a chain hid a second branch, at full power | Broken links aren't events |
+| Counting `seq` backwards escaped `max-events` | Same |
+| The document's reach includes what bodies name, and the model's didn't | The model follows the document |
+| A P-256 key was accepted in two encodings | It must encode back to the same bytes |
+| Digests, seat ids, targets, endings and genesis content had no bytes | Specified |
 
-| Found in draft 1 | Now |
+| Found in draft 1, by review | Now |
 | --- | --- |
 | Revoking your own session erased its fails and vetoes, unmarked | Levels: closing survives |
 | "Already landed" had no meaning; some texts had two answers or none | Reach, judged once |
 | Honest observers made different block ids | The id covers only what was ordered |
 | Cuts could go backwards, and old charters be cited | Reach grows; the charter in force is computed |
 | A capped share escaped by sub-sharing | Such shares can't share |
-| Equivocating brought back a revoked key | Revocations always stand |
-| Retiring a revoker undid its revocations | Same |
+| Equivocating, or retiring a revoker, brought back a revoked key | Revocations always stand |
 | A key's other grants weren't considered | One chain per grant |
+
+**Not tested:** blocks and status, endings by block and time, seats and rotation, the charter in force,
+state roots and wrapped signatures.
 
 **Costs, estimated by the reviewer** for 16 weeks of a busy repository (1,165 landings, 10 checks a
 version, 100 sessions a day): about 123,000 events, 60 MB plus up to 540 MB of slices before
-deduplication, and 5 seconds to verify every signature. Contradiction is the expensive part: passes times
+deduplication. **Measured** on sections 1 to 4, for 112,112 events on one laptop core: 28 MB, 2.9 seconds
+to admit all of them with Ed25519 or 18.8 with P-256, then under half a second to judge every one. That
+ledger had 112 revocations, and cost grows with them. Contradiction is the expensive part: passes times
 fails, per obligation. It needs an index before it needs an optimization.
 
 **What still worries its author:** the charter race; late honest work being lost; wrapped signatures; and

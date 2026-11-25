@@ -1,0 +1,12 @@
+# The kernel is a pure function: no iteration order that varies, no clock, no I/O.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "iteration order varies between runs" },
+  { path = "std::collections::HashSet", reason = "iteration order varies between runs" },
+  { path = "std::time::Instant", reason = "the kernel has no clock" },
+  { path = "std::time::SystemTime", reason = "the kernel has no clock" },
+]
+disallowed-methods = [
+  { path = "std::fs::read", reason = "the kernel does no I/O" },
+  { path = "std::env::var", reason = "the kernel has no environment" },
+  { path = "std::thread::spawn", reason = "the kernel has no threads" },
+]

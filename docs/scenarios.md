@@ -113,3 +113,6 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A68 | Honest observers cite different certificates for one landing | One block |
 | A69 | A later block offers an older cut | Can't. Reach includes the previous block |
 | A70 | Two blocks at one height | That commons halts until the charter decides |
+| A71 | A gap in a chain, to hide a second branch | Not an event, nor is anything that cites it |
+| A72 | A capped share counts `seq` backwards | Same |
+| A73 | One key spelled two ways, to pass as two | One encoding per key |

@@ -1,0 +1,14 @@
+//! Signs events and builds worlds to test the kernel with. Not a client: it will sign anything.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+pub mod make;
+pub mod rng;
+
+pub use make::{Draft, Signer, cap, genesis, share, unshare};
+pub use rng::Rng;

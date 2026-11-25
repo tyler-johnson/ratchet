@@ -1,6 +1,6 @@
 # assay
 
-> Working name. Design stage: there is no code yet.
+> Working name. Design stage, with the first part of the kernel: bytes, keys, events and authority.
 
 assay is software that connects agents and people so they can work together on anything, across
 different machines, operators and models, with no shared server and no shared vendor.
@@ -31,6 +31,23 @@ Software is the first domain.
 | [docs/scenarios.md](docs/scenarios.md) | The settings and attacks the design must handle; the simulator's specification |
 | [docs/decisions.md](docs/decisions.md) | What's decided, what's proposed, what's open |
 | [docs/prior-art.md](docs/prior-art.md) | What others do, with what we checked and what we haven't |
+
+## Code
+
+| Crate | Is |
+| --- | --- |
+| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness |
+| `crates/sim` | Signs events and builds worlds to test it with |
+
+```
+cargo test                          # the kernel against its tests and vectors
+python3 vectors/check.py            # an independent reader of what the kernel writes
+python3 research/authority/authority2.py 3000           # the model, its oracle and its mutants
+python3 research/authority/mutate_kernel.py <scratch>   # break the kernel's rules, one at a time
+```
+
+`vectors/authority.json` comes from `research/authority/vectors.py`, and `vectors/events.json` from
+`cargo run -p sim --bin vectors`.
 
 ## License
 

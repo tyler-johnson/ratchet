@@ -102,7 +102,8 @@ some reach, so nothing depends on what had "already" happened. The exact bytes a
 An id is the hash of the bytes signed. **Unknown types are kept, ordered and ignored by the kernel.**
 That is how anything is built on top: new event types, same chains, same proofs.
 
-Two events under one grant at one `seq` are equivocation. The pair proves it, and from there
+A chain has no gaps, and bytes that break that aren't an event. Two events under one grant at one `seq`
+are equivocation. The pair proves it, and from there
 that chain can only close things until the branch is settled.
 Concurrent events fold to the same state in any order.
 

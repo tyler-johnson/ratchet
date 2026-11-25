@@ -1,4 +1,4 @@
-"""Draft 2 authority rules: kernel, independent oracle, properties, and mutants that must be caught.
+"""Draft 3 authority rules: kernel, independent oracle, properties, and mutants that must be caught.
 One chain per grant. Level of an event in a view: 2 full, 1 closing only, 0 none.
 Cap = ((action lo,hi),(name lo,hi)). 'share','open' open things; 'close' closes; 'unshare' always stands."""
 import random, sys
@@ -6,7 +6,10 @@ KERNEL = '''
 def inside(c,p): return p[0][0]<=c[0][0] and c[0][1]<=p[0][1] and p[1][0]<=c[1][0] and c[1][1]<=p[1][1]
 class Kernel:
     def __init__(s,seats,evs):
-        s.seats=seats; s.E={e.id:e for e in evs}; s.cl={}; s.lv={}; s.ok={}
+        s.seats=seats; s.E={}; s.cl={}; s.lv={}; s.ok={}
+        for e in evs:
+            if s.admit(e): s.E[e.id]=e
+        evs=list(s.E.values())
         at={}
         for e in evs: at.setdefault((e.under,e.seq),set()).add(e.id)
         s.fork={}
@@ -14,14 +17,24 @@ class Kernel:
             if len(ids)>1: s.fork[u]=min(q,s.fork.get(u,q))
         s.rev={}
         for e in evs:
-            if e.kind=='unshare' and s.struct(e) and s.above(e): s.rev.setdefault(e.of,[]).append(e)
+            if e.kind=='unshare' and s.above(e): s.rev.setdefault(e.of,[]).append(e)
+    def refs(s,e):
+        out=list(e.seen)+([e.prev] if e.prev else [])+([e.under] if e.under not in s.seats else [])
+        if e.kind=='unshare': out+=[e.of]+[g for g in e.honor if g not in s.seats]+list(e.honor.values())
+        return out
+    def admit(s,e):
+        if not all(i in s.E for i in s.refs(e)): return False
+        if e.under not in s.seats and s.E[e.under].kind!='share': return False
+        if e.prev is None: return e.seq==0
+        q=s.E[e.prev]
+        return q.under==e.under and q.seq==e.seq-1
     def closure(s,i):
         if i not in s.cl:
             out=set(); st=[i]
             while st:
                 j=st.pop()
                 if j in out or j not in s.E: continue
-                out.add(j); e=s.E[j]; st+=list(e.seen)+([e.prev] if e.prev else [])+([e.under] if e.under in s.E else [])
+                out.add(j); st+=s.refs(s.E[j])
             s.cl[i]=out
         return s.cl[i]
     def path(s,u):
@@ -39,10 +52,6 @@ class Kernel:
         p=s.path(e.under)
         if p is None: return False
         if not all(s.struct(x) for x in p[1:]): return False
-        if (e.prev is None)!=(e.seq==0): return False
-        if e.prev is not None:
-            q=s.E.get(e.prev)
-            if q is None or q.under!=e.under or q.seq!=e.seq-1: return False
         if e.under in s.E:
             g=s.E[e.under]
             if g.max is not None and e.seq>=g.max: return False
@@ -56,12 +65,13 @@ class Kernel:
         return u.under in ids
     def honored(s,r,e):
         h=r.honor.get(e.under); h=s.E.get(h) if h else None
-        while h is not None and h.under==e.under:
+        while h is not None:
             if h.id==e.id: return True
             h=s.E.get(h.prev) if h.prev else None
         return False
     def level(s,i):
         if i in s.lv: return s.lv[i]
+        if i not in s.E: return 0
         e=s.E[i]
         if not s.struct(e): s.lv[i]=0; return 0
         if e.kind=='unshare': s.lv[i]=2 if s.above(e) else 0; return s.lv[i]
@@ -83,8 +93,15 @@ def load(src):
     ns={}; exec(src,ns); return ns['Kernel']
 # ---------------- oracle: written from the prose, fixpoint over relations, no shared helpers
 def oracle(seats,evs):
-    by={e.id:e for e in evs}
-    par={e.id:set(x for x in list(e.seen)+[e.prev,e.under] if x in by) for e in evs}
+    names=lambda e: {x for x in [*e.seen,e.prev,e.under,*( [e.of,*e.honor.keys(),*e.honor.values()] if e.kind=='unshare' else [])] if x is not None and x not in seats}
+    every=list(evs); by={e.id:e for e in evs}
+    while True:                                  # throw out what isn't an event until nothing changes
+        bad={i for i,e in by.items() if names(e)-set(by)
+             or (e.under in by and by[e.under].kind!='share')
+             or (e.seq!=0 if e.prev is None else e.prev in by and (by[e.prev].under,by[e.prev].seq+1)!=(e.under,e.seq))}
+        if not bad: break
+        for i in bad: del by[i]
+    evs=list(by.values()); par={e.id:names(e) for e in evs}
     anc={i:{i}|par[i] for i in by}; ch=True
     while ch:
         ch=False
@@ -102,11 +119,6 @@ def oracle(seats,evs):
             elif e.under in good and by[e.under].kind=='share': g=by[e.under]; caps=g.caps; d=depth[g.id]
             else: continue
             if d>16: continue
-            if e.seq==0: 
-                if e.prev is not None: continue
-            else:
-                q=by.get(e.prev)
-                if q is None or q.under!=e.under or q.seq+1!=e.seq: continue
             if g and g.max is not None and (e.seq>=g.max or e.kind=='share'): continue
             if g and e.kind=='share' and not g.may: continue
             if not all(single(c,caps) for c in e.caps): continue
@@ -147,7 +159,7 @@ def oracle(seats,evs):
                 else: v.append(1 if e.id in anc[r.id] else 0)
         if not lift and e.under in fork and e.seq>=fork[e.under]: v.append(1)
         lev[e.id]=min(v)
-    return lev
+    return {e.id:lev.get(e.id,0) for e in every}
 # ---------------- worlds
 def rg(r): return tuple(sorted((r.randint(0,6),r.randint(0,6))))
 def sub(r,c): 
@@ -162,7 +174,8 @@ def grow(r,seats,evs,n,chains=None,only=None):
         u=r.choice(G); c=ch(u); tip=max(c,key=lambda e:e.seq) if c else None
         if c and r.random()<.07: tip=r.choice([None]+c)                    # fork the chain
         seq=0 if tip is None else tip.seq+1
-        if r.random()<.02: seq+=1                                           # malformed
+        if r.random()<.01 and evs: tip=r.choice(evs); seq=tip.seq+1                # another's chain
+        if r.random()<.015: seq+=r.choice([1,4,-1,-3])                                           # malformed
         seen=[e.id for e in r.sample(evs,min(len(evs),r.randint(0,2)))]
         mine=seats[u] if u in seats else by[u].caps
         c0=r.choice(mine) if mine else ((0,0),(0,0)); k=r.choice(['share','share','open','open','close','unshare'])
@@ -192,6 +205,21 @@ def check(Kernel,worlds,seed,stop=True,stats=None):
         if stats is not None:
             for e in evs: stats[L[e.id]]=stats.get(L[e.id],0)+1
             stats['events']=stats.get('events',0)+len(evs)
+        # P6 no two full-level events on one chain unless one follows the other
+        for a in evs:
+            for b in evs:
+                if a.id<b.id and a.under==b.under and L[a.id]==2==L[b.id] and 'unshare' not in (a.kind,b.kind):
+                    def before(x,y):
+                        while y is not None:
+                            if y==x: return True
+                            y=K.E[y].prev
+                        return False
+                    if not before(a.id,b.id) and not before(b.id,a.id): bad('two branches')
+        # P7 a cap holds
+        for g in evs:
+            if g.kind=='share' and g.max is not None and sum(L[e.id]>0 and e.under==g.id and e.prev is not None for e in evs)>0:
+                line={e.seq for e in evs if e.under==g.id and L[e.id]>0}
+                if any(q>=g.max or q<0 for q in line): bad('cap escaped')
         # P1 escalation, cell by cell (not with inside())
         cells=lambda cs:{(a,n) for c in cs for a in range(*c[0]) for n in range(*c[1])}
         for e in evs:
@@ -247,7 +275,14 @@ def directed(Kernel):
     c=Ev('share','S',0,None,[],A,max=3); d=Ev('share',c.id,0,None,[],A); e=Ev('open',d.id,0,None,[],A); K=Kernel(S,[c,d,e]); out.append(('a capped share cannot escape by sub-sharing',K.level(e.id)==0))
     g1=Ev('share','S',0,None,[],A); g2=Ev('share','S',1,g1.id,[],A); w1=Ev('unshare',g1.id,0,None,[],of=g2.id); K=Kernel(S,[g1,g2,w1]); out.append(('siblings cannot revoke each other',K.level(w1.id)==0))
     o=Ev('open',a.id,2,p.id,[],A); o2=Ev('open',a.id,2,p.id,[f.id],A); fx=Ev('unshare','S',1,a.id,[o.id,o2.id],of=a.id,honor={a.id:o.id}); K=Kernel(S,[a,f,p,o,o2,fx]); out.append(('after a fork, honor picks the branch',K.level(o.id)==2 and K.level(o2.id)==1))
-    z=Ev('open','S',1,f.id,[],A); hx=Ev('unshare','S',1,a.id,[z.id],of=a.id,honor={a.id:z.id}); K=Kernel(S,[a,f,z,hx]); out.append(('honor cannot reach in through another chain',K.level(f.id)==1))
+    z=Ev('open','S',1,a.id,[f.id],A); hx=Ev('unshare','S',2,z.id,[],of=a.id,honor={a.id:z.id}); K=Kernel(S,[a,f,z,hx]); out.append(('honor cannot reach in through another chain',K.level(f.id)==1))
+    x0=Ev('open',a.id,0,None,[],A); b1=Ev('open',a.id,1,x0.id,[],A); gp=Ev('open',a.id,7,x0.id,[],A); g8=Ev('open',a.id,8,gp.id,[],A)
+    K=Kernel(S,[a,x0,b1,gp,g8]); out.append(('a gap in a chain hides no second branch',K.level(b1.id)==2 and K.level(gp.id)==0 and K.level(g8.id)==0))
+    cc=Ev('share','S',1,a.id,[],A,max=2); L=[cc,Ev('open',cc.id,0,None,[],A)]
+    for q in (-5,-4,-3,-2): L.append(Ev('open',cc.id,q,L[-1].id,[],A))
+    K=Kernel(S,[a]+L); out.append(('counting back does not escape a cap',sum(K.level(v.id)>0 for v in L[1:])==1))
+    s2=Ev('share','S',1,a.id,[],A); zz=Ev('open',s2.id,0,None,[f.id],A); uu=Ev('unshare','S',2,s2.id,[],of=a.id,honor={s2.id:zz.id})
+    K=Kernel(S,[a,f,s2,zz,uu]); out.append(('reach goes through what a body names',K.level(f.id)==1))
     G=[]; u='S'
     for i in range(18): G.append(Ev('share',u,0,None,[],A)); u=G[-1].id
     K=Kernel(S,G); out.append(('sixteen shares deep, and no more',K.level(G[15].id)==2 and K.level(G[17].id)==0))
@@ -256,13 +291,11 @@ MUT=[("min(l,1)\n                else: l=0","min(l,1)\n                else: pas
 ("elif e.id in s.closure(r.id): l=min(l,1)","elif e.id in s.closure(r.id): l=0","revocation erases closers"),
 ("if s.honored(r,e): lifted=True","if False: lifted=True","honor ignored"),
 ("            if h.id==e.id: return True\n","            return True\n","honor covers the whole chain"),
-("while h is not None and h.under==e.under:","while h is not None:","honor crosses chains"),
 ("            l=min(l,s.level(x.id))\n","","parent share levels ignored"),
 ("for x in p[1:]:\n            l","for x in p[-1:] if len(p)>1 else []:\n            l","only the leaf share checked"),
 ("        return u.under in ids","        return True","anyone may revoke"),
 ("ids=[p[0]]+[x.id for x in p[1:-1]]","ids=[p[0]]+[x.id for x in p[1:]]","a share may revoke itself"),
 ("ids=[p[0]]+[x.id for x in p[1:-1]]","ids=[p[0]]","only the seat may revoke"),
-("if e.kind=='unshare' and s.struct(e) and s.above(e)","if e.kind=='unshare' and s.above(e)","malformed revocations count"),
 ("and p[1][0]<=c[1][0] and c[1][1]<=p[1][1]","","names unchecked"),
 ("return p[0][0]<=c[0][0] and c[0][1]<=p[0][1] and ","return ","actions unchecked"),
 ("all(any(inside(c,m) for m in mine) for c in e.caps)","any(any(inside(c,m) for m in mine) for c in e.caps) or not e.caps","only one capability checked"),
@@ -270,14 +303,19 @@ MUT=[("min(l,1)\n                else: l=0","min(l,1)\n                else: pas
 (" or g.max is not None)",")","capped shares may sub-share"),
 ("(not g.may or","(False or","may-share ignored"),
 ("if not all(s.struct(x) for x in p[1:]): return False","","malformed parents accepted"),
-("if q is None or q.under!=e.under or q.seq!=e.seq-1: return False","","chain links unchecked"),
+("return q.under==e.under and q.seq==e.seq-1","return True","chain links unchecked"),
+("return q.under==e.under and q.seq==e.seq-1","return q.under==e.under and q.seq<e.seq","gaps allowed"),
+("return q.under==e.under and q.seq==e.seq-1","return q.seq==e.seq-1","a chain may continue another's"),
+("if e.prev is None: return e.seq==0","if e.prev is None: return True","a chain may start anywhere"),
+("if e.kind=='unshare': out+=[e.of]+[g for g in e.honor if g not in s.seats]+list(e.honor.values())","pass","reach ignores bodies"),
+("if not all(i in s.E for i in s.refs(e)): return False","if not all(i in s.E for i in s.refs(e) if i!=e.prev): return e.prev is not None","events citing non-events accepted"),
 (" and e.seq>=s.fork[e.under] and not lifted: l=min(l,1)"," and e.seq>=s.fork[e.under] and not lifted: l=0","a fork erases"),
 ("if e.under in s.fork and e.seq>=s.fork[e.under] and not lifted: l=min(l,1)","pass","forks ignored"),
 ("e.seq>=s.fork[e.under] and not lifted","e.seq>=s.fork[e.under]","honor cannot settle a fork"),
 ("e.seq>=s.fork[e.under]","e.seq>s.fork[e.under]","fork off by one"),
 ("len(out)>=16","len(out)>=99","depth limit ignored"),
 ("2 if s.above(e) else 0; return s.lv[i]\n","min(2 if s.above(e) else 0,min([s.level(x.id) for x in s.path(e.under)[1:]]+[2])); return s.lv[i]\n","a dead key's revocation is undone (level)"),
-("if e.kind=='unshare' and s.struct(e) and s.above(e): s.rev","if e.kind=='unshare' and s.struct(e) and s.above(e) and e.under not in s.fork: s.rev","forked revoker's revocations vanish"),
+("if e.kind=='unshare' and s.above(e): s.rev","if e.kind=='unshare' and s.above(e) and e.under not in s.fork: s.rev","forked revoker's revocations vanish"),
 ]
 if __name__=='__main__':
     st={}; K=load(KERNEL); f=check(K,int(sys.argv[1]) if len(sys.argv)>1 else 4000,11,stats=st)
