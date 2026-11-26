@@ -1,8 +1,9 @@
 # assay
 
 > Working name. Design stage, with the kernel built: bytes, keys, events, authority, the charter, blocks,
-> and judging: obligations, evidence, rulings, who counts, and the rule language. Verdicts, certificates and
-> forks of a ledger are designed to fit later.
+> judging: obligations, evidence, rulings, who counts, and the rule language, and verdicts: judges who stand
+> between an orderer and a landing, kernel versions, and what a pin sees. Proofs, the strength report and forks
+> of a ledger are designed to fit later.
 
 assay is software that connects agents and people so they can work together on anything, across
 different machines, operators and models, with no shared server and no shared vendor.
@@ -24,9 +25,10 @@ Software is the first domain.
 | --- | --- |
 | [docs/foundations.md](docs/foundations.md) | The kernel: guarantees, grants, events, evidence, decisions. Normative |
 | [docs/building-on.md](docs/building-on.md) | What sits on top, and advice for builders |
-| [docs/formats.md](docs/formats.md) | Bytes, events, authority, rules, genesis |
-| [docs/blocks.md](docs/blocks.md) | The charter, lines and forks, what an event is worth, other commons. Normative |
+| [docs/formats.md](docs/formats.md) | Bytes, events, authority, rules, genesis. Proposed as normative |
+| [docs/blocks.md](docs/blocks.md) | The charter, lines and forks, what an event is worth, other commons. Proposed as normative |
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
+| [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
@@ -40,8 +42,8 @@ Software is the first domain.
 
 | Crate | Is |
 | --- | --- |
-| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness |
-| `crates/sim` | Signs events and builds worlds to test it with |
+| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness. `Ledger::new` judges under every kernel version genesis lists, by its one set of rules; `Ledger::implementing` is a kernel that lacks some, and holds what it can't judge |
+| `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs` and `tests/verdicts.rs`; `tests/*_cases.rs` cover what the models can't express |
 
 ```
 cargo test                                   # the kernel against its tests and the model's answers
@@ -50,6 +52,8 @@ python3 research/blocks/sim.py 1000          # the model, attacked
 python3 research/blocks/mutants.py 150       # the model, broken rule by rule
 python3 research/judging/sim.py 1000         # judging, modeled on top of blocks, attacked
 python3 research/judging/mutants.py 200      # and broken rule by rule
+python3 research/verdicts/sim.py 400 1       # verdicts, modeled on top of judging, attacked and raced
+python3 research/verdicts/mutants.py 200     # and broken rule by rule
 cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world
 ```
 
@@ -58,9 +62,19 @@ cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world
 `python3 research/judging/dump.py 110 1 vectors/judging.json vectors/judging-answers.json`.
 `crates/sim/tests/judging.rs` builds them again with real keys, encodings, signatures, tries and ids, and compares
 every refusal, line, chain, status, level and judgment. The random worlds are grown from the blocks model's, so they
-check everything blocks did as well. `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets
-are made the same way and passed with `WORLDS` and `ANSWERS`, as in
-`WORLDS=w.json ANSWERS=a.json cargo test --release --test judging`.
+check everything blocks did as well.
+
+`vectors/verdicts.json` and its answers come from `research/verdicts/dump.py`: every model the hand-built scenarios
+of `research/verdicts/sim.py` make, the judging scenarios run on that model, then random worlds with certified rules,
+lying, stale and copying judges, attacks and things that aren't events, then race worlds for what a pin sees, then
+worlds for marks at a pin and in a block's marks, some of them offered as well to a kernel that lacks a version, by
+`python3 research/verdicts/dump.py 60 1 vectors/verdicts.json vectors/verdicts-answers.json`.
+`crates/sim/tests/verdicts.rs` builds them again the same way and compares everything judging does, and which bytes
+are events and which are held, every verdict's truth, every report's match, statuses with `held`, judged decisions,
+the verdicts each `certified` term counts, every re-judgment at a first pin, block marks and permitted acts.
+
+`vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
+`WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.
 
 ## License
 

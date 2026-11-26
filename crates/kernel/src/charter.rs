@@ -43,6 +43,7 @@ pub(crate) enum Entry {
     Root,
     Oblige(Obligation),
     Lifted(Digest),
+    Kernel(u64),
     Other,
 }
 
@@ -76,6 +77,10 @@ pub(crate) fn read_entry(name: &[u8], content: &[u8]) -> Option<Entry> {
         return shape::map(value()?)?
             .is_empty()
             .then_some(Entry::Lifted(id));
+    }
+    // A version; whether genesis lists it is checked where the charter is made.
+    if name == b"kernel" {
+        return shape::natural(value()?).map(Entry::Kernel);
     }
     if name.starts_with(b"ended/") {
         let mut map: Map = shape::map(value()?)?;
@@ -116,6 +121,8 @@ pub(crate) struct Text {
     /// The ids of `lifted/` entries.
     pub(crate) lifted: BTreeSet<Digest>,
     pub(crate) sealed: bool,
+    /// The `kernel` entry: the version in force, if it names one.
+    pub(crate) kernel: Option<u64>,
 }
 
 impl Text {
@@ -175,12 +182,26 @@ impl Text {
             }
         } else if name == b"sealed" {
             self.sealed = entry.is_some();
+        } else if name == b"kernel" {
+            self.kernel = match entry {
+                Some(Entry::Kernel(version)) => Some(version),
+                _ => None,
+            };
         }
     }
 
     /// Whether this text could replace another by this change, or start a ledger, as far as its text
     /// alone says. Whether its rule could open something is the other half, and reads the sponsorship
     /// graph: see `adopt`. Every entry the kernel reads has read already, or the text wasn't made.
+    /// The version in force under this text, from the versions a ledger may name: its `kernel` entry,
+    /// or the first. `None` if the entry names one the list lacks.
+    pub(crate) fn version(&self, versions: &[u64]) -> Option<u64> {
+        match self.kernel {
+            Some(version) => versions.contains(&version).then_some(version),
+            None => versions.first().copied(),
+        }
+    }
+
     pub(crate) fn can_follow(&self, before: Option<&Text>, change: &[Change]) -> bool {
         if before.is_some_and(|before| !before.commons.is_subset(&self.commons)) {
             return false;

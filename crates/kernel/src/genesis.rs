@@ -17,6 +17,8 @@ pub struct Genesis {
     pub id: Digest,
     /// The first charter.
     pub(crate) text: Text,
+    /// Every kernel version the ledger may name, rising.
+    pub(crate) versions: Vec<u64>,
 }
 
 impl Genesis {
@@ -25,13 +27,15 @@ impl Genesis {
         let mut map = shape::map(cbor::decode(bytes).ok()?)?;
         let protocol = shape::int(map.take(0)?)?;
         let hash = shape::int(map.take(1)?)?;
-        let versions = shape::list(map.take(2)?, shape::text)?;
+        let versions = shape::list(map.take(2)?, shape::natural)?;
         let entries = shape::map(map.take(3)?)?;
         let _purpose = shape::optional(map.take(5), shape::digest)?;
         let nonce = shape::bytes(map.take(6)?)?;
         // A fork's parent isn't read yet, so a genesis with one is refused like any unknown key.
         let known = map.is_empty() && protocol == PROTOCOL && hash == 1;
-        if !known || versions.is_empty() || nonce.len() < 16 {
+        // At least one version, rising, none twice, each above 0.
+        let listed = versions.first().is_some_and(|v| *v > 0) && shape::rising(&versions);
+        if !known || !listed || nonce.len() < 16 {
             return None;
         }
         let mut set: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
@@ -51,6 +55,8 @@ impl Genesis {
         let contents: Vec<Vec<u8>> = set.into_iter().map(|(_, content)| content).collect();
         let id = Digest::of(GENESIS, bytes);
         let text = Text::default().with(&change, &contents)?;
+        // A `kernel` entry names a version the list holds (verdicts §2).
+        text.version(&versions)?;
         // Judged as a charter block with nothing before it: if it couldn't be adopted, nothing is an
         // event on it.
         if !text.can_follow(None, &change) {
@@ -73,7 +79,12 @@ impl Genesis {
                 return None;
             }
         }
-        Some(Genesis { id, text })
+        Some(Genesis { id, text, versions })
+    }
+
+    /// Every kernel version the ledger may name.
+    pub fn versions(&self) -> &[u64] {
+        &self.versions
     }
 
     /// The ids of the first seats, by name.

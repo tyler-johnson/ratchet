@@ -24,7 +24,26 @@ fn hex(bytes: &[u8]) -> String {
 fn main() {
     let all = || vec![cap(("", ""), ("", ""))];
     let seat = |n| share(&Signer::new(n).public(), all(), true, None);
-    let genesis_bytes = sim::genesis(&[("ada", seat(100)), ("ben", seat(101))]);
+    // Two kernel versions, the first in force by its entry, and `main` judged by one judge's verdict.
+    let main_rule = Value::Array(vec![
+        Value::Int(8),
+        Value::Array(vec![Value::Bytes(Vec::new()), Value::Null]),
+        Value::Int(1),
+        sim::approvals(1),
+        Value::Int(1),
+    ]);
+    let entry = |name: &str, content: Value| (name.to_string(), encode(&content));
+    let entries = vec![
+        entry("commons/main", fields([])),
+        entry("kernel", Value::Int(1)),
+        entry("root/ada", fields([])),
+        entry("root/ben", fields([])),
+        entry("rule/charter", sim::approvals(1)),
+        entry("rule/main", main_rule.clone()),
+        entry("seat/ada", seat(100)),
+        entry("seat/ben", seat(101)),
+    ];
+    let genesis_bytes = sim::genesis_listing(&entries, vec![Value::Int(1), Value::Int(2)]);
     let genesis = Genesis::read(&genesis_bytes).unwrap();
     let mut ledger = Ledger::new(genesis.clone());
     let id_of = |name: &[u8]| kernel::genesis::seat_id(&genesis.id, name);
@@ -168,7 +187,16 @@ fn main() {
     let waive = ruling("waive", vec![Value::Int(2), p.value(), test_id.value()]);
     add(100, ada, 5, Some(v), vec![e], "ruling", waive);
     let aside = ruling("set-aside", vec![Value::Int(3), e.value()]);
-    add(101, ben, 3, Some(e), vec![], "ruling", aside);
+    let x = add(101, ben, 3, Some(e), vec![], "ruling", aside);
+    // A verdict: the proposal onto genesis, under main's rule and version 1, closed for want of approval.
+    let verdict = fields([
+        (0, p.value()),
+        (1, genesis.id.value()),
+        (2, Digest::of(ENTRY, &encode(&main_rule)).value()),
+        (3, Value::Int(1)),
+        (4, Value::Int(1)),
+    ]);
+    add(101, ben, 4, Some(x), vec![], "verdict", verdict);
 
     let refuse: Vec<String> = [
         vec![0x18, 0x17],

@@ -1,0 +1,1146 @@
+"""Checks what docs/verdicts.md promises: named scenarios, then the judging sim's own scenarios and worlds run on this
+model, then random worlds with certified rules, lying and stale judges, ended keys and lone orderers, against a second
+computation of verdicts and certificates that shares only levels, lines, chains and statuses with the model.
+Usage: sim.py [worlds] [seed]"""
+import functools, importlib.util, os, random, sys
+import model
+from model import ALL, D, Ev, G, Model, bits, digest, inr, ob, oid, root_of
+HERE=os.path.dirname(os.path.abspath(__file__))
+def _load(name,path,as_model):
+    spec=importlib.util.spec_from_file_location(name,path); m=importlib.util.module_from_spec(spec)
+    keep=sys.modules.get('model'); sys.modules['model']=as_model
+    try: spec.loader.exec_module(m)
+    finally: sys.modules['model']=keep
+    return m
+_js=os.path.join(HERE,'..','judging','sim.py')
+JS0=_load('judging_sim',_js,model.J)        # as it is: its scenarios and worlds, run on this model
+JS=_load('judging_sim_v',_js,model.J)       # a second copy, taught to grow worlds with verdicts
+BS=JS.BS
+EVERY=JS0.EVERY+('verdict',)
+S=lambda n: ('seat',G,n)
+genesis=JS0.genesis
+C1=('count','approve',ALL,1,())
+def cert(t,r,sc=ALL,ap=()): return ('certified',sc,t,ap,r)
+def verdict_body(m,p,R,at=None):
+    """What an honest judge signs on a proposal in a reach: the judged decision with the change put onto a block."""
+    ch=m.line(R); X=m.E[p].body['commons']; below=None
+    if X=='charter': at=model.last_change(ch) if at is None else at
+    else:
+        c=m.chain(R,X,ch)[0] if X in ch.pins else [G]
+        at=c[-1] if at is None else at; below=c.index(at)+1 if at in c else None
+    jd=m.judge(p,R,ch,below,None,True); w=lambda x: 'open' if x else 'closed'
+    return dict(p=p,at=at,rule=model.rdig(ch,X),kernel=m.kv(ch),result=w(jd['open']))
+# ---- a small hand-driven world, for scenarios
+class Book(JS0.Book):
+    def __init__(s,g,M=Model): super().__init__(g,M)
+    def verdict(s,u,p,seen=None,lie=None,at=None,**kw):
+        m=s.m; t=s.last.get(u); sn=s.all() if seen is None else list(seen); R=m.reach[p]
+        for j in sn+([t] if t is not None else []): R|=m.reach[j]
+        if not isinstance(u,tuple): R|=m.reach[u]
+        b=verdict_body(m,p,R,at); b.update(kw)
+        if lie=='flip': b['result']={'open':'closed','closed':'open'}[b['result']]
+        return s.put(u,'verdict',b,sn+[p])
+    def after(s,u,prev,kind,body,seen):
+        """An event that branches a chain: another one after prev."""
+        m=s.m; i=m.admit(Ev(kind,u,m.E[prev].seq+1,prev,[j for j in seen if j!=prev],body)); return i
+    def opens(s,p,o=S('s0'),R=None,**kw):
+        """Whether the decision is open with o as the orderer."""
+        return s.m.judge(p,s.R() if R is None else R,None,kw.get('below'),o)['open']
+    def charter(s,u,change,approver):
+        """A charter change, approved and landed."""
+        q=s.propose(u,change,X='charter'); s.say(approver,q,'approve'); return s.land(u,q,X='charter')
+def scenarios(M=Model):
+    out=[]; Bk=lambda g: Book(g,M)
+    def ok(name,v): out.append((name,bool(v)))
+    s0,s1,s2,s3=S('s0'),S('s1'),S('s2'),S('s3')
+    J4={'s%d'%i:EVERY for i in range(4)}
+    VET=('all',C1,('none','veto',ALL,()))
+    # A106: one orderer, s0, leaves out s3's veto. t=2: its own verdict and one other's aren't enough; two judges who
+    # signed before the veto are; a judge who signed after it brings the veto in
+    def omit(X,used):
+        rules={'charter':C1,'main':C1}; rules[X]=cert(2,VET); b=Bk(genesis(J4,rules))
+        p=b.propose(s1,[('note',None,('note',1))] if X=='charter' else [('a',None,1)],X=X); b.say(s1,p,'approve'); base=b.all()
+        v={'s0':b.verdict(s0,p),'s1':b.verdict(s1,p),'s2':b.verdict(s2,p)}; b.say(s3,p,'veto'); v['s2b']=b.verdict(s2,p)
+        honest=b.m.E[v['s2b']].body['result']=='closed' and b.m.true(v['s2b'])
+        l=b.land(s0,p,X=X,seen=base+[v[k] for k in used])
+        return honest,(l is not None) if X=='charter' else b.status(l)
+    for X in ('main','charter'):
+        r={k:omit(X,k) for k in [('s0',),('s0','s1'),('s1','s2'),('s1','s2b')]}
+        yes,no=(True,False) if X=='charter' else ('matched','unmatched')
+        ok('A106 %s: a verdict signed after the veto is closed'%X,all(h for h,_ in r.values()))
+        ok('A106 %s: the orderer alone, or with one judge, lands nothing past a veto'%X,r[('s0',)][1]==no and r[('s0','s1')][1]==no)
+        ok('A106, A116, A117 %s: two judges who signed before the veto are enough (the bound)'%X,r[('s1','s2')][1]==yes)
+        ok('A106 %s: a judge who saw the veto brings it into the block'%X,r[('s1','s2b')][1]==no)
+    # A107: the orderer's own verdict never counts at its block, and does where nothing lands
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s0,p)
+    x=(b.opens(p,None),b.opens(p,s0)); l=b.land(s0,p)
+    b2=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p2=b2.propose(s1,[('a',None,1)]); b2.say(s1,p2,'approve'); b2.verdict(s2,p2); l2=b2.land(s0,p2)
+    ok('A107 the orderer is apart from its own block',x==(True,False) and b.status(l)=='unmatched' and b2.status(l2)=='matched')
+    # A114: a closed verdict closes nothing
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); c=b.verdict(s2,p); b.say(s1,p,'approve'); b.verdict(s3,p); l=b.land(s0,p)
+    ok('A114 a closed verdict closes nothing',b.m.E[c].body['result']=='closed' and b.m.true(c) and b.status(l)=='matched')
+    # A108: a stale cut counts while what it missed changes nothing; a set-aside it missed changes the marks
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s3,p)
+    q=b.propose(s2,[('x',None,1)]); b.say(s2,q,'approve')
+    ok('A108 a stale verdict that missed nothing that matters still counts',b.opens(p))
+    T=JS0.T
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('met',))},[T])); p=b.propose(s1,[('a',None,1)]); b.evidence(s1,T,'pass',p,[(None,'a','b','full')])
+    va=b.verdict(s3,p); f=b.evidence(s2,T,'fail',p,[(None,'a','b','full')]); y=b.opens(p); x=b.say(s0,f,'set-aside')
+    J=b.m.judge(p,b.R(),None,None,s0)
+    ok('A108 a verdict that missed a fail and its set-aside still counts, and the block shows the mark',not y and b.m.true(va) and J['open'] and not J['bare'] and x in J['mark'])
+    # bare: a set-aside of a pass after the verdicts closes, and the decision is marked with it
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('met',))},[T])); p=b.propose(s1,[('a',None,1)]); e=b.evidence(s1,T,'pass',p,[(None,'a','b','full')])
+    b.verdict(s3,p); x=b.say(s2,e,'set-aside'); J=b.m.judge(p,b.R(),None,None,s0)
+    ok('a set-aside that closes a certified decision is marked',not J['open'] and J['bare'] and x in J['mark'])
+    # A109: false verdicts count for nothing, and are shown false
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)])
+    f1=b.verdict(s3,p,lie='flip'); f5=b.verdict(s3,p,result='open'); y=b.opens(p); b.say(s1,p,'approve')
+    f2=b.verdict(s3,p,kernel=2); f3=b.verdict(s3,p,rule=digest('rule','other')); f4=b.verdict(s3,p,at='elsewhere'); y2=b.opens(p)
+    t=b.verdict(s3,p)
+    ok('A109 false verdicts count for nothing',not any(b.m.true(i) for i in (f1,f2,f3,f4,f5)) and not y and not y2 and b.m.true(t) and b.opens(p))
+    # A110: a branch of a judge's chain opens nothing where both branches are known
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    e0=b.say(s3,p,'approve'); v=b.verdict(s3,p); R1=b.R(); fk=b.after(s3,e0,'ruling',dict(target=p,say='approve'),b.all())
+    ok('A110 a judge whose chain branched counts for nothing there',b.opens(p,R=R1) and fk is not None and not b.opens(p))
+    # A111: a revoked judge's verdict counts while honored; a thief's after the revocation doesn't
+    def revoked(honor,late=False):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1,('s3','s4'))})); k=b.put(s3,'share',dict(acts=EVERY,may=False,max=None,at=None))
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); pre=b.all(); v=b.verdict(k,p)
+        b.put(s3,'unshare',dict(of=k,honor={k:v} if honor else {}))
+        if late: b.verdict(k,p,seen=pre)
+        return b.opens(p)
+    ok('A111 a revoked judge counts only for what was honored',revoked(True) and not revoked(False) and not revoked(False,True))
+    # A111: an ended judge's verdict doesn't count where it is judged
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1,('n','o'))})); nb=b.charter(s0,[('seat/n1',None,('seat','kn1',EVERY))],s1); n1=('seat',nb,'n1')
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(n1,p); y=b.opens(p)
+    cb=b.charter(s0,[('seat/n1',b.ch().state['seat/n1'],None)],s1)
+    ok('A111 an ended judge counts for nothing, though its sponsor still stands',y and cb is not None and not b.opens(p))
+    # A112: a rotated judge is one voice; its old verdict still counts as that voice
+    def rot(new,third):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(2,C1,('s2','s4'))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p)
+        cb=b.charter(s0,[('seat/s2',b.ch().state['seat/s2'],('seat','ks2b',EVERY))],s1)
+        if new: b.verdict(('seat',cb,'s2'),p)
+        if third: b.verdict(s3,p)
+        return b.opens(p)
+    ok('A112 a judge that rotates and signs again is one voice',not rot(True,False) and rot(False,True) and rot(True,True))
+    # A112: one seat's fake judges count once, until someone else vouches
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(2,C1,('f','g'))}))
+    f1=b.charter(s1,[('seat/f1',None,('seat','kf1',EVERY))],s1); f2=b.charter(s1,[('seat/f2',None,('seat','kf2',EVERY))],s1)
+    p=b.propose(s0,[('a',None,1)]); b.say(s2,p,'approve'); b.verdict(('seat',f1,'f1'),p); b.verdict(('seat',f2,'f2'),p); y=b.opens(p)
+    b.put(s2,'vouch',dict(seat=('seat',f2,'f2')))
+    ok('A112 one seat admits two judges: they count once',not y and b.opens(p))
+    # A31, A113: another kernel version counts for nothing, and a change of version in flight needs new verdicts
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); v1=b.verdict(s3,p); y=b.opens(p)
+    cb=b.charter(s0,[('kernel',None,('kernel',2))],s1); z=b.opens(p); v2=b.verdict(s3,p)
+    ok('A31, A113 a change of kernel version needs verdicts from that version',y and cb is not None and not z and b.m.E[v2].body['kernel']==2 and b.opens(p))
+    # a change of rule in flight needs new verdicts
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s3,p)
+    cb=b.charter(s0,[('rule/main',b.ch().state['rule/main'],('rule',cert(1,('all',C1,C1))))],s1); z=b.opens(p); b.verdict(s3,p)
+    ok('a change of rule in flight needs new verdicts',cb is not None and not z and b.opens(p))
+    # A16 and A46: the commons moves between the verdicts and the landing
+    def moved(name,again,rerun):
+        R=cert(1,('all',('met',),C1)); b=Bk(genesis(J4,{'charter':C1,'main':R},[T]))
+        p=b.propose(s1,[('a',None,1)]); b.evidence(s1,T,'pass',p,[(None,'a','c','full')]); b.say(s2,p,'approve'); b.verdict(s3,p)
+        q=b.propose(s2,[(name,None,1)]); b.evidence(s1,T,'pass',q,[(None,'a','c','full')]); b.say(s1,q,'approve'); b.verdict(s3,q); lq=b.land(s0,q)
+        if rerun: b.evidence(s1,T,'pass',p,[(None,'a','c','full')])
+        if again: b.verdict(s3,p)
+        l=b.land(s0,p); return b.status(lq),b.status(l)
+    ok('A46 moved, nothing read changed: one more verdict on the new head',moved('x',False,False)==('matched','unmatched') and moved('x',True,False)==('matched','matched'))
+    ok('A16 moved under what was read: evidence again, then verdicts again',moved('b',True,False)[1]=='unmatched' and moved('b',False,True)[1]=='unmatched' and moved('b',True,True)[1]=='matched')
+    # who may judge: not a seat admitted after the proposal; not the author, if the rule sets it apart; only seats in range
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1,('n','o'))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    nb=b.charter(s0,[('seat/n1',None,('seat','kn1',EVERY))],s1); b.verdict(('seat',nb,'n1'),p); y=b.opens(p)
+    q=b.propose(s1,[('b',None,1)]); b.say(s1,q,'approve'); b.verdict(('seat',nb,'n1'),q)
+    ok('a judge admitted after the proposal does not judge it',not y and b.opens(q))
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1,ALL,('author',))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s1,p); y=b.opens(p); b.verdict(s2,p)
+    ok('apart: the author judges nothing',not y and b.opens(p))
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1,('s3','s4'))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); y=b.opens(p); b.verdict(s3,p)
+    ok('only judges in range count',not y and b.opens(p))
+    # where the rule asks for verdicts only on some names, or offers another way
+    b=Bk(genesis(J4,{'charter':C1,'main':('all',C1,('changes','a','b',cert(1,('met',))))}))
+    p=b.propose(s1,[('x',None,1)]); b.say(s1,p,'approve'); q=b.propose(s1,[('a',None,1)]); b.say(s1,q,'approve'); y=b.opens(q); b.verdict(s2,q)
+    ok('certified inside changes binds only its names',b.opens(p) and not y and b.opens(q))
+    b=Bk(genesis(J4,{'charter':C1,'main':('any',('by','s0','approve'),cert(2,C1))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); y=b.opens(p)
+    b.verdict(s2,p); b.verdict(s3,p); z=b.opens(p); q=b.propose(s1,[('b',None,1)]); b.say(s0,q,'approve')
+    ok('certified beside another way through',not y and z and b.opens(q))
+    b=Bk(genesis(J4,{'charter':C1,'main':('any',cert(1,('by','s0','approve'),('s2','s3')),cert(1,C1,('s3','s4')))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    b.verdict(s2,p); y=b.opens(p); b.verdict(s3,p)
+    ok('each certified term needs its own rule to hold, and its own judges',not y and b.opens(p))
+    # A15, A33: an act. With a certificate its block is matched; without, the record says so and stands
+    acts={'s0':EVERY,'s1':EVERY,'s2':EVERY,'s3':EVERY}
+    g=genesis(acts,{'charter':C1,'main':C1,'acts':cert(1,C1)},more={'commons/acts':('commons',)})
+    b=Bk(g); p=b.propose(s1,[('act/pay-1',None,'pay 1')],X='acts'); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s3,p,X='acts')
+    again=model.apply(b.m.manifest(b.m.chain(b.R(),'acts',b.ch())[0][-1]),b.m.E[p].body['change']); q=b.propose(s1,[('act/pay-2',None,'pay 2')],X='acts'); b.say(s1,q,'approve'); l2=b.land(s3,q,X='acts')
+    l3=b.land(s3,None,change=[('act/pay-3',None,'pay 3')],X='acts'); head=b.m.chain(b.R(),'acts',b.ch())[0]
+    ok('A15, A33, A115 an act with a certificate is matched; without, unmatched or uncertified, and it stays',b.status(l)=='matched' and again is None and b.status(l2)=='unmatched' and b.status(l3)=='uncertified' and len(head)==4)
+    # adoption: the best case counts judges with some orderer apart
+    two={'s0':EVERY,'s1':EVERY,'s2':tuple(a for a in EVERY if a not in('verdict','order'))}
+    g1=genesis(two,{'charter':cert(2,C1),'main':C1}); g2=genesis(J4,{'charter':cert(2,C1),'main':C1})
+    g3=genesis({'s0':EVERY,'s1':tuple(a for a in EVERY if a!='order'),'s2':EVERY},{'charter':cert(2,C1),'main':C1})
+    ok('adoption: judges must count for t with the orderer apart',not M(g1,[]).fit and M(g2,[]).fit and M(g3,[]).fit)
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); bad=b.charter(s0,[('rule/charter',b.ch().state['rule/charter'],('rule',cert(4,C1)))],s1)
+    good=b.charter(s0,[('rule/charter',b.ch().state['rule/charter'],('rule',cert(3,C1)))],s1)
+    ok('a charter whose judges can never count for t is refused',bad is None and good is not None)
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); badk=b.charter(s0,[('kernel',None,('kernel',0))],s1); gk=b.charter(s0,[('kernel',None,('kernel',3))],s1)
+    ok('a kernel entry must name a version',badk is None and gk is not None and model.kver(b.ch())==3)
+    # a checkpoint needs no verdicts; a charter block needs them, and a revoked orderer can't use one that saw its revocation
+    b=Bk(genesis(J4,{'charter':cert(1,C1),'main':C1})); k=b.put(s0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p=b.propose(s1,[('note',None,('note',1))],X='charter'); b.say(s1,p,'approve'); pre=b.all(); cp=b.land(k,None,change=[],X='charter',seen=pre)
+    nov=b.land(k,p,X='charter',seen=b.all()); b.put(s0,'unshare',dict(of=k,honor={k:cp})); v=b.verdict(s2,p)
+    late=b.land(k,p,X='charter',seen=[j for j in b.all() if j!=nov])
+    ok('a checkpoint needs no verdicts; a change does',cp is not None and nov is None)
+    ok('a revoked orderer cannot use a verdict that saw its revocation',b.m.true(v) and late is None)
+    b2=Bk(genesis(J4,{'charter':cert(1,C1),'main':C1})); k=b2.put(s0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p=b2.propose(s1,[('note',None,('note',1))],X='charter'); b2.say(s1,p,'approve'); v=b2.verdict(s2,p); pre=b2.all(); b2.put(s0,'unshare',dict(of=k,honor={}))
+    ok('one made before the revocation still lands an approved change (stated)',b2.land(k,p,X='charter',seen=pre) is not None)
+    # verdicts sponsor nobody: a seat admitted under a certified charter is sponsored by its approvers
+    b=Bk(genesis(J4,{'charter':cert(1,C1),'main':C1})); p=b.propose(s0,[('seat/n',None,('seat','kn',EVERY))],X='charter'); b.say(s1,p,'approve'); b.verdict(s2,p)
+    cb=b.land(s0,p,X='charter')
+    ok('verdicts sponsor nobody',cb is not None and b.m.blocks[cb].sponsors.get(('seat',cb,'n'))==frozenset([s1]))
+    # a landed proposal keeps the judgment its block was made with, orderer apart
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p)
+    at=b.m.landed(p,b.R(),b.ch())
+    ok('a landed proposal keeps its judgment, the orderer apart',b.status(l)=='matched' and at[-1]==s0 and b.m.judge(*at)['open'] and not b.m.judge(p,b.R())['open'])
+    # a later report of a landed block is judged onto the block before it, not onto the head
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p)
+    q=b.propose(s1,[('b',None,1)]); b.say(s1,q,'approve'); b.verdict(s2,q); lq=b.land(s0,q); again=b.put(s3,'block',b.m.E[l].body)
+    ok('a later report is judged onto the block before it',b.status(l)=='matched' and b.status(lq)=='matched' and again in b.m.valid and b.m.valid[again][1])
+    # draft 2. Adoption walks into certified for the ends of changes ranges
+    inner=('all',C1,('changes','','m',('count','approve',ALL,99,())))
+    ok('draft 2: adoption finds the names a certified rule can change',M(genesis(J4,{'charter':cert(1,inner),'main':C1}),[]).fit and not M(genesis(J4,{'charter':cert(1,('all',C1,('count','approve',ALL,99,()))),'main':C1}),[]).fit)
+    # a checkpoint doesn't stale a charter verdict; a change of any entry does, rule A to B to A included
+    b=Bk(genesis(J4,{'charter':cert(2,VET),'main':C1})); p=b.propose(s1,[('note',None,('note',1))],X='charter'); b.say(s1,p,'approve'); b.verdict(s2,p); b.verdict(s3,p)
+    cps=[b.land(s3,None,change=[],X='charter') for _ in range(3)]; y=b.opens(p); wrong=b.verdict(s2,p,at=cps[-1])
+    q=b.propose(s1,[('other',None,('note',2))],X='charter'); b.say(s1,q,'approve'); b.verdict(s2,q); b.verdict(s3,q); cq=b.land(s0,q,X='charter')
+    ok('A120 a checkpoint leaves charter verdicts standing, and is no at; a change of an entry stales them',all(cps) and y and wrong is not None and not b.m.true(wrong) and cq is not None and not b.opens(p))
+    # A118: elsewhere, a rule or kernel version that comes back makes the old verdicts count again
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s3,p); A_=b.ch().state['rule/main']
+    b.charter(s0,[('rule/main',A_,('rule',cert(1,('all',C1,C1))))],s1); y=b.opens(p); b.charter(s0,[('rule/main',b.ch().state['rule/main'],A_)],s1); z=b.opens(p)
+    b.charter(s0,[('kernel',None,('kernel',2))],s1); y2=b.opens(p); b.charter(s0,[('kernel',('kernel',2),None)],s1)
+    ok('A118 a rule or kernel version that changes and comes back ends old verdicts for good',not y and not z and not y2 and not b.opens(p))
+    b2=Bk(genesis(J4,{'charter':C1,'main':cert(2,VET)})); p=b2.propose(s1,[('a',None,1)]); b2.say(s1,p,'approve'); b2.verdict(s2,p); b2.verdict(s3,p)
+    vt=b2.say(s1,p,'veto'); quiet=lambda: [j for j in b2.all() if j!=vt]; A_=b2.ch().state['rule/main']
+    def ch2(change):
+        q=b2.propose(s0,change,X='charter',seen=quiet()); b2.put(s2,'ruling',dict(target=q,say='approve'),seen=quiet()); return b2.land(s0,q,X='charter',seen=quiet())
+    ch2([('rule/main',A_,('rule',cert(2,('all',C1,C1,('none','veto',ALL,())))))]); ch2([('rule/main',b2.ch().state['rule/main'],A_)]); l=b2.land(s0,p,seen=quiet())
+    ok('A118 a rule that comes back does not reopen the late-veto window',b2.status(l)=='unmatched')
+    # A119: a kernel implements a set of versions; each block is judged under the version in force before it
+    log=[]
+    class Rec(M):
+        def admit(s_,e): log.append(e); return super().admit(e)
+    b=Book(genesis(J4,{'charter':C1,'main':C1}),Rec); up=b.charter(s0,[('kernel',None,('kernel',2))],s1); after=b.charter(s0,[('note',None,('note',1))],s1)
+    def follow(impl):
+        k=M(b.m.gen,[],impl); idx=[k.admit(e) for e in log]; return idx[up] is not None,idx[after] is not None
+    ok('A119 a kernel follows an upgrade only if it implements both versions',up is not None and after is not None and follow({1})==(True,False) and follow({2})==(False,False) and follow({1,2})==(True,True))
+    # A115: an act is permitted when the actor's own report onto the head would be matched, the actor apart
+    g=genesis(acts,{'charter':C1,'main':C1,'acts':cert(1,C1,('n','o'))},more={'commons/acts':('commons',)})
+    b=Bk(g); nb=b.charter(s3,[('seat/n',None,('seat','kn',EVERY))],s3); n=('seat',nb,'n')
+    p=b.propose(s1,[('act/pay-1',None,'pay 1')],X='acts'); b.say(s1,p,'approve'); b.verdict(n,p)
+    lone=b.m.permits(p,b.R(),s3); other=b.m.permits(p,b.R(),s2)
+    q=b.propose(s1,[('act/pay-2',None,'pay 2')],X='acts'); b.say(s1,q,'approve'); b.verdict(n,q); lq=b.land(s2,q,X='acts')
+    stale=b.m.permits(p,b.R(),s2); b.verdict(n,p); fresh=b.m.permits(p,b.R(),s2); lp=b.land(s2,p,X='acts')
+    ok('A115 a judge only the actor sponsored permits nothing it does',not lone and other)
+    ok('A115 after the commons moves, a verdict onto the new head both permits and matches',b.status(lq)=='matched' and not stale and fresh and b.status(lp)=='matched')
+    # A117: a veto after t judges signed stays out, past later vetoes and the same judges' closed verdicts, until the
+    # commons moves; then landing on the old head is a rival block, and the commons halts
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(2,VET)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); base=b.all(); v2=b.verdict(s2,p); v3=b.verdict(s3,p)
+    b.say(s3,p,'veto'); b.say(s1,p,'veto'); b.verdict(s2,p); b.verdict(s3,p); R0=b.m.reach[v2]|b.m.reach[v3]
+    for j in base: R0|=b.m.reach[j]
+    late=b.m.judge(p,R0,None,1,s0)['open']
+    q=b.propose(s2,[('x',None,1)]); b.say(s1,q,'approve'); b.verdict(s1,q); b.verdict(s3,q); lq=b.land(s2,q); lp=b.land(s0,p,seen=base+[v2,v3])
+    ok('A117 a later veto, and the same judges closed, do not end the window; a move of the commons does, by a halt',late and b.status(lq)=='matched' and lp is not None and b.m.chain(b.R(),'main',b.ch())[1])
+    # draft 3. Redundant rulings don't change the marks a verdict signs
+    s4=S('s4'); G5=dict(J4); G5['s4']=('waive','rule','set-aside'); Rw=cert(2,('all',('met',),C1))
+    for how in ('waive','set-aside'):
+        b=Bk(genesis(G5,{'charter':C1,'main':Rw},[T])); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.say(s1,p,'waive',ob=oid(T))
+        v2=b.verdict(s2,p)
+        if how=='waive': b.say(s4,p,'waive',ob=oid(T))
+        else: a=b.say(s4,p,'approve'); b.say(s4,a,'set-aside')
+        v3=b.verdict(s3,p)
+        if how=='waive': b.say(s4,p,'waive',ob=oid(T))
+        else: a=b.say(s4,p,'approve'); b.say(s4,a,'set-aside')
+        ok('A121 redundant rulings (%s) stale no verdict'%how,b.m.E[v2].body==b.m.E[v3].body and b.opens(p) and b.status(b.land(s0,p))=='matched')
+    # A124: evidence given and taken back, by a key with no ruling power, stales no verdict, and the block is marked
+    G6=dict(J4); G6['s4']=('evidence/test',); T2=ob('main','b','c',('test',))
+    for obs in ([T],[T,T2]):
+        b=Bk(genesis(G6,{'charter':C1,'main':Rw},obs)); p=b.propose(s1,[('a',None,1),('b',None,1)]); b.say(s1,p,'approve')
+        for d in obs: b.say(s1,p,'waive',ob=oid(d))
+        vs=[]
+        for _ in range(3):
+            vs.append(b.verdict(s2,p)); k=b.put(s4,'share',dict(acts=('evidence/test',),may=False,max=None,at=None)); b.evidence(k,T,'pass',p)
+            vs.append(b.verdict(s3,p)); b.put(s4,'unshare',dict(of=k,honor={}))
+        J=b.m.judge(p,b.R(),None,None,s0)
+        ok('A124 evidence given and revoked by a key that may not rule stales nothing (%d obligations)'%len(obs),J['open'] and not J['bare'] and all(b.m.true(v) for v in vs) and b.status(b.land(s0,p))=='matched')
+    # Q6: a set-aside of a pass before the judges sign: the certified decision is closed, open bare, and marked
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('met',))},[T])); p=b.propose(s1,[('a',None,1)]); e=b.evidence(s1,T,'pass',p,[(None,'a','b','full')])
+    x=b.say(s2,e,'set-aside'); v=b.verdict(s3,p); J=b.m.judge(p,b.R(),None,None,s0)
+    ok('A123 a verdict signed after a set-aside that closed counts bare, and the decision is marked',b.m.E[v].body['result']=='closed' and not J['open'] and J['bare'] and x in J['mark'])
+    # A122: the version in force is the kernel entry; it and genesis must name versions the ledger lists
+    gk=genesis(J4,{'charter':C1,'main':cert(1,C1)},more={'kernel':('kernel',3)}); b=Bk(gk); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); v=b.verdict(s2,p)
+    ok('A122 the kernel entry is the version in force, genesis included',b.m.kv(b.ch())==3 and b.m.E[v].body['kernel']==3 and b.m.true(v) and not M(gk,[],None,(1,2)).fit and Book(gk,type('K2',(M,),{'__init__':lambda s_,g,e: M.__init__(s_,g,e,None,(1,2))})).propose(s1,[('a',None,1)]) is None
+       and M(gk,[Ev('proposal',s1,0,None,[],dict(commons='main',change=(('a',None,1),),base=root_of({})))],None,(1,2)).E==[None])
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); typo=b.charter(s0,[('kernel',None,('kernel',22))],s1); fix=b.charter(s0,[('kernel',None,('kernel',2))],s1)
+    ok('A122 a version the ledger does not list is refused, so a typo cannot stop all judging',typo is None and fix is not None and b.m.kv(b.ch())==2
+       and all(not M(genesis(J4,{'charter':C1,'main':C1}),[],None,ks).fit for ks in ((3,1),(1,1),(),(0,1))))
+    # A115: an act is permitted only if the actor's report could be an event: order, not revoked, not halted
+    seats5=dict(J4); seats5['s4']=tuple(a for a in EVERY if a!='order'); g5=genesis(seats5,{'charter':C1,'main':C1,'acts':cert(1,C1)},more={'commons/acts':('commons',)})
+    def fresh():
+        b=Bk(g5); p=b.propose(s1,[('act/pay-1',None,'pay 1')],X='acts'); b.say(s1,p,'approve'); b.verdict(s2,p); return b,p
+    b,p=fresh(); y=b.m.permits(p,b.R(),s3); pre=b.all(); b.land(s0,None,change=[('act/x',None,1)],X='acts',seen=pre); b.land(s1,None,change=[('act/y',None,1)],X='acts',seen=pre)
+    halted=b.m.permits(p,b.R(),s3); b2,p2=fresh(); noord=b2.m.permits(p2,b2.R(),S('s4'))
+    b3,p3=fresh(); k=b3.put(s3,'share',dict(acts=EVERY,may=False,max=None,at=None)); y3=b3.m.permits(p3,b3.R(),k); b3.put(s3,'unshare',dict(of=k,honor={}))
+    ok('A115 an act is not permitted where its report could not be an event',y and not halted and not noord and y3 and not b3.m.permits(p3,b3.R(),k))
+    b4=Bk(g5); pre4=b4.all(); nb=b4.charter(s0,[('seat/n',None,('seat','kn',EVERY))],s1); p4=b4.propose(s1,[('act/pay-1',None,'pay 1')],X='acts'); b4.say(s1,p4,'approve'); b4.verdict(s2,p4)
+    R4=b4.R()&~(1<<nb)
+    for j in range(len(b4.m.E)):
+        if b4.m.E[j] is not None and (b4.m.reach[j]>>nb)&1: R4&=~(1<<j)
+    ok('A115 an act is not permitted to an actor whose seat block is not in the reach',b4.m.permits(p4,b4.R(),('seat',nb,'n')) and not b4.m.permits(p4,R4,('seat',nb,'n')))
+    # A119: a kernel that lacks the version in force holds: a report there is held, a verdict's truth unknown, a checkpoint valid
+    log=[]
+    class Rec2(M):
+        def admit(s_,e): log.append(e); return super().admit(e)
+    b=Book(genesis(J4,{'charter':C1,'main':cert(1,C1)}),Rec2); up=b.charter(s0,[('kernel',None,('kernel',2))],s1)
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); v=b.verdict(s2,p); vx=b.verdict(s3,p,at='nowhere'); l=b.land(s0,p); cp=b.land(s0,None,change=[],X='charter')
+    k=M(b.m.gen,[],{1}); idx=[k.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None); chk=k.line(Rk)
+    ok('A119 a kernel without the version in force holds what it cannot judge, and brands nobody',b.status(l)=='matched' and idx[l] is not None and k.status(Rk,'main',k.valid[idx[l]][0],chk)=='held' and k.true(idx[v]) is None and k.true(idx[vx]) is None and idx[cp] is not None)
+    only=('all',C1,('changes','','kernel',('count','approve',ALL,99,())),('changes','kernel\0',None,('count','approve',ALL,99,())))
+    ok('a rule that lets only kernel change is refused: kernel is no free name',not M(genesis(J4,{'charter':only,'main':C1}),[]).fit)
+    # what isn't an event
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)])
+    V_=lambda **k: dict(dict(p=p,at=G,rule=None,kernel=1,result='open'),**k)
+    bad=[b.put(s2,'verdict',V_(result='maybe')),b.put(s2,'verdict',V_(marks=())),b.put(s2,'verdict',V_(kernel=-1)),b.put(s2,'verdict',V_(rule=5)),
+         b.put(s2,'share',dict(acts=('rule',),may=False,max=None,at=None))]
+    nog=b.put(bad[-1],'verdict',V_())
+    ok('a verdict that does not read, or without a grant, is not an event',all(x is None for x in bad[:-1]) and nog is not None and not b.m.E[nog].covered)
+    q=b.propose(s1,[('note',None,('note',1))],X='charter'); ca=b.put(s2,'verdict',dict(p=q,at='nowhere',rule=None,kernel=1,result='open'))
+    ce=b.put(s2,'verdict',dict(p=q,at=10**6,rule=None,kernel=1,result='open')); oa=b.put(s2,'verdict',V_(at=q)); oz=b.put(s2,'verdict',V_(at=10**6))
+    ok('a charter at is a reference, and must be an event; elsewhere an event id is no block, and false',ca is None and ce is None and oa is not None and not b.m.true(oa) and oz is not None and not b.m.true(oz))
+    # A125: once pinned, a report that left out a charter block changing its rule or the kernel version is unmatched
+    def omitted(what,reached):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(2,VET)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+        b.verdict(s2,p); b.verdict(s3,p); keep=b.all(); b.say(s1,p,'veto'); A_=b.ch().state['rule/main']
+        if reached: l=b.land(s0,p,seen=keep)
+        if what=='aba': b.charter(s1,[('rule/main',A_,('rule',cert(2,('all',C1,C1,('none','veto',ALL,())))))],s2); b.charter(s1,[('rule/main',b.ch().state['rule/main'],A_)],s2)
+        elif what=='rule': b.charter(s1,[('rule/main',A_,('rule',cert(3,VET)))],s2)
+        elif what=='kernel': b.charter(s1,[('kernel',None,('kernel',2))],s2)
+        else: b.charter(s1,[('note',None,('note',1))],s2)
+        if not reached: l=b.land(s0,p,seen=keep)
+        before=b.status(l); cp=b.land(s2,None,change=[],X='charter'); return before,cp is not None,b.status(l)
+    ok('A125 a landing that left out a change of its rule or kernel version is unmatched once pinned',all(omitted(w_,False)==('matched',True,'unmatched') for w_ in ('aba','rule','kernel')))
+    ok('A125 a landing made before the change stays matched when pinned',all(omitted(w_,True)==('matched',True,'matched') for w_ in ('aba','rule','kernel')))
+    ok('A125 past an unrelated change, it is judged again, and the veto the pin knew closes it',omitted('note',False)==('matched',True,'unmatched'))
+    # A126: the change that made the rule certified, left out, with the veto: unmatched at the pin
+    def upgrade(old):
+        b=Bk(genesis(J4,{'charter':C1,'main':old})); A_=b.ch().state['rule/main']; q=b.propose(s3,[('b',None,1)]); b.say(s3,q,'approve'); keep=b.all()
+        up=b.charter(s1,[('rule/main',A_,('rule',cert(2,VET)))],s1); b.say(s1,q,'veto'); l=b.land(s0,q,seen=keep); before=b.status(l)
+        cp=b.land(s2,None,change=[],X='charter'); return up is not None and cp is not None and before=='matched' and b.status(l)=='unmatched'
+    ok('A126 a lone orderer leaving out the change that made its rule certified is unmatched once pinned',upgrade(VET) and upgrade(C1))
+    # A127: a left-out ending of a counted judge, or a left-out obligation, is judged at the pin
+    def ended_left_out(how):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(2,('all',('met',),VET))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s0,p); b.verdict(s2,p); b.verdict(s3,p); keep=b.all()
+        if how=='end': e=b.charter(s1,[('seat/s3',b.ch().state['seat/s3'],None),('root/s3',('root',),None)],s1)
+        else: e=b.charter(s1,[('oblige/9',None,('oblige',T))],s1)
+        l=b.land(s0,p,seen=keep); before=b.status(l); cp=b.land(s2,None,change=[],X='charter')
+        return e is not None and cp is not None and before=='matched' and b.status(l)=='unmatched'
+    ok('A127 a left-out ending of a judge, or a left-out obligation, unmatches at the pin',ended_left_out('end') and ended_left_out('oblige'))
+    # A128: an honest race. A concurrent change that changes nothing judged leaves it matched; a checkpoint is no change;
+    # what came after the landing never counts against it; a change of the version needs judges who signed under it
+    def race(what,veto_after=False):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,VET)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+        if what=='note': b.charter(s3,[('note',None,('note',1))],s3)
+        elif what=='veto, then a change that saw the landing': b.say(s3,p,'veto')
+        elif what=='note, then kernel': b.charter(s3,[('note',None,('note',1))],s3); b.charter(s3,[('kernel',None,('kernel',2))],s3)
+        elif what=='checkpoint': b.say(s3,p,'veto'); b.land(s3,None,change=[],X='charter')
+        else: b.charter(s3,[('kernel',None,('kernel',2))],s3)
+        l=b.land(s0,p,seen=keep)
+        if veto_after: b.say(s1,p,'veto')
+        if what=='veto, then a change that saw the landing':                 # it reaches the landing but pins below it
+            q=b.propose(s3,[('note',None,('note',1))],X='charter'); b.say(s3,q,'approve'); ch=b.ch(); new=model.apply(ch.state,b.m.E[q].body['change'])
+            assert b.put(s3,'block',dict(commons='charter',prev=ch.at,change=b.m.E[q].body['change'],root=root_of(new),proposal=q,pins=dict(ch.pins))) is not None
+        b.land(s2,None,change=[],X='charter'); return b.status(l)
+    ok('A128 an honest race: unrelated change, checkpoint, later veto stay matched; a new kernel version unmatches',race('note')=='matched' and race('checkpoint')=='matched' and race('note',True)=='matched' and race('veto, then a change that saw the landing')=='matched' and race('kernel')=='unmatched' and race('note, then kernel')=='unmatched')
+    blind=lambda b,xs: [j for j in b.all() if not any((b.m.reach[j]>>x)&1 for x in xs)]
+    # A129: after an honest race, what anyone does later without having seen the landing never sinks it at the pin
+    def later(kind):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('all',VET,('met',)))},[T])); jk=b.put(s2,'share',dict(acts=('verdict',),may=False,max=None,at=None))
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s1,T,'pass',p,[(None,'',None,'full')]); b.verdict(jk,p); keep=b.all()
+        b.charter(s3,[('note',None,('note',1))],s3); l=b.land(s0,p,seen=keep); sn=blind(b,[l])
+        if kind=='veto': b.put(s1,'ruling',dict(target=p,say='veto'),seen=sn)
+        elif kind=='fail': b.evidence(s3,T,'fail',p,[(None,'',None,'full')],base=G,seen=sn)
+        else: b.put(s2,'unshare',dict(of=jk,honor={}),seen=sn)
+        b.land(s2,None,change=[],X='charter'); return b.status(l)
+    ok('A129 a veto, a fail or a revocation after the landing, by a key that never saw it, changes nothing at the pin',all(later(k)=='matched' for k in ('veto','fail','revoke')))
+    # A130: another commons that moves later, unaware of the landing, changes nothing at the pin
+    TS=ob('main','',None,('test',),reads=('side',))
+    def side_tick(by_change):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',))),'side':C1},[TS],more={'commons/side':('commons',)}))
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s1,TS,'pass',p,[(None,'',None,'full'),('side','',None,'full')],heads=[('side',G)]); b.verdict(s2,p); keep=b.all()
+        if not by_change: b.charter(s3,[('note',None,('note',1))],s3)
+        l=b.land(s0,p,seen=keep); b.land(s3,None,change=[('tick',None,1)],X='side',seen=blind(b,[l]))
+        if by_change:
+            sn=blind(b,[l]); q=b.propose(s3,[('note',None,('note',1))],X='charter',seen=sn); ap=b.put(s3,'ruling',dict(target=q,say='approve'),seen=sn+[q]); b.land(s3,q,X='charter',seen=sn+[q,ap])
+        b.land(s2,None,change=[],X='charter'); return b.status(l)
+    ok('A130 another commons that ticks later changes nothing at the pin, unless a left-out charter block held the tick',side_tick(False)=='matched' and side_tick(True)=='unmatched')
+    # A131: a veto made before the landing, that no left-out charter block held, doesn't count at the pin (stated)
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,VET)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+    q=b.propose(s3,[('note',None,('note',1))],X='charter',seen=keep); ap=b.put(s3,'ruling',dict(target=q,say='approve'),seen=keep+[q]); b.land(s3,q,X='charter',seen=keep+[q,ap])
+    b.put(s1,'ruling',dict(target=p,say='veto'),seen=keep); l=b.land(s0,p,seen=keep); b.land(s2,None,change=[],X='charter')
+    ok('A131 a veto only the pin knew, not a left-out charter block, does not count against the landing',b.status(l)=='matched')
+    # A132: a second orderer's report of the same block, from a reach that left out a change of the rule, shows matched
+    # until the pin, which judges it again: the block is unmatched
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+    b.charter(s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,C1)))],s3); b.verdict(s2,p); b.verdict(s3,p); l=b.land(s0,p)
+    rv=b.put(s1,'block',b.m.E[l].body,seen=keep); before=b.status(l); b.land(s2,None,change=[],X='charter')
+    ok('A132 a co-orderer\'s report from a reach that left out a rule change unmatches the block at the pin',rv is not None and rv in b.m.valid and b.m.valid[rv][1] and before=='matched' and b.status(l)=='unmatched')
+    # Q32: judged again under a version this kernel lacks, the block is held, never branded
+    log=[]
+    class Rec3(M):
+        def admit(s_,e): log.append(e); return super().admit(e)
+    b=Book(genesis(J4,{'charter':C1,'main':cert(1,C1)}),Rec3); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+    b.charter(s3,[('kernel',None,('kernel',2))],s3); l=b.land(s0,p,seen=keep); b.land(s2,None,change=[],X='charter')
+    k1=M(b.m.gen,[],{1}); idx=[k1.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
+    ok('Q32 judged again under a version a kernel lacks, a block is held there',b.status(l)=='unmatched' and k1.status(Rk,'main',k1.valid[idx[l]][0],k1.line(Rk))=='held')
+    # Q31: re-judged where the block before isn't on the chain, the report is unmatched
+    J3={'s0':EVERY,'s1':EVERY,'s2':EVERY}
+    b=Bk(genesis(J3,{'charter':C1,'main':cert(1,C1)})); k=b.put(s1,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    c=b.charter(s2,[('rule/main',('rule',cert(1,C1)),('rule',C1))],s2); a=b.land(k,None,change=[('x',None,1)],X='main',seen=[k])
+    p=b.propose(s1,[('a',None,1)],seen=[a]); b.put(s1,'ruling',dict(target=p,say='approve'),[a,p]); v=b.verdict(s1,p,seen=[a,p]); l=b.land(s0,p,seen=[k,a,p,v])
+    sn=blind(b,[l]); rev=b.put(s1,'unshare',dict(of=k,honor={}),sn); sn=blind(b,[l])
+    q=b.propose(s2,[('note',None,('note',1))],X='charter',seen=sn); ap=b.put(s2,'ruling',dict(target=q,say='approve'),seen=sn+[q]); c2=b.land(s2,q,X='charter',seen=sn+[q,ap])
+    again=b.put(s2,'block',dict(b.m.E[a].body)); pin=b.land(s0,None,change=[],X='charter')
+    ok('Q31 where the synced set lacks the block before, it is taken as the pin settles it, and judged',None not in (c,a,l,rev,c2,again,pin) and b.status(l)=='matched')
+    # A140: all honest: a rival below the landing, held by an unrelated change that pins below, doesn't sink it
+    def rival_below(targets):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p1=b.propose(s1,[('a',None,1)]); b.say(s1,p1,'approve'); b.verdict(s2,p1); keep1=b.all()
+        b1=b.land(s0,p1,seen=keep1); rv=b.land(s1,None,change=[('z',None,1)],seen=keep1)
+        base=keep1+[b1]; p2=b.propose(s3,[('b',None,1)],seen=base); a2=b.put(s3,'ruling',dict(target=p2,say='approve'),seen=base+[p2])
+        v2=b.verdict(s2,p2,seen=base+[p2,a2]); b2=b.land(s0,p2,seen=base+[p2,a2,v2])
+        sn=blind(b,[b2]); q=b.propose(s3,[('note',None,('note',1))],X='charter',seen=sn); ap=b.put(s3,'ruling',dict(target=q,say='approve'),seen=sn+[q]); c=b.land(s3,q,X='charter',seen=sn+[q,ap])
+        for t in targets:
+            ch=b.ch(); bid={'b1':b.m.valid[b1][0],'b2':b.m.valid[b2][0]}[t]; b.put(s2,'block',dict(commons='charter',prev=ch.at,change=(),root=root_of(ch.state),proposal=None,pins={'main':bid}))
+        return None not in (rv,c) and b.m.E[c].body['pins']['main']==G and b.status(b2)=='matched' and b.m.done(p2,'main',b.R(),b.ch())
+    ok('A140 a halting rival below, held by an unrelated change, leaves an honest landing matched',rival_below(['b2']) and rival_below(['b1','b2']))
+    def charter_blind(b,u,change,xs,pins_below=False):
+        sn=blind(b,xs); q=b.propose(u,change,X='charter',seen=sn); a=b.put(u,'ruling',dict(target=q,say='approve'),seen=sn+[q])
+        if not pins_below: return b.land(u,q,X='charter',seen=sn+[q,a])
+        R_=0
+        for j in sn+[q,a]: R_|=b.m.reach[j]
+        ch=b.m.line(R_); new=model.apply(ch.state,b.m.E[q].body['change'])
+        return b.put(u,'block',dict(commons='charter',prev=ch.at,change=b.m.E[q].body['change'],root=root_of(new),proposal=q,pins=dict(ch.pins)),seen=sn+[q,a])
+    # A133: after a race, a later veto and a checkpoint by a key holding only order, both without the landing, change nothing
+    def griefed(share):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,VET)})); g=b.put(s3,'share',dict(acts=('order',),may=False,max=None,at=None)) if share else s1
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all(); b.charter(s3,[('note',None,('note',1))],s3)
+        l=b.land(s0,p,seen=keep); y=b.m.permits(p,b.m.reach[l]&~(1<<l),s0)
+        v=b.put(s1,'ruling',dict(target=p,say='veto'),seen=blind(b,[l])); c2=b.land(g,None,change=[],X='charter',seen=blind(b,[l])); pin=b.land(s2,None,change=[],X='charter')
+        return None not in (v,c2,pin) and b.status(l)=='matched'
+    ok('A133 a checkpoint holding a later veto, without the landing, changes nothing at the pin',griefed(False) and griefed(True))
+    # A134: a charter block that holds another first report of the same block is left out for none of them
+    def two_reports(held):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+        l=b.land(s0,p,seen=keep); rv=b.put(s1,'block',dict(b.m.E[l].body),seen=keep)
+        c=charter_blind(b,s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,C1)))],{'rv':[l],'none':[l,rv]}[held],True)
+        pin=b.land(s2,None,change=[],X='charter'); return None not in (rv,c,pin) and rv in b.m.valid,b.status(l)
+    ok('A134 a rule change that held another report of the block, not this one, applies to this one',two_reports('rv')==(True,'unmatched') and two_reports('none')==(True,'unmatched'))
+    def two_note():
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+        l=b.land(s0,p,seen=keep); rv=b.put(s1,'block',dict(b.m.E[l].body),seen=keep); c=charter_blind(b,s3,[('note',None,('note',1))],[l],True)
+        b.land(s2,None,change=[],X='charter'); return None not in (rv,c) and b.status(l)=='matched'
+    ok('A134 an unrelated change that held one report and not the other leaves the block matched',two_note())
+    # Q36: unmatched at a re-judgment comes before held; a kernel that lacks one re-judgment's version agrees
+    log=[]
+    class Rec4(M):
+        def admit(s_,e): log.append(e); return super().admit(e)
+    b=Book(genesis(J4,{'charter':C1,'main':cert(1,C1)}),Rec4); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+    l=b.land(s0,p,seen=keep); rv=b.put(s1,'block',dict(b.m.E[l].body),seen=keep)
+    c1=charter_blind(b,s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,C1)))],[l,rv],True); c2=charter_blind(b,s3,[('kernel',None,('kernel',3))],[l],True)
+    pin=b.land(s2,None,change=[],X='charter'); k2=M(b.m.gen,[],{1,2}); idx=[k2.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
+    ok('Q36 unmatched at a re-judgment comes before held, and kernels agree',None not in (c1,c2,pin) and b.status(l)=='unmatched' and None not in idx and k2.status(Rk,'main',k2.valid[idx[l]][0],k2.line(Rk))=='unmatched')
+    # A135: a block matched at its pin only through a ruling the left-out block held shows that ruling's mark
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',)))},[T])); ev=b.put(s3,'share',dict(acts=('evidence/test',),may=False,max=None,at=None))
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s1,T,'pass',p,[(None,'',None,'full')]); b.verdict(s2,p); keep=b.all()
+    l=b.land(s0,p,seen=keep); f=b.evidence(ev,T,'fail',p,[(None,'',None,'full')],base=G,seen=blind(b,[l])); x=b.put(s1,'ruling',dict(target=f,say='set-aside'),seen=blind(b,[l]))
+    c=charter_blind(b,s3,[('note',None,('note',1))],[l]); pin=b.land(s2,None,change=[],X='charter')
+    R_,ch_=b.R(),b.ch(); bid=b.m.valid[l][0]; js=b.m.pin_judgments(b.m.reports(bid,1,R_,'main',ch_),'main',1,ch_)
+    ok('A135 a block matched at its pin through a ruling it never saw carries that ruling\'s mark',None not in (f,x,c,pin) and b.status(l)=='matched' and any(J not in (None,'held') and J['open'] and x in J['mark'] for _,J in js) and x in b.m.block_marks(R_,'main',bid,ch_))
+    # A136: a report that is no first report at the pin shields nothing: dead before the change, or revoked after it
+    def shield(rule,verdict,when):
+        b=Bk(genesis(J4,{'charter':C1,'main':rule})); k=b.put(s0,'share',dict(acts=('order',),may=False,max=None,at=None))
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+        if verdict: b.verdict(s2,p)
+        keep=b.all(); c=b.m.chain(b.R(),'main',b.ch())[0]; new=model.apply(b.m.manifest(c[-1]),(('a',None,1),))
+        j0=b.put(k,'block',dict(commons='main',height=len(c),prev=c[-1],change=(('a',None,1),),root=root_of(new),outside=None,proposal=None),seen=keep)
+        if when=='before': b.put(s0,'unshare',dict(of=k,honor={}))
+        b.say(s3,p,'veto'); c1=charter_blind(b,s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,VET)))],[],True)   # pins below
+        if when=='after': b.put(s0,'unshare',dict(of=k,honor={}))
+        l=b.land(s0,p,seen=keep); b.land(s2,None,change=[],X='charter')
+        return None not in (j0,c1,l) and b.m.valid[j0][0]==b.m.valid[l][0] and b.status(l)=='unmatched' and not b.m.done(p,'main',b.R(),b.ch())
+    ok('A136 a report dead before the change, or revoked after it, shields no landing from the pin',all(shield(r_,v_,w_) for r_,v_ in ((cert(1,VET),True),(VET,False)) for w_ in ('before','after')))
+    # A137: a co-orderer's report of the same block, naming no proposal or made by a judge, sinks it: blocks §5, stated
+    def rival(kind):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+        l=b.land(s0,p,seen=keep)
+        if kind: body=dict(b.m.E[l].body); body['proposal']=None if kind=='none' else p; b.put(s2,'block',body,seen=keep)
+        b.land(s3,None,change=[],X='charter'); return b.status(l)
+    ok('A137 a rival report naming no proposal, or by the only judge, sinks an honest landing (stated)',rival(None)=='matched' and rival('none')=='unmatched' and rival('same')=='unmatched')
+    # Q36: a kernel that lacks a version says unmatched where a report it can judge is unmatched, before and after the pin
+    def order(pin):
+        log=[]
+        class Rec5(M):
+            def admit(s_,e): log.append(e); return super().admit(e)
+        b=Book(genesis(J4,{'charter':C1,'main':C1}),Rec5); p=b.propose(s1,[('a',None,1)]); early=b.all(); b.say(s1,p,'approve')
+        b.charter(s3,[('kernel',None,('kernel',3))],s3); j1=b.land(s0,p); j2=b.put(s2,'block',dict(b.m.E[j1].body),seen=early)
+        if pin: b.land(s3,None,change=[],X='charter')
+        k=M(b.m.gen,[],{1,2}); idx=[k.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
+        return b.status(j1),k.status(Rk,'main',k.valid[idx[j1]][0],k.line(Rk))
+    ok('Q36 unmatched before held, where a report a kernel can judge is unmatched',order(False)==('unmatched','unmatched') and order(True)==('unmatched','unmatched'))
+    # A138: another proposal's report of the same block, past its veto, is judged again for itself: no report shields another
+    GATE=ob('main','',None,('test',),scope=('s0','s0\0'),standing=True,q='gate'); MET=('all',('met',),VET)
+    def other(with_r1):
+        b=Bk(genesis(J4,{'charter':C1,'main':MET})); p1=b.propose(s1,[('a',None,1)]); b.say(s1,p1,'approve')
+        p2=b.propose(s0,[('a',None,1)],obliges=(GATE,)); b.say(s0,p2,'approve'); b.evidence(s0,GATE,'pass',p2,[(None,'',None,'full')]); keep=b.all()
+        r1=b.land(s1,p1,seen=keep) if with_r1 else None; b.say(s3,p2,'veto')
+        c=charter_blind(b,s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,MET)))],[],True); r2=b.land(s0,p2,seen=keep); b.land(s2,None,change=[],X='charter')
+        return None not in (c,r2) and b.status(r2)=='unmatched' and not b.m.done(p2,'main',b.R(),b.ch())
+    ok('A138 an honest report of the block for another proposal shields nothing',other(False) and other(True))
+    # A137: any co-orderer's report of the block that isn't matched sinks it: before the verdict, before the approval,
+    # another unapproved proposal, a later veto; no judge needed
+    def sink(kind):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,VET,('s2','s2\0'))})); p=b.propose(s1,[('a',None,1)]); pre_ap=b.all(); b.say(s1,p,'approve'); pre_v=b.all(); b.verdict(s2,p); keep=b.all()
+        l=b.land(s0,p,seen=keep); body=dict(b.m.E[l].body)
+        if kind=='a': seen=pre_v
+        elif kind=='b': seen=pre_ap
+        elif kind=='c': q=b.propose(s3,[('a',None,1)],seen=keep); body['proposal']=q; seen=keep+[q]
+        else: v=b.put(s1,'ruling',dict(target=p,say='veto'),seen=keep); seen=keep+[v]
+        r=b.put(s3,'block',body,seen=seen); before=b.status(l); b.land(s1,None,change=[],X='charter')
+        return r in b.m.valid and before=='unmatched' and b.status(l)=='unmatched'
+    ok('A137 any unmatched co-report of the block, by a key that judges nothing, sinks it',all(sink(k) for k in 'abcd'))
+    # A139: judged as if synced, a report sees what the left-out block held, co-reports included: an at-block ending
+    # they trigger applies there
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); jk=b.put(s2,'share',dict(acts=('verdict',),may=False,max=None,at=('main',1)))
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); base=b.all(); vj=b.verdict(jk,p,seen=base); v3=b.verdict(s3,p,seen=base)
+    l=b.land(s3,p,seen=base+[vj]); rv=b.put(s1,'block',dict(b.m.E[l].body),seen=base+[v3]); y=b.status(l)
+    c=charter_blind(b,s2,[('note',None,('note',1))],[l],True); b.land(s0,None,change=[],X='charter')
+    ok('A139 a co-report the left-out change held ends a share at that height in the synced judgment',None not in (rv,c) and b.m.valid[l][1] and b.m.valid[rv][1] and y=='matched' and b.status(l)=='unmatched')
+    def pin_to(b,pins):
+        ch=b.ch(); P_=dict(ch.pins); P_.update(pins); return b.put(s2,'block',dict(commons='charter',prev=ch.at,change=(),root=root_of(ch.state),proposal=None,pins=P_))
+    # A142: at the pin too, standing obligations come only from blocks below the report (judging section 7, A141)
+    St3=ob('main','c','z',('test',),standing=True); RULE3=cert(1,('all',('met',),C1))
+    b=Bk(genesis(J4,{'charter':C1,'main':RULE3})); p1=b.propose(s1,[('c',None,1)]); b.say(s1,p1,'approve'); b.verdict(s2,p1); keep1=b.all()
+    j=b.land(s0,p1,seen=keep1); j2=b.put(s1,'block',dict(b.m.E[j].body),seen=keep1); base=[x for x in b.all() if x!=j]
+    p3=b.propose(s3,[('x',None,1)],seen=base,obliges=(St3,)); a3=b.put(s3,'ruling',dict(target=p3,say='approve'),seen=base+[p3])
+    e3=b.evidence(s3,St3,'pass',p3,[(None,'c','z','full')],base=j2,seen=base+[p3,a3]); v3=b.verdict(s2,p3,seen=base+[p3,a3,e3]); b2=b.land(s1,p3,seen=base+[p3,a3,e3,v3])
+    c=charter_blind(b,s3,[('note',None,('note',1))],[j],True); pin=pin_to(b,{'main':b.m.valid[b2][0]})
+    ok('A142 a standing obligation from a block above binds no report at its pin',None not in (j2,b2,c,pin) and b.status(j)=='matched' and b.status(b2)=='matched')
+    # A143: all honest, another commons the evidence read has a rival the left-out change held; the pin settled it
+    TS2=ob('main','',None,('test',),reads=('side',))
+    def side_rival(rival,change):
+        b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',))),'side':C1},[TS2],more={'commons/side':('commons',)}))
+        y1=b.land(s0,None,change=[('t',None,1)],X='side',seen=[]); yr=b.land(s3,None,change=[('u',None,1)],X='side',seen=[]) if rival else None
+        keep=[y1]; p=b.propose(s1,[('a',None,1)],seen=keep); a=b.put(s1,'ruling',dict(target=p,say='approve'),seen=keep+[p])
+        ev=b.evidence(s1,TS2,'pass',p,[(None,'',None,'full'),('side','',None,'full')],base=G,heads=[('side',y1)],seen=keep+[p,a]); v=b.verdict(s2,p,seen=keep+[p,a,ev]); l=b.land(s0,p,seen=keep+[p,a,ev,v])
+        if change: c=charter_blind(b,s3,[('note',None,('note',1))],[l,y1],True)
+        pin=pin_to(b,{'main':b.m.valid[l][0],'side':b.m.valid[y1][0]})
+        return pin is not None and b.m.valid[l][1] and b.status(l)=='matched' and b.m.done(p,'main',b.R(),b.ch())
+    ok('A143 a rival on another commons, held by an unrelated change, leaves an honest landing matched: the pin settles it',side_rival(False,True) and side_rival(True,False) and side_rival(True,True))
+    # A143, nested: a re-judgment on a chain the pin settles reads a block below, itself judged again at its own pin on
+    # a chain that pin settles; the outer one's settled chain still holds after, for the judged decision its verdicts sign
+    def nested():
+        s4=S('s4'); b=Bk(genesis({'s%d'%i:EVERY for i in range(5)},{'charter':C1,'main':cert(1,('all',C1,('met',))),'side':C1},[TS2],more={'commons/side':('commons',)}))
+        y1=b.land(s0,None,change=[('t',None,1)],X='side',seen=[]); b.land(s3,None,change=[('u',None,1)],X='side',seen=[])
+        keep=[y1]; p1=b.propose(s1,[('a',None,1)],seen=keep); a1=b.put(s1,'ruling',dict(target=p1,say='approve'),seen=keep+[p1])
+        e1=b.evidence(s1,TS2,'pass',p1,[(None,'',None,'full'),('side','',None,'full')],base=G,heads=[('side',y1)],seen=keep+[p1,a1]); v1=b.verdict(s2,p1,seen=keep+[p1,a1,e1])
+        j1=b.land(s0,p1,seen=keep+[p1,a1,e1,v1]); c1=charter_blind(b,s3,[('note',None,('note',1))],[j1,y1],True); pin1=pin_to(b,{'main':b.m.valid[j1][0],'side':b.m.valid[y1][0]})
+        y2=b.land(s0,None,change=[('t2',None,1)],X='side'); p2=b.propose(s1,[('b',None,1)]); b.say(s1,p2,'approve')
+        e2=b.evidence(s1,TS2,'pass',p2,[(None,'',None,'full'),('side','',None,'full')],base=j1,heads=[('side',y2)]); v2=b.verdict(s2,p2); j2=b.land(s0,p2)
+        yr2=b.land(s4,None,change=[('u2',None,1)],X='side',seen=[y1]); c2=charter_blind(b,s4,[('note2',None,('note',1))],[j2],True)
+        pin2=pin_to(b,{'main':b.m.valid[j2][0],'side':b.m.valid[y2][0]})
+        return None not in (c1,pin1,e2,v2,j2,yr2,c2,pin2) and b.m.true(v2) and b.status(j1)=='matched' and b.status(j2)=='matched'
+    ok('A143 a re-judgment nested in another leaves the outer one its settled chains',nested())
+    # A144: a block off the chain its first pin settles isn't judged again; its status stays as blocks section 5 gives it
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); g=b.all(); a1=b.land(s0,None,change=[('a',None,1)],seen=g); r1=b.land(s1,None,change=[('r',None,1)],seen=g)
+    a2=b.land(s0,None,change=[('a2',None,1)],seen=g+[a1]); base=g+[r1]; p=b.propose(s3,[('q',None,1)],seen=base); ap=b.put(s3,'ruling',dict(target=p,say='approve'),seen=base+[p])
+    v=b.verdict(s2,p,seen=base+[p,ap]); r2=b.land(s1,p,seen=base+[p,ap,v]); c=charter_blind(b,s3,[('note',None,('note',1))],[r2],True); pre=b.status(r2)
+    pin=pin_to(b,{'main':b.m.valid[a2][0]}); bid=b.m.valid[r2][0]
+    ok('A144 a block off the chain its pin settles is not judged again',None not in (a2,r2,c,pin) and bid not in b.m.chain(b.R(),'main',b.ch())[0] and pre==b.status(r2)=='matched' and b.m.pin_judgments(b.m.reports(bid,2,b.R(),'main',b.ch()),'main',2,b.ch())==[])
+    # Q28: a landing unmatched at its pin carries nothing out, and its standing obligations don't bind
+    STAND=ob('main','',None,('review',),standing=True)
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)],obliges=(STAND,)); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+    b.charter(s3,[('kernel',None,('kernel',2))],s3); l=b.land(s0,p,seen=keep); q=b.propose(s1,[('b',None,1)]); x=oid(STAND) in b.m.obligations(q,b.R(),b.ch())
+    b.land(s2,None,change=[],X='charter'); q2=b.propose(s1,[('c',None,1)])
+    ok('Q28 unmatched at its pin, a landing carries nothing out and binds no standing obligation',x and b.status(l)=='unmatched' and oid(STAND) not in b.m.obligations(q2,b.R(),b.ch()) and not b.m.done(p,'main',b.R(),b.ch()))
+    # Q24: a verdict counts again when a closed decision reopens on the same block, rule and version
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,VET)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); x=b.say(s3,p,'veto'); y=b.opens(p); b.say(s0,x,'set-aside')
+    ok('Q24 a verdict counts again once the decision reopens',not y and b.opens(p))
+    return out
+# ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
+def strip2(r):
+    if r[0]=='certified': return strip2(r[4])
+    if r[0] in('all','any'): return (r[0],)+tuple(map(strip2,r[1:]))
+    return (r[0],r[1],r[2],strip2(r[3])) if r[0]=='changes' else r
+_acts2=JS.acts2
+JS.acts2=lambda r: JS.acts2(r[4]) if r[0]=='certified' else _acts2(r)
+class Plain(JS.Plain):
+    def __init__(s,m): super().__init__(m); s.ctx=[]; s.tr={}; s.ownbare={}; s.jm={}; s.jc={}; s.only=None
+    def kv(s,ch): return ch.state['kernel'][1] if 'kernel' in ch.state else s.m.kernels[0]
+    def rd(s,ch,X): return digest('rule',ch.state['rule/'+X]) if 'rule/'+X in ch.state else None
+    def marks(s,p,R,ch,st):
+        m=s.m; A=s.asides(R,ch); out=set()
+        for i,(a,b) in st.items():
+            if a!=b:
+                out|={j for j in bits(R) if m.E[j].kind=='ruling' and m.E[j].body['say']=='waive' and m.E[j].body['target']==p and m.E[j].body['ob']==i and m.level(j,R,ch)==2}
+                out|={x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob']==i for x in xs}
+        return out|{x for t,xs in A.items() if m.E[t].kind=='ruling' and m.E[t].body['target']==p for x in xs}
+    def changed(s,ch):
+        """The last charter block on the line whose change set an entry, read off the events."""
+        for c in s.m.path(ch)[::-1]:
+            if c.up is None or s.m.E[c.at].body['change']: return c.at
+    def block_judged(s,p,R,ch,below):
+        m=s.m; b=m.E[p].body; X=b['commons']
+        if X=='charter': return s.changed(ch)
+        if X not in ch.pins: return None
+        c=m.chain(R,X,ch)[0]
+        if below is not None: return c[below-1]
+        on=[x for x in c if root_of(m.manifest(x))==b['base']]
+        return on[-1] if on else None
+    def judge(s,p,R,ch,below=None,j=None,strip=False):
+        """(open, bare, mark) with the voice that made block j apart, or the judged decision if strip."""
+        key=(p,R,ch.at,below,j,strip,s.only)
+        if key in s.jm: return s.jm[key]
+        m=s.m; X=m.E[p].body['commons']; none=(False,False,set())
+        if below is None:
+            if X=='charter': mine=[c for c in m.path(ch)[1:] if m.E[c.at].body['proposal']==p]
+            else: mine=[k for h,x in enumerate(m.chain(R,X,ch)[0][1:],1) if m.status(R,X,x,ch)=='matched' for k in m.reports(x,h,R,X,ch) if m.E[k].body['proposal']==p] if X in ch.pins else []
+            if mine: s.jm[key]=none; return none
+        rule=ch.state.get('rule/'+X); V=s.version(p,R,ch,below)
+        if V is None: s.jm[key]=none; return none
+        A=s.asides(R,ch); st={}
+        for i,d in s.obligations(p,R,ch,below).items():
+            w=any(m.E[k].kind=='ruling' and m.E[k].body['say']=='waive' and m.E[k].body['target']==p and m.E[k].body['ob']==i and m.level(k,R,ch)==2 for k in bits(R))
+            st[i]=(s.state(d,p,R,ch,V,set(A),w)[0],s.state(d,p,R,ch,V,set(),False)[0])
+        if rule is None or m.level(p,R,ch)<2 or m.done(p,X,R,ch,below): s.jm[key]=none; return none
+        r=strip2(rule[1]) if strip else rule[1]
+        s.ctx.append((below,j)); o=s.holds(r,p,R,ch,st,True); b=s.holds(r,p,R,ch,st,False); s.ctx.pop()
+        out=(o,b,s.marks(p,R,ch,st) if o!=b else set()); s.jm[key]=out; return out
+    def holds(s,r,p,R,ch,st,ruled):
+        if r[0]!='certified': return super().holds(r,p,R,ch,st,ruled)
+        if not s.holds(r[4],p,R,ch,st,ruled): return False
+        below,j=s.ctx[-1]; V,gone=s.voices(r,p,R,ch,below,j,ruled); E,roots=s.graph(R,ch)
+        return s.count(E,roots,V,gone)>=r[2]
+    def voices(s,r,p,R,ch,below,j,ruled):
+        m=s.m; _,sc,t,ap,_=r; E,roots=s.graph(R,ch); gone=set(s.apart(ap,p,ch,E))|({s.seat(j)} if j is not None else set())
+        keep=s.only; s.only=None; o,b,mk=s.judge(p,R,ch,below,None,True); s.only=keep
+        if not(o if ruled else b): return set(),gone
+        X=m.E[p].body['commons']; at=s.block_judged(p,R,ch,below); w=lambda x: 'open' if x else 'closed'
+        subj=s.apart(('subjects',),p,ch,E); L=s.living(s.made_at(p))&s.living(ch); V=set()
+        for k in bits(R):
+            e=m.E[k]
+            if e.kind!='verdict' or e.body['p']!=p or m.level(k,R,ch)!=2: continue
+            v=s.seat(k); bd=e.body
+            if v in gone or v not in L or not(v in subj if sc=='subjects' else inr(v[2],*sc)) or s.only is not None and v not in s.only: continue
+            if bd['at']!=at or not s.true(k): continue
+            if ruled and bd['result']!='open' or not ruled and not s.ownbare[k]: continue
+            span=[]; c=ch; cv=m.line(m.reach[k]&~(1<<k))
+            while True:
+                span.append(c)
+                if c is cv or c.up is None: break
+                c=c.up
+            if all(s.rd(c,X)==bd['rule'] and s.kv(c)==bd['kernel'] for c in span): V.add(v)
+        return V,gone
+    def true(s,k):
+        if k not in s.tr:
+            m=s.m; b=m.E[k].body; p=b['p']; r=m.reach[k]&~(1<<k); ch=m.line(r); X=m.E[p].body['commons']
+            if X=='charter': below=None if b['at']==s.changed(ch) else False
+            else:
+                c=m.chain(r,X,ch)[0] if X in ch.pins else []
+                below=[h+1 for h,x in enumerate(c) if x==b['at']]; below=below[0] if below else False
+            if below is False: s.tr[k]=False
+            else:
+                keep=s.only; s.only=None; o,bb,mk=s.judge(p,r,ch,below,None,True); s.only=keep; s.ownbare[k]=bb
+                s.tr[k]=(b['rule'],b['kernel'],b['result'])==(s.rd(ch,X),s.kv(ch),'open' if o else 'closed')
+        return s.tr[k]
+def needs(r,names):
+    """Whether a rule can't hold for a change to these names unless some certified term holds."""
+    if r[0]=='all': return any(needs(x,names) for x in r[1:])
+    if r[0]=='any': return all(needs(x,names) for x in r[1:])
+    if r[0]=='changes': return any(inr(n,r[1],r[2]) for n in names) and needs(r[3],names)
+    return r[0]=='certified'
+def terms(r):
+    if r[0] in('all','any'): return [y for x in r[1:] for y in terms(x)]
+    if r[0]=='changes': return terms(r[3])
+    return [r]+terms(r[4]) if r[0]=='certified' else []
+# ---- random worlds: the judging sim's, with judges, certified rules and kernel versions
+_rand_rule=JS.rand_rule
+def rand_rule(r,X):
+    inner=_rand_rule(r,X); k=r.random()
+    if k<.3: return inner
+    sc=r.choice([ALL,ALL,('s0','s2'),('s1',None)]); t=r.choice([1,1,2]); ap=r.choice([(),(),('author',)])
+    if k<.8: return cert(t,inner,sc,ap)
+    if k<.9: return ('all',inner,cert(t,('met',),sc,ap))
+    return ('any',('by','s0','approve'),cert(t,inner,sc,ap)) if r.random()<.5 else ('all',C1,('changes','a','c',cert(t,inner,sc,ap)))
+JS.EVERY=EVERY; JS.rand_rule=rand_rule
+LIES=('flip','kernel','rule','at','copy','copy')
+class World(JS.World):
+    def __init__(s,r,M=Model): s.vlies=set(); s.busy=False; super().__init__(r,M)
+    def charter_change(s,ch,K,u=None):
+        if s.r.random()<.05: v=ch.state.get('kernel'); return (('kernel',v,('kernel',(v[1] if v else 1)+1)),)
+        return super().charter_change(ch,K,u)
+    def sign(s,u,p,K,fork=False,lie=None,old=False):
+        """A judge signs a verdict on a proposal, from what it knows, on the head or an older block."""
+        m=s.m
+        if 'verdict' not in m.grants[u]['acts']: return None
+        K=K|m.reach[p]; t=s.tip(K if fork else K|s.mine(u,K),u)
+        R=K|(m.reach[t] if t is not None else 0)|(m.reach[u] if not isinstance(u,tuple) else 0); ch=m.line(R)
+        if ch is None: return None
+        X=m.E[p].body['commons']; at=None
+        if old and X!='charter' and X in ch.pins: at=s.r.choice(m.chain(R,X,ch)[0])
+        b=verdict_body(m,p,R,at); h=dict(b)
+        if lie=='copy':                                                # what the decision is on the line, signed from less
+            A=m.on(s.main()); A|=m.reach[p]
+            if m.line(A) is not None and m.line(R|A) is not None: b=verdict_body(m,p,R|A,None)
+        elif lie=='flip': b['result']={'open':'closed','closed':'open'}[b['result']]
+        elif lie=='kernel': b['kernel']+=1
+        elif lie=='rule': b['rule']=digest('rule','other')
+        elif lie=='at': b['at']='nowhere'
+        i=s.put(u,'verdict',b,K,fork)
+        if i is not None and b!=h and b!=verdict_body(m,p,m.reach[i]&~(1<<i),b['at'] if X!='charter' and b['at'] in m.chain(R,X,ch)[0] else None): s.vlies.add(i)   # what it names joins its reach
+        return i
+    def put(s,u,kind,body,K=None,fork=False):
+        """Before an honest landing, a few judges sync with the lander and sign."""
+        if kind=='block' and K is None and body.get('proposal') is not None and not s.busy and s.r.random()<.75:
+            s.busy=True
+            try:
+                m=s.m; p=body['proposal']; K0=s.know.get(u,0)
+                if (K0>>p)&1:
+                    gs,_=s.live(s.main())
+                    for w in s.r.sample(gs,min(len(gs),s.r.randint(1,3))):
+                        i=s.sign(w,p,K0,lie=s.r.choice(LIES) if s.r.random()<.06 else None)
+                        if i is not None: s.join(u,m.reach[i])
+            finally: s.busy=False
+        return super().put(u,kind,body,K,fork)
+    def step(s,bad=True):
+        r,m=s.r,s.m
+        if r.random()<.15:
+            c=s.main(); gs=[g for g in s.live(c)[0] if 'verdict' in m.grants[g]['acts']]
+            if not gs: return
+            u=r.choice(gs); K=s.join(u,s.need(u),m.on(c) if r.random()<.8 else 0); P=[j for j in bits(K) if m.E[j].kind=='proposal']
+            if P: s.sign(u,r.choice(P[-5:]),K,lie=r.choice(LIES) if r.random()<.1 else None,old=r.random()<.1)
+            return
+        return super().step(bad)
+    def naughty(s,who=None):
+        r,m=s.r,s.m
+        if r.random()<.35 and (who is None or who):
+            gs=who if who is not None else list(m.grants); A=s.all()
+            if not A: return
+            u=r.choice(gs); K=s.need(u)
+            for x in r.sample(list(bits(A)),min(4,bin(A).count('1'))):
+                if m.line(K|m.reach[x]) is not None: K|=m.reach[x]
+            P=[j for j in bits(K) if m.E[j].kind=='proposal']
+            if P: s.sign(u,r.choice(P),K,r.random()<.6,lie=r.choice(LIES) if r.random()<.2 else None)
+            return
+        return super().naughty(who)
+def contexts(m,R,c):
+    """Every place a decision is judged, with the block that judges it: where we stand, each first report, each charter block."""
+    out=[(p,R,c,None,None) for p in bits(R) if m.E[p].kind=='proposal']
+    for X in c.pins:
+        for h,b in enumerate(m.chain(R,X,c)[0][1:],1):
+            for j in m.reports(b,h,R,X,c):
+                p=m.E[j].body['proposal']
+                if p is not None and m.E[p].kind=='proposal': r=m.reach[j]&~(1<<j); out.append((p,r,m.line(r),h,j))
+    for x in m.path(c)[1:]:
+        p=m.E[x.at].body['proposal']
+        if p is not None: out.append((p,x.reach&~(1<<x.at),x.up,None,x.at))
+    return out
+def attack(W,c,stats,bad,w):
+    """A lone orderer, with up to two colluding judges, lands past what every other judge saw. Honest members propose,
+    approve and give evidence; then one closes it, with a veto or a fail; the honest judges sync and sign; the colluders
+    sign from before, and the orderer lands from before, with their verdicts."""
+    r,m=W.r,W.m; A=m.on(c); gs,seats=W.live(c)
+    Xs=[X for X in ('main','charter') if (X=='charter' or X in c.pins) and 'rule/'+X in c.state and model.has_cert(c.state['rule/'+X][1])]
+    if not Xs: return
+    X=r.choice(Xs); rule=c.state['rule/'+X]
+    voice=lambda x: r.choice([g for g in gs if m.grants[g]['path'][0]==x])
+    authors=[x for x in seats if 'propose' in m.grants[x]['acts']]
+    if not authors: return
+    a=voice(r.choice(authors)); K=W.join(a,A)
+    if X=='charter': change=(('note%d'%len(m.E),None,('note',1)),)
+    else: cur=m.manifest(m.chain(K,X,c)[0][-1]); n=r.choice(['a','b','x']); change=((n,cur.get(n),cur.get(n,0)+1),)
+    if not needs(rule[1],[n for n,_,_ in change]): return
+    p=W.put(a,'proposal',dict(commons=X,change=change,**({} if X=='charter' else {'base':root_of(m.manifest(m.chain(K,X,c)[0][-1]))})),K)
+    if p is None or not (m.on(c)>>p)&1: return
+    for x in seats:
+        v=voice(x); W.put(v,'ruling',dict(target=p,say='approve'),W.join(v,m.reach[p],A))
+        for d in m.obligations(p,m.on(c),c).values():
+            if 'evidence/'+D(d)['kinds'][0] in m.grants[v]['acts']: W.evidence(v,p,d,W.join(v,m.on(c)),honest=True)
+    pre=m.on(c)
+    if not m.judge(p,pre,c,None,None,True)['open']: return
+    E=None
+    for x in r.sample(seats,len(seats)):
+        v=voice(x); obs=list(m.obligations(p,pre,c).values())
+        e=W.put(v,'ruling',dict(target=p,say='veto'),W.join(v,pre)) if r.random()<.6 or not obs else W.put(v,'evidence',dict(ob=oid(obs[0]),result='fail',kind=D(obs[0])['kinds'][0],p=p,base=W.base(pre,X),heads=(),slices=(),unpinned=False,commons=X),W.join(v,pre))
+        if e is not None and not m.judge(p,m.on(c),c,None,None,True)['open']: E=e; break
+    if E is None: return
+    judges=[x for x in seats if 'verdict' in m.grants[x]['acts']]
+    C=set(r.sample(judges,min(len(judges),r.choice([0,1,1,2]))))
+    for x in judges:
+        if x not in C: W.sign(voice(x),p,m.on(c))
+    orderers=[g for g in gs if 'order' in m.grants[g]['acts']]
+    if not orderers: return
+    o=r.choice(orderers); K=pre; used=set()
+    for x in C:
+        i=W.sign(voice(x),p,pre,fork=True)
+        if i is not None and not (m.reach[i]>>E)&1: K|=m.reach[i]; used.add(m.vo(x))
+    body=W.body(X,K,p,change)
+    if body is None: return
+    j=W.put(o,'block',body,K,True)
+    if j is None and X!='charter': return
+    ov=m.vo(m.grants[o]['path'][0]); others=used-{ov}; landed=j is not None and (j in m.blocks or m.valid.get(j,(0,False))[1])
+    stats['lone orderer attacks']=stats.get('lone orderer attacks',0)+1
+    stats['attacks with %d other colluders'%len(others)]=stats.get('attacks with %d other colluders'%len(others),0)+1
+    if landed:
+        stats['landed with %d other colluders'%len(others)]=stats.get('landed with %d other colluders'%len(others),0)+1
+        if (m.reach[j]>>E)&1: bad('an attack block reached what it was meant to leave out',w)
+        if not others: bad('a lone orderer landed past what the judges saw',w)
+        P=Plain(m); P.only=frozenset(others); r_=m.reach[j]&~(1<<j); h=None if X=='charter' else body['height']
+        if not P.judge(p,r_,m.line(r_),h,j)[0]: bad('a landing past a veto needed verdicts other than the colluders\'',w)
+def statuses(m,P,R,c,St,bad,w):
+    """Every block's status read again off the text: blocks' own, and at its first pin, each first report that left
+    out a charter block changing an entry, under a certified rule there or at the report, judged again as if its maker
+    had also cited the last of them."""
+    for X in c.pins:
+        for h,bid in enumerate(m.chain(R,X,c)[0][1:],1):
+            base=model.B.Model.status(m,R,X,bid,c); line=m.path(c); pin=next((x for x in line[1:] if X in x.pins and bid in m.back(x.pins[X])),None); out=False
+            if pin is not None:
+                for j in m.reports(bid,h,R,X,c):
+                    p=m.E[j].body['proposal']
+                    if p is None or m.E[p].kind!='proposal': continue
+                    cj=m.line(m.reach[j]&~(1<<j))
+                    left=[x for x in line[line.index(cj)+1:line.index(pin)] if not (x.reach>>j)&1]
+                    if not any(m.E[x.at].body['change'] for x in left) or not any('rule/'+X in x.state and model.has_cert(x.state['rule/'+X][1]) for x in [cj]+left): continue
+                    Rs=m.reach[j]&~(1<<j)
+                    for x in left:
+                        if m.E[x.at].body['change']: Rs|=x.reach
+                    St('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={}
+                    for Y in pin.pins:                                     # the chains the pin settles, read off the pins
+                        if Y not in lR.pins: continue
+                        cY=m.chain(Rs,Y,lR)[0]; stY=m.back(pin.pins[Y])
+                        if Y==X:
+                            if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
+                        elif cY[:len(stY)]!=stY:
+                            top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
+                    if not fz:
+                        if not P.judge(p,Rs,lR,h,j)[0]: out=True
+                    else:
+                        keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz; St('pinned reports judged on chains the pin settles')
+                        try:
+                            if not Plain(m).judge(p,Rs,lR,h,j)[0]: out=True
+                        finally: m.forced,m.memo=keepf,keep_
+            St('pinned blocks unmatched on being judged again',out)
+            if m.status(R,X,bid,c)!=('unmatched' if base=='matched' and out else base): bad('a status differs from the text',w)
+def race(M,r):
+    """A world for what a pin sees: a charter change races a landing on a certified commons, and a later charter block
+    pins it. After the comparison's generator: a proposal, approvals, verdicts and perhaps a veto; up to three charter
+    changes (a rule, a rule and back, a version, another commons' rule, a note, a checkpoint); a landing from a reach
+    holding none, some or all of them, perhaps leaving out the veto; perhaps a block above; then pins, from reaches that
+    hold the landing or not, and perhaps verdicts and a landing again."""
+    VET=('all',C1,('none','veto',ALL,()))
+    n=r.randint(3,5); names=['s%d'%i for i in range(n)]
+    acts={x:tuple(a for a in EVERY if i==0 or a not in('order','verdict') or r.random()<.8) for i,x in enumerate(names)}
+    def rnd_rule(plain=.15):
+        inner=r.choice([C1,VET,('met',),('all',C1,C1),('all',('met',),C1)])
+        if r.random()<plain: return inner
+        sc=r.choice([ALL,ALL,('s0','s2'),('s1',None)]); t=r.choice([1,1,1,2,2,3]); ap=r.choice([(),(),('author',)]); k=r.random()
+        if k<.7: return cert(t,inner,sc,ap)
+        if k<.85: return ('all',C1,cert(t,('met',),sc,ap))
+        return ('any',('by','s0','approve'),cert(t,inner,sc,ap))
+    more={'commons/side':('commons',)}
+    if r.random()<.3: more['kernel']=('kernel',r.choice([1,2]))
+    b=Book(genesis(acts,{'charter':C1 if r.random()<.8 else cert(1,C1),'main':rnd_rule(),'side':rnd_rule()},[],names,more),M)
+    if not b.m.fit: return b
+    def L(*a,**k):
+        try: return b.land(*a,**k)
+        except (AttributeError,TypeError,KeyError): return None
+    def without(x):
+        if x is None: return None
+        sn=[j for j in b.all() if not (b.m.reach[j]>>x)&1]; R_=0
+        for j in sn: R_|=b.m.reach[j]
+        return sn if b.m.line(R_) is b.ch() else None
+    seats=[S(x) for x in names]; orderers=[x for x in seats if 'order' in b.m.grants[x]['acts']] or [S('s0')]
+    judges=[x for x in seats if 'verdict' in b.m.grants[x]['acts']]
+    def pin_without(x):
+        sn=without(x); return L(r.choice(orderers),None,change=[],X='charter',seen=sn) if sn is not None else None
+    def chg(u,change,seen=None):
+        q=b.propose(u,change,X='charter',seen=seen)
+        if q is None: return None
+        for a in r.sample(seats,r.randint(1,len(seats))): b.put(a,'ruling',dict(target=q,say='approve'),seen=(seen or b.all())+[q])
+        if model.has_cert(b.m.line(b.m.reach[q]).state['rule/charter'][1]):
+            for j in r.sample(judges,min(len(judges),2)): b.verdict(j,q,seen=(seen or b.all())+[q])
+        return L(r.choice(orderers),q,X='charter',seen=None if seen is None else seen+[x for x in b.all() if (b.m.reach[x]>>q)&1])
+    X=r.choice(['main','main','side']); p=b.propose(r.choice(seats),[(r.choice('abc'),None,1)],X=X)
+    if p is None: return b
+    for a in r.sample(seats,r.randint(1,len(seats))): b.say(a,p,'approve')
+    for j in r.sample(judges,r.randint(len(judges)//2,len(judges))): b.verdict(j,p)
+    veto=b.say(r.choice(seats),p,'veto') if r.random()<.5 else None
+    keep=[j for j in b.all() if j!=veto] if r.random()<.7 else b.all(); land=lambda: L(r.choice(orderers),p,X=X,seen=keep)
+    l=land() if r.random()<.3 else None
+    for _ in range(r.choice([0,1,1,2,2,3])):
+        st=b.ch().state; k=r.random()
+        if k<.35: c=chg(r.choice(seats),[('rule/'+X,st.get('rule/'+X),('rule',rnd_rule()))])
+        elif k<.45:
+            A_=st.get('rule/'+X); c=chg(r.choice(seats),[('rule/'+X,A_,('rule',rnd_rule()))])
+            if c is not None: c=chg(r.choice(seats),[('rule/'+X,b.ch().state.get('rule/'+X),A_)])
+        elif k<.65:
+            v=st.get('kernel'); c=chg(r.choice(seats),[('kernel',v,('kernel',r.choice([x for x in (1,2,3) if x!=(v[1] if v else 1)])))])
+        elif k<.75:
+            Y='side' if X=='main' else 'main'; c=chg(r.choice(seats),[('rule/'+Y,st.get('rule/'+Y),('rule',rnd_rule()))])
+        elif k<.85: c=chg(r.choice(seats),[('note%d'%len(b.m.E),None,('note',1))])
+        else: c=pin_without(l) if l is not None else L(r.choice(orderers),None,change=[],X='charter')
+        if c is not None and r.random()<.3: keep=keep+[c]
+        if r.random()<.25:                                                 # something after, by a key that never saw the landing
+            tgt=r.choice(seats); b.put(tgt,'ruling',dict(target=p,say='veto'),seen=without(l) if l is not None else None)
+    if l is None: l=land()
+    if l is not None and r.random()<.3:                                    # a second report from the same reach; a rule or version change holds one, pins below
+        r2=b.put(r.choice(orderers),'block',dict(b.m.E[l].body),seen=keep)
+        if r2 is not None:
+            sn=[j for j in b.all() if not (b.m.reach[j]>>r.choice([l,r2]))&1]; R_=0
+            for j in sn: R_|=b.m.reach[j]
+            if b.m.line(R_) is b.ch():
+                st=b.ch().state; v=st.get('kernel')
+                chg_=[('rule/'+X,st.get('rule/'+X),('rule',rnd_rule()))] if r.random()<.5 else [('kernel',v,('kernel',r.choice([x for x in (1,2,3) if x!=(v[1] if v else 1)])))]
+                q=b.propose(r.choice(seats),chg_,X='charter',seen=sn)
+                if q is not None:
+                    a_=b.put(r.choice(seats),'ruling',dict(target=q,say='approve'),seen=sn+[q])
+                    if a_ is not None:
+                        ch=b.ch(); new=model.apply(ch.state,b.m.E[q].body['change'])
+                        if new is not None: b.put(r.choice(orderers),'block',dict(commons='charter',prev=ch.at,change=b.m.E[q].body['change'],root=root_of(new),proposal=q,pins=dict(ch.pins)),seen=sn+[q,a_])
+    if l is not None and r.random()<.3:                                    # a throwaway share reports the block, and is revoked
+        o=r.choice(orderers); k=b.put(o,'share',dict(acts=('order',),may=False,max=None,at=None),seen=keep)
+        if k is not None:
+            d=b.put(k,'block',dict(b.m.E[l].body,proposal=None),seen=keep+[k])
+            if r.random()<.5: chg(r.choice(seats),[('note%d'%len(b.m.E),None,('note',1))],seen=without(l))
+            b.put(o,'unshare',dict(of=k,honor={}))
+    if l is not None and r.random()<.5:                                    # another first report of the same block, from another reach
+        b.put(r.choice(orderers),'block',dict(b.m.E[l].body),seen=r.choice([keep,without(l) or keep]))
+    if l is not None and r.random()<.4:                                    # a change that holds some reports but not others, pinning below
+        xs=[j for j in b.all() if j in b.m.valid and b.m.valid[j][0]==b.m.valid.get(l,(None,))[0]]
+        sn=[j for j in b.all() if not any((b.m.reach[j]>>x)&1 for x in r.sample(xs,r.randint(1,len(xs))))] if xs else None
+        if sn is not None:
+            R_=0
+            for j in sn: R_|=b.m.reach[j]
+            if b.m.line(R_) is b.ch():
+                st=b.ch().state; q=b.propose(r.choice(seats),[('rule/'+X,st.get('rule/'+X),('rule',rnd_rule()))] if r.random()<.6 else [('note%d'%len(b.m.E),None,('note',1))],X='charter',seen=sn)
+                if q is not None:
+                    a_=b.put(r.choice(seats),'ruling',dict(target=q,say='approve'),seen=sn+[q])
+                    if a_ is not None:
+                        ch=b.ch(); new=model.apply(ch.state,b.m.E[q].body['change'])
+                        if new is not None: b.put(r.choice(orderers),'block',dict(commons='charter',prev=ch.at,change=b.m.E[q].body['change'],root=root_of(new),proposal=q,pins=dict(ch.pins)),seen=sn+[q,a_])
+    if l is not None and r.random()<.4:                                    # trailing checkpoints that hold a later veto, not the landing
+        b.put(r.choice(seats),'ruling',dict(target=p,say='veto'),seen=without(l))
+        for _ in range(r.randint(1,2)): pin_without(l)
+    if l is not None and r.random()<.3:
+        q2=b.propose(r.choice(seats),[('z%d'%len(b.m.E),None,1)],X=X)
+        if q2 is not None:
+            b.say(r.choice(seats),q2,'approve')
+            for j in r.sample(judges,r.randint(0,len(judges))): b.verdict(j,q2)
+            L(r.choice(orderers),q2 if r.random()<.7 else None,change=None if r.random()<.7 else [('y%d'%len(b.m.E),None,1)],X=X)
+    if l is not None and r.random()<.3: pin_without(l)
+    for _ in range(r.randint(1,2)):
+        if r.random()<.6: L(r.choice(orderers),None,change=[],X='charter')
+        else: chg(r.choice(seats),[('note%d'%len(b.m.E),None,('note',1))])
+    if r.random()<.3:
+        for j in r.sample(judges,r.randint(0,len(judges))): b.verdict(j,p)
+        L(r.choice(orderers),p,X=X); L(r.choice(orderers),None,change=[],X='charter')
+    return b
+def marked(M,r):
+    """A world for marks at a pin and in a block's marks. One of: two proposals with the same change, each with its own
+    veto and set-aside, the landing naming one and a co-report of the same block the other (A134, A138); a veto or a
+    fail the landing leaves out, set aside after it by a key that never saw it, the set-aside held by a later left-out
+    charter block or only by the pin (A135); an obligation a left-out charter block adds, waived after the landing by
+    a key that never saw it, the waiver held by a later left-out block or only by the pin. Then one or two pins."""
+    VET=('all',C1,('none','veto',ALL,())); T_=ob('main','',None,('test',))
+    n=r.randint(3,5); names=['s%d'%i for i in range(n)]; seats=[S(x) for x in names]
+    kind=r.choice(['two','aside','aside','waive'])
+    inner=r.choice([VET,VET,('all',VET,('met',))]) if kind!='waive' else r.choice([('all',C1,('met',)),('all',VET,('met',))])
+    rule=cert(r.choice([1,1,2]),inner,ALL,r.choice([(),('author',)])) if r.random()<.85 else inner
+    tested=r.random()<.4; b=Book(genesis({x:EVERY for x in names},{'charter':C1,'main':rule,'side':C1},[T_] if tested else [],names,{'commons/side':('commons',)}),M); m=b.m
+    if not m.fit: return b
+    def L(*a,**k):
+        try: return b.land(*a,**k)
+        except (AttributeError,TypeError,KeyError,IndexError): return None
+    def R_(sn):
+        x=0
+        for j in sn: x|=m.reach[j]
+        return x
+    def without(*xs): return [j for j in b.all() if not any(x is not None and (m.reach[j]>>x)&1 for x in xs)]
+    def fresh(u,*xs): t=b.last.get(u); return t is None or not any(x is not None and (m.reach[t]>>x)&1 for x in xs)
+    def left_change(avoid,change,keep_pins=False):
+        """A charter change made without seeing avoid; keep_pins: it pins what the charter before it pinned."""
+        sn=without(*avoid); us=[u for u in seats if fresh(u,*avoid)]
+        if not us or m.line(R_(sn)) is None: return None
+        q=b.propose(r.choice(us),change,X='charter',seen=sn)
+        if q is None: return None
+        a=b.put(r.choice(us),'ruling',dict(target=q,say='approve'),sn+[q]); seen=sn+[q]+([a] if a is not None else [])
+        if not keep_pins: return L(r.choice(us),q,X='charter',seen=seen)
+        ch=m.line(R_(seen)); new=None if ch is None else model.apply(ch.state,tuple(change))
+        if new is None: return None
+        return b.put(r.choice(us),'block',dict(commons='charter',prev=ch.at,change=tuple(change),root=root_of(new),proposal=q,pins=dict(ch.pins)),seen)
+    def ev(u,p,res,seen=None):
+        try: return b.evidence(u,T_,res,p,[(None,'',None,'full')],seen=seen)
+        except (KeyError,TypeError,IndexError,AttributeError): return None
+    def proposal():
+        p=b.propose(r.choice(seats),[('a',None,1)])
+        if p is None: return None
+        for u in r.sample(seats,r.randint(1,len(seats))): b.say(u,p,'approve')
+        if inner!=VET and r.random()<.8: ev(r.choice(seats),p,'pass')
+        for u in r.sample(seats,r.randint(1,len(seats))): b.verdict(u,p)
+        return p
+    held=[]
+    if kind=='two':
+        ps=[proposal() for _ in range(2)]
+        if None in ps: return b
+        for p in ps:
+            if r.random()<.75:
+                v=b.say(r.choice(seats),p,'veto')
+                if v is not None and r.random()<.8: b.say(r.choice(seats),v,'set-aside')
+        keep=b.all(); c=b.charter(r.choice(seats),[('note1',None,('note',1))],r.choice(seats)) if r.random()<.7 else None
+        os_=[u for u in seats if fresh(u,c)]
+        if not os_: return b
+        o=r.choice(os_); l=L(o,ps[0],seen=keep)
+        if l is None: return b
+        o2=[u for u in seats if u!=o and fresh(u,l)]
+        if o2: body=dict(m.E[l].body); body['proposal']=ps[1]; b.put(r.choice(o2),'block',body,keep)
+        if r.random()<.6: left_change([l],[('note2',None,('note',1))],r.random()<.6)
+    else:
+        p=proposal()
+        if p is None: return b
+        keep=b.all(); added=None
+        if kind=='aside':
+            t=b.say(r.choice(seats),p,'veto') if inner!=('all',C1,('met',)) and (not tested or r.random()<.6) else None
+            if t is None: t=ev(r.choice(seats),p,'fail')
+            if t is None: return b
+            if r.random()<.8: b.charter(r.choice(seats),[('note1',None,('note',1))],r.choice(seats))
+        else:
+            added=ob('main','',None,('review',)); c=b.charter(r.choice(seats),[('oblige/9',None,('oblige',added))],r.choice(seats))
+            if c is None: return b
+            if r.random()<.5: b.charter(r.choice(seats),[('note1',None,('note',1))],r.choice(seats))
+        os_=[u for u in seats if fresh(u,*[j for j in b.all() if j not in keep])] or seats
+        o=r.choice(os_); l=L(o,p,seen=keep)
+        if l is None: return b
+        if r.random()<.3:                                                  # a co-report from the same reach, or one more
+            o2=[u for u in seats if u!=o and fresh(u,l)]
+            if o2: b.put(r.choice(o2),'block',dict(m.E[l].body),keep+([t] if kind=='aside' and r.random()<.5 else []))
+        xs=[u for u in seats if fresh(u,l)]; sn=without(l)
+        if xs and m.line(R_(sn)) is not None and r.random()<.9:
+            if kind=='aside': held.append(b.put(r.choice(xs),'ruling',dict(target=t,say='set-aside'),sn))
+            else: held.append(b.put(r.choice(xs),'ruling',dict(target=p,say='waive',ob=oid(added)),sn))
+        if r.random()<.7: left_change([l],[('note2',None,('note',1))],r.random()<.5)
+        if held and held[0] is not None and r.random()<.2:
+            u=m.E[held[0]].under; sn=without(l)
+            if fresh(u,l) and m.line(R_(sn)) is not None: b.put(u,'ruling',dict(target=p,say='veto'),sn)   # the same key vetoes too, unseen
+    for _ in range(r.randint(1,2)): L(r.choice(seats),None,change=[],X='charter')
+    return b
+def check(M,worlds,seed,stats=None,stop=True,only=None):
+    fails={}; stats=stats if stats is not None else {}
+    def bad(k,w): fails[k]=fails.get(k,0)+1; fails.setdefault('worlds',[]).append((k,w))
+    St=lambda k,n=1: stats.__setitem__(k,stats.get(k,0)+n)
+    for w in (only or range(worlds)):
+        r=random.Random(seed*100003+w); W=World(r,M); dirty=r.random()<.6
+        for _ in range(r.randint(10,40)): W.step(dirty)
+        m=W.m; c=W.main() if r.random()<.7 else r.choice(m.leaves()); R=m.on(c); P=Plain(m)
+        vs=[j for j in bits(R) if m.E[j].kind=='verdict']; St('verdicts',len(vs)); St('certified rules',sum(model.has_cert(v[1]) for n,v in c.state.items() if n.startswith('rule/')))
+        # 1 every verdict's truth, read again; every lie false
+        for j in vs:
+            if m.true(j)!=P.true(j): bad('truth differs from the text',w)
+            if j in W.vlies and m.true(j): bad('a false verdict is true',w)
+            St('true verdicts',m.true(j))
+        # 2 decisions, judged decisions and marks, read again, at every place a decision is judged, the orderer apart
+        for p,RR,ch,h,j in contexts(m,R,c):
+            o=m.vo(m.seat_of(j)) if j is not None else None; X=m.E[p].body['commons']
+            Jm=m.judge(p,RR,ch,h,o); Jp=P.judge(p,RR,ch,h,j); St('judged')
+            if (Jm['open'],Jm['bare'],set(Jm['mark']))!=Jp: bad('decision differs from the text',w)
+            Sm=m.judge(p,RR,ch,h,None,True); Sp=P.judge(p,RR,ch,h,None,True)
+            if (Sm['open'],Sm['bare'],set(Sm['mark']))!=Sp: bad('judged decision differs from the text',w)
+            if j in m.blocks and not Jm['open']: bad('a charter block whose decision was closed',w)
+            if j in m.valid and m.valid[j][1]!=(Jm['open'] and m.E[j].body['change']==m.E[p].body['change']): bad('a landing matched against its decision',w)
+            rule=ch.state.get('rule/'+X)
+            if rule is None: continue
+            for t in terms(rule[1]):
+                V,gone,used=m.judges(t,p,RR,ch,h,o)
+                if o is not None and o in V: bad('the orderer judged its own block',w)
+                if used&W.vlies or not all(m.true(k) and m.level(k,RR,ch)==2 for k in used): bad('a verdict counted that should not',w)
+                St('verdicts counted',len(used)); St('certified judged'); St('certified held',m.count(*m.graph(RR,ch),V,gone)>=t[2])
+            if j is not None and model.has_cert(rule[1]): St('certified landings'); St('certified landings matched',Jm['open'])
+        # 2b every report, first or not, matched as the text says
+        for j in bits(R):
+            if j in m.valid and m.E[j].body['proposal'] is not None and m.E[j].kind=='block' and m.E[m.E[j].body['proposal']].kind=='proposal':
+                p=m.E[j].body['proposal']; r_=m.reach[j]&~(1<<j)
+                if m.valid[j][1]!=(P.judge(p,r_,m.line(r_),m.E[j].body['height'],j)[0] and m.E[j].body['change']==m.E[p].body['change']): bad('a report matched against the text',w)
+        # 2c at its first pin, a report that left out a charter change under a certified rule is judged again
+        statuses(m,P,R,c,St,bad,w)
+        # 3 every ended or revoked key signs verdicts, true ones from any reach: no decision changes
+        gone=BS.ended(m,c,R); under=[g for g in m.grants if any(q in gone for q in m.grants[g]['path']) and 'verdict' in m.grants[g]['acts']]
+        props=[p for p in bits(R) if m.E[p].kind=='proposal']
+        if under and props:
+            St('ended judges attacking'); before={p:(m.judge(p,R,c)['open'],m.judge(p,R,c)['bare']) for p in props}
+            for _ in range(10):
+                u=r.choice(under); K=W.need(u)
+                for x in r.sample(list(bits(R)),min(4,bin(R).count('1'))):
+                    if m.line(K|m.reach[x]) is not None: K|=m.reach[x]
+                W.sign(u,r.choice(props),K,r.random()<.5)
+            N=m.on(c)
+            for p,v in before.items():
+                if (m.judge(p,N,c)['open'],m.judge(p,N,c)['bare'])!=v: bad('an ended judge changed a decision',w)
+            R=N
+        # 4 a lone orderer, and fewer colluders than the rule asks, can't land past what the other judges saw
+        for _ in range(4): attack(W,c,stats,bad,w)
+        # 5 the charter as last adopted: its live seats, all cooperating and judging, can open something, an orderer apart
+        if m.fit and 'sealed' not in c.state and model.has_cert(c.state['rule/charter'][1]) and all(m.branch(g,c.reach if c.up else 0,c) is None for g in c.live.values()):
+            K0=c.reach if c.up else 0; okc=False; St('certified charters cooperating')
+            for a in [g for g in c.live.values() if 'propose' in m.grants[g]['acts']]:
+                for nm,v in (('note',('note',1)),('seat/zz',('seat','kzz',('propose','rule'))),('rule/side',('rule',('met',))),('root/zz',('root',)),('oblige/9',('oblige',JS0.T))):
+                    q=W.put(a,'proposal',dict(commons='charter',change=((nm,c.state.get(nm),v),)),K0,True)
+                    if q is None: continue
+                    def barred(r_,g):                                          # a none on approve that binds this name forbids g
+                        if r_[0] in('all','any'): return any(barred(x,g) for x in r_[1:])
+                        if r_[0]=='changes': return inr(nm,r_[1],r_[2]) and barred(r_[3],g)
+                        if r_[0]=='certified': return barred(r_[4],g)
+                        return r_[0]=='none' and r_[1]=='approve' and r_[2]!='subjects' and inr(g[2],*r_[2]) and not ('author' in r_[3] and m.vo(g)==m.vo(a))
+                    for g in c.live.values():
+                        if not barred(c.state['rule/charter'][1],g): W.put(g,'ruling',dict(target=q,say='approve'),K0|m.reach[q],True)
+                        if 'evidence/review' in m.grants[g]['acts']:
+                            for d in m.obligations(q,m.reach[q],c).values(): W.evidence(g,q,d,K0|m.reach[q],True)
+                    every=lambda K: functools.reduce(lambda x,e: x|m.reach[e] if m.E[e] is not None and (m.reach[e]>>q)&1 else x,range(len(m.E)),K)
+                    K=every(K0)
+                    for g in c.live.values(): W.sign(g,q,K,True)
+                    K=every(K)
+                    if m.line(K) is c and any(m.judge(q,K,c,None,m.vo(g))['open'] for g in c.live.values() if 'order' in m.grants[g]['acts']): okc=True; break
+                if okc: break
+            if not okc: bad('nobody can change a certified charter',w)
+        # 6 a race world: what a pin sees, against the second computation
+        rb=race(M,random.Random(seed*7919+w)); rm=rb.m
+        if rm.fit:
+            rR=rb.R(); rc=rb.ch(); rP=Plain(rm); St('race worlds')
+            statuses(rm,rP,rR,rc,St,bad,w)
+            for p,RR,ch,h,j in contexts(rm,rR,rc):
+                o=rm.vo(rm.seat_of(j)) if j is not None else None
+                if (lambda J: (J['open'],J['bare'],set(J['mark'])))(rm.judge(p,RR,ch,h,o))!=rP.judge(p,RR,ch,h,j): bad('decision differs from the text, in a race',w)
+        # 6b a world for marks at a pin and in a block's marks, against the second computation
+        mb=marked(M,random.Random(seed*104729+w)); mm=mb.m
+        if mm.fit:
+            mR=mb.R(); mc=mb.ch(); mP=Plain(mm); St('mark worlds')
+            statuses(mm,mP,mR,mc,lambda k,n=1: St('mark worlds, '+k,n),bad,w)
+            for p,RR,ch,h,j in contexts(mm,mR,mc):
+                o=mm.vo(mm.seat_of(j)) if j is not None else None
+                if (lambda J: (J['open'],J['bare'],set(J['mark'])))(mm.judge(p,RR,ch,h,o))!=mP.judge(p,RR,ch,h,j): bad('decision differs from the text, in a mark world',w)
+            for X in mc.pins:
+                for h,bid in enumerate(mm.chain(mR,X,mc)[0][1:],1):
+                    if mm.block_marks(mR,X,bid,mc): St('mark worlds, blocks with marks')
+        if stop and fails: break
+    return fails
+if __name__=='__main__':
+    if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
+    n=int(sys.argv[1]) if len(sys.argv)>1 else 100; seed=int(sys.argv[2]) if len(sys.argv)>2 else 1
+    sc=scenarios(); print('scenarios: %d of %d hold'%(sum(v for _,v in sc),len(sc)),[k for k,v in sc if not v])
+    js=JS0.scenarios(Model); print('judging scenarios on this model: %d of %d hold'%(sum(v for _,v in js),len(js)),[k for k,v in js if not v])
+    f0=JS0.check(Model,max(1,n//2),seed); f0['worlds']=f0.get('worlds',[])[:8]; print('judging worlds on this model:',f0)
+    st={}; f=check(Model,n,seed,st,stop=False); f['worlds']=f.get('worlds',[])[:8]; print(f); print(st)

@@ -5,10 +5,10 @@
 //! is marked with the rulings that made the difference.
 
 use crate::charter::CHARTER;
-use crate::event::{self, Body, Evidence, Outcome, Proposal, Target};
+use crate::event::{self, Body, Evidence, Outcome, Proposal, Target, Verdict};
 use crate::flow::Graph;
 use crate::id::Digest;
-use crate::ledger::Grant;
+use crate::ledger::{Grant, Truth};
 use crate::manifest::{Manifest, Root};
 use crate::rule::{Apart, Floor, Obligation, Rule, SET_ASIDE, Seats, WAIVE};
 use crate::scope::{Cap, Need, Range, Region};
@@ -90,6 +90,20 @@ pub struct Judgment {
 
 /// A slice that evidence is judged by, without its root.
 type Read = (Option<Vec<u8>>, Range, Root);
+
+/// Where a decision is judged: the height it lands at, and the voice of the block's maker.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct At {
+    pub(crate) below: Option<usize>,
+    pub(crate) maker: Option<Digest>,
+}
+
+/// A `certified` term's seats and apart.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Term<'r> {
+    pub(crate) seats: &'r Seats,
+    pub(crate) apart: Apart,
+}
 
 fn named(action: &str, kind: &[u8]) -> Vec<u8> {
     [action.as_bytes(), kind].concat()
@@ -306,7 +320,13 @@ impl<'a> View<'a> {
     // ---- obligations
 
     /// Every obligation on a proposal, by id: whatever applied anywhere from where it was made to here.
-    fn obligations(&self, p: usize, proposal: &'a Proposal) -> BTreeMap<Digest, &'a Obligation> {
+    /// At a landing, standing ones from proposals carried out come only from the blocks below it.
+    fn obligations(
+        &self,
+        p: usize,
+        proposal: &'a Proposal,
+        below: Option<usize>,
+    ) -> BTreeMap<Digest, &'a Obligation> {
         let l = self.ledger;
         let commons = proposal.commons.as_slice();
         let touch = |d: &Obligation| {
@@ -356,7 +376,7 @@ impl<'a> View<'a> {
                 out.insert(d.id, d);
             }
         }
-        for q in self.carried(commons) {
+        for q in self.carried(commons, below) {
             if let Some(Body::Proposal(carried)) = l.record(q).map(|r| &r.event.body) {
                 for d in carried
                     .obligations
@@ -371,14 +391,16 @@ impl<'a> View<'a> {
     }
 
     /// The proposals with standing obligations that the first reports of matched blocks on a commons'
-    /// chain name. Those without any add nothing, so only these are looked for.
-    fn carried(&self, commons: &[u8]) -> Vec<usize> {
+    /// chain name, at a landing at a height only those below it. Those without any add nothing, so only
+    /// these are looked for.
+    fn carried(&self, commons: &[u8], below: Option<usize>) -> Vec<usize> {
         let l = self.ledger;
         if self.tip().is_none_or(|c| !c.pins.contains_key(commons)) {
             return Vec::new();
         }
         let (chain, _) = self.chain_of(commons);
-        let on_chain: BTreeSet<&Digest> = chain.iter().skip(1).collect();
+        let end = below.unwrap_or(chain.len()).min(chain.len());
+        let on_chain: BTreeSet<&Digest> = chain.iter().take(end).skip(1).collect();
         let named = |q: usize| {
             let id = l.record(q).map(|r| r.event.id);
             l.cited_by.get(q).into_iter().flatten().any(|r| {
@@ -704,19 +726,36 @@ impl<'a> View<'a> {
 
     /// A proposal, judged here: at landing at a height, or else on its base or as it landed.
     pub(crate) fn judgment(&self, p: usize, below: Option<usize>) -> Rc<Judgment> {
-        if let Some(found) = self.judged.borrow().get(&(p, below)) {
+        self.judgment_as(p, below, None, false)
+    }
+
+    /// The same, with a voice apart from every `certified` term as the maker of the block judged; or the
+    /// judged decision, which verdicts sign, with every `certified` term replaced by its rule.
+    pub(crate) fn judgment_as(
+        &self,
+        p: usize,
+        below: Option<usize>,
+        maker: Option<Digest>,
+        decided: bool,
+    ) -> Rc<Judgment> {
+        let place = (p, below, maker, decided);
+        if let Some(found) = self.judged.borrow().get(&place) {
             return found.clone();
         }
-        let found = Rc::new(self.judge_now(p, below));
-        self.judged.borrow_mut().insert((p, below), found.clone());
+        let found = Rc::new(self.judge_now(place));
+        self.judged.borrow_mut().insert(place, found.clone());
         found
     }
 
-    fn judge_now(&self, p: usize, below: Option<usize>) -> Judgment {
+    fn judge_now(&self, (p, below, maker, decided): crate::view::Place) -> Judgment {
         let l = self.ledger;
         let Some(Body::Proposal(proposal)) = l.record(p).map(|r| &r.event.body) else {
             return Judgment::default();
         };
+        // Under a version this kernel lacks, no decision is judged.
+        if !l.judges_under(self.line) {
+            return Judgment::default();
+        }
         if below.is_none()
             && let Some(landed) = self.landed(p, proposal)
         {
@@ -732,7 +771,7 @@ impl<'a> View<'a> {
             return out;
         };
         let rulings = self.rulings_on(p);
-        for (id, d) in self.obligations(p, proposal) {
+        for (id, d) in self.obligations(p, proposal, below) {
             let waivers: Vec<usize> = rulings
                 .iter()
                 .filter(|(w, _, target)| {
@@ -772,9 +811,17 @@ impl<'a> View<'a> {
         {
             return out;
         }
+        let judged;
+        let rule = if decided {
+            judged = rule.judged();
+            &judged
+        } else {
+            rule
+        };
         let asides = self.asides();
-        out.open = self.holds(rule, p, proposal, &out, Some(&asides));
-        out.bare = self.holds(rule, p, proposal, &out, None);
+        let at = At { below, maker };
+        out.open = self.holds(rule, p, proposal, &out, Some(&asides), at);
+        out.bare = self.holds(rule, p, proposal, &out, None, at);
         if out.open != out.bare {
             let mut mark: BTreeSet<Digest> = out
                 .states
@@ -830,9 +877,10 @@ impl<'a> View<'a> {
         proposal: &Proposal,
         judged: &Judgment,
         asides: Option<&BTreeMap<usize, Vec<usize>>>,
+        at: At,
     ) -> bool {
         let ruled = asides.is_some();
-        let again = |r: &Rule| self.holds(r, p, proposal, judged, asides);
+        let again = |r: &Rule| self.holds(r, p, proposal, judged, asides, at);
         let subjects = || self.apart(Apart::only_subjects(), p, proposal);
         let inside = |seats: &Seats, voice: &Digest, subjects: &BTreeSet<Digest>| match seats {
             Seats::Subjects => subjects.contains(&self.voice(voice)),
@@ -920,6 +968,176 @@ impl<'a> View<'a> {
                 let side = |a: u64, b: u64| u128::from(a).saturating_mul(u128::from(b));
                 yes >= 1 && side(yes, *den) >= side(*num, all)
             }
+            Rule::Certified {
+                seats,
+                at_least,
+                rule,
+                apart,
+            } => {
+                again(rule) && {
+                    let term = Term {
+                        seats,
+                        apart: *apart,
+                    };
+                    let (voices, gone, _) = self.judges(term, p, proposal, at, ruled);
+                    self.count(&voices, &gone) >= *at_least
+                }
+            }
+        }
+    }
+
+    // ---- verdicts
+
+    /// The block a judgment puts a proposal's change onto: for the charter its last change, at a landing
+    /// the block before, and otherwise the highest block on the chain with the proposal's base root.
+    fn onto(&self, proposal: &Proposal, below: Option<usize>) -> Option<Digest> {
+        let l = self.ledger;
+        if proposal.commons == CHARTER {
+            return Some(l.charter_id(l.last_change(self.line)));
+        }
+        self.tip()?.pins.get(&proposal.commons)?;
+        let (chain, _) = self.chain_of(&proposal.commons);
+        match below {
+            Some(height) => chain.get(height.checked_sub(1)?).copied(),
+            None => chain.iter().rev().copied().find(|block| {
+                l.manifest_of(block)
+                    .is_some_and(|m| m.root(Root::Full) == proposal.base)
+            }),
+        }
+    }
+
+    /// The digest of a commons' rule entry under a charter, of its content alone.
+    fn rule_digest(&self, charter: usize, commons: &[u8]) -> Option<Digest> {
+        let text = &self.ledger.charter(charter)?.text;
+        text.manifest.get(&[b"rule/", commons].concat())
+    }
+
+    /// For a `certified` term: the voices with a current verdict on a proposal, those taken out, and the
+    /// verdicts. Current: full here, its voice live where the proposal was made and here, in the term's
+    /// seats, not set apart and not the maker's; true; naming the block judged here; with the rule and
+    /// version it signed in force at every charter block from its own to this one; and, with rulings,
+    /// signing `open`, or, bare, the judged decision open bare in its own reach. Here the judged
+    /// decision must be open, with rulings or bare (verdicts §4).
+    pub(crate) fn judges(
+        &self,
+        term: Term,
+        p: usize,
+        proposal: &Proposal,
+        at: At,
+        ruled: bool,
+    ) -> (BTreeSet<Digest>, BTreeSet<Digest>, BTreeSet<usize>) {
+        let l = self.ledger;
+        let mut gone = self.apart(term.apart, p, proposal);
+        gone.extend(at.maker);
+        let (mut voices, mut used) = (BTreeSet::new(), BTreeSet::new());
+        let decided = self.judgment_as(p, at.below, None, true);
+        if !(if ruled { decided.open } else { decided.bare }) {
+            return (voices, gone, used);
+        }
+        let onto = self.onto(proposal, at.below);
+        let subjects = match term.seats {
+            Seats::Subjects => self.apart(Apart::only_subjects(), p, proposal),
+            Seats::Range(_) => BTreeSet::new(),
+        };
+        let inside = |voice: &Digest| match term.seats {
+            Seats::Subjects => subjects.contains(voice),
+            Seats::Range(range) => range.contains(self.name_of(voice)),
+        };
+        let made = l.record(p).map_or(0, |r| r.line);
+        let live: BTreeSet<Digest> = self
+            .live_voices(made)
+            .intersection(&self.live_voices(self.line))
+            .copied()
+            .collect();
+        for k in l.verdicts.get(&p).into_iter().flatten().copied() {
+            if !self.set.has(k) {
+                continue;
+            }
+            let (Some(record), Some(truth)) = (l.record(k), l.truths.get(&k)) else {
+                continue;
+            };
+            let Body::Verdict(verdict) = &record.event.body else {
+                continue;
+            };
+            let Some((seat, _)) = self.seat_of(k) else {
+                continue;
+            };
+            let voice = self.voice(&seat);
+            if gone.contains(&voice) || !live.contains(&voice) || !inside(&voice) {
+                continue;
+            }
+            if self.level_at(k) != Level::Full || Some(verdict.at) != onto {
+                continue;
+            }
+            let signed = if ruled { verdict.open } else { truth.bare };
+            if truth.truth != Some(true) || !signed {
+                continue;
+            }
+            // The whole span: from the charter in force in its own reach to the one here.
+            let from = self.path.iter().position(|c| *c == record.line);
+            let span = from.map_or(&[][..], |from| self.path.get(from..).unwrap_or_default());
+            let stood = span.iter().all(|c| {
+                self.rule_digest(*c, &proposal.commons) == verdict.rule
+                    && l.version(*c) == verdict.kernel
+            });
+            if stood && from.is_some() {
+                voices.insert(voice);
+                used.insert(k);
+            }
+        }
+        (voices, gone, used)
+    }
+
+    /// Whether a verdict says what the kernel computes in its own reach, which is this view: the judged
+    /// decision with the change put onto the block it names, and the rule and version in force here.
+    /// Also whether the judged decision is open bare here, which nobody signs.
+    pub(crate) fn truth_of(&self, verdict: &Verdict) -> Truth {
+        let l = self.ledger;
+        let unknown = Truth {
+            truth: None,
+            bare: false,
+        };
+        let falsely = Truth {
+            truth: Some(false),
+            bare: false,
+        };
+        if !l.judges_under(self.line) {
+            return unknown;
+        }
+        let Some(p) = l.position(&verdict.proposal) else {
+            return falsely;
+        };
+        let Some(Body::Proposal(proposal)) = l.record(p).map(|r| &r.event.body) else {
+            return falsely;
+        };
+        let below = if proposal.commons == CHARTER {
+            if verdict.at != l.charter_id(l.last_change(self.line)) {
+                return falsely;
+            }
+            None
+        } else {
+            if self
+                .tip()
+                .is_none_or(|c| !c.pins.contains_key(&proposal.commons))
+            {
+                return falsely;
+            }
+            let (chain, _) = self.chain_of(&proposal.commons);
+            match chain.iter().position(|b| *b == verdict.at) {
+                Some(at) => Some(at.saturating_add(1)),
+                None => return falsely,
+            }
+        };
+        let decided = self.judgment_as(p, below, None, true);
+        let says = (verdict.rule, verdict.kernel, verdict.open);
+        let is = (
+            self.rule_digest(self.line, &proposal.commons),
+            l.version(self.line),
+            decided.open,
+        );
+        Truth {
+            truth: Some(says == is),
+            bare: decided.bare,
         }
     }
 

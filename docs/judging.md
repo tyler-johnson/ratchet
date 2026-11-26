@@ -2,13 +2,14 @@
 
 Status: draft 6. Proposed as normative, and built in `crates/kernel`. Obligations, evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
-`research/judging/model.py`, on top of the blocks model, which it doesn't change, and the kernel agrees with it on 3,096
+`research/judging/model.py`, on top of the blocks model, which it doesn't change, and the kernel agrees with it on 3,097
 worlds (section 11). The bytes are in [formats](formats.md). Drafts 1 to 5 each went to an attacker and to a second implementer writing from
 the text alone. Against draft 5 the two agreed in 7,500 worlds and 34.1 million comparisons, with a sensitivity check
 that reached every rule. Section 10 lists what broke, and this text settles each place where the second implementer had to
 guess.
 
-Out of this draft, and designed to fit later: verdicts and certificates, the strength report, and forks of a ledger.
+Out of this draft: verdicts and certificates, settled and built in [verdicts](verdicts.md); and, designed to fit later,
+the strength report and forks of a ledger.
 Section 8 says how.
 
 ## 1. Promises
@@ -326,9 +327,9 @@ event on that ledger.
 
 ## 8. Later
 
-- **Verdicts** sign the result of this section over a cut, with the marks. A rule that names several judges becomes
-  a count over verdicts, each judged in its own reach, so one orderer can't leave out a veto (blocks §8).
-- **Certificates** are enough matching verdicts. The rule language counts them the same way it counts rulings.
+- **Verdicts and certificates** are settled and built in [verdicts](verdicts.md). A verdict signs the outcome of this
+  section in its own reach; a `certified` term counts the current ones by the count rule, so leaving out a veto takes
+  that many judges who signed without it (blocks §8). A certificate is computed, not an event.
 - **The strength report** reads the rule: the fewest voices that make each term hold, by the count rule, and who can
   waive, set aside, rotate or confirm what. The best-case evaluation above is its first part.
 - **Forks of a ledger** carry obligations as definitions, so ids survive. Evidence from the old ledger counts only as
@@ -372,6 +373,12 @@ event on that ledger.
 
 "On paper" means an attack written out, then a scenario that now fails if the rule comes back. Every row runs in
 `research/judging/sim.py`.
+
+**After draft 6,** found while drafting [verdicts](verdicts.md):
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Standing obligations at a landing, in the model | The model took them from proposals named by matched blocks anywhere on the chain, not "below it" as section 7 says. A report of a block whose reach held a block above, its first report revoked, was unmatched by the obligation of the block above | The model, its second computation and the kernel take only blocks below (A141) |
 
 **Draft 5,** by an attacker's scripts and the second implementation:
 
@@ -464,14 +471,14 @@ shares only levels and manifests with the model.
 
 | Test | Result |
 | --- | --- |
-| Scenarios: every attack on drafts 1 to 5 and the comparison's cases, A11, A46, A50, A51, A53 to A55, A57 to A62, A80 to A105, floors, narrowing, citing, lifting, rotation | 88 of 88 |
+| Scenarios: every attack on drafts 1 to 5 and the comparison's cases, A11, A46, A50, A51, A53 to A55, A57 to A62, A80 to A105, A141, floors, narrowing, citing, lifting, rotation | 89 of 89 |
 | States and decisions against the second computation, two seeds of 1,000 worlds | 0 differences in 20,609 judgments and 4,689 landings, 134 blocks with first reports naming two proposals, 61 geneses refused |
 | Honest evidence that carried | 3,674 times, 0 wrong |
 | Every ended or revoked key attacking | 704 worlds, nothing raised, opened, removed or given a path |
 | Counts against the fewest capturing voices by brute force; seats vouching freely for each other | 0 differences; never more than themselves |
 | A state changed by a ruling, or a decision | 270 and 47 times, always marked, naming the set-aside that mattered |
 | Every adopted charter, its live seats cooperating | Something could always be changed |
-| Deliberately broken models caught | 115 of 115. Each that survived a first run was a rule the random worlds never reached, and now has a scenario |
+| Deliberately broken models caught | 116 of 116. Each that survived a first run was a rule the random worlds never reached, and now has a scenario |
 | A second implementation from the text | Against draft 3, 0 differences in 34.7 million comparisons. Against draft 4, 5,329 in 35.6 million, from four causes, all settled. Against draft 5, 0 in 34.1 million, every rule reached |
 
 `research/blocks/sim.py` still passes unchanged: this model loads the blocks model and changes nothing in it. The
@@ -483,7 +490,7 @@ details.
 
 | Test | Result |
 | --- | --- |
-| Kernel against model: the 88 scenarios as 96 worlds, and 3,000 random ones | 0 differences in 171,521 events, 69,054 judgments, 46,251 obligation states and 361,180 levels |
+| Kernel against model: the 89 scenarios as 97 worlds, and 3,000 random ones | 0 differences in 172,780 events, 70,063 judgments, 47,948 obligation states and 367,889 levels |
 | What the model can't express (below) | Each a case in `crates/sim/tests/judging_cases.rs` |
 | Mutated kernel: 389 mutants of the new files | 4 survive, each apparently equivalent |
 | Cost: 20,000 events, Ed25519, one core | 38.7 seconds to admit, 3.0 to judge, 241 MB at most. Admission is still quadratic, and needs an index |

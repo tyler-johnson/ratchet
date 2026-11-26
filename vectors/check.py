@@ -136,6 +136,7 @@ def rule(r,depth=1):
     elif op==5: need(len(a)==2 and isinstance(a[0],bytes)); action(a[1])
     elif op==6: need(len(a)==3); action(a[0]); seats(a[1]); apart(a[2])
     elif op==7: need(len(a)==3); rng(a[0],a[1]); rule(a[2],depth+1)
+    elif op==8: need(len(a)==4); seats(a[0]); need(isinstance(a[1],int) and a[1]>=1); rule(a[2],depth+1); apart(a[3])   # certified (verdicts.md)
     else: raise No()
 def definition(d):
     """An obligation's definition, with no default written. Returns its id."""
@@ -157,6 +158,7 @@ v=json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'events
 gb=h(v['genesis']['bytes']); g=decode(gb); gid=digest(T%'genesis',gb); assert gid==h(v['genesis']['id'])
 enc_bytes=lambda b: (bytes([0x40+len(b)]) if len(b)<24 else bytes([0x58,len(b)]))+b
 keys={}
+versions=g[2]; assert isinstance(versions,list) and versions and all(isinstance(x,int) and x>0 for x in versions) and versions==sorted(set(versions)),'kernel versions'
 for name,content in g[3].items():
     if not name.startswith(b'seat/'): continue
     sid=digest(T%'seat',b'\x82'+enc_bytes(gid)+enc_bytes(name[5:]))
@@ -164,6 +166,8 @@ for name,content in g[3].items():
 for name,content in g[3].items():
     if name.startswith(b'rule/'): rule(decode(content))
     if name.startswith(b'root/'): assert decode(content)=={} and b'seat/'+name[5:] in g[3]
+    if name==b'kernel': assert decode(content) in versions,'a kernel entry names a listed version'
+entry=lambda name: digest(T%'entry',g[3][name])
 known={}; used=set(); defs={}; empty={}; kinds=set()
 for row in v['events']:
     n,body,sig=decode(h(row['wire'])); assert n==1 and len(sig)==64
@@ -192,6 +196,10 @@ for row in v['events']:
             part={n:(v if view==0 else True) for n,v in version.items() if lo<=n and (hi is None or n<hi)}
             assert trie(part)==root,'a slice root'
     if e[1]=='vouch': assert set(b_)=={0} and b_[0] in keys and b_[0] not in known
+    if e[1]=='verdict':
+        assert set(b_)=={0,1,2,3,4} and known[b_[0]][1]=='proposal' and b_[4] in (0,1) and isinstance(b_[3],int) and b_[3]>=0
+        commons=known[b_[0]][6][1][0]; assert b_[2] is None or b_[2]==entry(b'rule/'+commons),'a rule digest is of its entry'
+        assert len(b_[1])==33 and (b_[1]==gid or commons!=b'charter' or b_[1] in known)
     if e[1]=='ruling':
         form=b_[1][0]; action=b_[0]
         assert form==(2 if action==b'waive' else 3 if action==b'set-aside' else min(form,1)),'a ruling pairs its action and target'
@@ -201,7 +209,7 @@ for c in v['not-cbor']:
     try: decode(h(c))
     except Bad: continue
     sys.exit('accepted '+c)
-assert used=={1,2} and {'proposal','obligation','evidence','vouch','ruling'}<=kinds
+assert used=={1,2} and {'proposal','obligation','evidence','vouch','ruling','verdict'}<=kinds
 # ---- what isn't one: each definition, rule and pairing above refuses a damaged copy
 d=next(iter(defs.values()))
 for bad in ({**d,5:1},{**d,6:0},{**d,3:[b'b',b'a']},{**d,4:[b'',None]},{**d,9:False},{**d,11:0},{**d,1:b'z',2:b'a'}):
@@ -211,9 +219,9 @@ for bad in ({**d,5:1},{**d,6:0},{**d,3:[b'b',b'a']},{**d,4:[b'',None]},{**d,9:Fa
 nest=[2]
 for _ in range(7): nest=[1,[nest]]
 rule(nest)
-for bad in ([1,[nest]],[3,b'waive',0,1,0],[4,b'a',0,3,2,0],[6,b'veto',1,0],[0,[]],[2,0]):
+for bad in ([1,[nest]],[8,0,1,nest,0],[3,b'waive',0,1,0],[4,b'a',0,3,2,0],[6,b'veto',1,0],[0,[]],[2,0],[8,0,0,[2],0],[8,0,1,[2]],[8,0,1,[2],8]):
     try: rule(bad)
     except No: continue
     sys.exit('read a bad rule')
 assert trie({})==digest(T%'trie',enc([b'',None,[]]))
-print('genesis, %d seats, %d events (%d obligations defined, slices on real tries) and %d refusals agree'%(len(v['seats']),len(known),len(defs),len(v['not-cbor'])))
+print('genesis, %d seats, %d events (%d obligations defined, a verdict, slices on real tries) and %d refusals agree'%(len(v['seats']),len(known),len(defs),len(v['not-cbor'])))

@@ -595,7 +595,7 @@ fn charter_entries_of_judging_read_strictly() {
         Genesis::read(&encode(&fields([
             (0, int(1)),
             (1, int(1)),
-            (2, list(vec![Value::Text("0".into())])),
+            (2, list(vec![int(1)])),
             (3, Value::Map(charter)),
             (6, Value::Bytes(vec![9; 16])),
         ])))

@@ -117,6 +117,18 @@ pub enum Rule {
         /// What must hold.
         rule: Box<Rule>,
     },
+    /// Its rule holds, and the voices with a current verdict on the proposal count for at least that
+    /// many (verdicts §4).
+    Certified {
+        /// Whose verdicts.
+        seats: Seats,
+        /// How many.
+        at_least: u64,
+        /// What must hold besides, and what the judges sign.
+        rule: Box<Rule>,
+        /// Whose verdicts don't count.
+        apart: Apart,
+    },
 }
 
 impl Rule {
@@ -125,17 +137,61 @@ impl Rule {
         read_rule(value, 1)
     }
 
-    /// The actions it counts toward opening: those in `count`, `share-of` and `by` terms.
+    /// The actions it counts toward opening: those in `count`, `share-of` and `by` terms. Verdicts
+    /// sponsor nobody.
     pub(crate) fn counted(&self, out: &mut Vec<Vec<u8>>) {
         match self {
             Rule::All(rules) | Rule::Any(rules) => rules.iter().for_each(|r| r.counted(out)),
-            Rule::Changes { rule, .. } => rule.counted(out),
+            Rule::Changes { rule, .. } | Rule::Certified { rule, .. } => rule.counted(out),
             Rule::Count { action, .. } | Rule::ShareOf { action, .. } | Rule::By { action, .. } => {
                 if !out.contains(action) {
                     out.push(action.clone());
                 }
             }
             Rule::Met | Rule::None { .. } => {}
+        }
+    }
+
+    /// Whether it has a `certified` term anywhere.
+    pub fn is_certified(&self) -> bool {
+        match self {
+            Rule::All(rules) | Rule::Any(rules) => rules.iter().any(Rule::is_certified),
+            Rule::Changes { rule, .. } => rule.is_certified(),
+            Rule::Certified { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The judged rule, which verdicts sign: every `certified` term replaced by its rule.
+    pub fn judged(&self) -> Rule {
+        match self {
+            Rule::All(rules) => Rule::All(rules.iter().map(Rule::judged).collect()),
+            Rule::Any(rules) => Rule::Any(rules.iter().map(Rule::judged).collect()),
+            Rule::Changes { names, rule } => Rule::Changes {
+                names: names.clone(),
+                rule: Box::new(rule.judged()),
+            },
+            Rule::Certified { rule, .. } => rule.judged(),
+            other => other.clone(),
+        }
+    }
+
+    /// Its `certified` terms, each before those inside it.
+    pub fn certified_terms(&self) -> Vec<&Rule> {
+        let mut out = Vec::new();
+        self.terms(&mut out);
+        out
+    }
+
+    fn terms<'a>(&'a self, out: &mut Vec<&'a Rule>) {
+        match self {
+            Rule::All(rules) | Rule::Any(rules) => rules.iter().for_each(|r| r.terms(out)),
+            Rule::Changes { rule, .. } => rule.terms(out),
+            Rule::Certified { rule, .. } => {
+                out.push(self);
+                rule.terms(out);
+            }
+            _ => {}
         }
     }
 }
@@ -188,6 +244,12 @@ fn read_rule(value: Value, depth: usize) -> Option<Rule> {
         7 => Rule::Changes {
             names: shape::range(next()?, next()?)?,
             rule: Box::new(read_rule(next()?, depth.saturating_add(1))?),
+        },
+        8 => Rule::Certified {
+            seats: seats(next()?)?,
+            at_least: shape::natural(next()?).filter(|n| *n >= 1)?,
+            rule: Box::new(read_rule(next()?, depth.saturating_add(1))?),
+            apart: Apart::read(next()?)?,
         },
         _ => return None,
     };

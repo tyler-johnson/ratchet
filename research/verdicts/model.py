@@ -1,0 +1,306 @@
+"""The rules of docs/verdicts.md, draft 11: verdicts, certificates and the `certified` term. Built on
+research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
+there changes. Five of its plain functions learn the new term and kind in that copy only.
+
+A verdict is an event of kind 'verdict' with body dict(p=proposal, at=the block it judges the change onto (for the
+charter, the last charter block that changed an entry, or G; otherwise a block id of the proposal's commons), rule=digest of the rule entry or None, kernel=version,
+result='open' or 'closed'), and nothing else: it signs the outcome, never marks or bare results, which anyone who
+may give evidence could flip without changing it. Its cut is its own reach. A rule
+may hold ('certified',scope,t,apart,rule), which docs/verdicts.md writes certified(by, at-least, rule, apart). The kernel version in force is the charter's 'kernel' entry, ('kernel',n),
+and the first of the ledger's versions (kernels=, genesis's list) when there is none; an entry outside the list doesn't
+read. A model built with impl=a set of versions is a kernel that implements only those: it holds, by refusing, a charter
+block it can't judge, gives a report it can't judge the status 'held', and leaves such a verdict's truth unknown."""
+import os, types
+_p=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','judging','model.py')
+J=types.ModuleType('judging'); J.__file__=_p; exec(compile(open(_p).read(),_p,'exec'),J.__dict__)
+B=J.B
+G,Ev,bits,digest,root_of,apply,inr,ob,oid,D,ALL=J.G,J.Ev,J.bits,J.digest,J.root_of,J.apply,J.inr,J.ob,J.oid,J.D,J.ALL
+KERNEL=1
+# ---- the judging model's plain functions, taught the new term, in this copy only
+_rule_ok,_counted,_nones,_shape,_need=J.rule_ok,J.counted,J.nones,J.shape,J.need
+def scope_ok(sc): return sc=='subjects' or isinstance(sc,tuple) and len(sc)==2 and J.rng_ok(*sc)
+def rule_ok(r,d=0):
+    if isinstance(r,tuple) and r and r[0]=='certified':
+        a=r[1:]
+        return d<=7 and len(a)==4 and scope_ok(a[0]) and isinstance(a[1],int) and a[1]>=1 and isinstance(a[2],tuple) and set(a[2])<=J.FLAGS and rule_ok(a[3],d+1)
+    return _rule_ok(r,d)
+def counted(r): return counted(r[4]) if r[0]=='certified' else _counted(r)      # verdicts sponsor nobody
+def nones(r,nm): return nones(r[4],nm) if r[0]=='certified' else _nones(r,nm)
+def need(e): return 'verdict' if e.kind=='verdict' else _need(e)
+def kernel_ok(v): return isinstance(v,tuple) and len(v)==2 and v[0]=='kernel' and isinstance(v[1],int) and v[1]>=1
+def shape(new,old):
+    # a kernel entry is checked against the ledger's list where a charter block is judged (Model.charter_block)
+    return _shape(new,old)
+J.rule_ok,J.counted,J.nones,J.need,J.shape,B.adoptable=rule_ok,counted,nones,need,shape,shape
+J.EXACT=J.EXACT+('kernel',)                                                           # never a free name
+def strip(r):
+    """The judged rule: every certified term replaced by its rule."""
+    if r[0] in('all','any'): return (r[0],)+tuple(strip(x) for x in r[1:])
+    if r[0]=='changes': return r[:3]+(strip(r[3]),)
+    return strip(r[4]) if r[0]=='certified' else r
+def has_cert(r):
+    if r[0] in('all','any'): return any(has_cert(x) for x in r[1:])
+    if r[0]=='changes': return has_cert(r[3])
+    return r[0]=='certified'
+def kver(ch,first=KERNEL):
+    v=ch.state.get('kernel'); return v[1] if v else first
+VERDICT=('p','at','rule','kernel','result')
+def rdig(ch,X):
+    v=ch.state.get('rule/'+X); return None if v is None else digest('rule',v)
+def last_change(c):
+    """The charter block that made the charter's content: the last on the line that changed an entry. Checkpoints don't."""
+    while c.up is not None and not c.change: c=c.up
+    return c.at
+class Model(J.Model):
+    def __init__(s,genesis,evs,impl=None,kernels=(1,2,3)):
+        s.forced={}; s.truth={}; s.ownbare={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set()
+        ks=s.kernels; listed=bool(ks) and all(isinstance(v,int) and v>=1 for v in ks) and all(a<b for a,b in zip(ks,ks[1:]))   # rising, none twice
+        s.badk=not listed or 'kernel' in genesis and not(kernel_ok(genesis['kernel']) and genesis['kernel'][1] in ks)
+        super().__init__(genesis,evs); s.fit=s.fit and not s.badk
+    def kv(s,ch): return kver(ch,s.kernels[0])
+    def chain(s,R,X,ch=None):
+        f=s.forced.get((R,X)) if s.forced else None
+        return f if f is not None else super().chain(R,X,ch)
+    def admit(s,e):
+        if s.badk: s.E.append(None); s.reach.append(0); return None                  # genesis names a version the ledger doesn't list
+        return super().admit(e)
+    # ---- what is an event
+    def refs(s,e):
+        out=super().refs(e)
+        if e.kind=='verdict':
+            p=e.body['p']; out.add(p)
+            if isinstance(p,int) and 0<=p<len(s.E) and s.E[p] is not None and s.E[p].kind=='proposal' and s.E[p].body['commons']=='charter' and isinstance(e.body['at'],int): out.add(e.body['at'])   # a charter at is a reference
+        return out
+    def reads(s,n):
+        e=s.E[n]
+        if e.kind!='verdict': return super().reads(n)
+        b=e.body
+        if set(b)!=set(VERDICT) or s.E[b['p']].kind!='proposal': return False
+        ok_at=b['at']==G or isinstance(b['at'],int) if s.E[b['p']].body['commons']=='charter' else b['at']==G or isinstance(b['at'],(str,int))   # a charter at must be an event
+        return ok_at and b['result'] in('open','closed') and isinstance(b['kernel'],int) and not isinstance(b['kernel'],bool) and b['kernel']>=0 \
+            and (b['rule'] is None or isinstance(b['rule'],str))
+    # ---- the orderer of the block being judged is apart from its verdicts
+    def charter_block(s,n):
+        for name,_,to in s.E[n].body['change']:
+            if name=='kernel' and to is not None and not(kernel_ok(to) and to[1] in s.kernels): return None      # a version the ledger doesn't list
+        keep=s.ord; s.ord=s.vo(s.seat_of(n))
+        try: c=super().charter_block(n)
+        finally: s.ord=keep
+        if c is not None: c.change=bool(s.E[n].body['change'])
+        return c
+    def world_block(s,n):
+        keep=s.ord; s.ord=s.vo(s.seat_of(n)); r=s.reach[n]&~(1<<n)
+        try: v=super().world_block(n)
+        finally: s.ord=keep
+        if v and v[2] and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)   # held: its status can't be judged here
+        return v
+    def status(s,R,X,b,ch=None):
+        ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch)
+        lo=s.left_out(evs,X,h,ch)
+        if s.unknown and any(j in s.unknown for j in evs):                         # unmatched first, from what can be judged
+            if lo is True or any(not s.valid[j][2] or not s.valid[j][1] for j in evs if j not in s.unknown): return 'unmatched'
+            return 'held'
+        st=super().status(R,X,b,ch)
+        if st!='matched': return st
+        return 'held' if lo=='held' else 'unmatched' if lo else st
+    def first_pin(s,X,b,ch):
+        """The first charter block on the line whose pinned chain of X passes through block b: it pins b or one above it."""
+        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)
+    def settled(s,Rs,X,h,pin,ch_):
+        """The chains a re-judgment over Rs takes from the pin: below the report on its own commons where Rs's chain
+        doesn't hold the block before, and on every other commons where Rs's chain doesn't extend what the pin pinned, the
+        pin's chain up to the highest block Rs holds a report of. None if the report's own commons can't be settled."""
+        out={}
+        for Y in pin.pins:
+            if Y not in ch_.pins: continue
+            c,_=s.chain(Rs,Y,ch_); st=s.back(pin.pins[Y])
+            if Y==X: continue
+            if c[:len(st)]==st: continue                                                  # Rs's own chain goes past the pin
+            held=[i for i,x in enumerate(st) if x==G or any(e in s.valid and s.valid[e][0]==x for e in bits(Rs))]
+            out[(Rs,Y)]=(st[:held[-1]+1],False)
+        return out
+    def pin_judgments(s,evs,X,h,ch):
+        """At its first pin, each first report judged again: those that left out a charter block that changed an entry,
+        under a rule with a certified term at the report or at any block it left out. Left out, for each report alone: a
+        charter block on the line after the one in force in its reach that doesn't reach it. Each is judged as if its maker
+        had also cited the last left-out block that changed an entry: over its own reach and that block's, as of the block
+        before, its maker apart, with chains as the pin settles them where that set's own don't hold them. Gives (report,
+        judgment), or 'held' where the judgment is under a version this kernel lacks."""
+        if not evs: return []
+        pin=s.first_pin(X,s.valid[evs[0]][0],ch)
+        if pin is None: return []
+        path=s.path(ch); out=[]
+        for j in evs:
+            p=s.E[j].body['proposal']
+            if p is None or s.E[p].kind!='proposal': continue
+            cj=s.line(s.reach[j]&~(1<<j)); left=[c for c in path[path.index(cj)+1:path.index(pin)] if not (c.reach>>j)&1]
+            changed=[c for c in left if s.E[c.at].body['change']]
+            if not changed or not any(c.state.get('rule/'+X) is not None and has_cert(c.state['rule/'+X][1]) for c in [cj]+left): continue
+            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)
+            if s.impl is not None and s.kv(ch_) not in s.impl: out.append((j,'held')); continue
+            prev=s.E[j].body['prev']; forced=s.settled(Rs,X,h,pin,ch_)
+            c_=s.chain(Rs,X,ch_)[0] if X in ch_.pins else []
+            if not (X in ch_.pins and len(c_)>=h and c_[h-1]==prev):
+                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)                             # below the report, the chain the pin settles
+            if not forced: out.append((j,s.judge(p,Rs,ch_,h,s.vo(s.seat_of(j))))); continue
+            keep,keepf,s.memo,s.forced=s.memo,s.forced,{},forced                       # nested in another, restored after
+            try: out.append((j,s.judge(p,Rs,ch_,h,s.vo(s.seat_of(j)))))
+            finally: s.forced,s.memo=keepf,keep
+        return out
+    def block_marks(s,R,X,b,ch=None):
+        """A block's marks: over its first reports, the union of each one's own judgment's marks and, where the pin judged it
+        again, that judgment's marks, matched or not."""
+        ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch); out=set()
+        for j in evs:
+            p=s.E[j].body['proposal']
+            if p is None or s.E[p].kind!='proposal': continue
+            r=s.reach[j]&~(1<<j); out|=set(s.judge(p,r,s.line(r),h,s.vo(s.seat_of(j)))['mark'])
+        for _,J in s.pin_judgments(evs,X,h,ch):
+            if J not in (None,'held'): out|=set(J['mark'])
+        return out
+    def left_out(s,evs,X,h,ch):
+        """True if some report judged again at the pin is closed there (or the block before isn't on its chain); else
+        'held' if some re-judgment is under a version this kernel lacks. Unmatched comes first."""
+        js=s.pin_judgments(evs,X,h,ch)
+        if any(J is None or J!='held' and not J['open'] for _,J in js): return True
+        return 'held' if any(J=='held' for _,J in js) else False
+    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,s.ord)['open']
+    def could_report(s,u,R,ch,X):
+        """Whether the next event on a grant's chain, reaching R, would be a valid report on X: it holds order, within
+        its limits, no share on its path has an at-block ending, no cut in R is on any grant of its path, its shares are
+        full, its chain hasn't branched, and X is pinned and not halted."""
+        g=s.grants[u]; path=g['path']; mine=[j for j in bits(R) if s.E[j].under==u]
+        nxt=max((s.E[j].seq for j in mine),default=-1)+1
+        if 'order' not in g['acts'] or not g['sound'] or g['max'] is not None and nxt>=g['max']: return False
+        if path[0][1]!=G and not (R>>path[0][1])&1 or any(not (R>>q)&1 for q in path[1:]): return False   # its seat's block and its shares are in R
+        if any(s.grants[q]['at'] is not None for q in path[1:]) or any(s.cuts(q,R,ch) for q in path): return False
+        if not all(s.full(q,R,ch) for q in path[1:]) or s.branch(u,R,ch) is not None: return False
+        return X in ch.pins and not s.chain(R,X,ch)[1]
+    def permits(s,p,R,actor):
+        """Whether a certificate permits an act: the actor's next event, a report of it from R onto the head, would be a
+        valid report, and matched."""
+        ch=s.line(R); X=s.E[p].body['commons']
+        if X=='charter' or not s.could_report(actor,R,ch,X): return False
+        return s.judge(p,R,ch,len(s.chain(R,X,ch)[0]),s.vo(s.grants[actor]['path'][0]))['open']
+    def landed(s,p,R,ch):
+        """As judging's, with the voice that made the block, so that it stays apart there."""
+        X=s.E[p].body['commons']
+        if X=='charter':
+            for c in s.path(ch)[1:]:
+                if s.E[c.at].body['proposal']==p: return (p,c.reach&~(1<<c.at),c.up,None,s.vo(s.seat_of(c.at)))
+            return None
+        if X not in ch.pins: return None
+        for h,bid in enumerate(s.chain(R,X,ch)[0][1:],1):
+            if s.status(R,X,bid,ch)=='matched':
+                js=[j for j in s.reports(bid,h,R,X,ch) if s.E[j].body['proposal']==p]
+                if js: r=s.reach[js[0]]&~(1<<js[0]); return (p,r,s.line(r),h,s.vo(s.seat_of(js[0])))
+        return None
+    # ---- decisions: judging's, with the orderer, and the judged decision (stripped) for verdicts
+    def judge(s,p,R,ch=None,below=None,orderer=None,stripped=False):
+        ch=ch or s.line(R); key=('vjudge',p,R,ch.at,below,orderer,stripped)
+        if key in s.memo: return s.memo[key]
+        X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X)
+        out=dict(states={},open=False,bare=False,mark=set(),V=None,below=below,orderer=orderer)
+        if s.impl is not None and s.kv(ch) not in s.impl: s.memo[key]=out; return out          # another version: nothing judged
+        if below is None:
+            at=s.landed(p,R,ch)
+            if at is not None:
+                Jl=s.judge(*at,stripped); out=dict(Jl,open=False,bare=False,mark=set()); s.memo[key]=out; return out
+        V=out['V']=s.version(p,R,ch,below)
+        if V is None: s.memo[key]=out; return out
+        A=s.asides(R,ch)
+        for i,d in s.obligations(p,R,ch,below).items():
+            w=[j for j in bits(R) if s.E[j].kind=='ruling' and s.E[j].body['say']=='waive' and s.E[j].body['target']==p and s.E[j].body['ob']==i and s.level(j,R,ch)==2]
+            st,cur=s.state(d,p,R,ch,V,set(A),bool(w)); bare,_=s.state(d,p,R,ch,V,set(),False)
+            mk=set(w)|{r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs} if st!=bare else set()
+            out['states'][i]=(st,bare,mk,cur)
+        if rule is None or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below): s.memo[key]=out; return out
+        r=strip(rule[1]) if stripped else rule[1]
+        out['open']=s.holds(r,p,R,ch,out,True); out['bare']=s.holds(r,p,R,ch,out,False)
+        if out['open']!=out['bare']:
+            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|{r for t,rs in A.items() if s.E[t].kind=='ruling' and s.E[t].body['target']==p for r in rs}
+        s.memo[key]=out; return out
+    def holds(s,r,p,R,ch,Jd,ruled):
+        if r[0]!='certified': return super().holds(r,p,R,ch,Jd,ruled)
+        if not s.holds(r[4],p,R,ch,Jd,ruled): return False
+        V,gone,_=s.judges(r,p,R,ch,Jd['below'],Jd['orderer'],ruled)
+        return s.count(*s.graph(R,ch),V,gone)>=r[2]
+    # ---- verdicts
+    def onto(s,p,R,ch,below):
+        """The block a judgment puts the proposal's change onto: the charter in force, the block before a landing, or
+        where nothing lands, the proposal's base."""
+        X=s.E[p].body['commons']
+        if X=='charter': return last_change(ch)
+        if X not in ch.pins: return None
+        c=s.chain(R,X,ch)[0]
+        if below is not None: return c[below-1]
+        return next((x for x in c[::-1] if root_of(s.manifest(x))==s.E[p].body['base']),None)
+    def true(s,j):
+        """Whether a verdict says what the kernel computes in its own reach: the judged decision with the change put
+        onto the block it names, and the rule and kernel version in force there. Fixed once it is an event. Also keeps
+        whether the judged decision was open bare there, which is computed and never signed."""
+        if j not in s.truth:
+            b=s.E[j].body; p=b['p']; r=s.reach[j]&~(1<<j); ch=s.line(r); X=s.E[p].body['commons']; below=None
+            if s.impl is not None and s.kv(ch) not in s.impl: s.truth[j]=None; return None         # unknown here: held, never false
+            if X=='charter': ok=b['at']==last_change(ch)
+            else:
+                c=s.chain(r,X,ch)[0] if X in ch.pins else []
+                ok=b['at'] in c; below=c.index(b['at'])+1 if ok else None
+            if ok:
+                jd=s.judge(p,r,ch,below,None,True); s.ownbare[j]=jd['bare']
+                ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')
+            s.truth[j]=ok
+        return s.truth[j]
+    def judges(s,r,p,R,ch,below,orderer,ruled=True):
+        """The voices whose verdicts are current for a certified term, those set apart, and the verdicts. Current: full,
+        live where the proposal was made and still, in scope, not apart and not the orderer, true, signing the block
+        judged here, with the rule and kernel version it signed in force at every charter block from its own to this one,
+        and, ruled, signing open; bare, the judged decision open bare in its own reach. Here it must be open, ruled or bare."""
+        key=('judges',r,p,R,ch.at,below,orderer,ruled)
+        if key in s.memo: return s.memo[key]
+        _,sc,t,ap,_=r; E,_=s.graph(R,ch); gone=s.apart(ap,p,ch,E)|(frozenset([orderer]) if orderer is not None else frozenset())
+        jd=s.judge(p,R,ch,below,None,True); X=s.E[p].body['commons']; V=set(); used=set()
+        if jd['open' if ruled else 'bare']:
+            at=s.onto(p,R,ch,below); path=s.path(ch)
+            subj=s.apart(('subjects',),p,ch,E) if sc=='subjects' else None
+            inside=lambda v: v in subj if subj is not None else inr(v[2],*sc)
+            L=s.live(s.line(s.reach[p]))&s.live(ch)
+            for j in bits(R):
+                e=s.E[j]
+                if e.kind!='verdict' or e.body['p']!=p: continue
+                v=s.vo(s.seat_of(j)); b=e.body
+                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue
+                if b['at']!=at or ruled and b['result']!='open' or not s.true(j) or not ruled and not s.ownbare[j]: continue
+                cv=s.line(s.reach[j]&~(1<<j))
+                if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span
+                V.add(v); used.add(j)
+        s.memo[key]=(V,gone,used); return s.memo[key]
+    # ---- adoption: the best case, with some orderer apart
+    def could_open(s,c,r):
+        """Judging's, with its walk for range ends going into certified terms, and with some orderer apart."""
+        rule=c.state['rule/charter'][1]; live=set(c.live.values())
+        E=frozenset({(a,t) for x in s.path(c)[1:] for t,sp in x.sponsors.items() for a in sp})
+        roots=frozenset(s.roots(c)); ends={''}
+        def walk(x):
+            if x[0] in('all','any'): [walk(y) for y in x[1:]]
+            if x[0]=='changes': ends.update(y for y in x[1:3] if y is not None); walk(x[3])
+            if x[0]=='certified': walk(x[4])
+        walk(rule); ends|={D(v[1])[k] for n,v in c.state.items() if n.startswith('oblige/') for k in('lo','hi') if D(v[1])[k] is not None}
+        b=sorted(ends); names=[x for x in (J.free(lo,hi) for lo,hi in zip(b,b[1:]+[None])) if x is not None]
+        waivers=frozenset(s.vo(x) for x in live if 'waive' in s.grants[x]['acts'])
+        if any(n.startswith('oblige/') and D(v[1])['commons']=='charter' for n,v in c.state.items()) and s.count(E,roots,waivers)<2: return False   # clearing rests on no one voice
+        for o in sorted({s.vo(x) for x in live if 'order' in s.grants[x]['acts']},key=repr) if has_cert(rule) else [None]:
+            s.bo=o
+            try:
+                if any(s.best(rule,a,nm,c,E,roots,live,nones(rule,nm)) for a in live if 'propose' in s.grants[a]['acts'] for nm in names): return True
+            finally: s.bo=None
+        return False
+    def best(s,r,a,nm,c,E,roots,live,no):
+        if r[0]!='certified': return super().best(r,a,nm,c,E,roots,live,no)
+        _,sc,t,ap,inner=r
+        if not s.best(inner,a,nm,c,E,roots,live,no): return False
+        gone={s.vo(a)} if 'author' in ap or 'sponsors' in ap else set()
+        if 'sponsors' in ap: gone|=s.admitted(s.vo(a),c)
+        if s.bo is not None: gone.add(s.bo)
+        within=lambda x: sc!='subjects' and inr(x[2],*sc)                         # a single free name has no subjects
+        return s.count(E,roots,{s.vo(x) for x in live if within(x) and 'verdict' in s.grants[x]['acts']},frozenset(gone))>=t

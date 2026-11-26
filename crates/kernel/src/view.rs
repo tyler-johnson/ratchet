@@ -6,7 +6,7 @@ use crate::event::{Body, Report};
 use crate::flow::Graph;
 use crate::id::Digest;
 use crate::judge::Judgment;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, Rejudged};
 use crate::manifest::Root;
 use crate::scope::Range;
 use std::cell::RefCell;
@@ -26,7 +26,11 @@ pub enum Level {
 }
 
 /// A commons' standing blocks from genesis, and whether it is halted after them.
-type Chain = (Vec<Digest>, bool);
+pub(crate) type Chain = (Vec<Digest>, bool);
+
+/// A judgment's place: the proposal, the height it lands at, the voice apart as the block's maker, and
+/// whether it is the judged decision, with every `certified` term replaced by its rule.
+pub(crate) type Place = (usize, Option<usize>, Option<Digest>, bool);
 
 /// Counts already made, by targets and the voices taken out.
 type Counts = BTreeMap<(BTreeSet<Digest>, BTreeSet<Digest>), u64>;
@@ -53,12 +57,13 @@ pub struct View<'a> {
     levels: RefCell<BTreeMap<usize, Level>>,
     branches: RefCell<BTreeMap<Digest, Option<u64>>>,
     chains: RefCell<BTreeMap<Vec<u8>, Chain>>,
+    /// Chains taken as given, not found: those a first pin settles where it judges a report again.
+    forced: BTreeMap<Vec<u8>, Chain>,
     reaches: RefCell<BTreeMap<usize, Bits>>,
     pub(crate) graph: RefCell<Option<Rc<Graph>>>,
     pub(crate) counts: RefCell<Counts>,
-    /// Judgments, by proposal and the height landed at, if any.
-    #[allow(clippy::type_complexity)]
-    pub(crate) judged: RefCell<BTreeMap<(usize, Option<usize>), Rc<Judgment>>>,
+    /// Judgments, by their place.
+    pub(crate) judged: RefCell<BTreeMap<Place, Rc<Judgment>>>,
     pub(crate) asides: RefCell<Option<Asides>>,
     /// Roots of manifests restricted to ranges, by the manifest's root.
     pub(crate) slices: RefCell<BTreeMap<(Digest, Range, Root), Digest>>,
@@ -66,7 +71,17 @@ pub struct View<'a> {
 
 impl<'a> View<'a> {
     pub(crate) fn new(ledger: &'a Ledger, set: Bits, line: usize) -> Self {
+        Self::forced(ledger, set, line, BTreeMap::new())
+    }
+
+    pub(crate) fn forced(
+        ledger: &'a Ledger,
+        set: Bits,
+        line: usize,
+        forced: BTreeMap<Vec<u8>, Chain>,
+    ) -> Self {
         View {
+            forced,
             ledger,
             set,
             line,
@@ -118,16 +133,43 @@ impl<'a> View<'a> {
             .then(|| self.chain_of(commons))
     }
 
-    /// A standing block's status: `matched`, `unmatched` or `uncertified`.
+    /// A standing block's status: `matched`, `unmatched`, `uncertified`, or `held` where it rests on a
+    /// judgment under a version this kernel lacks. Once pinned, also as its first pin judged its first
+    /// reports again: unmatched first, then held (verdicts §6).
     pub fn status(&self, block: &Digest) -> &'static str {
-        let reports = self.reports_of(block);
+        let pin = self.first_pin(block);
+        let reports = match pin.and_then(|c| c.reports.get(block)) {
+            Some(found) => found.clone(),
+            None => self.reports_unpinned(block),
+        };
         let valid = |at: &usize| self.ledger.valid.get(at);
+        let again = pin
+            .and_then(|c| c.rejudged.get(block))
+            .map_or(&[][..], Vec::as_slice);
+        let sunk = again
+            .iter()
+            .any(|(_, r)| matches!(r, Rejudged::Judged(j) if !j.open));
+        let held = again.iter().any(|(_, r)| matches!(r, Rejudged::Held));
+        if reports.iter().any(|at| valid(at).is_some_and(|v| v.held)) {
+            let known = reports.iter().filter_map(valid).filter(|v| !v.held);
+            return if sunk || known.into_iter().any(|v| !v.named || !v.matched) {
+                "unmatched"
+            } else {
+                "held"
+            };
+        }
         if !reports.is_empty()
             && reports
                 .iter()
                 .all(|at| valid(at).is_some_and(|v| v.matched))
         {
-            "matched"
+            if sunk {
+                "unmatched"
+            } else if held {
+                "held"
+            } else {
+                "matched"
+            }
         } else if !reports.is_empty()
             && reports.iter().all(|at| valid(at).is_some_and(|v| !v.named))
         {
@@ -135,6 +177,19 @@ impl<'a> View<'a> {
         } else {
             "unmatched"
         }
+    }
+
+    /// The first reports a block's first pin on this line judged again.
+    pub(crate) fn rejudged_of(&self, block: &Digest) -> &'a [(usize, Rejudged)] {
+        let again = self.first_pin(block).and_then(|c| c.rejudged.get(block));
+        again.map_or(&[], Vec::as_slice)
+    }
+
+    /// The charter block on this line that first pinned a block, if one did.
+    fn first_pin(&self, block: &Digest) -> Option<&'a crate::ledger::Charter> {
+        let l = self.ledger;
+        let pins = self.path.iter().skip(1).filter_map(|at| l.charter(*at));
+        pins.into_iter().find(|c| c.reports.contains_key(block))
     }
 
     /// Whether a proposal's decision is open here.
@@ -157,6 +212,164 @@ impl<'a> View<'a> {
         let at = self.ledger.position(id)?;
         let proposal = matches!(self.ledger.record(at)?.event.body, Body::Proposal(_));
         (proposal && self.set.has(at)).then(|| (*self.judgment(at, Some(height))).clone())
+    }
+
+    /// A proposal, judged as the block an event makes would judge it: its maker's voice apart from every
+    /// `certified` term, at landing at a height or else as a charter block does.
+    pub fn judge_made(&self, id: &Digest, height: Option<usize>, by: &Digest) -> Option<Judgment> {
+        let at = self.proposal_at(id)?;
+        let maker = self.maker(by);
+        Some((*self.judgment_as(at, height, maker, false)).clone())
+    }
+
+    /// A proposal's judged decision, which verdicts sign: every `certified` term replaced by its rule.
+    pub fn decided(&self, id: &Digest, height: Option<usize>) -> Option<Judgment> {
+        let at = self.proposal_at(id)?;
+        Some((*self.judgment_as(at, height, None, true)).clone())
+    }
+
+    /// For each `certified` term of the rule in force for a proposal, each before those inside it: the
+    /// verdicts counted, with rulings and bare, with the maker of the block an event makes apart.
+    pub fn certified(
+        &self,
+        id: &Digest,
+        height: Option<usize>,
+        by: Option<&Digest>,
+    ) -> Option<Vec<[BTreeSet<Digest>; 2]>> {
+        let at = self.proposal_at(id)?;
+        let Some(Body::Proposal(proposal)) = self.ledger.record(at).map(|r| &r.event.body) else {
+            return None;
+        };
+        let Some(rule) = self.tip().and_then(|c| c.text.rules.get(&proposal.commons)) else {
+            return Some(Vec::new());
+        };
+        let place = crate::judge::At {
+            below: height,
+            maker: by.and_then(|by| self.maker(by)),
+        };
+        let ids = |used: BTreeSet<usize>| -> BTreeSet<Digest> {
+            used.into_iter()
+                .filter_map(|k| self.ledger.record(k).map(|r| r.event.id))
+                .collect()
+        };
+        let mut out = Vec::new();
+        for term in rule.certified_terms() {
+            let crate::Rule::Certified { seats, apart, .. } = term else {
+                continue;
+            };
+            let term = crate::judge::Term {
+                seats,
+                apart: *apart,
+            };
+            let counted = |ruled| ids(self.judges(term, at, proposal, place, ruled).2);
+            out.push([counted(true), counted(false)]);
+        }
+        Some(out)
+    }
+
+    /// The first reports a block's first pin on this line judged again, each with its judgment, or none
+    /// where it was under a version this kernel lacks.
+    pub fn rejudged(&self, block: &Digest) -> Vec<(Digest, Option<Judgment>)> {
+        let id = |at: usize| self.ledger.record(at).map(|r| r.event.id);
+        let again = self.rejudged_of(block).iter();
+        again
+            .filter_map(|(at, r)| {
+                let judged = match r {
+                    Rejudged::Held => None,
+                    Rejudged::Judged(j) => Some(j.clone()),
+                };
+                Some((id(*at)?, judged))
+            })
+            .collect()
+    }
+
+    /// A block's marks: over its first reports naming a proposal, the marks of each one's own judgment
+    /// and, where its first pin judged it again, of that judgment (verdicts §6).
+    pub fn marks(&self, block: &Digest) -> BTreeSet<Digest> {
+        let l = self.ledger;
+        let mut out = BTreeSet::new();
+        for at in self.reports_of(block) {
+            let judged = l.valid.get(&at).and_then(|v| v.judgment.as_ref());
+            out.extend(judged.into_iter().flat_map(|j| j.mark.iter().copied()));
+        }
+        for (_, again) in self.rejudged_of(block) {
+            if let Rejudged::Judged(j) = again {
+                out.extend(j.mark.iter().copied());
+            }
+        }
+        out
+    }
+
+    /// Whether a certificate here permits an act (verdicts §6): the actor's next event, a report of the
+    /// proposal from what is here onto the head, would be a valid report, and matched, the actor apart.
+    pub fn permits(&self, id: &Digest, actor: &Digest) -> bool {
+        let Some(at) = self.proposal_at(id) else {
+            return false;
+        };
+        let Some(Body::Proposal(proposal)) = self.ledger.record(at).map(|r| &r.event.body) else {
+            return false;
+        };
+        if proposal.commons == CHARTER || !self.could_report(actor, &proposal.commons) {
+            return false;
+        }
+        let (chain, _) = self.chain_of(&proposal.commons);
+        let maker = self.maker(actor);
+        self.judgment_as(at, Some(chain.len()), maker, false).open
+    }
+
+    /// Whether the next event on a grant's chain, reaching what is here, would be a valid report on a
+    /// commons: it holds `order` there, within its limits; the charter block that made its seat and every
+    /// share on its path are here; no share on its path ends by block; no cut here, firm or not, is on any
+    /// grant of its path; every share on it is full, strictly; its chain hasn't branched; and the commons
+    /// is in the charter and not halted.
+    fn could_report(&self, actor: &Digest, commons: &[u8]) -> bool {
+        let l = self.ledger;
+        let Some(grant) = l.grants.get(actor) else {
+            return false;
+        };
+        let mine = l.under.get(actor).into_iter().flatten();
+        let next = mine
+            .filter(|at| self.set.has(**at))
+            .filter_map(|at| l.record(*at).map(|r| r.event.seq.saturating_add(1)))
+            .max()
+            .unwrap_or(0);
+        let order = [crate::charter::everywhere(b"order", commons)];
+        if !grant.has(&order) || !grant.within(next) {
+            return false;
+        }
+        let seat_here = grant
+            .made
+            .and_then(|c| l.charter(c))
+            .and_then(|c| c.at)
+            .is_none_or(|at| self.set.has(at));
+        let shares: Vec<Option<usize>> = grant.path.iter().skip(1).map(|s| l.position(s)).collect();
+        if !seat_here || shares.iter().any(|s| s.is_none_or(|s| !self.set.has(s))) {
+            return false;
+        }
+        let ends = grant
+            .path
+            .iter()
+            .skip(1)
+            .any(|s| l.grants.get(s).is_some_and(|g| !g.at_blocks.is_empty()));
+        if ends || grant.path.iter().any(|g| !self.cuts(g).is_empty()) {
+            return false;
+        }
+        if !shares.iter().flatten().all(|s| self.full(*s, false)) || self.branch(actor).is_some() {
+            return false;
+        }
+        self.tip().is_some_and(|c| c.pins.contains_key(commons)) && !self.chain_of(commons).1
+    }
+
+    fn proposal_at(&self, id: &Digest) -> Option<usize> {
+        let at = self.ledger.position(id)?;
+        let proposal = matches!(self.ledger.record(at)?.event.body, Body::Proposal(_));
+        (proposal && self.set.has(at)).then_some(at)
+    }
+
+    /// The voice of a grant's seat.
+    fn maker(&self, grant: &Digest) -> Option<Digest> {
+        let seat = self.ledger.grants.get(grant)?.path.first()?;
+        Some(self.voice(seat))
     }
 
     /// For debugging: the cuts that drop an event, as positions.
@@ -550,6 +763,9 @@ impl<'a> View<'a> {
     // ---- other commons
 
     pub(crate) fn chain_of(&self, commons: &[u8]) -> (Vec<Digest>, bool) {
+        if let Some(found) = self.forced.get(commons) {
+            return found.clone();
+        }
         if let Some(found) = self.chains.borrow().get(commons) {
             return found.clone();
         }
@@ -612,12 +828,33 @@ impl<'a> View<'a> {
 
     /// A block's first reports: as they stood where it was first pinned, or else here.
     pub(crate) fn reports_of(&self, block: &Digest) -> Vec<usize> {
-        let l = self.ledger;
-        for charter in self.path.iter().skip(1).filter_map(|at| l.charter(*at)) {
-            if let Some(found) = charter.reports.get(block) {
-                return found.clone();
-            }
+        match self.first_pin(block).and_then(|c| c.reports.get(block)) {
+            Some(found) => found.clone(),
+            None => self.reports_unpinned(block),
         }
+    }
+
+    /// The first reports of a block no charter block on this line pinned: fixed at the first that pins a
+    /// block of its commons at its height or above, on any branch, as they stood in its reach; or else
+    /// here (blocks §5, verdicts §6).
+    fn reports_unpinned(&self, block: &Digest) -> Vec<usize> {
+        let l = self.ledger;
+        let pinning = l.blocks.get(block).and_then(|b| {
+            let at = self.first_pinning(&b.commons, b.height)?;
+            let charter = l.charter(at)?;
+            let mut set = charter.reach.clone();
+            set.remove(charter.at?);
+            Some(View::new(l, set, charter.up?))
+        });
+        match pinning {
+            Some(view) => view.reports_here(block),
+            None => self.reports_here(block),
+        }
+    }
+
+    /// A block's first reports here.
+    fn reports_here(&self, block: &Digest) -> Vec<usize> {
+        let l = self.ledger;
         let full: Vec<usize> = l
             .valid
             .iter()
@@ -647,11 +884,11 @@ impl<'a> View<'a> {
     }
 
     /// Whether a report is valid in this view, its own reach with itself left out; and if so, its block,
-    /// whether it's matched, and the judgment it landed its proposal with.
+    /// whether it's matched, and the judgment it made of the proposal it names, its maker apart.
     pub(crate) fn judge_report(
         &self,
-        at: usize,
         report: &Report,
+        maker: Option<Digest>,
     ) -> Option<(Digest, bool, Option<Judgment>)> {
         let l = self.ledger;
         self.tip()?.pins.get(&report.commons)?;
@@ -672,19 +909,19 @@ impl<'a> View<'a> {
         if after.root(crate::Root::Full) != report.root {
             return None;
         }
-        let _ = at;
-        let same = |p: &usize| match &l.record(*p).map(|r| &r.event.body) {
-            Some(Body::Proposal(proposal)) => {
-                proposal.commons == report.commons && proposal.change == report.change
-            }
-            _ => false,
+        let (judged, same) = match report.proposal.and_then(|p| l.position(&p)) {
+            Some(p) => match &l.record(p).map(|r| &r.event.body) {
+                Some(Body::Proposal(proposal)) => {
+                    let same =
+                        proposal.commons == report.commons && proposal.change == report.change;
+                    let judged = (*self.judgment_as(p, Some(height), maker, false)).clone();
+                    (Some(judged), same)
+                }
+                _ => (None, false),
+            },
+            None => (None, false),
         };
-        let judged = report
-            .proposal
-            .and_then(|p| l.position(&p))
-            .filter(same)
-            .map(|p| (*self.judgment(p, Some(height))).clone());
-        let matched = judged.as_ref().is_some_and(|j| j.open);
+        let matched = same && judged.as_ref().is_some_and(|j| j.open);
         Some((block, matched, judged))
     }
 

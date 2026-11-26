@@ -133,7 +133,7 @@ built on it. A block backed but for revocations that aren't firm is a rival, and
 - **One bad orderer can halt it,** until the charter pins and removes them. It can't change what's pinned.
 
 **First reports** of a block are the valid, full events for it that hadn't seen another valid, full event for it.
-Once a charter block on the line pins it or something above it, they're the ones in the first such block's reach,
+Once a charter block on the line pins it or a block at a greater height, on any branch, they're the ones in the first such block's reach,
 itself left out, judged there, and don't change again. Before, they're those in R. A revocation that isn't firm
 doesn't remove one.
 
@@ -189,8 +189,9 @@ fork, redo lost work only from an event that cites the true line's charter block
   use a transport that takes one winner. Two honest orderers who don't see each other also make a fork. In the
   model, one such fork put 22 of 33 events off the other line.
 - **What a charter block reaches is its maker's choice.** One orderer can leave out a veto or a revocation. A
-  rule that matters should ask for verdicts from several keys, each judged in its own reach. Until then, section
-  7 is the defense.
+  rule that matters should ask for verdicts from several keys with a `certified` term ([verdicts](verdicts.md)),
+  each judged in its own reach: leaving an event out then takes that many judges who signed without it. Under other
+  rules, and against the late-veto window, section 7 is the defense.
 - **One live orderer of another commons** can halt it, or make an unpinned status worse, and it shows who did.
 - **Former orderers can always fork from where they were.** Nobody need follow.
 - **A thief with `order` on the charter** can extend it until a checkpoint is made. The group can go on from the
@@ -254,6 +255,6 @@ Voting machinery this size is a consensus protocol, and a partial one.
 **Checked.** A second implementation, written from each draft's text by someone who never saw the model,
 agreed with it on refusals, lines, chains, halts, levels and open decisions, except where the text was unclear;
 each of those is now settled in the text. The Rust kernel agreed with the model on 3,000 worlds and 632,618
-levels, under the decisions above; it is now checked against the judging model, whose worlds grow from this one's. The model's tests catch 85 of 86 deliberately broken rules, and the 86th changed nothing, so it was
-deleted. Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
+levels, under the decisions above; it is now checked against the judging model, whose worlds grow from this one's. The model's tests catch 84 of 86 deliberately broken rules, 14 of them only with hand-built scenarios, and the
+other two change nothing, each argued in `research/blocks/mutants.py`. Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
 and each now runs as intended or is a stated limit.

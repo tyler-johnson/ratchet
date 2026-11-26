@@ -33,6 +33,16 @@ impl Bits {
         }
     }
 
+    /// Adds everything in the other.
+    pub(crate) fn join(&mut self, other: &Bits) {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        for (word, more) in self.0.iter_mut().zip(&other.0) {
+            *word |= *more;
+        }
+    }
+
     /// Takes out whatever isn't in the other.
     pub(crate) fn keep(&mut self, other: &Bits) {
         for (at, word) in self.0.iter_mut().enumerate() {
@@ -91,5 +101,11 @@ mod tests {
         );
         a.keep(&Bits::default());
         assert!(a.is_empty());
+        let mut short: Bits = [1].into_iter().collect();
+        short.join(&[2, 300].into_iter().collect());
+        assert_eq!(short.iter().collect::<Vec<_>>(), vec![1, 2, 300]);
+        let mut long: Bits = [400].into_iter().collect();
+        long.join(&[5].into_iter().collect());
+        assert_eq!(long.iter().collect::<Vec<_>>(), vec![5, 400]);
     }
 }

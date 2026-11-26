@@ -80,6 +80,7 @@ M=[
 ("            if Y!=X: cur[Y]=s.manifest(s.chain(R,Y,ch)[0][-1])\n","            pass\n","other commons not current"),
 ("or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below)","or s.done(p,X,R,ch,below)","dead proposals open"),
 ("or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below)","or s.level(p,R,ch)!=2","carried out twice"),
+("for h,bid in enumerate(s.chain(R,X,ch)[0][1:below],1):","for h,bid in enumerate(s.chain(R,X,ch)[0][1:],1):","standing obligations from blocks above a landing"),
 ("and need(e) in g['acts']","","anything covered"),
 ("return s.within(w) and need(e) in s.grants[s.E[w].under]['acts']","return s.within(w)","powerless keys cite"),
 ('if frm is not None and name[5:] in c.up.live: s.voices[new]=s.vo(c.up.live[name[5:]])','if False: pass','a rotation is a new voice'),

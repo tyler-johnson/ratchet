@@ -136,6 +136,14 @@ def scenarios(M=Model):
     p1=b.propose(s0,[('a',None,1)],obliges=(St,)); p2=b.propose(s1,[('c',None,5)]); b.say(s1,p1,'approve'); b.say(s0,p2,'approve')
     b.evidence(s1,St,'pass',p1,[(None,'c','d','full')]); x=b.judge(p2)['open']; l1=b.land(s0,p1); l2=b.land(s0,p2)
     ok('A55 a standing check binds the other landing',x and b.status(l1)=='matched' and b.status(l2)=='unmatched')
+    # A141: at a landing, standing obligations come only from proposals named by matched blocks below it. A second report
+    # of b1 whose reach holds b2 above, its first report revoked, is judged as of the block before: b2's gate doesn't bind
+    St2=ob('main','c','z',('test',),standing=True); R1=('all',('met',),('count','approve',ALL,1,()))
+    b=Book(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':('count','approve',ALL,1,()),'main':R1})); k=b.put(s0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p1=b.propose(s1,[('c',None,1)]); b.say(s1,p1,'approve'); r1=b.land(k,p1)
+    p3=b.propose(s1,[('x',None,1)],obliges=(St2,)); b.say(s1,p3,'approve'); b.evidence(s2,St2,'pass',p3,[(None,'',None,'full')]); b2=b.land(s0,p3)
+    j=b.put(s1,'block',dict(b.m.E[r1].body)); b.put(s0,'unshare',dict(of=k,honor={}))
+    ok('A141 standing obligations at a landing come only from blocks below it',j in b.m.valid and b.m.valid[j][1] and b.status(j)=='matched' and b.status(b2)=='matched')
     # A46: the base moved, nothing the evidence read changed: matched
     b=Book(genesis({'s0':EVERY,'s1':EVERY},{'charter':('count','approve',ALL,1,()),'main':('all',('met',),('count','approve',ALL,1,()))},[T]))
     p1=b.propose(s0,[('a',None,1)]); p2=b.propose(s1,[('x',None,1)]); b.say(s1,p1,'approve'); b.say(s0,p2,'approve')
@@ -526,7 +534,7 @@ class Plain:
             if t is None: prop.pop(n)
             else: prop[n]=t
         return X,prop,dict({X:M},**({} if X=='charter' else {'charter':ch.state}),**{Y:m.manifest(m.chain(R,Y,ch)[0][-1]) for Y in ch.pins if Y!=X})
-    def obligations(s,p,R,ch):
+    def obligations(s,p,R,ch,below=None):
         m=s.m; b=m.E[p].body; X=b['commons']; chP=s.made_at(p); out={}
         hits=lambda d: D(d)['commons']==X and any(inr(n,D(d)['lo'],D(d)['hi']) for n,_,_ in b['change'])
         span=[]; c=ch
@@ -543,7 +551,7 @@ class Plain:
             if e.kind=='obligation' and m.level(j,R,ch)>0:
                 d=e.body['def']
                 if hits(d) and (e.body['target']==p or e.body['target'] is None and not free(d)): out[oid(d)]=d
-        done=[m.E[k].body['proposal'] for h,x in enumerate(m.chain(R,X,ch)[0][1:],1) if m.status(R,X,x,ch)=='matched' for k in m.reports(x,h,R,X,ch)] if X in ch.pins else []
+        done=[m.E[k].body['proposal'] for h,x in enumerate(m.chain(R,X,ch)[0][1:below],1) if m.status(R,X,x,ch)=='matched' for k in m.reports(x,h,R,X,ch)] if X in ch.pins else []
         for q in done:
             if q is None: continue
             for d in m.E[q].body.get('obliges',()):
@@ -614,7 +622,7 @@ class Plain:
         rule=ch.state.get('rule/'+X); V=s.version(p,R,ch,below)
         if V is None: return {},False,False
         A=s.asides(R,ch); st={}
-        for i,d in s.obligations(p,R,ch).items():
+        for i,d in s.obligations(p,R,ch,below).items():
             w=any(m.E[j].kind=='ruling' and m.E[j].body['say']=='waive' and m.E[j].body['target']==p and m.E[j].body['ob']==i and m.level(j,R,ch)==2 for j in bits(R))
             st[i]=(s.state(d,p,R,ch,V,set(A),w)[0],s.state(d,p,R,ch,V,set(),False)[0])
         if rule is None or m.level(p,R,ch)<2 or m.done(p,X,R,ch,below): return st,False,False

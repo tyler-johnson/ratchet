@@ -255,17 +255,18 @@ class Model(B.Model):
         y=s.count(E,roots,{s.vo(x) for x in live if within(x,r[2]) and makes(x,r[1])},gone(r[-1]))
         return y>=r[3] if op=='count' else y>=1
     # ---- obligations
-    def carried(s,X,R,ch):
-        """Proposals carried out on a commons."""
+    def carried(s,X,R,ch,below=None):
+        """Proposals carried out on a commons, at a landing only by the blocks below it."""
         if X=='charter': return [s.E[c.at].body['proposal'] for c in s.path(ch)[1:] if s.E[c.at].body['proposal'] is not None]
         if X not in ch.pins: return []
         out=[]
-        for h,bid in enumerate(s.chain(R,X,ch)[0][1:],1):
+        for h,bid in enumerate(s.chain(R,X,ch)[0][1:below],1):
             if s.status(R,X,bid,ch)=='matched': out+=[s.E[j].body['proposal'] for j in s.reports(bid,h,R,X,ch)]
         return out
-    def obligations(s,p,R,ch):
-        """Every obligation on a proposal judged in R, by id. They only accumulate."""
-        key=('obs',p,R,ch.at)
+    def obligations(s,p,R,ch,below=None):
+        """Every obligation on a proposal judged in R, by id, at a landing with standing ones only from blocks below it.
+        They only accumulate."""
+        key=('obs',p,R,ch.at,below)
         if key in s.memo: return s.memo[key]
         b=s.E[p].body; X=b['commons']; names=[n for n,_,_ in b['change']]; chP=s.line(s.reach[p]); path=s.path(ch)
         touch=lambda d: D(d)['commons']==X and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)
@@ -280,7 +281,7 @@ class Model(B.Model):
             for j in bits(R):
                 e=s.E[j]
                 if e.kind=='obligation' and s.level(j,R,ch)>=1 and (touch(e.body['def']) if e.body['target']==p else e.body['target'] is None and stand(e.body['def'])): out[oid(e.body['def'])]=e.body['def']
-            for q in s.carried(X,R,ch):
+            for q in s.carried(X,R,ch,below):
                 for d in s.E[q].body.get('obliges',()):
                     if D(d)['standing'] and stand(d): out[oid(d)]=d
         s.memo[key]=out; return out
@@ -362,7 +363,7 @@ class Model(B.Model):
         V=out['V']=s.version(p,R,ch,below)
         if V is None: s.memo[key]=out; return out
         A=s.asides(R,ch)
-        for i,d in s.obligations(p,R,ch).items():
+        for i,d in s.obligations(p,R,ch,below).items():
             w=[j for j in bits(R) if s.E[j].kind=='ruling' and s.E[j].body['say']=='waive' and s.E[j].body['target']==p and s.E[j].body['ob']==i and s.level(j,R,ch)==2]
             st,cur=s.state(d,p,R,ch,V,set(A),bool(w)); bare,_=s.state(d,p,R,ch,V,set(),False)
             mk=set(w)|{r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs} if st!=bare else set()

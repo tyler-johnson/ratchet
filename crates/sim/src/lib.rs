@@ -10,5 +10,7 @@
 pub mod make;
 pub mod rng;
 
-pub use make::{Draft, Signer, approvals, cap, genesis, genesis_of, share, unshare};
+pub use make::{
+    Draft, Signer, approvals, cap, genesis, genesis_listing, genesis_of, share, unshare,
+};
 pub use rng::Rng;

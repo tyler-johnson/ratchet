@@ -28,7 +28,7 @@ pub(crate) struct Electorate {
 
 /// Names whose change alone adoption can refuse: prefixes, and whole names.
 const LOCKED: [&[u8]; 5] = [b"seat/", b"root/", b"ended/", b"commons/", b"oblige/"];
-const EXACT: [&[u8]; 2] = [b"rule/charter", b"sealed"];
+const EXACT: [&[u8]; 3] = [b"rule/charter", b"sealed", b"kernel"];
 
 fn holds(caps: &[Cap], action: &[u8], region: Region) -> bool {
     let need = Need {
@@ -74,6 +74,7 @@ fn nones(rule: &Rule, name: &[u8], out: &mut BTreeMap<Vec<u8>, Vec<(Seats, Apart
     match rule {
         Rule::All(rules) | Rule::Any(rules) => rules.iter().for_each(|r| nones(r, name, out)),
         Rule::Changes { names, rule } if names.contains(name) => nones(rule, name, out),
+        Rule::Certified { rule, .. } => nones(rule, name, out),
         Rule::None {
             action,
             seats,
@@ -94,11 +95,14 @@ fn ends(rule: &Rule, out: &mut BTreeSet<Vec<u8>>) {
             out.extend(names.to().map(<[u8]>::to_vec));
             ends(rule, out);
         }
+        Rule::Certified { rule, .. } => ends(rule, out),
         _ => {}
     }
 }
 
 /// Whether the rule could open some change, and each charter obligation can be cleared by two voices.
+/// Under a rule with a `certified` term, some live seat that holds `order` on the charter is taken out
+/// as the maker of the block, the same one for the whole rule (verdicts §8).
 pub(crate) fn could_open(text: &Text, electorate: &Electorate) -> bool {
     let Some(rule) = text.rules.get(CHARTER) else {
         return false;
@@ -131,20 +135,42 @@ pub(crate) fn could_open(text: &Text, electorate: &Electorate) -> bool {
         .enumerate()
         .filter_map(|(at, from)| free(from, cuts.get(at.saturating_add(1)).map(Vec::as_slice)))
         .collect();
-    names.iter().any(|name| {
-        let mut forbidden = BTreeMap::new();
-        nones(rule, name, &mut forbidden);
-        let best = Best {
-            electorate,
-            name,
-            forbidden: &forbidden,
-        };
-        electorate
+    let makers: Vec<Option<Digest>> = if rule.is_certified() {
+        let orders = |s: &&Elector| holds(&s.caps, b"order", everywhere());
+        let voices: BTreeSet<Digest> = electorate
             .seats
             .iter()
-            .filter(|a| holds(&a.caps, b"propose", on_charter(name)))
-            .any(|author| best.holds(rule, author))
+            .filter(orders)
+            .map(|s| s.voice)
+            .collect();
+        voices.into_iter().map(Some).collect()
+    } else {
+        vec![None]
+    };
+    makers.iter().any(|maker| {
+        names.iter().any(|name| {
+            let mut forbidden = BTreeMap::new();
+            nones(rule, name, &mut forbidden);
+            let best = Best {
+                electorate,
+                name,
+                forbidden: &forbidden,
+                maker: *maker,
+            };
+            electorate
+                .seats
+                .iter()
+                .filter(|a| holds(&a.caps, b"propose", on_charter(name)))
+                .any(|author| best.holds(rule, author))
+        })
     })
+}
+
+fn everywhere() -> Region {
+    Region {
+        commons: CHARTER.to_vec(),
+        names: Range::all(),
+    }
 }
 
 fn rule_action(action: &[u8]) -> Vec<u8> {
@@ -157,6 +183,8 @@ struct Best<'a> {
     electorate: &'a Electorate,
     name: &'a [u8],
     forbidden: &'a BTreeMap<Vec<u8>, Vec<(Seats, Apart)>>,
+    /// The voice of the block's maker, apart from every `certified` term.
+    maker: Option<Digest>,
 }
 
 impl Best<'_> {
@@ -225,6 +253,25 @@ impl Best<'_> {
                 apart,
                 ..
             } => count(action, seats, *apart) >= 1,
+            // Its rule, and the live seats in range that may sign verdicts, its apart and the maker out.
+            Rule::Certified {
+                seats: within,
+                at_least,
+                rule,
+                apart,
+            } => {
+                let judges: BTreeSet<Digest> = seats
+                    .iter()
+                    .filter(|s| Self::within(s, within))
+                    .filter(|s| holds(&s.caps, b"verdict", on_charter(self.name)))
+                    .map(|s| s.voice)
+                    .collect();
+                let mut gone = self.gone(*apart, author);
+                gone.extend(self.maker);
+                let graph = &self.electorate.graph;
+                self.holds(rule, author)
+                    && graph.count(&BTreeSet::new(), &judges, &gone) >= *at_least
+            }
         }
     }
 }
@@ -245,5 +292,6 @@ mod tests {
         assert_eq!(free(b"root/zz", Some(b"root0")), None);
         assert_eq!(free(b"commons/", None), Some(b"commons0".to_vec()));
         assert_eq!(free(b"sealed", None), Some(b"sealed\0".to_vec()));
+        assert_eq!(free(b"kernel", None), Some(b"kernel\0".to_vec()));
     }
 }

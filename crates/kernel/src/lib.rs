@@ -4,8 +4,10 @@
 //! numbers in this crate refer to it.
 //!
 //! So far: bytes (§1), algorithms (§2), events and reach (§3), rules, obligations and evidence (§8),
-//! genesis (§9), `docs/blocks.md`: lines, the charter, levels, other commons and endings by block, and
-//! `docs/judging.md`: obligations, evidence, rulings, voices, counting, the rule language and adoption.
+//! genesis (§9), `docs/blocks.md`: lines, the charter, levels, other commons and endings by block,
+//! `docs/judging.md`: obligations, evidence, rulings, voices, counting, the rule language and adoption, and
+//! `docs/verdicts.md`: verdicts and their truth, kernel versions, the `certified` term, the maker apart,
+//! re-judgment at a first pin, marks and acts.
 
 mod adopt;
 mod bits;
@@ -27,7 +29,7 @@ pub mod view;
 pub use charter::{CHARTER, Seat};
 pub use event::{
     At, Body, CharterBlock, Ending, Event, Evidence, Outcome, Proposal, Report, Share, Slice,
-    Target, Unshare,
+    Target, Unshare, Verdict,
 };
 pub use genesis::Genesis;
 pub use id::Digest;

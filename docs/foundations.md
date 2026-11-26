@@ -191,6 +191,9 @@ who counts, are in [judging](judging.md). A veto counts only where the rule name
 - **Acts.** A certificate permits the act, and its block is the record that it happened.
 - **No certificate.** A commons that moves without one gets a block marked `uncertified`.
 
+[Verdicts](verdicts.md) makes these exact: a verdict's cut is its own reach, a certificate is computed from verdicts,
+and a block whose report names a proposal it has no certificate for is `unmatched`; one that names none is `uncertified`.
+
 A **proof** is the block, its certificate, the grants behind each signature and Merkle paths to the
 events relied on. Anyone holding the genesis hash can check it without the ledger.
 

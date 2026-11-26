@@ -121,7 +121,7 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A76 | An old approved proposal is landed again | Carried out once |
 | A77 | An ended key and an idle session with no powers try to veto old proposals | Citing lends no power |
 | A78 | A stolen clock key is found after its key was rotated | `ended/` set later. Once pinned, ticks stay |
-| A79 | One orderer leaves a veto out of a charter block's reach | Not prevented. Members pause before building on it ([blocks](blocks.md) §7) |
+| A79 | One orderer leaves a veto out of a charter block's reach | Not prevented. Members pause before building on it ([blocks](blocks.md) §7). Under a `certified` rule, A106 |
 | A80 | A proposal is made from an old reach to pick a small electorate | Gains nothing. Those admitted since are in the electorate, and can't vote on it |
 | A81 | A charter decision removes the obligation a proposal in flight fails | That proposal stays bound. Later ones are free |
 | A82 | A vouch for the author, so the voucher is set apart | No effect. Sponsors are fixed at admission |
@@ -148,3 +148,42 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A103 | A voice that counts for nothing backdates a fail to a reach where it still did | Not heard |
 | A104 | The block that removes a reviewer's only root reaches the reviewer's honest fail | Still heard: judged under the charter before that block |
 | A105 | Of the two voices that may waive charter evidence, one branches and the other files a fail it never clears | Frozen. Stated; keep a share made before any branch, or a third voice |
+| A106 | One orderer leaves a veto or a revocation out of a block whose rule asks for verdicts from t judges | Unmatched, or not a charter block, unless t judges, its maker apart, signed without it |
+| A107 | The orderer judges its own block | Its verdict doesn't count there |
+| A108 | A judge signs, then something it didn't see changes the result, or makes it rest on a ruling | Closed: its verdict stops counting. Still open on a ruling: it counts, and the block is marked |
+| A109 | A verdict misstates the result, the marks, the rule, the kernel version or the block | False. It counts for nothing, and proves who signed it |
+| A110 | A judge branches its chain to sign on less than it had seen | Counts for nothing where both sides are known. Otherwise it is colluding |
+| A111 | A revoked or ended judge's verdict | Counts only what the revocation honored, and nothing once its voice has ended |
+| A112 | A judge rotates and signs again; a seat admits judges of its own | One voice. They count once |
+| A113 | The charter changes the kernel version while verdicts are in flight | They count for nothing while the new one is in force |
+| A114 | A judge signs `closed`, then the decision opens | Nothing is closed. Other verdicts count |
+| A115 | An act is carried out with no certificate, or where its report couldn't be an event | Unmatched, or uncertified if it names no proposal; the block stands. A halted commons, a key without `order` or a revoked key is never permitted |
+| A116 | t judges, besides the orderer, sign without a veto and the orderer leaves it out | Matched: a false certificate. Their verdicts are on the record (A14) |
+| A117 | A veto comes after t judges signed `open`, then more vetoes and the same judges' `closed` verdicts | The orderer can leave them all out until the commons moves or the charter changes the rule or version; then only by a rival block, which halts the commons. Stated (O27) |
+| A118 | A rule or kernel version changes and changes back | Verdicts signed before count for nothing again. A late-veto window stays shut |
+| A119 | The charter names a new kernel version | That block is judged under the old one. A kernel that implements only one of them can't follow past it, and holds what it can't judge |
+| A120 | An orderer makes checkpoints to stale charter verdicts | No effect: a charter verdict names the charter's last change |
+| A121 | Someone who may rule adds redundant waivers or set-asides, before each judge signs | No effect on any verdict |
+| A124 | A key that may only give evidence passes under a share and revokes it, over and over, feeding each judge a different mix | No effect on any verdict while the outcome holds |
+| A125 | A lone orderer leaves out the veto and the charter blocks that changed the rule or kernel version since the judges signed | Matched until a charter block pins it, then judged again under what it left out: unmatched |
+| A126 | A lone orderer leaves out the change that made its rule certified, and lands past a veto with no verdicts | Unmatched at the pin |
+| A127 | A landing leaves out the ending of a stolen judge's seat, or a new obligation | Judged again at the pin without that judge, or with that obligation |
+| A128 | A landing races a charter change it doesn't see | Unchanged if the change judges nothing differently; unmatched under a new kernel version or rule it never saw |
+| A129 | After such a race, someone vetoes, fails or revokes the lone judge without having seen the landing | No effect at the pin, unless a left-out charter block held it |
+| A130 | Another commons the evidence read moves later, unaware of the landing | No effect at the pin, unless a left-out charter block held the move |
+| A131 | A veto made before the landing, which the pin held but no left-out charter block did | Doesn't count: the late-veto window |
+| A132 | A second orderer reports the same block from an older reach that left out a rule change | Matched until the pin, then the block is unmatched |
+| A136 | A lone orderer reports the block in advance through a throwaway share, revokes it, and lands past a veto that an approved change held | The dead report shields nothing: unmatched at the pin |
+| A137 | A co-orderer reports the same block in any way that isn't matched: no proposal, another unapproved proposal, or the same one from a reach where it isn't open | Unmatched, for good. Stated: only few `order` keys prevent it |
+| A138 | An honest report of another proposal for the same change was held by a change; the attacker's vetoed proposal lands the same block past it | Judged again for itself: unmatched |
+| A139 | The left-out change held a co-report that ends a judge's share at that height | The share's verdict drops in the synced judgment, as if synced |
+| A140 | All honest: a halting rival below a landing is held by an unrelated change that pins below | Matched: below the landing, the chain is the one the pin settles |
+| A141 | A report of a block with a block above in its reach, its first report revoked | Judged as of the block before: standing obligations only from blocks below |
+| A142 | At a pin, a block above the report carries a standing obligation | It doesn't bind the report |
+| A143 | All honest: a commons the evidence read has a rival that an unrelated change held | Matched: the pin settles that commons too, also where that re-judgment reads a block below that its own pin judged again |
+| A144 | A certified landing on a branch the pin doesn't follow | Not judged again; its status is blocks §5's |
+| A133 | After a race, a later veto and a checkpoint by a key holding only `order`, both without the landing | No effect at the pin |
+| A134 | A rule change holds another report of the same block, not this one | It applies to this one: judged again, and the block is unmatched |
+| A135 | A block is matched at its pin only through a ruling the left-out change held | It shows that ruling's mark |
+| A122 | A charter names a kernel version genesis didn't list, by mistake or not | Refused. Genesis can't name one either |
+| A123 | Evidence is set aside before the judges sign, closing a certified decision | Closed, open bare, and marked |

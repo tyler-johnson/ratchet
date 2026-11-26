@@ -131,8 +131,13 @@ pub fn genesis(seats: &[(&str, Value)]) -> Vec<u8> {
     genesis_of(&entries)
 }
 
-/// Genesis bytes with these charter entries.
+/// Genesis bytes with these charter entries, listing kernel version 1.
 pub fn genesis_of(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    genesis_listing(entries, vec![Value::Int(1)])
+}
+
+/// Genesis bytes with these charter entries and this list of kernel versions.
+pub fn genesis_listing(entries: &[(String, Vec<u8>)], versions: Vec<Value>) -> Vec<u8> {
     let mut charter = Map::new();
     for (entry, content) in entries {
         assert!(charter.insert(name(entry), Value::Bytes(content.clone())));
@@ -140,7 +145,7 @@ pub fn genesis_of(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     cbor::encode(&fields([
         (0, Value::Int(kernel::genesis::PROTOCOL)),
         (1, Value::Int(1)),
-        (2, Value::Array(vec![Value::Text("0".into())])),
+        (2, Value::Array(versions)),
         (3, Value::Map(charter)),
         (6, Value::Bytes(vec![9; 16])),
     ]))

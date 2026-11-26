@@ -75,6 +75,8 @@ pub enum Body {
     Evidence(Evidence),
     /// A sponsorship path to a seat's voice, by the seat's id.
     Vouch(Digest),
+    /// What a key says the kernel computes for a proposal in the verdict's own reach.
+    Verdict(Verdict),
     /// A kind this kernel doesn't know. Kept, and has no effect.
     Unknown(Value),
     /// The same, given by digest.
@@ -150,6 +152,24 @@ pub struct Slice {
     pub view: Root,
     /// The root of the manifest restricted to the names, in that view.
     pub root: Digest,
+}
+
+/// A verdict (verdicts §2): the judged decision of a proposal with its change put onto a block, and the
+/// rule and kernel version in force, in the verdict's own reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    /// What it judges.
+    pub proposal: Digest,
+    /// The block it puts the change onto. For the charter, the charter block that last changed an
+    /// entry, or the ledger's id, and a reference; otherwise a block id of the proposal's commons, or the
+    /// ledger's id, and not a reference.
+    pub at: Digest,
+    /// The digest of the `rule/<commons>` entry in force, or none.
+    pub rule: Option<Digest>,
+    /// The kernel version in force.
+    pub kernel: u64,
+    /// Whether the judged decision is open.
+    pub open: bool,
 }
 
 /// A charter block. The event is the block.
@@ -306,6 +326,8 @@ impl Body {
                 out
             }
             Body::Vouch(seat) => vec![*seat],
+            // Its `at` is a reference only for a charter proposal, which the ledger tells.
+            Body::Verdict(verdict) => vec![verdict.proposal],
             _ => Vec::new(),
         }
     }
@@ -419,6 +441,17 @@ fn read_body(kind: &str, value: Value) -> Option<Body> {
         }
         "evidence" => Body::Evidence(read_evidence(&mut map)?),
         "vouch" => Body::Vouch(shape::digest(map.take(0)?)?),
+        "verdict" => Body::Verdict(Verdict {
+            proposal: shape::digest(map.take(0)?)?,
+            at: shape::digest(map.take(1)?)?,
+            rule: shape::or_null(map.take(2)?, shape::digest)?,
+            kernel: shape::natural(map.take(3)?)?,
+            open: match shape::int(map.take(4)?)? {
+                0 => true,
+                1 => false,
+                _ => return None,
+            },
+        }),
         _ => return None,
     };
     map.is_empty().then_some(body)
@@ -436,6 +469,7 @@ fn is_known(kind: &str) -> bool {
             | "obligation"
             | "evidence"
             | "vouch"
+            | "verdict"
     )
 }
 

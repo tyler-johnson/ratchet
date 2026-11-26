@@ -4,14 +4,14 @@
 use crate::adopt::{self, Elector, Electorate};
 use crate::bits::Bits;
 use crate::charter::{self, CHARTER, Seat, Text};
-use crate::event::{self, Body, CharterBlock, Event, Evidence, Report, Share, Target};
+use crate::event::{self, Body, CharterBlock, Event, Evidence, Report, Share, Target, Verdict};
 use crate::flow::Graph;
 use crate::genesis::{Genesis, seat_id};
 use crate::id::{Digest, EVENT};
 use crate::judge::{Judgment, Version};
 use crate::key::PublicKey;
 use crate::manifest::Manifest;
-use crate::rule::{SET_ASIDE, WAIVE};
+use crate::rule::{Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
 use crate::view::View;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,9 @@ pub enum Refused {
     Missing(Vec<Digest>),
     /// It isn't an event, and nothing that comes later can make it one.
     NotAnEvent(Why),
+    /// A charter block whose validity needs a judgment under this kernel version, which this kernel
+    /// doesn't implement. A kernel that does may admit it (verdicts §2).
+    Held(u64),
 }
 
 /// Why bytes can never be an event.
@@ -130,12 +133,16 @@ pub(crate) struct Charter {
     pub(crate) ends: BTreeSet<Digest>,
     /// Its `ended/` entries.
     pub(crate) named: Vec<charter::Ended>,
+    /// Whether it changed an entry, or is genesis: the charter's last change, if last on the line.
+    pub(crate) changes: bool,
     pub(crate) pins: BTreeMap<Vec<u8>, Digest>,
     pub(crate) reach: Bits,
     /// What was closing or full in its own reach.
     pub(crate) closing: Bits,
     /// The first reports of blocks it first pinned, as they stood in its reach.
     pub(crate) reports: BTreeMap<Digest, Vec<usize>>,
+    /// For blocks it first pinned, the first reports it judged again (verdicts §6).
+    pub(crate) rejudged: BTreeMap<Digest, Vec<(usize, Rejudged)>>,
     /// For each commons and height it first pinned, the reports that end shares there.
     pub(crate) ticks: BTreeMap<(Vec<u8>, u64), Vec<usize>>,
     /// Each seat it began a voice with, and that voice's sponsors.
@@ -164,8 +171,29 @@ pub(crate) struct Valid {
     pub(crate) block: Digest,
     pub(crate) matched: bool,
     pub(crate) named: bool,
-    /// For a report naming a proposal with exactly its change, the judgment it landed it with.
+    /// For a report naming a proposal, the judgment it made of it, its maker apart: for one with
+    /// exactly its change, what it landed it with.
     pub(crate) judgment: Option<Judgment>,
+    /// It names a proposal, and the version in force in its reach is one this kernel lacks.
+    pub(crate) held: bool,
+}
+
+/// A first report judged again at its block's first pin.
+#[derive(Clone, Debug)]
+pub(crate) enum Rejudged {
+    /// Under a version this kernel lacks.
+    Held,
+    /// As if its maker had synced with the charter line up to the pin.
+    Judged(Judgment),
+}
+
+/// What a verdict says, judged once it is an event (verdicts §2).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Truth {
+    /// Whether it is true; `None` under a version this kernel lacks.
+    pub(crate) truth: Option<bool>,
+    /// Whether the judged decision was open bare in its own reach, which nobody signs.
+    pub(crate) bare: bool,
 }
 
 /// Every event held, and nothing that isn't one. Events are admitted only after all they refer to, so any
@@ -197,11 +225,30 @@ pub struct Ledger {
     pub(crate) standing: Vec<usize>,
     pub(crate) vouches: Vec<usize>,
     pub(crate) asides: Vec<usize>,
+    /// Every kernel version the ledger may name, from genesis.
+    pub(crate) kernels: Vec<u64>,
+    /// The versions this kernel judges under, or `None` for every one.
+    implements: Option<BTreeSet<u64>>,
+    /// Each verdict's truth.
+    pub(crate) truths: BTreeMap<usize, Truth>,
+    /// Verdicts, by the proposal they judge.
+    pub(crate) verdicts: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Ledger {
-    /// An empty ledger.
+    /// An empty ledger, for a kernel that judges under every version genesis lists. This kernel knows
+    /// one set of rules, and judges under each version by them.
     pub fn new(genesis: Genesis) -> Self {
+        Self::make(genesis, None)
+    }
+
+    /// An empty ledger, for a kernel that implements only some versions. Under the others it holds what
+    /// needs a judgment, judges no decision, and leaves a verdict's truth unknown (verdicts §2).
+    pub fn implementing(genesis: Genesis, versions: &[u64]) -> Self {
+        Self::make(genesis, Some(versions.iter().copied().collect()))
+    }
+
+    fn make(genesis: Genesis, implements: Option<BTreeSet<u64>>) -> Self {
         let mut ledger = Ledger {
             records: Vec::new(),
             index: BTreeMap::new(),
@@ -221,6 +268,10 @@ impl Ledger {
             standing: Vec::new(),
             vouches: Vec::new(),
             asides: Vec::new(),
+            kernels: genesis.versions.clone(),
+            implements,
+            truths: BTreeMap::new(),
+            verdicts: BTreeMap::new(),
             genesis: genesis.clone(),
         };
         let mut first = Charter {
@@ -231,6 +282,7 @@ impl Ledger {
             live: BTreeMap::new(),
             ends: BTreeSet::new(),
             named: Vec::new(),
+            changes: true,
             pins: genesis
                 .text
                 .commons
@@ -240,6 +292,7 @@ impl Ledger {
             reach: Bits::default(),
             closing: Bits::default(),
             reports: BTreeMap::new(),
+            rejudged: BTreeMap::new(),
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
@@ -289,6 +342,44 @@ impl Ledger {
         self.charters.get(at)
     }
 
+    /// The version in force under a charter: its `kernel` entry, or genesis's first.
+    pub(crate) fn version(&self, charter: usize) -> u64 {
+        let entry = self.charter(charter).and_then(|c| c.text.kernel);
+        entry.or(self.kernels.first().copied()).unwrap_or(0)
+    }
+
+    /// Whether this kernel judges under the version in force under a charter.
+    pub(crate) fn judges_under(&self, charter: usize) -> bool {
+        let version = self.version(charter);
+        self.implements
+            .as_ref()
+            .is_none_or(|v| v.contains(&version))
+    }
+
+    /// The charter block, or genesis, that last changed an entry on the line ending at one.
+    pub(crate) fn last_change(&self, mut at: usize) -> usize {
+        while let Some(c) = self.charter(at) {
+            match c.up {
+                Some(up) if !c.changes => at = up,
+                _ => break,
+            }
+        }
+        at
+    }
+
+    /// A verdict's truth, fixed once it is an event: `None` if it isn't a verdict here, and `Some(None)`
+    /// if this kernel lacks the version it was judged under.
+    pub fn truth(&self, id: &Digest) -> Option<Option<bool>> {
+        self.truths.get(&self.position(id)?).map(|t| t.truth)
+    }
+
+    /// A report valid in its own reach: its block, whether it is matched there, and whether it is held
+    /// for a version this kernel lacks. `None` if it isn't one.
+    pub fn report_of(&self, id: &Digest) -> Option<(Digest, bool, bool)> {
+        let valid = self.valid.get(&self.position(id)?)?;
+        Some((valid.block, valid.matched, valid.held))
+    }
+
     /// The charter blocks from genesis to this one.
     pub(crate) fn path(&self, mut at: usize) -> Vec<usize> {
         let mut out = vec![at];
@@ -329,6 +420,12 @@ impl Ledger {
             return never(Why::Ledger);
         }
         let mut names = event.refs();
+        // A charter verdict's `at` is a reference.
+        if let Body::Verdict(verdict) = &event.body
+            && matches!(self.event(&verdict.proposal).map(|e| &e.body), Some(Body::Proposal(p)) if p.commons == CHARTER)
+        {
+            names.insert(verdict.at);
+        }
         names.remove(&self.genesis.id);
         let known = |id: &Digest| self.index.contains_key(id) || self.grants.contains_key(id);
         let missing: Vec<Digest> = names.iter().filter(|id| !known(id)).copied().collect();
@@ -392,11 +489,14 @@ impl Ledger {
         self.cited_by.push(Vec::new());
         let charter = match &self.records.get(at).map(|r| r.event.body.clone()) {
             Some(Body::Charter(block)) => match self.charter_block(at, block, line) {
-                Some(charter) => Some(charter),
-                None => {
+                Ok(charter) => Some(charter),
+                Err(held) => {
                     self.records.pop();
                     self.cited_by.pop();
-                    return never(Why::Charter);
+                    return match held {
+                        Some(version) => Err(Refused::Held(version)),
+                        None => never(Why::Charter),
+                    };
                 }
             },
             _ => None,
@@ -466,8 +566,10 @@ impl Ledger {
             self.charters.push(charter);
             self.settle_charter(index);
         }
-        if let Some(Body::Block(report)) = self.records.get(at).map(|r| r.event.body.clone()) {
-            self.report(at, &report);
+        match self.records.get(at).map(|r| r.event.body.clone()) {
+            Some(Body::Block(report)) => self.report(at, &report),
+            Some(Body::Verdict(verdict)) => self.verdict(at, &verdict),
+            _ => {}
         }
         Ok(id)
     }
@@ -569,6 +671,7 @@ impl Ledger {
             Body::Vouch(seat) => self.grants.get(seat).is_some_and(|g| {
                 g.path.len() == 1 && g.made.is_none_or(|made| self.below(made, line))
             }),
+            Body::Verdict(verdict) => is_proposal(&verdict.proposal),
             _ => true,
         }
     }
@@ -651,6 +754,10 @@ impl Ledger {
                 };
                 (b"vouch".to_vec(), vec![region])
             }
+            Body::Verdict(verdict) => match &self.event(&verdict.proposal)?.body {
+                Body::Proposal(p) => (b"verdict".to_vec(), event::changed(&p.commons, &p.change)),
+                _ => return None,
+            },
             _ => return None,
         };
         let need = |region| Need {
@@ -769,8 +876,23 @@ impl Ledger {
         Some(View::new(self, self.closure(start), line))
     }
 
-    /// Whether a charter block, judged in its own reach, is valid, and what it means.
-    fn charter_block(&self, at: usize, block: &CharterBlock, line: usize) -> Option<Charter> {
+    /// Whether a charter block, judged in its own reach, is valid, and what it means. `Err(Some(v))` if
+    /// it would be valid but for a judgment under version `v`, which this kernel lacks: it is held.
+    fn charter_block(
+        &self,
+        at: usize,
+        block: &CharterBlock,
+        line: usize,
+    ) -> Result<Charter, Option<u64>> {
+        self.make_charter(at, block, line).ok_or(None)?
+    }
+
+    fn make_charter(
+        &self,
+        at: usize,
+        block: &CharterBlock,
+        line: usize,
+    ) -> Option<Result<Charter, Option<u64>>> {
         let record = self.record(at)?;
         let before = self.charter(line)?;
         if block.prev != self.charter_id(line) || !record.covered {
@@ -784,6 +906,9 @@ impl Ledger {
         if grant.ends_by_block(self) || View::new(self, reach.clone(), line).dropped_at(at) {
             return None;
         }
+        // The maker's voice is apart from every `certified` term (verdicts §5).
+        let maker = grant.path.first().map(|seat| view.voice(seat));
+        let lacks = !self.judges_under(line);
         let mut judgment = None;
         let mut proposed = None;
         let (change, contents) = match block.proposal {
@@ -793,11 +918,18 @@ impl Ledger {
                 let Body::Proposal(proposal) = &self.record(p)?.event.body else {
                     return None;
                 };
-                let judged = view.judgment(p, None);
-                if proposal.commons != CHARTER || !judged.open {
+                if proposal.commons != CHARTER {
                     return None;
                 }
-                judgment = Some((*judged).clone());
+                // Under a version this kernel lacks, its decision isn't judged, and the block is held
+                // once nothing else refuses it.
+                if !lacks {
+                    let judged = view.judgment_as(p, None, maker, false);
+                    if !judged.open {
+                        return None;
+                    }
+                    judgment = Some((*judged).clone());
+                }
                 proposed = Some(p);
                 (proposal.change.clone(), proposal.contents.clone())
             }
@@ -809,6 +941,8 @@ impl Ledger {
         if text.manifest.root(crate::Root::Full) != block.root {
             return None;
         }
+        // A `kernel` entry names a version genesis lists.
+        text.version(&self.kernels)?;
         if !change.is_empty() && !text.can_follow(Some(&before.text), &change) {
             return None;
         }
@@ -896,11 +1030,15 @@ impl Ledger {
         if pins.len() != block.pins.len() {
             return None;
         }
+        if lacks && proposed.is_some() {
+            return Some(Err(Some(self.version(line))));
+        }
         reach.add(at);
-        Some(Charter {
+        Some(Ok(Charter {
             at: Some(at),
             up: Some(line),
             height: before.height.saturating_add(1),
+            changes: !change.is_empty(),
             text,
             live,
             ends,
@@ -909,12 +1047,13 @@ impl Ledger {
             reach,
             closing: Bits::default(),
             reports: BTreeMap::new(),
+            rejudged: BTreeMap::new(),
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment,
             before: Graph::default(),
             rotations,
-        })
+        }))
     }
 
     /// A charter's live seats and its graph on sponsorship at admission, for adoption: the line's
@@ -1001,6 +1140,7 @@ impl Ledger {
             own.remove(at);
         }
         let mut reports = BTreeMap::new();
+        let mut rejudged = BTreeMap::new();
         let mut ticks = BTreeMap::new();
         let mut before = Graph::default();
         {
@@ -1019,13 +1159,19 @@ impl Ledger {
                         break;
                     }
                     let height = self.blocks.get(&block).map_or(0, |b| b.height);
-                    reports.insert(block, view.reports_of(&block));
+                    let first = view.reports_of(&block);
+                    let again = self.rejudge(index, commons, height, &first);
+                    if !again.is_empty() {
+                        rejudged.insert(block, again);
+                    }
+                    reports.insert(block, first);
                     ticks.insert((commons.clone(), height), view.ticks(commons, height));
                 }
             }
         }
         if let Some(charter) = self.charters.get_mut(index) {
             charter.reports = reports;
+            charter.rejudged = rejudged;
             charter.ticks = ticks;
             charter.before = before;
         }
@@ -1052,6 +1198,135 @@ impl Ledger {
         out
     }
 
+    /// At a block's first pin, each first report that names a proposal judged again, when it left out a
+    /// charter block that changed an entry and a `certified` term is in the rule in force at it or at any
+    /// block it left out (verdicts §6). Left out, for each report alone: a charter block on the line,
+    /// after the one in force in its reach and before the pin, that doesn't reach it. It is judged as if
+    /// its maker had also cited the last left-out block that changed an entry, as of the block before,
+    /// its maker apart, on the chains the pin settles where that set's own don't hold them.
+    fn rejudge(
+        &self,
+        pin: usize,
+        commons: &[u8],
+        height: u64,
+        first: &[usize],
+    ) -> Vec<(usize, Rejudged)> {
+        let Some(at_pin) = self.charter(pin) else {
+            return Vec::new();
+        };
+        let path = self.path(pin);
+        let Some(h) = usize::try_from(height).ok() else {
+            return Vec::new();
+        };
+        let certified = |c: usize| {
+            let rule = self.charter(c).and_then(|c| c.text.rules.get(commons));
+            rule.is_some_and(Rule::is_certified)
+        };
+        let mut out = Vec::new();
+        for j in first.iter().copied() {
+            let Some(record) = self.record(j) else {
+                continue;
+            };
+            let Body::Block(report) = &record.event.body else {
+                continue;
+            };
+            let Some(p) = report.proposal.and_then(|p| self.position(&p)) else {
+                continue;
+            };
+            if !matches!(
+                self.record(p).map(|r| &r.event.body),
+                Some(Body::Proposal(_))
+            ) {
+                continue;
+            }
+            let Some(from) = path.iter().position(|c| *c == record.line) else {
+                continue;
+            };
+            let between = path.get(from.saturating_add(1)..path.len().saturating_sub(1));
+            let left: Vec<usize> = between
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter(|c| self.charter(*c).is_some_and(|c| !c.reach.has(j)))
+                .collect();
+            let mut changed = left
+                .iter()
+                .copied()
+                .filter(|c| self.charter(*c).is_some_and(|c| c.changes));
+            let Some(last) = changed.next_back() else {
+                continue;
+            };
+            if !certified(record.line) && !left.iter().any(|c| certified(*c)) {
+                continue;
+            }
+            if !self.judges_under(last) {
+                out.push((j, Rejudged::Held));
+                continue;
+            }
+            let mut set = self.closure([j]);
+            set.remove(j);
+            if let Some(c) = self.charter(last) {
+                set.join(&c.reach);
+            }
+            let synced = View::new(self, set.clone(), last);
+            let mut forced = BTreeMap::new();
+            let Some(tip) = self.charter(last) else {
+                continue;
+            };
+            for (other, pinned) in &at_pin.pins {
+                if !tip.pins.contains_key(other) {
+                    continue;
+                }
+                let mut settled = self.back(pinned);
+                settled.reverse();
+                let (chain, _) = synced.chain_of(other);
+                if other.as_slice() == commons {
+                    // Below the report, where the set's chain doesn't hold the block before.
+                    let holds = h.checked_sub(1).and_then(|b| chain.get(b)) == Some(&report.prev);
+                    if !holds {
+                        settled.truncate(h);
+                        forced.insert(other.clone(), (settled, false));
+                    }
+                    continue;
+                }
+                if chain.starts_with(&settled) {
+                    continue;
+                }
+                // Up to the highest block the set holds a report of.
+                let reported = |b: &Digest| {
+                    *b == self.genesis.id
+                        || self.valid.iter().any(|(r, v)| v.block == *b && set.has(*r))
+                };
+                let top = settled.iter().rposition(reported).unwrap_or(0);
+                settled.truncate(top.saturating_add(1));
+                forced.insert(other.clone(), (settled, false));
+            }
+            let maker = self
+                .grants
+                .get(&record.event.under)
+                .and_then(|g| g.path.first());
+            let maker = maker.map(|seat| self.voices.get(seat).copied().unwrap_or(*seat));
+            let view = View::forced(self, set, last, forced);
+            let judged = view.judgment_as(p, Some(h), maker, false);
+            out.push((j, Rejudged::Judged((*judged).clone())));
+        }
+        out
+    }
+
+    /// Judges a verdict in its own reach, once.
+    fn verdict(&mut self, at: usize, verdict: &Verdict) {
+        let Some(record) = self.record(at) else {
+            return;
+        };
+        let mut own = self.closure([at]);
+        own.remove(at);
+        let truth = View::new(self, own, record.line).truth_of(verdict);
+        self.truths.insert(at, truth);
+        if let Some(p) = self.position(&verdict.proposal) {
+            self.verdicts.entry(p).or_default().push(at);
+        }
+    }
+
     /// Judges a report in its own reach.
     fn report(&mut self, at: usize, report: &Report) {
         let Some(record) = self.record(at) else {
@@ -1070,7 +1345,8 @@ impl Ledger {
             if grant.ends_by_block(self) || whole.level_at(at) != crate::Level::Full {
                 return;
             }
-            view.judge_report(at, report)
+            let maker = grant.path.first().map(|seat| view.voice(seat));
+            view.judge_report(report, maker)
         };
         let Some((block, matched, judgment)) = judged else {
             return;
@@ -1079,6 +1355,7 @@ impl Ledger {
             .proposal
             .and_then(|p| self.event(&p))
             .is_some_and(|e| matches!(e.body, Body::Proposal(_)));
+        let held = named && !self.judges_under(line);
         if !self.blocks.contains_key(&block)
             && let Some(prev) = self.manifest_of(&report.prev)
             && let Some(manifest) = prev.apply(&report.change)
@@ -1101,6 +1378,7 @@ impl Ledger {
                 matched,
                 named,
                 judgment,
+                held,
             },
         );
     }

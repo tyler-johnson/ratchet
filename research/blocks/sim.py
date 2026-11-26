@@ -183,6 +183,87 @@ def prefix(a,b): return a==b[:len(a)]
 def snap(m,c,R):
     X=[x for x in c.pins]
     return dict(levels={j:m.level(j,R,c) for j in bits(R)},chains={x:m.chain(R,x,c) for x in X},status={(x,b):m.status(R,x,b,c) for x in X for b in m.chain(R,x,c)[0][1:]},open=[j for j in bits(R) if m.E[j].kind=='proposal' and m.open(j,R,c)])
+class Book:
+    """A world written by hand: each grant's events in a row, each seeing all before it unless told what it saw."""
+    def __init__(s,g,M=Model): s.m=M(g,[]); s.last={}
+    def all(s): return [i for i,e in enumerate(s.m.E) if e is not None]
+    def R(s,seen=None):
+        K=0
+        for i in (s.all() if seen is None else seen): K|=s.m.reach[i]
+        return K
+    def put(s,u,kind,body,seen=None,prev=-1):
+        m=s.m; t=s.last.get(u) if prev==-1 else prev; seen=s.all() if seen is None else seen
+        i=m.admit(Ev(kind,u,m.E[t].seq+1 if t is not None else 0,t,[j for j in seen if j!=t],body))
+        if i is not None: s.last[u]=i
+        return i
+    def propose(s,u,change,X='charter'): return s.put(u,'proposal',dict(commons=X,change=tuple(change)))
+    def pass_(s,u,change,X='charter'):
+        p=s.propose(u,change,X); s.put(u,'ruling',dict(target=p,say='approve')); return p
+    def charter(s,u,change=(),p=None,pins=None):
+        m=s.m; K=s.R(); ch=m.line(K); new=m.apply(ch.state,tuple(change))
+        pins=dict({Y:m.chain(K,Y,ch)[0][-1] for Y in ch.pins},**(pins or {}))
+        return s.put(u,'block',dict(commons='charter',prev=ch.at,change=tuple(change),root=root_of(new),proposal=p,pins=pins))
+    def report(s,u,change,p=None,seen=None):
+        m=s.m; K=s.R(seen); ch=m.line(K); c=m.chain(K,'main',ch)[0]; new=m.apply(m.manifest(c[-1]),tuple(change))
+        return s.put(u,'block',dict(commons='main',height=len(c),prev=c[-1],change=tuple(change),root=root_of(new),outside=None,proposal=p),seen)
+    def share(s,u,at=None): return s.put(u,'share',dict(acts=model.ACTS,may=True,max=None,at=at))
+    def level(s,i): return s.m.level(i,s.R())
+def scenarios(M=Model):
+    """Rules the random worlds seldom reach, each built by hand."""
+    out=[]; ok=lambda name,v: out.append((name,bool(v))); S=lambda n: ('seat',G,n); s0,s1,s2=S('s0'),S('s1'),S('s2')
+    def book(rule=1,seats=('s0','s1','s2')):
+        g={'seat/'+x:('seat','k0'+x,model.ACTS) for x in seats}; g.update({'commons/main':('commons',),'rule/charter':('rule',rule),'rule/main':('rule',1)})
+        return Book(g,M)
+    up=lambda a,b: (('rule/main',('rule',a),('rule',b)),)
+    # a charter block makes its own proposal's change, of the charter, and nothing else
+    b=book(); p=b.pass_(s0,up(1,2)); q=b.pass_(s0,(('a',None,1),),'main')
+    ok('a charter block makes only its proposal\'s change',b.charter(s0,up(1,3),p) is None and b.charter(s0,(('a',None,1),),q) is None and b.charter(s0,up(1,2),p) in b.m.blocks)
+    # a checkpoint keeps the charter it has, adoptable or not
+    b=book(3,('s0','s1'))
+    ok('a checkpoint needs no adoptable charter',b.charter(s0) in b.m.blocks)
+    # ended/ names a seat ended by that change or before, under its own name, and honors only that seat's events
+    b=book(); e0=b.propose(s0,(('a',None,1),),'main'); e1=b.propose(s1,(('a',None,2),),'main'); end=('seat/s1',b.m.root.state['seat/s1'],None)
+    bad=[b.pass_(s0,c) for c in ([('ended/s1',None,('ended',s1,((s1,e1),)))],[end,('ended/s2',None,('ended',s1,((s1,e1),)))],[end,('ended/s1',None,('ended',s1,((s1,e0),)))])]
+    good=b.pass_(s0,[end,('ended/s1',None,('ended',s1,((s1,e1),)))])
+    ok('ended/ names its own ended seat, and that seat\'s events',all(b.charter(s0,b.m.E[p].body['change'],p) is None for p in bad) and b.charter(s0,b.m.E[good].body['change'],good) in b.m.blocks)
+    # a pin needs a full report: one whose reporter was revoked, honoring nothing, can't be pinned
+    b=book(); q=b.share(s0); r=b.report(q,(('a',None,1),)); b.put(s0,'unshare',dict(of=q,honor={}))
+    ok('nothing pins a block nobody stands behind',r in b.m.valid and b.charter(s0,pins={'main':b.m.valid[r][0]}) is None and b.charter(s0) in b.m.blocks)
+    # a share that ends at height 1 honors what every first report of that block reached, not what any did
+    b=book(); g=b.share(s0,('main',1)); before=b.all(); e=b.propose(g,(('z',None,1),),'main')
+    r0=b.report(s0,(('a',None,1),)); r1=b.report(s1,(('a',None,1),),seen=before)
+    ok('an ending block honors what all its first reports reached',r0 in b.m.valid and r1 in b.m.valid and b.m.valid[r0][0]==b.m.valid[r1][0] and b.level(e)==1)
+    # it ends at any block at or above its height: here only one at height 2 stands undropped
+    b=book(); q=b.share(s0); g=b.share(s0,('main',1)); e=b.propose(g,(('z',None,1),),'main')
+    r1=b.report(q,(('a',None,1),)); r2=b.report(s0,(('a',1,2),)); b.put(s0,'unshare',dict(of=q,honor={}))
+    ok('a share ends at blocks above its height too',r2 in b.m.valid and b.m.chain(b.R(),'main')[0][1:]==[b.m.valid[r1][0],b.m.valid[r2][0]] and b.level(e)==1)
+    # an ended seat's late revocation is itself dropped: it settles no fork, ends no halt, and takes back no report's status
+    def late(make,pins=None):
+        b=book(); g=b.share(s1); x=make(b,g); p=b.pass_(s0,[('seat/s1',b.m.root.state['seat/s1'],None)])
+        c=b.charter(s0,b.m.E[p].body['change'],p,pins); j=b.put(s1,'unshare',dict(of=g,honor=x[0]))
+        return b,c in b.m.blocks and j is not None and b.m.firmly(j,b.R(),b.m.line(b.R())),x[1:]
+    def fork(b,g):
+        e0=b.propose(g,(('z',None,1),),'main'); ea=b.propose(g,(('z',None,2),),'main'); eb=b.put(g,'proposal',dict(commons='main',change=(('z',None,3),)),prev=e0)
+        return {g:ea},ea,eb
+    b,fine,(ea,eb)=late(fork)
+    ok('a late revocation settles no fork',fine and eb is not None and b.level(ea)==1)
+    def rivals(b,g):
+        before=b.all(); ra=b.report(g,(('a',None,1),),seen=before); rb=b.report(s0,(('a',None,2),),seen=before); return {},ra,rb
+    b,fine,(ra,rb)=late(rivals,{'main':G})
+    ok('a late revocation ends no halt',fine and ra in b.m.valid and rb in b.m.valid and b.m.chain(b.R(),'main')==([G],True))
+    def first(b,g):
+        p=b.pass_(s0,(('a',None,1),),'main'); ra=b.report(g,(('a',None,1),),p); rb=b.put(s0,'block',dict(b.m.E[ra].body,proposal=None)); return {},ra,rb
+    b,fine,(ra,rb)=late(first,{'main':G})
+    ok('a late revocation takes back no report\'s status',fine and ra in b.m.valid and rb in b.m.valid and b.m.status(b.R(),'main',b.m.valid[ra][0])=='matched')
+    # a report names a proposal it matches only if it makes that proposal's change
+    b=book(); p=b.pass_(s0,(('a',None,1),),'main'); r=b.report(s0,(('a',None,2),),p)
+    ok('a report of another change matches nothing',r in b.m.valid and b.m.status(b.R(),'main',b.m.valid[r][0])=='unmatched')
+    # a change made, undone, and proposed again after that can be made again
+    b=book()
+    for x,y in ((1,2),(2,1)): p=b.pass_(s0,up(x,y)); b.charter(s0,up(x,y),p)
+    p=b.pass_(s0,up(1,2))
+    ok('a change undone can be made again',b.m.line(b.R()).height==2 and b.m.open(p,b.R()) and b.charter(s0,up(1,2),p) in b.m.blocks)
+    return out
 def check(M,worlds,seed,stats=None,stop=True,only=None):
     fails={}
     def bad(k,w): fails[k]=fails.get(k,0)+1; fails.setdefault('worlds',[]).append((k,w))
@@ -303,4 +384,5 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
         if stop and fails: break
     return fails
 if __name__=='__main__':
+    sc=scenarios(); print('scenarios: %d of %d hold'%(sum(v for _,v in sc),len(sc)),[n for n,v in sc if not v])
     st={}; f=check(Model,int(sys.argv[1]),int(sys.argv[2]) if len(sys.argv)>2 else 1,st,stop=False); f['worlds']=f.get('worlds',[])[:8]; print(f); print(st)
