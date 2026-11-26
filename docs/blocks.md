@@ -53,7 +53,8 @@ event.
 - **Can be adopted** means every `seat/`, `commons/`, `rule/` and `ended/` entry reads; no commons is removed;
   `rule/charter` is there; at least one seat holds `order` on the charter, at least one holds `propose` there, and
   at least as many hold `rule` there as `rule/charter` asks. Those may be different seats. It looks only at the
-  charter's text. A charter that sets `sealed` skips this, and after it only `ended/` entries can be set.
+  charter's text. With the rule language, the last condition becomes "its rule could open some change", which also
+  reads the sponsorship graph ([judging](judging.md) §7). A charter that sets `sealed` skips this, and after it only `ended/` entries can be set.
 - **A proposal is carried out once.** Its decision is closed on a line where some charter block makes exactly its
   change and the proposal hadn't seen that block. A change that sets a name to what it had, or names one twice,
   doesn't read.
@@ -140,7 +141,8 @@ doesn't remove one.
 some and none named a proposal; and `unmatched` otherwise. A report is matched when it names a proposal for
 exactly that change and that decision is open in its own reach, itself left out, as of the block before. **A
 proposal is carried out once:** its decision is closed while some `matched` block on the chain makes exactly its
-change and the proposal hadn't seen that block reported.
+change and either the proposal hadn't seen that block reported, or a first report of that block names the proposal
+(added by [judging](judging.md) §7).
 
 ## 6. Endings by block
 
@@ -202,13 +204,13 @@ fork, redo lost work only from an event that cites the true line's charter block
 - **One live orderer can drop a share's unpinned work** at its end, by a report that hadn't seen it.
 - **A unanimous rule and one restored backup** can freeze the charter, unless that seat has an older share that can
   still approve.
-- **A veto here is absolute.** Any seat with `rule` can stop any change, its own removal included, until the rule
-  language says who may veto what.
+- **A veto here is absolute.** Any seat with `rule` can stop any change, its own removal included. The rule language
+  ([judging](judging.md) §6) replaces this: a veto counts only where the rule names it.
 - **A charter change and a landing at the same moment** still have no common order.
 
-**Decisions, for now.** `rule/<commons>` is a number. A proposal's decision is open in R when it hasn't been
-carried out, the proposal is full, at least that many **live** seats have a full `approve` on it, and no full or
-closing `veto` is on it. Seats that have ended don't count toward it. Their vetoes stand.
+**Decisions, for now.** Replaced by [judging](judging.md), now built. Before it, `rule/<commons>` was a number. A proposal's decision was open in R when it hadn't been
+carried out, the proposal was full, at least that many **live** seats had a full `approve` on it, and no full or
+closing `veto` was on it. Seats that had ended didn't count toward it. Their vetoes stood.
 
 ## 9. What broke
 
@@ -251,7 +253,7 @@ Voting machinery this size is a consensus protocol, and a partial one.
 
 **Checked.** A second implementation, written from each draft's text by someone who never saw the model,
 agreed with it on refusals, lines, chains, halts, levels and open decisions, except where the text was unclear;
-each of those is now settled in the text. The Rust kernel agrees with the model on 3,000 worlds and 632,618
-levels. The model's tests catch 85 of 86 deliberately broken rules, and the 86th changed nothing, so it was
+each of those is now settled in the text. The Rust kernel agreed with the model on 3,000 worlds and 632,618
+levels, under the decisions above; it is now checked against the judging model, whose worlds grow from this one's. The model's tests catch 85 of 86 deliberately broken rules, and the 86th changed nothing, so it was
 deleted. Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
 and each now runs as intended or is a stated limit.

@@ -99,15 +99,35 @@ pub fn unshare(share: &Digest, honor: &[(Digest, Digest)]) -> Value {
     fields([(0, share.value()), (1, Value::Map(map))])
 }
 
-/// Genesis bytes with these seats, each a name and its content, and a commons called `main`.
+/// The rule `all[count(approve, every seat, n), none(veto, every seat)]`: n approvals and no veto.
+pub fn approvals(n: i64) -> Value {
+    let every = || Value::Array(vec![name(""), Value::Null]);
+    let count = Value::Array(vec![
+        Value::Int(3),
+        name("approve"),
+        every(),
+        Value::Int(n),
+        Value::Int(0),
+    ]);
+    let none = Value::Array(vec![Value::Int(6), name("veto"), every(), Value::Int(0)]);
+    Value::Array(vec![Value::Int(0), Value::Array(vec![count, none])])
+}
+
+/// Genesis bytes with these seats, each a name and its content and each a root, a commons called
+/// `main`, and one approval and no veto deciding anything.
 pub fn genesis(seats: &[(&str, Value)]) -> Vec<u8> {
     let mut entries: Vec<(String, Vec<u8>)> = seats
         .iter()
         .map(|(seat, content)| (format!("seat/{seat}"), cbor::encode(content)))
         .collect();
+    entries.extend(
+        seats
+            .iter()
+            .map(|(seat, _)| (format!("root/{seat}"), cbor::encode(&fields([])))),
+    );
     entries.push(("commons/main".into(), cbor::encode(&fields([]))));
-    entries.push(("rule/charter".into(), cbor::encode(&Value::Int(1))));
-    entries.push(("rule/main".into(), cbor::encode(&Value::Int(1))));
+    entries.push(("rule/charter".into(), cbor::encode(&approvals(1))));
+    entries.push(("rule/main".into(), cbor::encode(&approvals(1))));
     genesis_of(&entries)
 }
 

@@ -44,8 +44,10 @@ impl Group {
         entries.insert("seat/a".into(), seat(1));
         entries.insert("seat/b".into(), seat(2));
         entries.insert("commons/main".into(), encode(&fields([])));
-        entries.insert("rule/charter".into(), encode(&Value::Int(1)));
-        entries.insert("rule/main".into(), encode(&Value::Int(1)));
+        entries.insert("root/a".into(), encode(&fields([])));
+        entries.insert("root/b".into(), encode(&fields([])));
+        entries.insert("rule/charter".into(), encode(&sim::approvals(1)));
+        entries.insert("rule/main".into(), encode(&sim::approvals(1)));
         let list: Vec<(String, Vec<u8>)> = entries.clone().into_iter().collect();
         let genesis = Genesis::read(&sim::genesis_of(&list)).unwrap();
         let mut keys = BTreeMap::new();
@@ -301,8 +303,10 @@ fn a_charter_block_cites_what_it_ends() {
     let veto = g.veto(session, target, &[]);
     // b's seat ends, honoring only its own first event: the session's veto isn't honored, but the
     // block that ends it reached it, so it still closes.
+    // Its root goes with it: a root names a live seat.
     let set: &[(&str, Option<Vec<u8>>)] = &[
         ("seat/b", None),
+        ("root/b", None),
         ("ended/b", Some(ended(bb, &[(bb, session)]))),
     ];
     let (p, rows, contents) = g.propose(a, set);
@@ -334,7 +338,7 @@ fn a_report_is_matched_only_by_its_own_change() {
     let propose = |g: &mut Group, to| {
         let body = fields([
             (0, b("main")),
-            (1, Digest::of("base", b"").value()),
+            (1, Manifest::new().root(Root::Full).value()),
             (2, change(to)),
         ]);
         g.sign(a, "proposal", body, &[]).unwrap()

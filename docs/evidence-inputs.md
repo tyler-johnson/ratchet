@@ -66,7 +66,9 @@ manifest is missing fails closed.
 4. it isn't contradicted.
 
 **Contradiction.** Two countable results on one obligation disagree, and one of them would carry to the
-version the other was made on. Then neither carries anywhere. Each still counts on its own version. A
+version the other was made on. Then neither carries anywhere. Each still counts on its own version.
+[Judging](judging.md) draft 3 changes this: only the pass stops carrying, since otherwise one liar's pass
+could silence an honest fail. A
 re-run can pass there, but carrying again takes slices wide enough to tell the two versions apart. Pass
 and fail follow the same rules.
 

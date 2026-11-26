@@ -93,6 +93,65 @@ def p_ok(pub,msg,sig):
     P=p_add(times(p_add,e*w%N,G,None),times(p_add,r*w%N,(x,y),None))
     return P is not None and P[0]%N==r
 ok=lambda key,msg,sig: {1:ed_ok,2:p_ok}[key[0]](key[1],msg,sig)
+# ---- writing bytes again, for ids and roots
+def head(major,n):
+    if n<24: return bytes([major<<5|n])
+    for w,c in ((1,24),(2,25),(4,26),(8,27)):
+        if n<1<<(8*w): return bytes([major<<5|c])+n.to_bytes(w,'big')
+def enc(v):
+    if v is None: return b'\xf6'
+    if v is True: return b'\xf5'
+    if v is False: return b'\xf4'
+    if isinstance(v,int): return head(0,v) if v>=0 else head(1,-1-v)
+    if isinstance(v,bytes): return head(2,len(v))+v
+    if isinstance(v,str): return head(3,len(v.encode()))+v.encode()
+    if isinstance(v,list): return head(4,len(v))+b''.join(map(enc,v))
+    items=sorted((enc(k),enc(x)) for k,x in v.items()); return head(5,len(items))+b''.join(k+x for k,x in items)
+def trie(entries):
+    """formats §5: the root of a manifest, a map from names to values (digests, or True in the names view)."""
+    if not entries: return digest(T%'trie',enc([b'',None,[]]))
+    names=sorted(entries); pre=names[0]
+    for n in names[1:]:
+        while not n.startswith(pre): pre=pre[:-1]
+    kids={}
+    for n in names:
+        if len(n)>len(pre): kids.setdefault(n[len(pre)],{})[n]=entries[n]
+    return digest(T%'trie',enc([pre,entries.get(pre),[[k,trie(c)] for k,c in sorted(kids.items())]]))
+# ---- reading what judging adds (formats §8), strictly
+class No(Exception): pass
+def need(c):
+    if not c: raise No()
+def rng(a,b): need(isinstance(a,bytes) and (b is None or isinstance(b,bytes) and a<b))
+def rising(xs): need(all(x<y for x,y in zip(xs,xs[1:])))
+def apart(n): need(isinstance(n,int) and 0<=n<8)
+def rule(r,depth=1):
+    need(isinstance(r,list) and r and depth<=8); op,a=r[0],r[1:]
+    action=lambda x: need(isinstance(x,bytes) and x not in (b'waive',b'set-aside'))
+    def seats(x):
+        if x!=0: need(isinstance(x,list) and len(x)==2); rng(*x)
+    if op in (0,1): need(len(a)==1 and isinstance(a[0],list) and a[0]); [rule(x,depth+1) for x in a[0]]
+    elif op==2: need(not a)
+    elif op==3: need(len(a)==4); action(a[0]); seats(a[1]); need(isinstance(a[2],int) and a[2]>=1); apart(a[3])
+    elif op==4: need(len(a)==5); action(a[0]); seats(a[1]); need(isinstance(a[2],int) and isinstance(a[3],int) and 1<=a[2]<=a[3]); apart(a[4])
+    elif op==5: need(len(a)==2 and isinstance(a[0],bytes)); action(a[1])
+    elif op==6: need(len(a)==3); action(a[0]); seats(a[1]); apart(a[2])
+    elif op==7: need(len(a)==3); rng(a[0],a[1]); rule(a[2],depth+1)
+    else: raise No()
+def definition(d):
+    """An obligation's definition, with no default written. Returns its id."""
+    need(isinstance(d,dict) and set(d)<=set(range(11)) and {0,1,2,3}<=set(d))
+    need(isinstance(d[0],bytes)); rng(d[1],d[2]); need(isinstance(d[3],list) and d[3] and all(isinstance(k,bytes) for k in d[3])); rising(d[3])
+    if 4 in d: need(isinstance(d[4],list) and len(d[4])==2 and d[4]!=[b'',None]); rng(*d[4])
+    if 5 in d: need(isinstance(d[5],int) and d[5]>1)
+    if 6 in d: apart(d[6]); need(d[6]!=0)
+    reads=d.get(7,[])
+    if 7 in d: need(isinstance(reads,list) and reads and all(isinstance(x,bytes) for x in reads)); rising(reads)
+    if 8 in d:
+        need(isinstance(d[8],list) and d[8])
+        for f in d[8]: need(isinstance(f,list) and len(f)==4 and (f[0] is None or f[0] in reads) and f[3] in (0,1)); rng(f[1],f[2])
+    if 9 in d: need(d[9] is True)
+    if 10 in d: need(isinstance(d[10],bytes) and len(d[10])==33)
+    return digest(T%'obligation',enc(d))
 # ---- the file
 v=json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'events.json'))); h=bytes.fromhex
 gb=h(v['genesis']['bytes']); g=decode(gb); gid=digest(T%'genesis',gb); assert gid==h(v['genesis']['id'])
@@ -102,7 +161,10 @@ for name,content in g[3].items():
     if not name.startswith(b'seat/'): continue
     sid=digest(T%'seat',b'\x82'+enc_bytes(gid)+enc_bytes(name[5:]))
     assert sid==h(v['seats'][name[5:].decode()]); keys[sid]=decode(content)[0]
-known={}; used=set()
+for name,content in g[3].items():
+    if name.startswith(b'rule/'): rule(decode(content))
+    if name.startswith(b'root/'): assert decode(content)=={} and b'seat/'+name[5:] in g[3]
+known={}; used=set(); defs={}; empty={}; kinds=set()
 for row in v['events']:
     n,body,sig=decode(h(row['wire'])); assert n==1 and len(sig)==64
     e=decode(body); eid=digest(T%'event',body); assert eid==h(row['id']) and e[1]==row['kind'] and e[0]==gid
@@ -113,9 +175,45 @@ for row in v['events']:
     assert (e[3]==0) if e[4] is None else (known[e[4]][2]==e[2] and known[e[4]][3]+1==e[3])
     known[eid]=e
     if e[1]=='share': keys[eid]=e[6][1][0]
+    b_=e[6][1] if e[6][0]==0 else None; kinds.add(e[1])
+    if e[1]=='proposal':
+        assert set(b_)<={0,1,2,3,4} and b_[0]==b'main' and len(b_[1])==33
+        rising([r[0] for r in b_[2]])
+        for d in b_.get(4,[]): defs[definition(d)]=d
+    if e[1]=='obligation':
+        assert set(b_)=={0,1} and (b_[0] is None)==(b_[1].get(9) is True) and b_[1][0]!=b'charter' and b_[0] in known
+        defs[definition(b_[1])]=b_[1]
+    if e[1]=='evidence':
+        assert set(b_)<={0,1,2,3,4,5,6} and b_[0] in defs and b_[1] in (0,1,2) and isinstance(b_[2],bytes) and b_.get(5,True) is True
+        at=b_[3]; assert set(at)<={0,1,2,3} and at[0] in known and known[at[0]][1]=='proposal' and 3 not in at and at[1]==gid
+        version={r[0]:r[2] for r in known[at[0]][6][1][2]}   # the proposal's change, on genesis's empty manifest
+        for of,lo,hi,view,root in b_[4]:
+            assert of is None and view in (0,1); rng(lo,hi)
+            part={n:(v if view==0 else True) for n,v in version.items() if lo<=n and (hi is None or n<hi)}
+            assert trie(part)==root,'a slice root'
+    if e[1]=='vouch': assert set(b_)=={0} and b_[0] in keys and b_[0] not in known
+    if e[1]=='ruling':
+        form=b_[1][0]; action=b_[0]
+        assert form==(2 if action==b'waive' else 3 if action==b'set-aside' else min(form,1)),'a ruling pairs its action and target'
+        if form==2: assert known[b_[1][1]][1]=='proposal' and b_[1][2] in defs
+        if form==3: assert known[b_[1][1]][1]=='evidence' or known[b_[1][1]][1]=='ruling' and known[b_[1][1]][6][1][0] not in (b'waive',b'set-aside')
 for c in v['not-cbor']:
     try: decode(h(c))
     except Bad: continue
     sys.exit('accepted '+c)
-assert used=={1,2}
-print('genesis, %d seats, %d events and %d refusals agree'%(len(v['seats']),len(known),len(v['not-cbor'])))
+assert used=={1,2} and {'proposal','obligation','evidence','vouch','ruling'}<=kinds
+# ---- what isn't one: each definition, rule and pairing above refuses a damaged copy
+d=next(iter(defs.values()))
+for bad in ({**d,5:1},{**d,6:0},{**d,3:[b'b',b'a']},{**d,4:[b'',None]},{**d,9:False},{**d,11:0},{**d,1:b'z',2:b'a'}):
+    try: definition(bad)
+    except No: continue
+    sys.exit('read a bad definition')
+nest=[2]
+for _ in range(7): nest=[1,[nest]]
+rule(nest)
+for bad in ([1,[nest]],[3,b'waive',0,1,0],[4,b'a',0,3,2,0],[6,b'veto',1,0],[0,[]],[2,0]):
+    try: rule(bad)
+    except No: continue
+    sys.exit('read a bad rule')
+assert trie({})==digest(T%'trie',enc([b'',None,[]]))
+print('genesis, %d seats, %d events (%d obligations defined, slices on real tries) and %d refusals agree'%(len(v['seats']),len(known),len(defs),len(v['not-cbor'])))

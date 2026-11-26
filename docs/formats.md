@@ -1,8 +1,8 @@
 # Formats
 
-Status: draft 4. Proposed as normative. Everything here and in [blocks](blocks.md) is implemented in
-`crates/kernel`, except retiring algorithms, wrapped signatures, forks of a ledger, and the rule language.
-Section 10 says how it's checked.
+Status: draft 4. Proposed as normative. Everything here, in [blocks](blocks.md) and in [judging](judging.md) is
+implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a ledger, and the kinds
+judging leaves for later: verdicts, certificates and attestations. Section 10 says how it's checked.
 
 Notation is CDDL-like. `x` is a placeholder for the project's name, which **must be settled before any
 real ledger exists**, because it is inside every signature.
@@ -118,7 +118,8 @@ Sessions, phones and laptops are shares, so starting an agent never waits for an
 can stay offline.
 
 **A seat's id** is the charter block that set its entry, plus its name. Changing the key is a new entry
-and a new id, so nothing is inherited by accident. Rotation and recovery are charter changes like any
+and a new id, so nothing is inherited by accident. For counting and voting it continues the old seat's
+**voice** ([judging](judging.md) §5). Rotation and recovery are charter changes like any
 other. The ended id stays as a tombstone.
 
 **A committee** is a rule over several seats, not a grant.
@@ -131,8 +132,7 @@ share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [+ ending] }
 ending = [0, commons, height] / [1, time] / [2, max-events]
 ```
 
-Actions are names too, such as `evidence/test` or `rule/waive`. A capability is a rectangle: a range of
-actions over a range of names. A null end is open, and an empty range is
+Actions are names too. A capability is a rectangle: a range of actions over a range of names. A null end is open, and an empty range is
 malformed. A null commons means every one, later ones included.
 
 > A share is valid only if each of its capabilities lies inside a **single** capability of its parent,
@@ -141,6 +141,16 @@ malformed. A null commons means every one, later ones included.
 Two adjacent capabilities don't combine. One act whose scope spans both needs a grant that does. An act's
 action and each of its regions must likewise lie inside a single capability.
 Paths are at most 16 shares deep.
+
+| Action | Lets a key | On names |
+| --- | --- | --- |
+| `order` | Report blocks of a commons | Every name of it |
+| `propose` | Make a proposal | Each name it changes |
+| `rule/<action>` | Rule with that action, such as `rule/approve`, `rule/veto`, `rule/waive`, `rule/set-aside` | Section 6 |
+| `evidence/<kind>` | Give evidence of that kind | The obligation's region |
+| `narrow/<kind>` | Have its evidence of that kind judged by the slices it names | The obligation's region |
+| `oblige` | Add an obligation | Its region |
+| `vouch` | Vouch for a seat | That seat's `seat/` name in the charter |
 
 ### Revocation
 
@@ -172,7 +182,10 @@ A change that sets a name to the digest it already had doesn't read. An entry's 
 | --- | --- |
 | `seat/<name>` | `{ 0: [alg, public], 1: [+ cap], 2: may-share }` |
 | `commons/<name>` | `{}`. Any name but `charter` |
-| `rule/<commons>` | A count, at least 1. For now, how many live seats must approve |
+| `rule/<commons>` | A rule (section 8) |
+| `root/<name>` | `{}`. The live voice at that name is a root. There must be a seat at that name |
+| `oblige/<name>` | An obligation (section 8). It binds every proposal in its region. Its reads name only `charter` or commons the charter has |
+| `lifted/<obligation-id>` | `{}`, under a name of `lifted/` and the id's bytes, which must be a digest of a hash the kernel knows. Frees proposals from a standing obligation that came from an event or a proposal, where in force across their span |
 | `ended/<name>` | `{ 0: seat-id, 1: { * grant-id => event-id } }` |
 
 **Trie.** A node is `H(PAE(trie-type, [prefix, value / null, [* [byte, child-digest]]]))`. Its prefix is the
@@ -185,12 +198,19 @@ root is a node of the tree.
 
 | Kind | Body | Needs, as action on names |
 | --- | --- | --- |
-| `proposal` | `{ 0: commons, 1: base-root, 2: change, ? 3: [+ content] }`. The charter's carry the content of each entry they set, in order, and no others do | `propose` on each changed name |
-| `ruling` | `{ 0: action, 1: target, 2: reason-digest }`. A target is `[0, proposal-id]` or `[1, commons, name-from, name-to / null]` | `rule/<action>` on the target's names |
+| `proposal` | `{ 0: commons, 1: base-root, 2: change, ? 3: [+ content], ? 4: [+ obligation] }`. The charter's carry the content of each entry they set, in order, and no others do. 4 binds it, and its standing obligations on its own commons, other than the charter, bind later proposals once a matched block's first report names it. Outside the charter, `base-root` names the highest block on the chain in the reach judged with that root; on the charter it is ignored | `propose` on each changed name |
+| `ruling` | `{ 0: action, 1: target, 2: reason-digest }`. `waive` takes `[2, proposal-id, obligation-id]` only. `set-aside` takes `[3, event-id]` only, naming evidence or a ruling whose action is neither. Every other action takes `[0, proposal-id]`, or `[1, commons, name-from, name-to / null]`, which judging doesn't read. Any other pairing isn't an event | `rule/<action>`: on every name the proposal changes; for a waiver or a set-aside of evidence, on the obligation's region, checked when counted; for a set-aside of a ruling, on the names of the proposal that ruling targets |
+| `obligation` | `{ 0: proposal-id / null, 1: obligation }`. Null if and only if 9 `standing` is set. Its commons isn't the charter | `oblige` on its region |
+| `evidence` | `{ 0: obligation-id, 1: result, 2: kind, 3: at, 4: [* slice], ? 5: true, ? 6: detail-digest }`. 5 is `unpinned` | `evidence/<kind>` on the obligation's region, checked when counted. Its slices count only under `narrow/<kind>` on that region, and only if there are any |
+| `vouch` | `{ 0: seat-id }`. The charter block that made the seat is in its reach | `vouch` on that seat's `seat/` name |
 | `charter` | `{ 0: prev, 1: change, 2: root, 3: proposal-id / null, 4: { * commons => block-id } }`. `prev` is the charter block before, or the ledger id | `order` on every name of the charter |
 | `block` | `{ 0: commons, 1: height, 2: prev-block-id, 3: change, 4: root, 5: outside-id / null, 6: proposal-id / null }` | `order` on every name of that commons |
 | `share`, `unshare` | Section 4 | Section 4 |
-| `manifest`, `obligation`, `evidence`, `verdict`, `certificate`, `vouch`, `attest` | Not built yet | |
+| `verdict`, `certificate`, `attest` | Not built yet. There is no `manifest` kind: every manifest judged is a block's, or a base plus a change ([judging](judging.md) §3) | |
+
+**At admission,** evidence, a waiver and a set-aside of evidence need only a capability holding their action on some
+names of one commons: the one the evidence's version is of, for evidence and a set-aside of it, and the proposal's for a
+waiver. The obligation's region is checked when they are counted.
 
 A **region** is a commons and a range of its names. A charter block's id is its event's id. Any other block's
 id is `H(PAE(block-type, [commons, height, prev-block-id, root, outside-id / null]))`. Genesis is block 0 of
@@ -199,21 +219,64 @@ every commons, and its id is the ledger id.
 ## 7. Blocks
 
 In [blocks](blocks.md). Approving is a ruling with action `approve` on a proposal, and vetoing one with
-`veto`.
+`veto`. Both are conventions: the rule says which actions count and which close ([judging](judging.md) §6).
 
-## 8. Rules
+## 8. Rules, obligations and evidence
 
-A rule is data, read by the kernel, with no scripting:
+The meaning is in [judging](judging.md). A rule is data, read by the kernel, with no scripting:
 
 ```
-rule = all[rules] / any[rules]
-     / met(selector) / count(action, scope, at-least, ? apart) / share-of(action, scope, fraction)
-     / by(seat, action) / none(action)
+rule     = [0, [+ rule]]                                   all
+         / [1, [+ rule]]                                   any
+         / [2]                                             met
+         / [3, action, seats, at-least, apart]             count, at-least >= 1
+         / [4, action, seats, num, den, apart]             share-of, 1 <= num <= den
+         / [5, seat-name, action]                          by
+         / [6, action, seats, apart]                       none
+         / [7, name-from, name-to / null, rule]            changes
+seats    = [ seat-name-from, seat-name-to / null ] / 0          0: the subjects
+apart    = uint, bits: 1 author, 2 the author and its voice's sponsors at admission, 4 subjects
+action, seat-name = bytes
 ```
 
-`apart` names the author, and optionally the author's sponsors. Many things can close what was open: a
+At most 8 deep, the outer term being 1. `all` and `any` take at least one rule. Ranges are non-empty: `from < to`.
+`action` is never `waive` or `set-aside`. An entry whose rule breaks any of this doesn't read. Many things can close what was open: a
 fail, a veto, a new obligation, a revocation. So a verdict depends on its cut, and the cut rule matters
 everywhere.
+
+```
+obligation = { 0: commons, 1: name-from, 2: name-to / null, 3: [+ kind], ? 4: [ seat-name-from, seat-name-to / null ],
+               ? 5: at-least, ? 6: apart, ? 7: [+ commons], ? 8: [+ floor], ? 9: true, ? 10: question-digest }
+kind = bytes
+floor      = [ of, name-from, name-to / null, view ]
+obligation-id = H(PAE(obligation-type, obligation))
+```
+
+1 to 2 is its region. 4 is `by`, a range only, never the subjects; it defaults to every seat. 5 defaults to 1, 6 to
+none, with the bits of `apart` above. 7 is what it `reads`, 9 `standing`. A floor's `of` is null or a commons in 7.
+Kinds and reads are in rising order, none twice. Absent fields are left out, never written as their default, so one
+definition has one id. A definition that breaks this doesn't read, and an entry, proposal or event that carries one
+isn't valid.
+
+```
+result = 0 pass / 1 fail / 2 unable
+at     = { 0: proposal-id / null, 1: base, ? 2: { * commons => block-event-id / charter-block-id }, ? 3: commons }
+base   = block-event-id / charter-block-id / ledger-id
+slice  = [ of, name-from, name-to / null, view, root ]
+of     = null / commons                    null: the proposed version
+view   = 0 full / 1 names
+```
+
+A base is a valid block event of the proposal's commons, a charter block for the charter, or the ledger id for
+genesis, and it is in the evidence's reach. 2 never names the base's own commons, and if present isn't empty. Without
+a proposal, `at` names a version that is a block, and 3, then required, says of which commons. With a proposal, 3 is
+left out. Evidence is an event only if the proposal's change applies to the base, every `of` names the proposed
+version, the base's commons or one in 2, every range is non-empty, and every slice's root is that manifest's
+restricted to its range in that view: the trie of section 5, of the entries with `from <= name < to`, with `true` for
+each value in the `names` view.
+
+**Lowest id.** Where [judging](judging.md) picks "the first report with the lowest id", ids are compared as byte
+strings, the digest's algorithm number first.
 
 ## 9. Genesis
 
@@ -223,7 +286,8 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 ```
 
 - **The ledger id is genesis's digest,** and it appears in every event.
-- Its entries are the first charter's. Those the kernel reads must read, and none may be `ended/`.
+- Its entries are the first charter's. Those the kernel reads must read, and none may be `ended/`. It must be one a
+  charter block could adopt ([judging](judging.md) §7), or nothing is an event on it.
 - A seat's id is `H(PAE(seat-type, [block-id, name]))`. For genesis's seats, the block id is the ledger id.
 - The protocol is 1, and the nonce is at least 16 bytes.
 - **Genesis is unsigned.** A founder agrees by signing a first event. Founders who never do don't count
@@ -237,13 +301,17 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | | Checks |
 | --- | --- |
 | `research/blocks/model.py` | The rules of [blocks](blocks.md) and sections 3 and 4, small enough to read. `sim.py` grows worlds and attacks them; `mutants.py` breaks it rule by rule |
+| `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, and `dump.py`, which writes its scenarios and random worlds, and its answers, as JSON |
 | A second model | Written from the text alone by someone who never saw the first, four times over as the text changed |
-| `crates/kernel` | Must give the model's answers on its worlds, with real keys, encodings and signatures |
-| `vectors/check.py` | Reads what the Rust writes with its own CBOR, hashing and curve arithmetic |
+| `crates/kernel` | Must give the model's answers on its worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs` compares them; `judging_cases.rs` covers what the model can't express |
+| `vectors/check.py` | Reads what the Rust writes with its own CBOR, hashing, curve arithmetic and tries: every kind, definitions and their ids, rules, and slice roots |
 
 | Test | Result |
 | --- | --- |
-| Kernel against model: 3,000 worlds, 174,365 events, every refusal, line, chain, halt, status and open decision | 0 differences, in 632,618 levels |
+| Before judging, kernel against the blocks model: 3,000 worlds, 174,365 events, every refusal, line, chain, halt, status and open decision | 0 differences, in 632,618 levels. That comparison, on the decisions judging replaced, is retired; the judging worlds below are grown from the same model |
+| Kernel against the judging model: the 88 hand-built scenarios as 96 worlds, and 3,000 random ones, 171,521 events, every refusal, line, chain, halt, status and level, and every judgment where we stand, at each landing and at each charter block: each obligation's state, bare state and mark, and the decision both ways | 0 differences, in 69,054 judgments, 46,251 obligation states and 361,180 levels. 94 geneses refused by both. 29 proposals landed by several first reports naming them, each judged by the lowest real id |
+| What the model can't express: regional `rule/waive` and the two who may waive each charter obligation, regional capabilities in citing, slices on real tries in both views and over prefixes, lowest id as bytes, and the bytes and refusals of every new kind | Each a case in `judging_cases.rs` |
+| Mutated kernel: `judge.rs`, `adopt.rs`, `flow.rs` and `rule.rs`, 389 mutants (`cargo mutants`) | 4 survive, each changing nothing we could find: an exclusive bound made inclusive where the loop then stops the same, a pre-filter whose test is made again, two bits that never overlap, and a flow mutant that agrees with the fewest cutting voices on 400 random graphs. Eight others survived the first run and now have cases |
 | Second model against model, draft 4 text: 2,000 worlds, 14,390 queries | Differences only where the text was unclear, and fixed |
 | Model's promises under attack by every ended and revoked key on a line, colluding, on any line | 0 failures in 15,000 worlds |
 | Deliberately broken models caught | 85 of 86. The other changed nothing, so its rule was removed |
@@ -255,10 +323,18 @@ The first round of this, on draft 3 of this document, found that a gap in a chai
 counting `seq` backwards escaped a cap, and that a P-256 key was accepted in two encodings. The rounds on
 [blocks](blocks.md) are listed there.
 
-**Not tested:** cost at size beyond the first measurement, wrapped signatures, forks of a ledger.
+**Not tested:** cost at size beyond the measurements below, wrapped signatures, forks of a ledger.
 
 **Measured** on sections 1 to 4 before blocks, for 112,112 events on one laptop core: 28 MB, 2.9 seconds to
 admit them all with Ed25519 or 18.8 with P-256, then under half a second to judge every one.
+
+**Measured with judging,** by `cargo run --release -p sim --bin cost`, on one laptop core with Ed25519: eight seats
+working through sessions, each round a proposal, two narrowed passes, two approvals and a landing, and a charter
+change every fortieth round. 20,000 events, 3,291 landings, all matched: 38.7 seconds to admit, 3.0 to judge every
+proposal again, 241 MB at most. Admission grows with the square of the events (10,000 took 9.2 seconds): each report
+is judged in its own reach, which rebuilds the chain from every valid report and looks at every pass on the
+obligation that might carry. Most of the memory is the evidence current at each landing, which a landed proposal
+keeps. Both want an index, by chain and by slice root, before they want anything else.
 
 **Costs, estimated** for 16 weeks of a busy repository (1,165 landings, 10 checks a version, 100 sessions
 a day): about 123,000 events, 60 MB plus up to 540 MB of slices before deduplication. Contradiction is the

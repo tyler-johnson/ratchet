@@ -1,0 +1,294 @@
+//! Measures the kernel on a busy generated world: `cargo run --release -p sim --bin cost [events]`.
+//!
+//! Eight seats each work through a session. Each round, a session proposes a change to `main` from its
+//! head, two others pass its obligation with a narrowed slice, two seats approve, and an orderer reports
+//! the block. Every fortieth round the charter changes. Prints the time to admit everything, then to
+//! judge every proposal on the line; run it under `/usr/bin/time -l` for memory.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::disallowed_types,
+    clippy::disallowed_methods
+)]
+
+use kernel::cbor::{Map, Value, encode};
+use kernel::genesis::seat_id;
+use kernel::id::{ENTRY, OBLIGATION};
+use kernel::{Digest, Genesis, Ledger, Manifest, Report, Root};
+use sim::make::fields;
+use sim::{Draft, Signer, cap};
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+fn b(text: &str) -> Value {
+    Value::Bytes(text.as_bytes().to_vec())
+}
+
+fn list(items: Vec<Value>) -> Value {
+    Value::Array(items)
+}
+
+struct World {
+    ledger: Ledger,
+    keys: BTreeMap<Digest, u64>,
+    tips: BTreeMap<Digest, (i64, Digest)>,
+    wires: Vec<Vec<u8>>,
+    time: i64,
+}
+
+impl World {
+    fn sign(&mut self, under: Digest, kind: &'static str, body: Value, seen: &[Digest]) -> Digest {
+        self.time += 1;
+        let (seq, prev) = match self.tips.get(&under) {
+            Some((seq, prev)) => (seq + 1, Some(*prev)),
+            None => (0, None),
+        };
+        let mut seen: Vec<Digest> = seen.iter().copied().filter(|s| Some(*s) != prev).collect();
+        seen.sort();
+        seen.dedup();
+        let draft = Draft {
+            ledger: self.ledger.genesis().id,
+            kind,
+            under,
+            seq,
+            prev,
+            seen,
+            body,
+            time: self.time,
+        };
+        let wire = draft.wire(&Signer::new(self.keys[&under]));
+        let id = self.ledger.admit(&wire).unwrap();
+        self.wires.push(wire);
+        self.tips.insert(under, (seq, id));
+        id
+    }
+}
+
+fn main() {
+    let target: usize = std::env::args()
+        .nth(1)
+        .map_or(20_000, |n| n.parse().unwrap());
+    let all = || vec![cap(("", ""), ("", ""))];
+    let every = || list(vec![b(""), Value::Null]);
+    let count = |n| {
+        list(vec![
+            Value::Int(3),
+            b("approve"),
+            every(),
+            Value::Int(n),
+            Value::Int(0),
+        ])
+    };
+    let veto = list(vec![Value::Int(6), b("veto"), every(), Value::Int(0)]);
+    let rule_main = list(vec![
+        Value::Int(0),
+        list(vec![list(vec![Value::Int(2)]), count(2), veto]),
+    ]);
+    let test = fields([
+        (0, b("main")),
+        (1, b("")),
+        (2, Value::Null),
+        (3, list(vec![b("test")])),
+        (5, Value::Int(2)),
+        (6, Value::Int(1)),
+    ]);
+    let test_id = Digest::of(OBLIGATION, &encode(&test));
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let seats = 8u64;
+    for s in 0..seats {
+        let content = sim::share(&Signer::new(100 + 2 * s).public(), all(), true, None);
+        entries.push((format!("seat/s{s}"), encode(&content)));
+        entries.push((format!("root/s{s}"), encode(&fields([]))));
+    }
+    entries.push(("commons/main".into(), encode(&fields([]))));
+    entries.push(("rule/charter".into(), encode(&count(1))));
+    entries.push(("rule/main".into(), encode(&rule_main)));
+    entries.push(("oblige/test".into(), encode(&test)));
+    let genesis_bytes = sim::genesis_of(&entries);
+    let genesis = Genesis::read(&genesis_bytes).unwrap();
+    let gid = genesis.id;
+    let mut w = World {
+        ledger: Ledger::new(genesis),
+        keys: BTreeMap::new(),
+        tips: BTreeMap::new(),
+        wires: Vec::new(),
+        time: 0,
+    };
+    let seat: Vec<Digest> = (0..seats)
+        .map(|s| seat_id(&gid, format!("s{s}").as_bytes()))
+        .collect();
+    for (s, id) in seat.iter().enumerate() {
+        w.keys.insert(*id, 100 + 2 * s as u64);
+    }
+    let mut session = Vec::new();
+    for (s, id) in seat.clone().iter().enumerate() {
+        let key = 1000 + 2 * s as u64;
+        let body = sim::share(&Signer::new(key).public(), all(), false, None);
+        let share = w.sign(*id, "share", body, &[]);
+        w.keys.insert(share, key);
+        session.push(share);
+    }
+    let start = Instant::now();
+    let mut manifest = Manifest::new();
+    let (mut head, mut height, mut base) = (gid, 0u64, gid);
+    let mut charter = gid;
+    let mut last: Vec<Digest> = Vec::new();
+    let mut proposals = Vec::new();
+    let mut round = 0usize;
+    while w.wires.len() < target {
+        let s = round % seats as usize;
+        let name = format!("f{:03}", round % 400);
+        let value = Digest::of(ENTRY, &round.to_be_bytes());
+        let row = list(vec![
+            b(&name),
+            manifest
+                .get(name.as_bytes())
+                .map_or(Value::Null, |d| d.value()),
+            value.value(),
+        ]);
+        let change = list(vec![row]);
+        let body = fields([
+            (0, b("main")),
+            (1, manifest.root(Root::Full).value()),
+            (2, change.clone()),
+        ]);
+        let p = w.sign(session[s], "proposal", body, &last);
+        proposals.push(p);
+        let proposed = manifest.with(name.as_bytes(), Some(value));
+        let mut round_events = vec![p];
+        for r in 1..=2 {
+            let reviewer = session[(s + r) % seats as usize];
+            let range = kernel::scope::Range::only(name.as_bytes());
+            let root = proposed.restrict(&range).root(Root::Full);
+            let next = format!("{name}\0");
+            let slice = list(vec![
+                Value::Null,
+                b(&name),
+                b(&next),
+                Value::Int(0),
+                root.value(),
+            ]);
+            let at = fields([(0, p.value()), (1, base.value())]);
+            let ev = fields([
+                (0, test_id.value()),
+                (1, Value::Int(0)),
+                (2, b("test")),
+                (3, at),
+                (4, list(vec![slice])),
+            ]);
+            round_events.push(w.sign(reviewer, "evidence", ev, &[p]));
+        }
+        for r in 3..=4 {
+            let approver = seat[(s + r) % seats as usize];
+            let body = fields([
+                (0, b("approve")),
+                (1, list(vec![Value::Int(0), p.value()])),
+                (2, Digest::of("why", b"").value()),
+            ]);
+            round_events.push(w.sign(approver, "ruling", body, &[p]));
+        }
+        height += 1;
+        let report = Report {
+            commons: b"main".to_vec(),
+            height,
+            prev: head,
+            change: Vec::new(),
+            root: proposed.root(Root::Full),
+            outside: None,
+            proposal: None,
+        };
+        let body = fields([
+            (0, b("main")),
+            (1, Value::Int(height as i64)),
+            (2, head.value()),
+            (3, change),
+            (4, proposed.root(Root::Full).value()),
+            (5, Value::Null),
+            (6, p.value()),
+        ]);
+        let landed = w.sign(seat[0], "block", body, &round_events);
+        head = report.id();
+        base = landed;
+        manifest = proposed;
+        last = vec![landed];
+        round += 1;
+        if round.is_multiple_of(40) {
+            // A charter change: a note, approved, and its block, pinning main's head.
+            let content = encode(&Value::Int(round as i64));
+            let note = format!("note/{round}");
+            let row = list(vec![
+                b(&note),
+                Value::Null,
+                Digest::of(ENTRY, &content).value(),
+            ]);
+            let body = fields([
+                (0, b("charter")),
+                (1, Digest::of("base", b"").value()),
+                (2, list(vec![row.clone()])),
+                (3, list(vec![Value::Bytes(content.clone())])),
+            ]);
+            let q = w.sign(seat[1], "proposal", body, &last);
+            let yes = fields([
+                (0, b("approve")),
+                (1, list(vec![Value::Int(0), q.value()])),
+                (2, Digest::of("why", b"").value()),
+            ]);
+            let a = w.sign(seat[2], "ruling", yes, &[q]);
+            entries.push((note, content));
+            let text: Manifest = entries
+                .iter()
+                .map(|(n, c)| (n.as_bytes().to_vec(), Digest::of(ENTRY, c)))
+                .collect();
+            let mut pins = Map::new();
+            pins.insert(b("main"), head.value());
+            let block = fields([
+                (0, charter.value()),
+                (1, list(vec![row])),
+                (2, text.root(Root::Full).value()),
+                (3, q.value()),
+                (4, Value::Map(pins)),
+            ]);
+            charter = w.sign(seat[0], "charter", block, &[a, landed]);
+            last = vec![charter];
+        }
+    }
+    let admitted = start.elapsed();
+    let view = w.ledger.line(&charter).unwrap();
+    let blocks = view.chain(b"main").unwrap().0;
+    let chain = blocks.len() - 1;
+    let matched = blocks
+        .iter()
+        .filter(|b| view.status(b) == "matched")
+        .count();
+    let start = Instant::now();
+    let mut open = 0;
+    let mut states = 0;
+    for p in &proposals {
+        let judged = view.judge(p).unwrap();
+        open += usize::from(judged.open);
+        states += judged.states.len();
+    }
+    let judged = start.elapsed();
+    drop(view);
+    // One ledger at a time, so the peak is one ledger's.
+    let first = std::mem::replace(
+        &mut w.ledger,
+        Ledger::new(Genesis::read(&genesis_bytes).unwrap()),
+    );
+    drop(first);
+    let start = Instant::now();
+    let mut again = Ledger::new(Genesis::read(&genesis_bytes).unwrap());
+    for wire in &w.wires {
+        again.admit(wire).unwrap();
+    }
+    let replayed = start.elapsed();
+    println!(
+        "{} events, {} proposals, {chain} blocks landed ({matched} matched), {} charter blocks: admitted in {admitted:.2?} as made, {replayed:.2?} replayed; judged every proposal ({states} obligation states, {open} open) in {judged:.2?}",
+        w.wires.len(),
+        proposals.len(),
+        round / 40
+    );
+}

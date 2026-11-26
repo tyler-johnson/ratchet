@@ -3,7 +3,7 @@
 //! Actions and names are byte strings, and a range of either is half open.
 
 /// A range of byte strings from `from` up to, not including, `to`. With no `to`, it has no end.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Range {
     from: Vec<u8>,
     to: Option<Vec<u8>>,
@@ -34,6 +34,26 @@ impl Range {
             from: one.to_vec(),
             to: Some(next),
         }
+    }
+
+    /// Where it starts.
+    pub fn from(&self) -> &[u8] {
+        &self.from
+    }
+
+    /// Where it ends, if it does.
+    pub fn to(&self) -> Option<&[u8]> {
+        self.to.as_deref()
+    }
+
+    /// Whether a byte string is in it.
+    pub fn contains(&self, one: &[u8]) -> bool {
+        self.from.as_slice() <= one && self.to.as_ref().is_none_or(|to| one < to.as_slice())
+    }
+
+    /// Whether it holds everything.
+    pub fn is_all(&self) -> bool {
+        self.from.is_empty() && self.to.is_none()
     }
 
     /// Whether another range lies inside this one.

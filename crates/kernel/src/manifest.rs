@@ -5,6 +5,7 @@
 
 use crate::cbor::{Value, encode};
 use crate::id::{Digest, TRIE};
+use crate::scope::Range;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use std::sync::Arc;
 pub struct Manifest(Option<Arc<Node>>);
 
 /// Which of a manifest's two roots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Root {
     /// Names and digests.
     Full,
@@ -78,6 +79,15 @@ impl Manifest {
         }
     }
 
+    /// The manifest of only the names in a range. Whole subtrees inside it are shared, so this costs the
+    /// paths to its two ends.
+    pub fn restrict(&self, names: &Range) -> Self {
+        if names.is_all() {
+            return self.clone();
+        }
+        Manifest(self.0.as_ref().and_then(|node| cut(node, names)))
+    }
+
     /// Names and digests, in order.
     pub fn entries(&self) -> Vec<(Vec<u8>, Digest)> {
         let mut out = Vec::new();
@@ -134,6 +144,48 @@ fn leaf(name: &[u8], digest: Digest) -> Arc<Node> {
     node(name.to_vec(), Some(digest), BTreeMap::new())
 }
 
+/// The least byte string above every one that starts with a prefix, or none if there is none.
+fn past(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut out = prefix.to_vec();
+    while let Some(last) = out.pop() {
+        if last < u8::MAX {
+            out.push(last.saturating_add(1));
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// A node with only the names in a range left below it. `None` if nothing is left.
+fn cut(old: &Arc<Node>, range: &Range) -> Option<Arc<Node>> {
+    let prefix = old.prefix.as_slice();
+    // Every name below starts with the prefix, so lies in [prefix, past(prefix)).
+    let end = past(prefix);
+    let before = end.as_deref().is_some_and(|end| end <= range.from());
+    let after = range.to().is_some_and(|to| prefix >= to);
+    if before || after {
+        return None;
+    }
+    let ends_inside = match (range.to(), end.as_deref()) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(to), Some(end)) => end <= to,
+    };
+    if range.from() <= prefix && ends_inside {
+        return Some(old.clone());
+    }
+    let value = old.value.filter(|_| range.contains(prefix));
+    let children: BTreeMap<u8, Arc<Node>> = old
+        .children
+        .iter()
+        .filter_map(|(byte, child)| Some((*byte, cut(child, range)?)))
+        .collect();
+    if value.is_none() && children.len() < 2 {
+        return children.into_values().next();
+    }
+    Some(node(old.prefix.clone(), value, children))
+}
+
 /// A node with a name below it set or taken out. `None` if nothing is left.
 fn change(old: &Arc<Node>, name: &[u8], digest: Option<Digest>) -> Option<Arc<Node>> {
     let Some(rest) = name.strip_prefix(old.prefix.as_slice()) else {
@@ -173,4 +225,61 @@ fn change(old: &Arc<Node>, name: &[u8], digest: Option<Digest>) -> Option<Arc<No
         return children.into_values().next();
     }
     Some(node(old.prefix.clone(), value, children))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Manifest, Root};
+    use crate::id::Digest;
+    use crate::scope::Range;
+
+    #[test]
+    fn a_restricted_trie_is_the_trie_of_what_is_left() {
+        let names: [&[u8]; 12] = [
+            b"",
+            b"a",
+            b"ab",
+            b"abc",
+            b"abd",
+            b"b",
+            b"b\xff",
+            b"b\xff\xff",
+            b"c",
+            b"dir/",
+            b"dir/x",
+            b"dir0",
+        ];
+        let all: Manifest = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| (name.to_vec(), Digest::of("value", &[n as u8])))
+            .collect();
+        let mut ends: Vec<Vec<u8>> = names.iter().map(|n| n.to_vec()).collect();
+        ends.extend([
+            b"a\0".to_vec(),
+            b"abc\0".to_vec(),
+            b"b\xff\xff\0".to_vec(),
+            b"z".to_vec(),
+        ]);
+        let mut tried = 0;
+        for from in &ends {
+            for to in ends.iter().map(Some).chain([None]) {
+                let Some(range) = Range::new(from.clone(), to.cloned()) else {
+                    continue;
+                };
+                let plain: Manifest = all
+                    .entries()
+                    .into_iter()
+                    .filter(|(n, _)| range.contains(n))
+                    .collect();
+                let cut = all.restrict(&range);
+                for view in [Root::Full, Root::Names] {
+                    assert_eq!(cut.root(view), plain.root(view), "{range:?}");
+                }
+                assert_eq!(cut.entries(), plain.entries());
+                tried += 1;
+            }
+        }
+        assert!(tried > 100);
+    }
 }

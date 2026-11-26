@@ -1,14 +1,18 @@
 //! The set of events, the lines of charter blocks, and what is fixed about each event when it arrives (§3,
 //! blocks §2, §3, §5).
 
+use crate::adopt::{self, Elector, Electorate};
 use crate::bits::Bits;
 use crate::charter::{self, CHARTER, Seat, Text};
-use crate::event::{self, Body, CharterBlock, Event, Report, Share, Target};
+use crate::event::{self, Body, CharterBlock, Event, Evidence, Report, Share, Target};
+use crate::flow::Graph;
 use crate::genesis::{Genesis, seat_id};
 use crate::id::{Digest, EVENT};
+use crate::judge::{Judgment, Version};
 use crate::key::PublicKey;
 use crate::manifest::Manifest;
-use crate::scope::{self, Cap, Need, Region};
+use crate::rule::{SET_ASIDE, WAIVE};
+use crate::scope::{self, Cap, Need, Range, Region};
 use crate::view::View;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +49,12 @@ pub enum Why {
     Honor,
     /// A charter block that isn't valid.
     Charter,
+    /// A ruling, obligation or vouch names the wrong kind of thing: a ruling's proposal isn't one, a
+    /// set-aside's target is neither evidence nor an ordinary ruling, or a vouch's seat isn't a seat on
+    /// its line.
+    Target,
+    /// Evidence names a version that can't be made, or a slice whose root isn't that version's.
+    Version,
 }
 
 /// A grant: a seat, or a share.
@@ -61,6 +71,8 @@ pub(crate) struct Grant {
     pub(crate) sound: bool,
     /// Where the seat was made: the charter block, or none for genesis.
     pub(crate) made: Option<usize>,
+    /// The seat's name.
+    pub(crate) seat_name: Vec<u8>,
 }
 
 impl Grant {
@@ -71,6 +83,14 @@ impl Grant {
     pub(crate) fn has(&self, needs: &[Need]) -> bool {
         let wanted: Vec<Cap> = needs.iter().cloned().map(Cap::from).collect();
         scope::all_inside(&wanted, &self.caps)
+    }
+
+    /// Whether some capability holds an action on some names of a commons. The rest of an act whose
+    /// region is the obligation's is checked when it is counted.
+    pub(crate) fn may_somewhere(&self, action: &[u8], commons: &[u8]) -> bool {
+        self.caps.iter().any(|cap| {
+            cap.actions.contains(action) && cap.commons.as_ref().is_none_or(|c| c == commons)
+        })
     }
 
     /// Whether some share on its path, or it, ends by block.
@@ -118,6 +138,14 @@ pub(crate) struct Charter {
     pub(crate) reports: BTreeMap<Digest, Vec<usize>>,
     /// For each commons and height it first pinned, the reports that end shares there.
     pub(crate) ticks: BTreeMap<(Vec<u8>, u64), Vec<usize>>,
+    /// Each seat it began a voice with, and that voice's sponsors.
+    pub(crate) sponsors: BTreeMap<Digest, BTreeSet<Digest>>,
+    /// The judgment its proposal was carried out with.
+    pub(crate) judgment: Option<Judgment>,
+    /// The graph in its own reach, itself left out, under the charter before it.
+    pub(crate) before: Graph,
+    /// Each seat it set where one was live, and the voice it continues.
+    pub(crate) rotations: BTreeMap<Digest, Digest>,
 }
 
 /// A block on a commons other than the charter.
@@ -136,6 +164,8 @@ pub(crate) struct Valid {
     pub(crate) block: Digest,
     pub(crate) matched: bool,
     pub(crate) named: bool,
+    /// For a report naming a proposal with exactly its change, the judgment it landed it with.
+    pub(crate) judgment: Option<Judgment>,
 }
 
 /// Every event held, and nothing that isn't one. Events are admitted only after all they refer to, so any
@@ -154,6 +184,19 @@ pub struct Ledger {
     pub(crate) cited_by: Vec<Vec<usize>>,
     pub(crate) under: BTreeMap<Digest, Vec<usize>>,
     pub(crate) revokes: BTreeMap<Digest, Vec<usize>>,
+    /// The voice each rotated seat continues.
+    pub(crate) voices: BTreeMap<Digest, Digest>,
+    /// The version each piece of evidence was made on.
+    pub(crate) versions: BTreeMap<usize, Version>,
+    /// Events that carry a definition, by its id: proposals and obligation events.
+    pub(crate) definitions: BTreeMap<Digest, Vec<usize>>,
+    /// Evidence, by the obligation it is offered toward.
+    pub(crate) evidence: BTreeMap<Digest, Vec<usize>>,
+    pub(crate) obligation_events: Vec<usize>,
+    /// Proposals whose own list has a standing obligation.
+    pub(crate) standing: Vec<usize>,
+    pub(crate) vouches: Vec<usize>,
+    pub(crate) asides: Vec<usize>,
 }
 
 impl Ledger {
@@ -170,6 +213,14 @@ impl Ledger {
             cited_by: Vec::new(),
             under: BTreeMap::new(),
             revokes: BTreeMap::new(),
+            voices: BTreeMap::new(),
+            versions: BTreeMap::new(),
+            definitions: BTreeMap::new(),
+            evidence: BTreeMap::new(),
+            obligation_events: Vec::new(),
+            standing: Vec::new(),
+            vouches: Vec::new(),
+            asides: Vec::new(),
             genesis: genesis.clone(),
         };
         let mut first = Charter {
@@ -190,11 +241,15 @@ impl Ledger {
             closing: Bits::default(),
             reports: BTreeMap::new(),
             ticks: BTreeMap::new(),
+            sponsors: BTreeMap::new(),
+            judgment: None,
+            before: Graph::default(),
+            rotations: BTreeMap::new(),
         };
         for (name, seat) in &genesis.text.seats {
             let id = seat_id(&genesis.id, name);
             first.live.insert(name.clone(), id);
-            ledger.grants.insert(id, seat_grant(seat, id, None));
+            ledger.grants.insert(id, seat_grant(seat, id, None, name));
         }
         ledger.charters.push(first);
         ledger
@@ -311,6 +366,16 @@ impl Ledger {
                 return never(Why::Honor);
             }
         }
+        if !self.aims_right(&event, line) {
+            return never(Why::Target);
+        }
+        let version = match &event.body {
+            Body::Evidence(evidence) => match self.version_of(evidence) {
+                Some(version) => Some(version),
+                None => return never(Why::Version),
+            },
+            _ => None,
+        };
         let covered = self.covers(grant, &event);
         let at = self.records.len();
         let shared = match &event.body {
@@ -351,6 +416,33 @@ impl Ledger {
             return Ok(id);
         };
         self.under.entry(record.event.under).or_default().push(at);
+        match &record.event.body {
+            Body::Proposal(proposal) => {
+                for d in &proposal.obligations {
+                    self.definitions.entry(d.id).or_default().push(at);
+                }
+                if proposal.obligations.iter().any(|d| d.standing) {
+                    self.standing.push(at);
+                }
+            }
+            Body::Obligation { obligation, .. } => {
+                self.definitions.entry(obligation.id).or_default().push(at);
+                self.obligation_events.push(at);
+            }
+            Body::Evidence(evidence) => {
+                self.evidence
+                    .entry(evidence.obligation)
+                    .or_default()
+                    .push(at);
+            }
+            Body::Vouch(_) => self.vouches.push(at),
+            Body::Ruling {
+                target: Target::Aside(_),
+                ..
+            } => self.asides.push(at),
+            _ => {}
+        }
+        self.versions.extend(version.map(|v| (at, v)));
         if let Body::Unshare(unshare) = &record.event.body
             && record.covered
         {
@@ -365,9 +457,11 @@ impl Ledger {
             for (name, seat) in charter_seats(self, &charter, at) {
                 self.grants.insert(
                     seat_id(&id, &name),
-                    seat_grant(&seat, seat_id(&id, &name), Some(index)),
+                    seat_grant(&seat, seat_id(&id, &name), Some(index), &name),
                 );
             }
+            self.voices
+                .extend(charter.rotations.iter().map(|(a, b)| (*a, *b)));
             self.charter_of.insert(at, index);
             self.charters.push(charter);
             self.settle_charter(index);
@@ -407,11 +501,128 @@ impl Ledger {
         if !grant.within(event.seq) {
             return false;
         }
+        if let Some((action, commons)) = self.on_obligation(event) {
+            return grant.may_somewhere(&action, &commons);
+        }
         match &event.body {
             Body::Share(share) => self.may_make(grant, share),
             Body::Unshare(unshare) => self.above(&event.under, &unshare.share),
             _ => self.needs(event).is_some_and(|needs| grant.has(&needs)),
         }
+    }
+
+    /// For evidence, a waiver or a set-aside of evidence, which need an action on an obligation's region
+    /// that is known only when it is counted: that action, and the commons.
+    pub(crate) fn on_obligation(&self, event: &Event) -> Option<(Vec<u8>, Vec<u8>)> {
+        match &event.body {
+            Body::Evidence(evidence) => {
+                let commons = self.evidence_commons(evidence)?;
+                Some(([b"evidence/", evidence.kind.as_slice()].concat(), commons))
+            }
+            Body::Ruling {
+                target: Target::Waive(p, _),
+                ..
+            } => match &self.event(p)?.body {
+                Body::Proposal(p) => Some(([b"rule/", WAIVE].concat(), p.commons.clone())),
+                _ => None,
+            },
+            Body::Ruling {
+                target: Target::Aside(t),
+                ..
+            } => match &self.event(t)?.body {
+                Body::Evidence(e) => {
+                    Some(([b"rule/", SET_ASIDE].concat(), self.evidence_commons(e)?))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn evidence_commons(&self, evidence: &Evidence) -> Option<Vec<u8>> {
+        match evidence.at.proposal {
+            Some(p) => match &self.event(&p)?.body {
+                Body::Proposal(p) => Some(p.commons.clone()),
+                _ => None,
+            },
+            None => evidence.at.commons.clone(),
+        }
+    }
+
+    /// Whether what a ruling, an obligation or a vouch names is of the right kind.
+    fn aims_right(&self, event: &Event, line: usize) -> bool {
+        let is_proposal =
+            |id: &Digest| matches!(self.event(id).map(|e| &e.body), Some(Body::Proposal(_)));
+        match &event.body {
+            Body::Ruling { target, .. } => match target {
+                Target::Event(p) | Target::Waive(p, _) => is_proposal(p),
+                Target::Region(_) => true,
+                Target::Aside(t) => match self.event(t).map(|e| &e.body) {
+                    Some(Body::Evidence(_)) => true,
+                    Some(Body::Ruling { action, .. }) => action != WAIVE && action != SET_ASIDE,
+                    _ => false,
+                },
+            },
+            Body::Obligation {
+                proposal: Some(p), ..
+            } => is_proposal(p),
+            Body::Vouch(seat) => self.grants.get(seat).is_some_and(|g| {
+                g.path.len() == 1 && g.made.is_none_or(|made| self.below(made, line))
+            }),
+            _ => true,
+        }
+    }
+
+    /// The version evidence was made on, if it can be made and every slice's root is its own.
+    fn version_of(&self, evidence: &Evidence) -> Option<Version> {
+        let at = &evidence.at;
+        let proposal = match at.proposal {
+            Some(p) => match &self.event(&p)?.body {
+                Body::Proposal(p) => Some(p),
+                _ => return None,
+            },
+            None => None,
+        };
+        let commons = self.evidence_commons(evidence)?;
+        let base = self.base_manifest(&at.base, &commons)?;
+        let proposed = match proposal {
+            Some(p) => base.apply(&p.change)?,
+            None => base.clone(),
+        };
+        let mut current = BTreeMap::new();
+        current.insert(commons.clone(), base);
+        for (other, block) in &at.heads {
+            if *other == commons {
+                return None;
+            }
+            current.insert(other.clone(), self.base_manifest(block, other)?);
+        }
+        let version = Version {
+            commons,
+            proposed,
+            current,
+        };
+        let right = |slice: &event::Slice| {
+            version
+                .get(slice.of.as_deref())
+                .is_some_and(|m| m.restrict(&slice.names).root(slice.view) == slice.root)
+        };
+        evidence.slices.iter().all(right).then_some(version)
+    }
+
+    /// The manifest of a base: a charter block or genesis for the charter, and for another commons a
+    /// valid block event of it, or genesis.
+    fn base_manifest(&self, base: &Digest, commons: &[u8]) -> Option<Manifest> {
+        if commons == CHARTER {
+            let at = self.charter_index(base)?;
+            return self.charter(at).map(|c| c.text.manifest.clone());
+        }
+        if *base == self.genesis.id {
+            return Some(Manifest::new());
+        }
+        let valid = self.valid.get(&self.position(base)?)?;
+        let block = self.blocks.get(&valid.block)?;
+        (block.commons == commons).then(|| block.manifest.clone())
     }
 
     pub(crate) fn may_make(&self, grant: &Grant, share: &Share) -> bool {
@@ -429,6 +640,17 @@ impl Ledger {
             ),
             Body::Charter(_) => return Some(vec![charter::everywhere(b"order", CHARTER)]),
             Body::Block(r) => return Some(vec![charter::everywhere(b"order", &r.commons)]),
+            Body::Obligation { obligation, .. } => {
+                (b"oblige".to_vec(), vec![obligation.region.clone()])
+            }
+            Body::Vouch(seat) => {
+                let name = &self.grants.get(seat)?.seat_name;
+                let region = Region {
+                    commons: CHARTER.to_vec(),
+                    names: Range::only(&[b"seat/", name.as_slice()].concat()),
+                };
+                (b"vouch".to_vec(), vec![region])
+            }
             _ => return None,
         };
         let need = |region| Need {
@@ -445,6 +667,12 @@ impl Ledger {
                 Body::Proposal(p) => Some(event::changed(&p.commons, &p.change)),
                 _ => None,
             },
+            // A set-aside of a ruling: the names of what that ruling targets.
+            Target::Aside(id) => match &self.event(id)?.body {
+                Body::Ruling { target, .. } => self.regions(target),
+                _ => None,
+            },
+            Target::Waive(..) => None,
         }
     }
 
@@ -516,6 +744,19 @@ impl Ledger {
         self.charter_of.get(&self.position(id)?).copied()
     }
 
+    /// Everything an event reaches but itself, judged on the line it was made on: where a charter block,
+    /// or a report, judged what it carried out.
+    pub fn before(&self, id: &Digest) -> Option<View<'_>> {
+        let at = self.position(id)?;
+        let mut reach = self.closure([at]);
+        reach.remove(at);
+        let line = match self.charter_of.get(&at) {
+            Some(index) => self.charter(*index)?.up?,
+            None => self.record(at)?.line,
+        };
+        Some(View::new(self, reach, line))
+    }
+
     /// Everything these events reach. `None` if one isn't held.
     pub fn reach(&self, heads: &[Digest]) -> Option<View<'_>> {
         let start: Option<Vec<usize>> = heads.iter().map(|id| self.position(id)).collect();
@@ -543,6 +784,8 @@ impl Ledger {
         if grant.ends_by_block(self) || View::new(self, reach.clone(), line).dropped_at(at) {
             return None;
         }
+        let mut judgment = None;
+        let mut proposed = None;
         let (change, contents) = match block.proposal {
             None => (Vec::new(), Vec::new()),
             Some(id) => {
@@ -550,9 +793,12 @@ impl Ledger {
                 let Body::Proposal(proposal) = &self.record(p)?.event.body else {
                     return None;
                 };
-                if proposal.commons != CHARTER || !view.open(p) {
+                let judged = view.judgment(p, None);
+                if proposal.commons != CHARTER || !judged.open {
                     return None;
                 }
+                judgment = Some((*judged).clone());
+                proposed = Some(p);
                 (proposal.change.clone(), proposal.contents.clone())
             }
         };
@@ -563,7 +809,7 @@ impl Ledger {
         if text.manifest.root(crate::Root::Full) != block.root {
             return None;
         }
-        if !change.is_empty() && !text.can_follow(&before.text, &change) {
+        if !change.is_empty() && !text.can_follow(Some(&before.text), &change) {
             return None;
         }
         let mut live = before.live.clone();
@@ -601,11 +847,38 @@ impl Ledger {
         if set_ended != named.len() {
             return None;
         }
-        for (name, ..) in &change {
+        // A seat set where none is live begins a voice, sponsored by those whose counted rulings on the
+        // proposal could vote. One set where a seat is live continues that seat's voice.
+        let mut counted = Vec::new();
+        if let Some(rule) = before.text.rules.get(CHARTER) {
+            rule.counted(&mut counted);
+        }
+        let sponsors: BTreeSet<Digest> = match proposed {
+            Some(p) => counted.iter().flat_map(|a| view.yes_of(p, a)).collect(),
+            None => BTreeSet::new(),
+        };
+        let mut rotations = BTreeMap::new();
+        let mut begun = BTreeMap::new();
+        for (name, from, _) in &change {
             if let Some(seat) = name.strip_prefix(b"seat/")
                 && text.seats.contains_key(seat)
             {
-                live.insert(seat.to_vec(), seat_id(&record.event.id, seat));
+                let new = seat_id(&record.event.id, seat);
+                match before.live.get(seat).filter(|_| from.is_some()) {
+                    Some(old) => {
+                        rotations.insert(new, self.voices.get(old).copied().unwrap_or(*old));
+                    }
+                    None => {
+                        begun.insert(new, sponsors.clone());
+                    }
+                }
+                live.insert(seat.to_vec(), new);
+            }
+        }
+        if !change.is_empty() && !text.sealed {
+            let electorate = self.electorate(&text, &live, line, &begun, &rotations);
+            if !adopt::could_open(&text, &electorate) {
+                return None;
             }
         }
         let mut pins = BTreeMap::new();
@@ -637,7 +910,64 @@ impl Ledger {
             closing: Bits::default(),
             reports: BTreeMap::new(),
             ticks: BTreeMap::new(),
+            sponsors: begun,
+            judgment,
+            before: Graph::default(),
+            rotations,
         })
+    }
+
+    /// A charter's live seats and its graph on sponsorship at admission, for adoption: the line's
+    /// sponsors and rotations so far, and those of the block being judged.
+    fn electorate(
+        &self,
+        text: &Text,
+        live: &BTreeMap<Vec<u8>, Digest>,
+        line: usize,
+        begun: &BTreeMap<Digest, BTreeSet<Digest>>,
+        rotations: &BTreeMap<Digest, Digest>,
+    ) -> Electorate {
+        let voice = |seat: &Digest| {
+            rotations
+                .get(seat)
+                .or_else(|| self.voices.get(seat))
+                .copied()
+                .unwrap_or(*seat)
+        };
+        let mut electorate = Electorate::default();
+        let sponsored = self
+            .path(line)
+            .into_iter()
+            .filter_map(|c| self.charter(c))
+            .flat_map(|c| c.sponsors.iter())
+            .chain(begun.iter());
+        for (seat, sponsors) in sponsored {
+            electorate
+                .graph
+                .edges
+                .extend(sponsors.iter().map(|a| (*a, *seat)));
+            electorate
+                .admitted
+                .entry(*seat)
+                .or_default()
+                .extend(sponsors.iter().copied());
+        }
+        for (name, seat) in live {
+            let caps = text
+                .seats
+                .get(name)
+                .map(|s| s.caps.clone())
+                .unwrap_or_default();
+            if text.roots.contains(name) {
+                electorate.graph.roots.insert(voice(seat));
+            }
+            electorate.seats.push(Elector {
+                name: name.clone(),
+                voice: voice(seat),
+                caps,
+            });
+        }
+        electorate
     }
 
     pub(crate) fn seat_name(&self, seat: &Digest) -> Option<Vec<u8>> {
@@ -672,8 +1002,12 @@ impl Ledger {
         }
         let mut reports = BTreeMap::new();
         let mut ticks = BTreeMap::new();
+        let mut before = Graph::default();
         {
             let view = View::new(self, own.clone(), up);
+            if charter.at.is_some() {
+                before = (*view.graph()).clone();
+            }
             for (commons, pin) in &charter.pins {
                 let last = self
                     .charter(up)
@@ -693,6 +1027,7 @@ impl Ledger {
         if let Some(charter) = self.charters.get_mut(index) {
             charter.reports = reports;
             charter.ticks = ticks;
+            charter.before = before;
         }
         let closing: Bits = {
             let view = View::new(self, reach.clone(), index);
@@ -737,7 +1072,7 @@ impl Ledger {
             }
             view.judge_report(at, report)
         };
-        let Some((block, matched)) = judged else {
+        let Some((block, matched, judgment)) = judged else {
             return;
         };
         let named = report
@@ -765,6 +1100,7 @@ impl Ledger {
                 block,
                 matched,
                 named,
+                judgment,
             },
         );
     }
@@ -783,6 +1119,7 @@ fn endings_in(change: &[event::Change], contents: &[Vec<u8>]) -> Vec<(Vec<u8>, c
         base: Digest::of("", b""),
         change: change.to_vec(),
         contents: contents.to_vec(),
+        obligations: Vec::new(),
     };
     charter::endings(&proposal)
 }
@@ -799,7 +1136,7 @@ fn charter_seats(ledger: &Ledger, charter: &Charter, at: usize) -> Vec<(Vec<u8>,
         .collect()
 }
 
-fn seat_grant(seat: &Seat, id: Digest, made: Option<usize>) -> Grant {
+fn seat_grant(seat: &Seat, id: Digest, made: Option<usize>, name: &[u8]) -> Grant {
     Grant {
         key: seat.key,
         caps: seat.caps.clone(),
@@ -809,6 +1146,7 @@ fn seat_grant(seat: &Seat, id: Digest, made: Option<usize>) -> Grant {
         path: vec![id],
         sound: true,
         made,
+        seat_name: name.to_vec(),
     }
 }
 
@@ -825,5 +1163,6 @@ fn made_by_share(parent: &Grant, id: Digest, share: &Share, sound: bool) -> Gran
         path,
         sound: sound && parent.sound,
         made: parent.made,
+        seat_name: parent.seat_name.clone(),
     }
 }

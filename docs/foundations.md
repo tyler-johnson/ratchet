@@ -70,7 +70,7 @@ Everything about membership is a grant:
 | Removal | The grant ends at a block, and so do its shares. Seats it sponsored remain |
 
 - **Grants lead back to genesis.** They show how every key came by its authority.
-- **A seat is one voice,** however many keys share it. [Counting](counting.md) several seats means
+- **A seat is one voice,** however many keys share it, and however often its key rotates. [Counting](counting.md) several seats means
   counting sponsorship paths from roots that share no seat, so a count of t can't be manufactured by
   fewer than t seats.
 - **Attributes are opaque.** A key may attest something about another ("holds this in hardware",
@@ -121,36 +121,39 @@ absence, a listing and the whole manifest are all slices. Widening one is always
 
 > Evidence counts on the version it was made on. It **carries** to another only if every slice has the
 > same root there, its key's grant allows narrowing for that kind, its slices cover the obligation's
-> floor, and it is uncontradicted.
+> floor, and, for a pass, no fail contradicts it.
 
-- Without a grant to narrow, inputs are the whole proposed version and every commons the obligation
-  names.
+- Without a grant to narrow, or with no slices named, inputs are the whole proposed version and every
+  commons the obligation names.
 - Evidence marked `unpinned` read something no commons holds, and never carries.
-- Two results that could count on one obligation **contradict** when they disagree and either would
-  carry to the version the other was made on. Then neither carries anywhere.
+- A pass and a fail that could count on one obligation **contradict** when either would carry to the
+  version the other was made on. Then the pass carries nowhere. The fail still carries: no pass silences
+  a fail ([judging](judging.md) §3).
 - Evidence can be **set aside** by a ruling, under a grant for it, with a reason. It stays in the
   record and in proofs. Without this, one bad fail would stop its check from carrying until its slices
   change.
 
 A manifest's root is a Patricia trie over its ordered names, so one path proves that a prefix is
-unchanged or empty. A root whose manifest is missing fails closed. Who may issue manifests is a grant,
-and a disputed manifest is an obligation like any other. The reasons and measurements are in
-[evidence-inputs](evidence-inputs.md).
+unchanged or empty. A root whose manifest is missing fails closed. Every manifest the kernel judges is a
+block's, or a base plus a proposal's change, so none is issued separately. Whether one is true of the world
+is an obligation like any other. The reasons and measurements are in [evidence-inputs](evidence-inputs.md),
+and the exact rules in [judging](judging.md).
 
 **Obligations** come from the rules, from a proposal, or from any key granted the power to add them.
-Each says what kinds of evidence count, under which grants, and how many independent keys. Nothing
-removes one. An obligation's id is the digest of its definition. It may set a floor on the slices
-evidence must cover. A **standing** obligation binds every later version until a rule ends it.
+Each says what kinds of evidence count, under which grants, and how many independent seats. Nothing
+removes one: an obligation on a proposal is any that applied from where it was made to where it is judged.
+An obligation's id is the digest of its definition. It may set a floor on the slices evidence must cover. A
+**standing** obligation binds every later proposal in its region until the charter lifts it.
 
 | State | When |
 | --- | --- |
 | `unmet` | Not enough current evidence |
 | `met` | Required evidence, current and unopposed |
 | `refuted` | Current failing evidence |
-| `disputed` | Passing and failing evidence that both count on this version, or conflicting manifests |
-| `waived` | By ruling |
+| `disputed` | Passing and failing evidence that both count on this version |
+| `waived` | By a full waiver for this proposal, and always marked |
 
-**Marked states.** The kernel computes each obligation twice: with what was set aside, and without. When
+**Marked states.** The kernel computes each obligation twice: with its waivers and set-asides, and without. When
 they differ, the state is marked and shows both, as in `met (refuted before set-aside)`. The mark names
 the ruling. It stays on every block and proof that relies on it, and on later versions for as long as
 the set-aside makes the difference.
@@ -162,7 +165,8 @@ way whether it is wise, foolish or cruel, and shows it the same way too.
 ## 6. Decisions and blocks
 
 A decision rule combines obligation states and rulings: thresholds, fractions, vetoes, a single key's
-word. Anything richer, such as ranked voting, is a tally that arrives as evidence.
+word. Anything richer, such as ranked voting, is a tally that arrives as evidence. The rule language, and
+who counts, are in [judging](judging.md). A veto counts only where the rule names it.
 
 1. **Verdict.** A key runs the kernel and signs the proposal, decision, rules, kernel version, **cut**
    (the last event considered from each key) and result.

@@ -1,5 +1,6 @@
 //! Genesis (§9).
 
+use crate::adopt::{self, Elector, Electorate};
 use crate::cbor::{self, Value};
 use crate::charter::{Entry, Text, read_entry};
 use crate::event::Change;
@@ -48,10 +49,31 @@ impl Genesis {
         };
         let change: Vec<Change> = set.iter().map(entry).collect();
         let contents: Vec<Vec<u8>> = set.into_iter().map(|(_, content)| content).collect();
-        Some(Genesis {
-            id: Digest::of(GENESIS, bytes),
-            text: Text::default().with(&change, &contents)?,
-        })
+        let id = Digest::of(GENESIS, bytes);
+        let text = Text::default().with(&change, &contents)?;
+        // Judged as a charter block with nothing before it: if it couldn't be adopted, nothing is an
+        // event on it.
+        if !text.can_follow(None, &change) {
+            return None;
+        }
+        if !text.sealed {
+            let mut electorate = Electorate::default();
+            for (name, seat) in &text.seats {
+                let voice = seat_id(&id, name);
+                if text.roots.contains(name) {
+                    electorate.graph.roots.insert(voice);
+                }
+                electorate.seats.push(Elector {
+                    name: name.clone(),
+                    voice,
+                    caps: seat.caps.clone(),
+                });
+            }
+            if !adopt::could_open(&text, &electorate) {
+                return None;
+            }
+        }
+        Some(Genesis { id, text })
     }
 
     /// The ids of the first seats, by name.

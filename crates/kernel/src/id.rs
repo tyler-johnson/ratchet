@@ -19,6 +19,8 @@ pub const ENTRY: &str = "application/vnd.x.entry.v1+cbor";
 pub const BLOCK: &str = "application/vnd.x.block.v1+cbor";
 /// The purpose of a seat id's bytes.
 pub const SEAT: &str = "application/vnd.x.seat.v1+cbor";
+/// The purpose of an obligation's definition, whose digest is its id.
+pub const OBLIGATION: &str = "application/vnd.x.obligation.v1+cbor";
 
 const SHA_256: u8 = 1;
 

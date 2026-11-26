@@ -63,6 +63,36 @@
 | P34 | Closing survives where a charter block reached it, or where someone who could have done the same cited it | The revoker alone deciding let seats erase their sessions' fails |
 | P35 | Pins in charter blocks are final | One observer could otherwise freeze or rewrite another commons |
 | P36 | Time is a commons; `at-time` is gone | The kernel needs no other clock |
+| P37 | An obligation on a proposal is any that applied from where it was made to where it is judged. Nothing removes one | A charter change otherwise freed a refuted proposal in flight, unmarked. Backdating only adds |
+| P38 | No `manifest` event. Every manifest judged is a block's, or a base plus a proposal's change. Whether one is true of the world is an obligation | The kernel already holds them all |
+| P39 | Opening needs full: a pass, an approval, a waiver, a vouch, a set-aside of a fail or veto. Closing needs closing: a fail, a veto, an obligation, a set-aside of a pass | P27, applied to judging. A closing pass that contradicted opened a decision |
+| P40 | The kernel interprets two rulings, `waive` and `set-aside`. Every other action is a name the rule counts or vetoes with | Groups name their own. A set-aside of an opaque ruling only removes it from `none` |
+| P41 | Every obligation and decision is judged with its rulings and bare. A difference is a mark naming the rulings | Guarantee 7, made exact |
+| P42 | A voice's sponsors are the voices whose counted rulings began it, fixed then. A rotation sponsors nothing. A vouch adds a path, never a sponsor to set apart | A vouch for the author set the voucher apart and locked a charter |
+| P43 | A live voice is a root while `root/<name>` is set, and that entry must name a live seat. A voice that ends is no root | A removed root kept its fakes' paths, and a stale entry made a root by plain admission |
+| P44 | The rule language is `all`, `any`, `met`, `count`, `share-of`, `by`, `none` and `changes`, at most 8 deep | Declarative, and its best case is computable (O7) |
+| P45 | A veto is a `none` term: it counts only where the rule names it, from the seats it names, with subjects set apart if the rule says | Replaces the absolute veto of blocks §8 |
+| P46 | A ruling counts toward opening only from a voice live where the proposal was made and still. The electorate is both, counted from the roots of both | A proposal from an old reach chose a small electorate. Removing roots could otherwise lower the bar |
+| P47 | A charter is adopted only if its rule could open some single-name change, with every live seat doing all it may, waivers included, on sponsorship at admission and roots, never vouches | Replaces counting `rule` holders. Term-by-term judging passed lockouts. Without vouches, only a charter block can lock the charter (O26) |
+| P48 | Standing obligations come from the charter, from proposals a matched block names, and from granted keys. `lifted/<id>` frees a proposal only if in force across its span | Answers O20. Lifting where made let a backdated proposal escape |
+| P49 | A rotation continues a voice. Counting, voting, `apart` and the electorate work on voices | One seat that could admit rotated between admissions and counted 4; a rotation lost votes in flight (O25) |
+| P50 | A pass counts only from a voice live where it is judged. A fail counts from any | A removed reviewer's pass met later proposals |
+| P51 | Contradiction silences only a pass. A fail carries wherever its slices hold, and a wrong one is cleared by a marked set-aside | One liar's two passes, one on the fail's own version, silenced an honest fail. Measured cost: good work refused until a set-aside |
+| P52 | Nothing a key adds binds the charter: no `obligation` event on it, and a proposal's standing obligation there binds only itself | Either could freeze the charter past adoption |
+| P53 | Subjects exist only for charter proposals | A name `seat/x` on main set x's veto apart |
+| P54 | A floor names only the proposed version or what the obligation reads; `oblige/` entries read only commons that exist | Both froze a charter that adoption passed |
+| P55 | "Could open" tries only free names, whose change alone adoption can't refuse, and a `none` forbids its seats the action | A rule allowing only `root/zz`, and one with `none` on its own counted action, were adopted |
+| P56 | `subjects` is a seat set as well as an `apart` flag | The only way to let a seat alone veto changes to its own entry |
+| P57 | A proposal carried out by its own block keeps the judgment that block was made with | Its states drifted after landing |
+| P58 | Promise 7 holds except for a branch in a chain the rule can't do without; a share made before still serves | A restored backup froze `by(owner)` |
+| P59 | Narrowing must name what it read. Narrowed evidence with no slices is judged by everything | One slice-less fail froze a charter for good |
+| P60 | A fail refutes only from a voice that could count, alone and with `apart` out, where it is judged or under the charter before the first charter block that reached it. Others raise nothing | Answers O17. A voice that counted for nothing refuted everything; one backdated its fail to be heard; a block that stranded a reviewer silenced its fail |
+| P61 | For each `oblige/` entry on the charter, the live seats that may waive on its whole region count for at least 2. A sealed charter skips it | One holder could be the attacker, or branch, and freeze the charter. Three would ask too much of small groups; one hostile and one silent is a stated limit |
+| P62 | Genesis is judged as a charter block with nothing before it: `ended/` makes it invalid, and if it couldn't be adopted, nothing is an event | A genesis with a rule that can land nothing was accepted |
+| P63 | In the best case, a `none` forbids only the seats it would count, and only where it binds the name tried | A `none` inside one region refused a workable rule |
+| P64 | A proposal is also carried out when a first report of the matching block names it, though it had seen another report of that block | A proposal that landed by its own report stayed open |
+| P65 | A citer of evidence or a waiver must hold a definition of its obligation in its reach | A citer that never saw the obligation kept a revoked fail closing |
+| P66 | Settled as both implementations chose: a landed proposal keeps the judgment of its lowest-id first report, as a byte string, list of obligations included; a charter block's own judgment leaves the block out | Two implementations agreed; the text now says so |
 
 ## Open
 
@@ -73,7 +103,7 @@
 | O4 | What shows that declared inputs are complete? | Answered in [evidence-inputs](evidence-inputs.md): nothing in the kernel can. A granted key vouches, floors bound it, full passes audit it |
 | O5 | Is the landing rule enough for a busy commons? | Partly measured. Workable only if base and proposal evidence combine; after ten or more moves 14% of landings needed nothing re-run |
 | O6 | How do validators find each other's latest events without all being online? | The remote; a verdict states its cut |
-| O7 | How expressive is the constitution's form? Too little forces forks, too much can't be analyzed | Declarative clauses the kernel can check; no scripting |
+| O7 | How expressive is the constitution's form? Too little forces forks, too much can't be analyzed | Decisions: the rule language of [judging](judging.md), whose best case is computed. Other clauses still open |
 | O8 | How far does checkpointing let old events be dropped locally? | Digests stay, bodies may go |
 | O9 | How does a team with an existing history start? | Genesis at a commons version; earlier history as observations |
 | O10 | Who publishes the phone app? | Follows from decision 18 |
@@ -82,10 +112,14 @@
 | O13 | Can a grant's end be anything but a block? | Block or `max-events`; a budget running out is evidence |
 | O14 | Secret ballots | Out of the first version |
 | O15 | Does the process document change, or become the engineering domain's description? | Keep it, as that domain's |
-| O16 | How is a constitution's strength computed for every clause, not only counts? | Fewest seats that can open each decision, by the counting rule; hard cases say "unknown" |
-| O17 | Does one key's fail refute an obligation, or must it be among those that count? | Must count; others raise a new obligation |
+| O16 | How is a constitution's strength computed for every clause, not only counts? | Fewest seats that can open each decision, by the counting rule; hard cases say "unknown". Adoption's best case ([judging](judging.md) §7) is its first part |
+| O17 | Does one key's fail refute an obligation, or must it be among those that count? | Answered (P60): its voice must be one that could count. Others raise nothing |
 | O18 | How do members find each other with no server? | Genesis and roster list remotes; members add their own |
 | O19 | How should a flaky check count at all? No carry rule helps: the damage is a lucky first pass | Above the kernel: require several runs, and grant set-aside to whoever judges flakes |
-| O20 | Standing obligations, or obligations over a range of names? | Standing |
+| O20 | Standing obligations, or obligations over a range of names? | Answered: both. An obligation has a region, and may stand (P48) |
 | O21 | Who attests merges? Matching by file bounces about 3 in 10 landings where the base moved | A granted merge component, from the start |
 | O22 | Keep the `names` view? It only adds precision | Keep until it costs something |
+| O23 | Should `met` select some obligations? | Not until a group needs it. Waivers cover it |
+| O24 | Should a group be able to let whoever belongs at the end vote, as [constitution](constitution.md) allows? | A flag on `count` and `share-of`, later. Not in draft 1 |
+| O25 | A rotated seat loses its votes on proposals in flight. Should rotation carry them? | Answered (P49): a rotation continues the voice, and keeps them |
+| O26 | A vouch revoked after adoption can lower a count below the charter's rule. Should the kernel catch it? | Answered (P47): adoption counts no vouch, so it can't |

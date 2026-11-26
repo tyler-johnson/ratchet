@@ -20,13 +20,16 @@ counting of seats. Any choice is allowed, and its [strength is stated](constitut
 | --- | --- |
 | **Seat** | One voice. Created by admission |
 | **Share** | A grant under a seat: a phone, a laptop, a session. Never a new voice |
-| **Sponsor** | A seat that vouched for another, at admission or later |
+| **Sponsor** | A seat whose counted ruling admitted another. Fixed at admission ([judging](judging.md) §5) |
+| **Vouch** | A later endorsement. Another path, never a sponsor |
 | **Root** | A seat counted as itself. Genesis names the first ones, and the constitution says how a seat becomes one |
 
 - **Sharing conserves voice.** Ten thousand keys under a seat are one voice, so only admission can
   inflate a count.
-- **If keys under one seat disagree,** the seat doesn't count toward opening anything. A veto stands.
+- **If keys under one seat disagree,** a fail or a veto stands, and its pass or approval still counts where nothing
+  closes. The kernel can't tell opaque actions apart.
 - **A later vouch is another path.** Members gain independence by being vouched for by others.
+- **Seats are voices.** A rotated key continues its seat's voice, so counting is on voices.
 
 ## What it gives
 
@@ -68,8 +71,9 @@ A group with one root can never count above one. A solo project becomes a group 
 
 ## Fractions and votes
 
-"Two thirds" compares counts: `count(yes) >= 2/3 of count(electorate)`. The graph is fixed when the
-proposal is made, so nothing vouched or admitted afterwards changes the vote. A coalition can inflate
+"Two thirds" compares counts: `count(yes) >= 2/3 of count(electorate)`. Who may vote is fixed when the
+proposal is made, so nobody admitted afterwards votes. The graph is the one where the proposal is judged, so a later
+vouch can change a count ([judging](judging.md) §6). A coalition can inflate
 the electorate by at most its own size.
 
 Vetoes, single-key powers and waivers aren't counts and don't use this rule.
@@ -79,7 +83,9 @@ never adds to it.
 
 ## Changes over time
 
-- **Leaving** ends a seat's powers. Its past vouches still carry.
+- **Leaving** ends a seat's powers. Its past vouches still carry through it, but it is no root, so those who reach
+  roots only through it are stranded until others vouch ([judging](judging.md) §5).
+- **Rotation** is not a new seat for counting. The new key continues the voice, with its sponsors and its votes.
 - **Compromise** ends the seat with an `honor` that names its last good events ([formats](formats.md)).
   Vouches after those are removed, and it leaves every later count. Earlier blocks keep their status.
 - **Withheld events.** Missing vouches only lower a count, which fails closed. A missing

@@ -34,9 +34,11 @@ struct Bench {
 }
 
 impl Bench {
+    /// Seat `a` holds these; seat `zz` holds everything, so that the charter can be adopted.
     fn new(caps: Vec<Value>, may_share: bool) -> Self {
         let seat = share(&Signer::new(SEAT).public(), caps, may_share, None);
-        let genesis = Genesis::read(&sim::genesis(&[("a", seat)])).unwrap();
+        let keeper = share(&Signer::new(SEAT + 2).public(), all(), true, None);
+        let genesis = Genesis::read(&sim::genesis(&[("a", seat), ("zz", keeper)])).unwrap();
         let seat = genesis.seats()[0].1;
         Bench {
             ledger: Ledger::new(genesis),
@@ -491,8 +493,31 @@ fn genesis_is_read_strictly() {
     assert!(Genesis::read(&sim::genesis(&[("a", note())])).is_none());
     // Entries the kernel reads must read; nothing has ended yet; other names hold anything.
     let entry = |name: &str, content: Value| (name.to_string(), encode(&content));
-    let only = |e: (String, Vec<u8>)| Genesis::read(&sim::genesis_of(&[e]));
+    let only = |e: (String, Vec<u8>)| {
+        let seat = share(&Signer::new(1).public(), all(), true, None);
+        let mut entries = vec![
+            entry("seat/a", seat),
+            entry("root/a", sim::make::fields([])),
+            entry("rule/charter", sim::approvals(1)),
+        ];
+        entries.retain(|(n, _)| *n != e.0);
+        entries.push(e);
+        Genesis::read(&sim::genesis_of(&entries))
+    };
     assert!(only(entry("rule/main", Value::Int(0))).is_none());
+    assert!(
+        only(entry("rule/main", Value::Int(1))).is_none(),
+        "a count is no rule"
+    );
+    assert!(only(entry("rule/main", sim::approvals(2))).is_some());
+    assert!(
+        only(entry("root/b", sim::make::fields([]))).is_none(),
+        "a root names a seat"
+    );
+    assert!(
+        only(entry("rule/charter", sim::approvals(2))).is_none(),
+        "nothing could open"
+    );
     assert!(only(entry("commons/main", Value::Int(0))).is_none());
     assert!(only(entry("commons/charter", sim::make::fields([]))).is_none());
     let ended = sim::make::fields([(0, some_digest(1).value()), (1, sim::make::fields([]))]);
@@ -618,10 +643,14 @@ fn a_ruling_on_a_proposal_needs_every_name_it_changes() {
     );
     let yes = b.add(grant, 1, None, "ruling", on(one));
     let no = b.add(grant, 1, Some(yes), "ruling", on(two));
-    let on_a_ruling = b.add(grant, 1, Some(no), "ruling", on(yes));
+    let on_a_ruling = b.draft(grant, Some(no), "ruling", on(yes));
+    assert_eq!(
+        b.admit(&on_a_ruling, 1),
+        Err(Refused::NotAnEvent(Why::Target)),
+        "not a proposal"
+    );
     assert_eq!(b.level(&yes), Level::Full);
     assert_eq!(b.level(&no), Level::None);
-    assert_eq!(b.level(&on_a_ruling), Level::None, "not a proposal");
     let Body::Ruling { target, .. } = &b.ledger.event(&yes).unwrap().body else {
         panic!()
     };

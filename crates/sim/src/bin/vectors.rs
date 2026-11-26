@@ -7,8 +7,10 @@
     clippy::panic
 )]
 
-use kernel::cbor::Value;
-use kernel::{Digest, Genesis, Ledger};
+use kernel::cbor::{Value, encode};
+use kernel::id::{ENTRY, OBLIGATION};
+use kernel::{Digest, Genesis, Ledger, Manifest, Root};
+use sim::make::fields;
 use sim::{Draft, Signer, cap, share, unshare};
 use std::fmt::Write as _;
 
@@ -60,7 +62,7 @@ fn main() {
     let t0 = add(3, a2, 0, None, vec![s0, s1], "x/note", note(2));
     let b0 = add(101, ben, 0, None, vec![t0, a0], "x/note", Value::Null);
     let honor = [(a1, s0)];
-    add(
+    let a_last = add(
         100,
         ada,
         1,
@@ -70,7 +72,104 @@ fn main() {
         unshare(&a1, &honor),
     );
     let unknown = Value::Array(vec![Value::Int(-7), Value::Bytes(vec![0, 255])]);
-    add(101, ben, 1, Some(b0), vec![], "x/anything", unknown);
+    let b_last = add(101, ben, 1, Some(b0), vec![], "x/anything", unknown);
+    // Judging: a proposal with its own obligation, another added by a key, evidence with slices of the
+    // proposed version, a vouch, a waiver and a set-aside.
+    let name = |n: &str| Value::Bytes(n.as_bytes().to_vec());
+    let list = Value::Array;
+    let definition = |from: &str, to: Option<&str>, more: Vec<(i64, Value)>| {
+        let mut parts = vec![
+            (0, name("main")),
+            (1, name(from)),
+            (2, to.map_or(Value::Null, name)),
+            (3, list(vec![name("test")])),
+        ];
+        parts.extend(more);
+        fields(parts)
+    };
+    let test = definition("", None, vec![(5, Value::Int(2)), (6, Value::Int(1))]);
+    let test_id = Digest::of(OBLIGATION, &encode(&test));
+    let set = [("a", 1u8), ("dir/b", 2), ("dir/c", 3)];
+    let change = set
+        .iter()
+        .map(|(n, v)| list(vec![name(n), Value::Null, Digest::of(ENTRY, &[*v]).value()]))
+        .collect();
+    let proposal = fields([
+        (0, name("main")),
+        (1, Manifest::new().root(Root::Full).value()),
+        (2, list(change)),
+        (4, list(vec![test])),
+    ]);
+    let p = add(
+        100,
+        ada,
+        2,
+        Some(a_last),
+        vec![b_last],
+        "proposal",
+        proposal,
+    );
+    let narrow = definition("a", Some("b"), vec![]);
+    let o = add(
+        100,
+        ada,
+        3,
+        Some(p),
+        vec![],
+        "obligation",
+        fields([(0, p.value()), (1, narrow)]),
+    );
+    let made: Manifest = set
+        .iter()
+        .map(|(n, v)| (n.as_bytes().to_vec(), Digest::of(ENTRY, &[*v])))
+        .collect();
+    let slice = |from: &str, to: &str, view: Root| {
+        let range = kernel::scope::Range::new(from.into(), Some(to.into())).unwrap();
+        let v = if view == Root::Names { 1 } else { 0 };
+        list(vec![
+            Value::Null,
+            name(from),
+            name(to),
+            Value::Int(v),
+            made.restrict(&range).root(view).value(),
+        ])
+    };
+    let at = fields([(0, p.value()), (1, genesis.id.value())]);
+    let evidence = fields([
+        (0, test_id.value()),
+        (1, Value::Int(0)),
+        (2, name("test")),
+        (3, at),
+        (
+            4,
+            list(vec![
+                slice("dir/", "dir0", Root::Names),
+                slice("a", "a\0", Root::Full),
+            ]),
+        ),
+    ]);
+    let e = add(101, ben, 2, Some(b_last), vec![o], "evidence", evidence);
+    let v = add(
+        100,
+        ada,
+        4,
+        Some(o),
+        vec![],
+        "vouch",
+        fields([(0, ben.value())]),
+    );
+    let ruling = |action: &str, target: Vec<Value>| {
+        fields([
+            (0, name(action)),
+            (1, list(target)),
+            (2, Digest::of("why", b"").value()),
+        ])
+    };
+    let waive = ruling("waive", vec![Value::Int(2), p.value(), test_id.value()]);
+    add(100, ada, 5, Some(v), vec![e], "ruling", waive);
+    let aside = ruling("set-aside", vec![Value::Int(3), e.value()]);
+    add(101, ben, 3, Some(e), vec![], "ruling", aside);
+
     let refuse: Vec<String> = [
         vec![0x18, 0x17],
         vec![0xa2, 0x01, 0xf6, 0x01, 0xf6],

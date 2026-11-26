@@ -5,6 +5,7 @@ use crate::event::{self, Change, Proposal};
 use crate::id::{Digest, ENTRY};
 use crate::key::PublicKey;
 use crate::manifest::Manifest;
+use crate::rule::{Obligation, Rule};
 use crate::scope::{Cap, Need, Range, Region};
 use crate::shape;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,8 +38,11 @@ pub struct Ended {
 pub(crate) enum Entry {
     Seat(Seat),
     Commons,
-    Rule(u64),
+    Rule(Rule),
     Ended(Ended),
+    Root,
+    Oblige(Obligation),
+    Lifted(Digest),
     Other,
 }
 
@@ -59,8 +63,19 @@ pub(crate) fn read_entry(name: &[u8], content: &[u8]) -> Option<Entry> {
         return (empty && commons != CHARTER).then_some(Entry::Commons);
     }
     if name.starts_with(b"rule/") {
-        let least = shape::natural(value()?).filter(|n| *n > 0)?;
-        return Some(Entry::Rule(least));
+        return Rule::read(value()?).map(Entry::Rule);
+    }
+    if name.starts_with(b"root/") {
+        return shape::map(value()?)?.is_empty().then_some(Entry::Root);
+    }
+    if name.starts_with(b"oblige/") {
+        return Obligation::read(value()?).map(Entry::Oblige);
+    }
+    if let Some(id) = name.strip_prefix(b"lifted/") {
+        let id = Digest::from_bytes(id)?;
+        return shape::map(value()?)?
+            .is_empty()
+            .then_some(Entry::Lifted(id));
     }
     if name.starts_with(b"ended/") {
         let mut map: Map = shape::map(value()?)?;
@@ -93,7 +108,13 @@ pub(crate) struct Text {
     pub(crate) manifest: Manifest,
     pub(crate) seats: BTreeMap<Vec<u8>, Seat>,
     pub(crate) commons: BTreeSet<Vec<u8>>,
-    pub(crate) rules: BTreeMap<Vec<u8>, u64>,
+    pub(crate) rules: BTreeMap<Vec<u8>, Rule>,
+    /// Names with a `root/` entry.
+    pub(crate) roots: BTreeSet<Vec<u8>>,
+    /// `oblige/` entries, by name.
+    pub(crate) obliges: BTreeMap<Vec<u8>, Obligation>,
+    /// The ids of `lifted/` entries.
+    pub(crate) lifted: BTreeSet<Digest>,
     pub(crate) sealed: bool,
 }
 
@@ -132,34 +153,58 @@ impl Text {
             }
         } else if let Some(rule) = name.strip_prefix(b"rule/") {
             self.rules.remove(rule);
-            if let Some(Entry::Rule(least)) = entry {
-                self.rules.insert(rule.to_vec(), least);
+            if let Some(Entry::Rule(r)) = entry {
+                self.rules.insert(rule.to_vec(), r);
+            }
+        } else if let Some(root) = name.strip_prefix(b"root/") {
+            self.roots.remove(root);
+            if entry.is_some() {
+                self.roots.insert(root.to_vec());
+            }
+        } else if name.starts_with(b"oblige/") {
+            self.obliges.remove(name);
+            if let Some(Entry::Oblige(obligation)) = entry {
+                self.obliges.insert(name.to_vec(), obligation);
+            }
+        } else if let Some(id) = name.strip_prefix(b"lifted/") {
+            if let Some(id) = Digest::from_bytes(id) {
+                self.lifted.remove(&id);
+                if entry.is_some() {
+                    self.lifted.insert(id);
+                }
             }
         } else if name == b"sealed" {
             self.sealed = entry.is_some();
         }
     }
 
-    /// Whether this text could replace another, by this change.
-    pub(crate) fn can_follow(&self, before: &Text, change: &[Change]) -> bool {
-        if before.sealed {
-            return change.iter().all(|(name, ..)| name.starts_with(b"ended/"));
-        }
-        if !before.commons.is_subset(&self.commons) {
+    /// Whether this text could replace another by this change, or start a ledger, as far as its text
+    /// alone says. Whether its rule could open something is the other half, and reads the sponsorship
+    /// graph: see `adopt`. Every entry the kernel reads has read already, or the text wasn't made.
+    pub(crate) fn can_follow(&self, before: Option<&Text>, change: &[Change]) -> bool {
+        if before.is_some_and(|before| !before.commons.is_subset(&self.commons)) {
             return false;
+        }
+        // A root names a live seat, and an obligation reads only what the charter has.
+        if !self.roots.iter().all(|name| self.seats.contains_key(name)) {
+            return false;
+        }
+        let known = |commons: &Vec<u8>| commons == CHARTER || self.commons.contains(commons);
+        if !self.obliges.values().all(|o| o.reads.iter().all(known)) {
+            return false;
+        }
+        if before.is_some_and(|before| before.sealed) {
+            return change.iter().all(|(name, ..)| name.starts_with(b"ended/"));
         }
         if self.sealed {
             return true;
         }
-        let Some(least) = self.rules.get(CHARTER) else {
-            return false;
-        };
-        let holding = |action: &[u8]| -> u64 {
+        let holding = |action: &[u8]| -> usize {
             let wanted = Cap::from(everywhere(action, CHARTER));
             let holds = |seat: &&Seat| seat.caps.iter().any(|cap| cap.covers(&wanted));
-            self.seats.values().filter(holds).count() as u64
+            self.seats.values().filter(holds).count()
         };
-        holding(b"order") > 0 && holding(b"propose") > 0 && holding(b"rule/approve") >= *least
+        self.rules.contains_key(CHARTER) && holding(b"order") > 0 && holding(b"propose") > 0
     }
 }
 

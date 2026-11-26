@@ -89,7 +89,7 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A44 | A halt is ruled during work in flight | No later block without its release |
 | A45 | A key grants a power it doesn't hold | Refused |
 | A46 | Commons moves, but no slice the evidence relied on changes, and the change still applies | Matched |
-| A47 | A false manifest | Disputed by any key that recomputes it |
+| A47 | A false manifest | An obligation like any other. Keys that recompute it give evidence |
 | A48 | Event types the kernel has never seen | Kept, ordered, no effect on any decision |
 | A49 | A group adopts a weak constitution | Adopted. Strength reported before, and shown in every proof |
 | A50 | An added entry changes a result without touching one that was read | Evidence that listed the range is stale |
@@ -122,3 +122,29 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A77 | An ended key and an idle session with no powers try to veto old proposals | Citing lends no power |
 | A78 | A stolen clock key is found after its key was rotated | `ended/` set later. Once pinned, ticks stay |
 | A79 | One orderer leaves a veto out of a charter block's reach | Not prevented. Members pause before building on it ([blocks](blocks.md) §7) |
+| A80 | A proposal is made from an old reach to pick a small electorate | Gains nothing. Those admitted since are in the electorate, and can't vote on it |
+| A81 | A charter decision removes the obligation a proposal in flight fails | That proposal stays bound. Later ones are free |
+| A82 | A vouch for the author, so the voucher is set apart | No effect. Sponsors are fixed at admission |
+| A83 | A seat vetoes its own removal | Counts unless the rule sets subjects apart |
+| A84 | A veto from a seat the rule doesn't name | No effect |
+| A85 | A revoked session's set-aside | Of a fail, it opens nothing. Of a pass, it closes where cited |
+| A86 | A charter change leaves nobody able to give the evidence its own obligations need | Refused |
+| A87 | Evidence names a version the kernel doesn't hold, or slice roots that don't match it | Not an event |
+| A88 | Two regions' rules are each impossible and together cover every name | Refused |
+| A89 | One region is entrenched beyond anyone's reach | Adopted. The rest can still change |
+| A90 | A seat with no sponsor that isn't a root gives evidence | Counts for nothing |
+| A91 | A seat that may admit rotates its own key between admissions, to make each fake a separate voice | One voice. A rotation continues it |
+| A92 | A reviewer rotates and passes again, to meet `at-least 2` alone; a voter rotates mid-vote | Counts once. The votes stay |
+| A93 | One lying pass on the version judged, beside a carried honest fail | Disputed, not met |
+| A94 | A seat is removed and its name readmitted, to inherit a stale `root/` entry | Refused: the entry must name a live seat |
+| A95 | One liar passes on the version judged and on the version an honest fail was made on | Disputed. No pass silences a fail |
+| A96 | A charter whose rule lets only changes adoption would refuse, or forbids the action it counts | Refused |
+| A97 | A seat's entry is changed over its owner's objection, under a rule with `none(veto, subjects)` | Closed. Only that seat's veto counts there |
+| A98 | A key that may narrow files a fail with no slices | Judged by everything: it holds only on its own version |
+| A99 | A stolen session's fail on the charter's obligation, cited once, then revoked | Still closing. A seat that may set it aside always exists, and its set-aside is marked |
+| A100 | A voice that counts for nothing files fails | They raise nothing |
+| A101 | A genesis whose rule could never land anything | Not a ledger: nothing is an event on it |
+| A102 | The only seat that may clear charter evidence files a fail no charter change can escape, or branches | Refused at adoption: two voices must be able to waive |
+| A103 | A voice that counts for nothing backdates a fail to a reach where it still did | Not heard |
+| A104 | The block that removes a reviewer's only root reaches the reviewer's honest fail | Still heard: judged under the charter before that block |
+| A105 | Of the two voices that may waive charter evidence, one branches and the other files a fail it never clears | Frozen. Stated; keep a share made before any branch, or a third voice |

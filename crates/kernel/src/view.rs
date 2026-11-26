@@ -2,11 +2,16 @@
 
 use crate::bits::Bits;
 use crate::charter::CHARTER;
-use crate::event::{Body, Report, Target};
+use crate::event::{Body, Report};
+use crate::flow::Graph;
 use crate::id::Digest;
+use crate::judge::Judgment;
 use crate::ledger::Ledger;
+use crate::manifest::Root;
+use crate::scope::Range;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// What an event can still do. Losing authority takes away an event's power to open, never its power to
 /// close.
@@ -23,6 +28,11 @@ pub enum Level {
 /// A commons' standing blocks from genesis, and whether it is halted after them.
 type Chain = (Vec<Digest>, bool);
 
+/// Counts already made, by targets and the voices taken out.
+type Counts = BTreeMap<(BTreeSet<Digest>, BTreeSet<Digest>), u64>;
+/// Set-asides that apply by level, by their targets.
+pub(crate) type Asides = Rc<BTreeMap<usize, Vec<usize>>>;
+
 /// A cut on a grant.
 #[derive(Clone, Debug)]
 struct Cut {
@@ -34,16 +44,24 @@ struct Cut {
 
 /// A set of events on one line, and what follows from it. Nothing outside it matters.
 pub struct View<'a> {
-    ledger: &'a Ledger,
-    set: Bits,
-    line: usize,
-    path: Vec<usize>,
+    pub(crate) ledger: &'a Ledger,
+    pub(crate) set: Bits,
+    pub(crate) line: usize,
+    pub(crate) path: Vec<usize>,
     cuts: RefCell<BTreeMap<Digest, Vec<Cut>>>,
     full: RefCell<BTreeMap<(usize, bool), bool>>,
     levels: RefCell<BTreeMap<usize, Level>>,
     branches: RefCell<BTreeMap<Digest, Option<u64>>>,
     chains: RefCell<BTreeMap<Vec<u8>, Chain>>,
     reaches: RefCell<BTreeMap<usize, Bits>>,
+    pub(crate) graph: RefCell<Option<Rc<Graph>>>,
+    pub(crate) counts: RefCell<Counts>,
+    /// Judgments, by proposal and the height landed at, if any.
+    #[allow(clippy::type_complexity)]
+    pub(crate) judged: RefCell<BTreeMap<(usize, Option<usize>), Rc<Judgment>>>,
+    pub(crate) asides: RefCell<Option<Asides>>,
+    /// Roots of manifests restricted to ranges, by the manifest's root.
+    pub(crate) slices: RefCell<BTreeMap<(Digest, Range, Root), Digest>>,
 }
 
 impl<'a> View<'a> {
@@ -59,6 +77,11 @@ impl<'a> View<'a> {
             branches: RefCell::default(),
             chains: RefCell::default(),
             reaches: RefCell::default(),
+            graph: RefCell::default(),
+            counts: RefCell::default(),
+            judged: RefCell::default(),
+            asides: RefCell::default(),
+            slices: RefCell::default(),
         }
     }
 
@@ -121,6 +144,21 @@ impl<'a> View<'a> {
             .is_some_and(|at| self.set.has(at) && self.open(at))
     }
 
+    /// A proposal, judged here: its obligations' states and marks, and its decision, both ways. `None`
+    /// if it isn't a proposal here.
+    pub fn judge(&self, id: &Digest) -> Option<Judgment> {
+        let at = self.ledger.position(id)?;
+        let proposal = matches!(self.ledger.record(at)?.event.body, Body::Proposal(_));
+        (proposal && self.set.has(at)).then(|| (*self.judgment(at, None)).clone())
+    }
+
+    /// A proposal, judged as a report would land it at a height: on the version of the block before.
+    pub fn judge_landing(&self, id: &Digest, height: usize) -> Option<Judgment> {
+        let at = self.ledger.position(id)?;
+        let proposal = matches!(self.ledger.record(at)?.event.body, Body::Proposal(_));
+        (proposal && self.set.has(at)).then(|| (*self.judgment(at, Some(height))).clone())
+    }
+
     /// For debugging: the cuts that drop an event, as positions.
     #[doc(hidden)]
     pub fn explain(&self, id: &Digest) -> String {
@@ -142,8 +180,12 @@ impl<'a> View<'a> {
         format!("at {at} full {} cuts {cuts:?}", self.full(at, false))
     }
 
-    fn tip(&self) -> Option<&'a crate::ledger::Charter> {
+    pub(crate) fn tip(&self) -> Option<&'a crate::ledger::Charter> {
         self.ledger.charter(self.line)
+    }
+
+    pub(crate) fn reach_of(&self, at: usize) -> Bits {
+        self.reach(at)
     }
 
     fn reach(&self, at: usize) -> Bits {
@@ -495,6 +537,9 @@ impl<'a> View<'a> {
         if !grant.within(by.event.seq) {
             return false;
         }
+        if let Some(could) = self.could_on_obligation(w, &done.event.body, grant) {
+            return could;
+        }
         match &done.event.body {
             Body::Share(share) => l.may_make(grant, share),
             Body::Unshare(unshare) => l.above(&by.event.under, &unshare.share),
@@ -504,7 +549,7 @@ impl<'a> View<'a> {
 
     // ---- other commons
 
-    fn chain_of(&self, commons: &[u8]) -> (Vec<Digest>, bool) {
+    pub(crate) fn chain_of(&self, commons: &[u8]) -> (Vec<Digest>, bool) {
         if let Some(found) = self.chains.borrow().get(commons) {
             return found.clone();
         }
@@ -601,9 +646,13 @@ impl<'a> View<'a> {
         false
     }
 
-    /// Whether a report is valid in this view, its own reach with itself left out; and if so, its block
-    /// and whether it's matched.
-    pub(crate) fn judge_report(&self, at: usize, report: &Report) -> Option<(Digest, bool)> {
+    /// Whether a report is valid in this view, its own reach with itself left out; and if so, its block,
+    /// whether it's matched, and the judgment it landed its proposal with.
+    pub(crate) fn judge_report(
+        &self,
+        at: usize,
+        report: &Report,
+    ) -> Option<(Digest, bool, Option<Judgment>)> {
         let l = self.ledger;
         self.tip()?.pins.get(&report.commons)?;
         let (chain, halted) = self.chain_of(&report.commons);
@@ -624,86 +673,30 @@ impl<'a> View<'a> {
             return None;
         }
         let _ = at;
-        let matched = report
+        let same = |p: &usize| match &l.record(*p).map(|r| &r.event.body) {
+            Some(Body::Proposal(proposal)) => {
+                proposal.commons == report.commons && proposal.change == report.change
+            }
+            _ => false,
+        };
+        let judged = report
             .proposal
             .and_then(|p| l.position(&p))
-            .is_some_and(|p| {
-                let same = match &l.record(p).map(|r| &r.event.body) {
-                    Some(Body::Proposal(proposal)) => {
-                        proposal.commons == report.commons && proposal.change == report.change
-                    }
-                    _ => false,
-                };
-                same && self.open_below(p, Some(height))
-            });
-        Some((block, matched))
+            .filter(same)
+            .map(|p| (*self.judgment(p, Some(height))).clone());
+        let matched = judged.as_ref().is_some_and(|j| j.open);
+        Some((block, matched, judged))
     }
 
     // ---- decisions
 
     pub(crate) fn open(&self, at: usize) -> bool {
-        self.open_below(at, None)
+        self.judgment(at, None).open
     }
 
-    fn open_below(&self, at: usize, below: Option<usize>) -> bool {
-        let l = self.ledger;
-        let Some(Body::Proposal(proposal)) = l.record(at).map(|r| &r.event.body) else {
-            return false;
-        };
-        let Some(tip) = self.tip() else {
-            return false;
-        };
-        let Some(least) = tip.text.rules.get(&proposal.commons) else {
-            return false;
-        };
-        if self.level_at(at) != Level::Full
-            || self.done(at, &proposal.commons, &proposal.change, below)
-        {
-            return false;
-        }
-        let live: BTreeSet<&Digest> = tip.live.values().collect();
-        let mut yes: BTreeSet<Digest> = BTreeSet::new();
-        for w in l
-            .cited_by
-            .get(at)
-            .into_iter()
-            .flatten()
-            .filter(|w| self.set.has(**w))
-        {
-            let Some(record) = l.record(*w) else {
-                continue;
-            };
-            let Body::Ruling {
-                action,
-                target: Target::Event(target),
-                ..
-            } = &record.event.body
-            else {
-                continue;
-            };
-            if l.position(target) != Some(at) {
-                continue;
-            }
-            let level = self.level_at(*w);
-            let seat = l
-                .grants
-                .get(&record.event.under)
-                .and_then(|g| g.path.first());
-            if action == b"veto" && level >= Level::Closing {
-                return false;
-            }
-            if action == b"approve"
-                && level == Level::Full
-                && seat.is_some_and(|s| live.contains(s))
-            {
-                yes.extend(seat.copied());
-            }
-        }
-        yes.len() as u64 >= *least
-    }
-
-    /// Whether a change was carried out on this line, by a block the proposal hadn't seen.
-    fn done(
+    /// Whether a change was carried out on this line: by a matched block the proposal hadn't seen
+    /// reported, or one whose first report names it.
+    pub(crate) fn done(
         &self,
         at: usize,
         commons: &[u8],
@@ -731,7 +724,13 @@ impl<'a> View<'a> {
                 .valid
                 .iter()
                 .any(|(r, v)| v.block == *block && self.set.has(*r) && seen.has(*r));
-            same && !reported
+            let id = l.record(at).map(|r| r.event.id);
+            let named = || {
+                self.reports_of(block).iter().any(|r| {
+                    matches!(l.record(*r).map(|r| &r.event.body), Some(Body::Block(b)) if b.proposal.is_some() && b.proposal == id)
+                })
+            };
+            same && (!reported || named())
         })
     }
 }

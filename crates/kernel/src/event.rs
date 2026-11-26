@@ -6,6 +6,8 @@ use crate::cbor::{self, Map, Value};
 use crate::charter::{self, CHARTER};
 use crate::id::{BLOCK, Digest, ENTRY, EVENT};
 use crate::key::{PublicKey, Signature};
+use crate::manifest::Root;
+use crate::rule::{self, Obligation, SET_ASIDE, WAIVE};
 use crate::scope::{Cap, Range, Region};
 use crate::shape;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +64,17 @@ pub enum Body {
     Charter(CharterBlock),
     /// A report that another commons moved.
     Block(Report),
+    /// An obligation added by a key: on one proposal, or standing.
+    Obligation {
+        /// The proposal it binds, or none if it is standing.
+        proposal: Option<Digest>,
+        /// Its definition.
+        obligation: Obligation,
+    },
+    /// What a key found, toward an obligation.
+    Evidence(Evidence),
+    /// A sponsorship path to a seat's voice, by the seat's id.
+    Vouch(Digest),
     /// A kind this kernel doesn't know. Kept, and has no effect.
     Unknown(Value),
     /// The same, given by digest.
@@ -79,6 +92,64 @@ pub struct Proposal {
     pub change: Vec<Change>,
     /// For the charter, the content of each entry it sets, in order.
     pub contents: Vec<Vec<u8>>,
+    /// Obligations it binds itself to.
+    pub obligations: Vec<Obligation>,
+}
+
+/// What evidence found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It holds.
+    Pass,
+    /// It doesn't.
+    Fail,
+    /// It couldn't be told. On the record, and changes nothing.
+    Unable,
+}
+
+/// Evidence toward an obligation (§8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// The obligation's id.
+    pub obligation: Digest,
+    /// What it found.
+    pub outcome: Outcome,
+    /// Its kind. Opaque.
+    pub kind: Vec<u8>,
+    /// The version it was made on.
+    pub at: At,
+    /// What it read.
+    pub slices: Vec<Slice>,
+    /// Whether it read something no commons holds.
+    pub unpinned: bool,
+    /// Its details, by digest.
+    pub detail: Option<Digest>,
+}
+
+/// The version evidence was made on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    /// The proposal, or none for a block.
+    pub proposal: Option<Digest>,
+    /// A valid block event, a charter block, or the ledger's id for genesis.
+    pub base: Digest,
+    /// A block of each other commons it read.
+    pub heads: BTreeMap<Vec<u8>, Digest>,
+    /// Without a proposal, the commons of the base.
+    pub commons: Option<Vec<u8>>,
+}
+
+/// A part of a manifest that evidence read, and its root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slice {
+    /// The commons whose current version it is of, or none for the proposed version.
+    pub of: Option<Vec<u8>>,
+    /// The names.
+    pub names: Range,
+    /// Whether digests were read, or only names.
+    pub view: Root,
+    /// The root of the manifest restricted to the names, in that view.
+    pub root: Digest,
 }
 
 /// A charter block. The event is the block.
@@ -137,10 +208,14 @@ pub type Change = (Vec<u8>, Option<Digest>, Option<Digest>);
 /// What a ruling is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// An event, and so the region it concerns.
+    /// A proposal, and so the names it changes.
     Event(Digest),
-    /// A region.
+    /// A region. Judging doesn't read it.
     Region(Region),
+    /// A waiver's: a proposal and an obligation's id.
+    Waive(Digest, Digest),
+    /// A set-aside's: evidence, or a ruling that is neither a waiver nor a set-aside.
+    Aside(Digest),
 }
 
 /// A grant of some of what its maker holds.
@@ -207,10 +282,12 @@ impl Body {
         };
         match self {
             Body::Unshare(unshare) => [vec![unshare.share], pairs(&unshare.honor)].concat(),
-            Body::Ruling {
-                target: Target::Event(event),
-                ..
-            } => vec![*event],
+            Body::Ruling { target, .. } => match target {
+                Target::Event(event) | Target::Aside(event) | Target::Waive(event, _) => {
+                    vec![*event]
+                }
+                Target::Region(_) => Vec::new(),
+            },
             Body::Proposal(proposal) => charter::endings(proposal)
                 .iter()
                 .flat_map(|(_, ended)| pairs(&ended.honor))
@@ -220,6 +297,15 @@ impl Body {
                 .flatten()
                 .collect(),
             Body::Block(report) => report.proposal.into_iter().collect(),
+            Body::Obligation { proposal, .. } => proposal.iter().copied().collect(),
+            Body::Evidence(evidence) => {
+                let at = &evidence.at;
+                let mut out: Vec<Digest> = at.proposal.iter().copied().collect();
+                out.push(at.base);
+                out.extend(at.heads.values().copied());
+                out
+            }
+            Body::Vouch(seat) => vec![*seat],
             _ => Vec::new(),
         }
     }
@@ -309,11 +395,30 @@ fn read_body(kind: &str, value: Value) -> Option<Body> {
             outside: shape::or_null(map.take(5)?, shape::bytes)?,
             proposal: shape::or_null(map.take(6)?, shape::digest)?,
         }),
-        "ruling" => Body::Ruling {
-            action: shape::bytes(map.take(0)?)?,
-            target: read_target(map.take(1)?)?,
-            reason: shape::digest(map.take(2)?)?,
-        },
+        "ruling" => {
+            let action = shape::bytes(map.take(0)?)?;
+            Body::Ruling {
+                target: read_target(&action, map.take(1)?)?,
+                action,
+                reason: shape::digest(map.take(2)?)?,
+            }
+        }
+        "obligation" => {
+            let proposal = shape::or_null(map.take(0)?, shape::digest)?;
+            let obligation = Obligation::read(map.take(1)?)?;
+            // Nothing a key adds binds the charter. It names a proposal if and only if it isn't standing.
+            let fits =
+                obligation.region.commons != CHARTER && proposal.is_none() == obligation.standing;
+            if !fits {
+                return None;
+            }
+            Body::Obligation {
+                proposal,
+                obligation,
+            }
+        }
+        "evidence" => Body::Evidence(read_evidence(&mut map)?),
+        "vouch" => Body::Vouch(shape::digest(map.take(0)?)?),
         _ => return None,
     };
     map.is_empty().then_some(body)
@@ -322,7 +427,15 @@ fn read_body(kind: &str, value: Value) -> Option<Body> {
 fn is_known(kind: &str) -> bool {
     matches!(
         kind,
-        "share" | "unshare" | "proposal" | "ruling" | "charter" | "block"
+        "share"
+            | "unshare"
+            | "proposal"
+            | "ruling"
+            | "charter"
+            | "block"
+            | "obligation"
+            | "evidence"
+            | "vouch"
     )
 }
 
@@ -369,6 +482,10 @@ fn read_proposal(map: &mut Map) -> Option<Proposal> {
     let base = shape::digest(map.take(1)?)?;
     let change = read_changes(map.take(2)?).filter(|change| !change.is_empty())?;
     let contents = shape::optional(map.take(3), |value| shape::list(value, shape::bytes))?;
+    let obligations = shape::optional(map.take(4), |value| {
+        shape::list(value, Obligation::read).filter(|list| !list.is_empty())
+    })?
+    .unwrap_or_default();
     // The charter's proposals carry what they set, and no others do.
     let set: Option<Vec<Digest>> =
         (commons == CHARTER).then(|| change.iter().filter_map(|(_, _, to)| *to).collect());
@@ -383,6 +500,66 @@ fn read_proposal(map: &mut Map) -> Option<Proposal> {
         base,
         change,
         contents: contents.unwrap_or_default(),
+        obligations,
+    })
+}
+
+fn read_evidence(map: &mut Map) -> Option<Evidence> {
+    let obligation = shape::digest(map.take(0)?)?;
+    let outcome = match shape::int(map.take(1)?)? {
+        0 => Outcome::Pass,
+        1 => Outcome::Fail,
+        2 => Outcome::Unable,
+        _ => return None,
+    };
+    let kind = shape::bytes(map.take(2)?)?;
+    let at = read_at(map.take(3)?)?;
+    let slices = shape::list(map.take(4)?, read_slice)?;
+    let unpinned = shape::optional(map.take(5), |v| shape::boolean(v).filter(|b| *b))?.is_some();
+    let detail = shape::optional(map.take(6), shape::digest)?;
+    Some(Evidence {
+        obligation,
+        outcome,
+        kind,
+        at,
+        slices,
+        unpinned,
+        detail,
+    })
+}
+
+fn read_at(value: Value) -> Option<At> {
+    let mut map = shape::map(value)?;
+    let proposal = shape::or_null(map.take(0)?, shape::digest)?;
+    let base = shape::digest(map.take(1)?)?;
+    let heads = shape::optional(map.take(2), |value| {
+        let pair = |(commons, block)| Some((shape::bytes(commons)?, shape::digest(block)?));
+        let heads: BTreeMap<Vec<u8>, Digest> = shape::map(value)?
+            .into_entries()
+            .map(pair)
+            .collect::<Option<_>>()?;
+        (!heads.is_empty()).then_some(heads)
+    })?
+    .unwrap_or_default();
+    let commons = shape::optional(map.take(3), shape::bytes)?;
+    // Without a proposal, the commons is required; with one, it is the proposal's, and left out.
+    let fits = proposal.is_none() == commons.is_some()
+        && commons.as_ref().is_none_or(|c| !heads.contains_key(c));
+    (map.is_empty() && fits).then_some(At {
+        proposal,
+        base,
+        heads,
+        commons,
+    })
+}
+
+fn read_slice(value: Value) -> Option<Slice> {
+    let [of, from, to, view, root] = shape::tuple(value)?;
+    Some(Slice {
+        of: shape::or_null(of, shape::bytes)?,
+        names: shape::range(from, to)?,
+        view: rule::read_view(view)?,
+        root: shape::digest(root)?,
     })
 }
 
@@ -405,14 +582,29 @@ fn read_change(value: Value) -> Option<Change> {
     (from != to).then_some((name, from, to))
 }
 
-fn read_target(value: Value) -> Option<Target> {
+/// A ruling's target, which must pair with its action: a waiver takes a proposal and an obligation, a
+/// set-aside an event, and every other action a proposal or a region.
+fn read_target(action: &[u8], value: Value) -> Option<Target> {
     let mut parts = shape::array(value)?.into_iter();
-    let target = match shape::int(parts.next()?)? {
+    let form = shape::int(parts.next()?)?;
+    let wanted = if action == WAIVE {
+        2
+    } else if action == SET_ASIDE {
+        3
+    } else {
+        form.min(1)
+    };
+    if form != wanted {
+        return None;
+    }
+    let target = match form {
         0 => Target::Event(shape::digest(parts.next()?)?),
         1 => Target::Region(Region {
             commons: shape::bytes(parts.next()?)?,
             names: shape::range(parts.next()?, parts.next()?)?,
         }),
+        2 => Target::Waive(shape::digest(parts.next()?)?, shape::digest(parts.next()?)?),
+        3 => Target::Aside(shape::digest(parts.next()?)?),
         _ => return None,
     };
     parts.next().is_none().then_some(target)

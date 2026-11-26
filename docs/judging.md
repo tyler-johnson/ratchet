@@ -1,0 +1,499 @@
+# Judging
+
+Status: draft 6. Proposed as normative, and built in `crates/kernel`. Obligations, evidence, rulings and the rule language: how the kernel judges
+a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
+`research/judging/model.py`, on top of the blocks model, which it doesn't change, and the kernel agrees with it on 3,096
+worlds (section 11). The bytes are in [formats](formats.md). Drafts 1 to 5 each went to an attacker and to a second implementer writing from
+the text alone. Against draft 5 the two agreed in 7,500 worlds and 34.1 million comparisons, with a sensitivity check
+that reached every rule. Section 10 lists what broke, and this text settles each place where the second implementer had to
+guess.
+
+Out of this draft, and designed to fit later: verdicts and certificates, the strength report, and forks of a ledger.
+Section 8 says how.
+
+## 1. Promises
+
+1. Evidence counts on the version it was made on. It counts on another only while every slice it is judged by has the
+   same root there, and, for a pass, no fail contradicts it. No pass, wherever it is made, stops a fail from counting.
+2. A key that has ended or been revoked makes nothing `met` and opens nothing. A voice that has ended makes nothing
+   `met` and votes on nothing. A fail, a veto or an obligation stays closing wherever [blocks](blocks.md) §1 says
+   closing stays.
+3. Nothing removes an obligation from a proposal. Only a waiver, which is marked, gets past one.
+4. A ruling that changes a state or a decision leaves a mark that names it, on every version where it makes the
+   difference, and only there.
+5. A count of t can't be made by fewer than t voices. Rotating a key never adds a voice and never loses a vote.
+6. A proposal gains nothing by being made from an older reach.
+7. No single voice's evidence, or its absence, makes a charter unchangeable: clearing it never rests on one voice.
+   Once a charter is adopted, only a charter block can make its rule impossible, or a voice the rule itself can't do
+   without going silent or branching its chain (section 9). A veto the rule grants is the rule working, not this.
+
+They hold in every reach, with no clock. Section 9 says what's given up.
+
+## 2. Obligations
+
+An obligation is a definition. Its id is the digest of the definition, so a check redefined is a new obligation.
+
+| Field | Is |
+| --- | --- |
+| `commons`, `from`, `to` | Its **region**: it applies to a proposal on that commons that changes a name in the range |
+| `kinds` | The evidence kinds that count. Opaque |
+| `by` | A range of seat names whose evidence counts. Everything by default |
+| `at-least` | How many voices, by the count rule (section 5). 1 by default |
+| `apart` | Any of `author`, the author's `sponsors` (which includes the author), and `subjects` (section 6). Their evidence doesn't count |
+| `reads` | Other commons it depends on |
+| `floor` | Slices that evidence must cover (P8). Each is of the proposed version or of a commons it `reads` |
+| `standing` | Whether it binds later proposals in its region |
+| `question` | A digest of what is checked or asked. Opaque |
+
+**Where they come from.**
+
+| Source | Binds |
+| --- | --- |
+| `oblige/<name>` in the charter | Every proposal in its region. Its `reads` must name commons the charter has |
+| A proposal's own list | That proposal, wherever their regions are. A standing one on the proposal's own commons, other than the charter, also binds every proposal in its region once the proposal is carried out |
+| An `obligation` event, under a grant of `oblige` on its region | The proposal it names, if that proposal changes a name in its region. Or, standing and naming none, every proposal in its region, those in flight included |
+
+> **An obligation on a proposal is one that applied anywhere from where the proposal was made to where it is judged.**
+
+- **The span** of a proposal is every charter block on the line from the one in force in its own reach to the one in
+  force where it is judged, both included. A charter `oblige/` entry in force anywhere on the span binds it, even if
+  a later block removed it.
+- **Nothing a key adds binds the charter.** An `obligation` event on the charter isn't an event, and a proposal's
+  standing obligation on the charter binds only that proposal. The charter's obligations are its `oblige/` entries
+  and each proposal's own list. A key that should be able to stop charter changes gets a veto in the rule.
+- An `obligation` event names a proposal or is standing, not both. It binds at level closing or full, since it can
+  only close.
+- **Carried out, for standing obligations,** means named: once a block on the chain is matched, the standing
+  obligations of the proposals its first reports name bind. A proposal carried out by another's block (the same
+  change, landed under another proposal) adds none. Propose it again.
+- **Lifting.** A standing obligation from an event or a proposal is lifted by a charter entry `lifted/<id>`. It frees a
+  proposal only if the entry is in force in every charter block of the proposal's span. So a proposal made while it
+  was lifted is bound again if it is judged after the entry is removed. A charter `oblige/` entry ends when removed,
+  on the same terms.
+
+## 3. Evidence
+
+| Field | Is |
+| --- | --- |
+| `obligation` | The id it is offered toward |
+| `result` | `pass`, `fail` or `unable` |
+| `kind` | Opaque. Needs `evidence/<kind>` on the obligation's region |
+| `at` | The version it was made on: a proposal or none, a **base**, the commons when there is no proposal, and a block of each other commons it read |
+| `slices` | What it read ([evidence-inputs](evidence-inputs.md)): `of` (the proposed version, or the current version of a named commons), `from`, `to`, `view`, `root` |
+| `unpinned` | It read something no commons holds |
+
+**The version.** A base is a block in the evidence's reach: a valid block event of that commons, a charter block,
+or genesis. The proposed version is the base with the proposal's change, and with no proposal it is the base itself.
+The current version of the proposal's own commons is the base; of any other, the block named in `at`. Nothing checks
+that a block named was the head: it is what the evidence was made on.
+
+> **The kernel already holds every manifest it judges.** Each is a block's, or a base plus a proposal's change. So
+> there is no `manifest` event. Evidence whose `at` names what isn't a block in its reach, whose change doesn't apply
+> to that base, or whose slice roots don't match `at`, isn't an event.
+
+Whether a block's manifest is true of the outside world, such as a git tree, is a fact like any other: an
+obligation, with evidence from keys that recompute it (A47).
+
+**Versions are compared by root.** Evidence is **made on** a version when its proposed root, its base's root and
+the root of every commons its `at` names equal that version's. Commons it doesn't name don't matter. If the version
+lacks one it names, it isn't made on it.
+
+**What it is judged by.** Under a grant of `narrow/<kind>`, its own slices, if it names any. Narrowing must name
+what it read: evidence with no slices is judged by everything, like evidence without the grant. Otherwise, everything: the whole proposed version and the whole current version of each commons the obligation
+`reads`. Since a floor names only those, evidence judged by everything always covers it. A slice of a commons whose
+block the evidence doesn't name, or that the version judged lacks, never matches, so the evidence doesn't carry and
+contradicts nothing there.
+
+**What counts.** On an obligation, for a proposal, in a reach:
+
+| Evidence | Counts when |
+| --- | --- |
+| `pass` | Full, and its voice is live where it is judged, whichever of the voice's keys made it. Its kind and seat name are among the obligation's, its voice isn't set apart, its version is of the obligation's commons, and its slices cover the floor |
+| `fail` | The same, except that closing is enough, its voice may have ended, and its voice must be one that **could count**: alone, with the obligation's `apart` voices out of the graph as for a pass, it counts for at least 1 where the fail is judged, or under the charter before the **first** charter block on the line whose reach holds the fail, judged in that block's reach without the block itself. Not where its signer chose to make it, so backdating doesn't help, and not with that block in force, so the block that strands a voice can't silence its fail. A fail from any other voice raises nothing; confirm or vouch for it if it should be heard |
+| `unable` | Never. It is on the record and changes nothing |
+
+Covering a floor: for each floor slice, the evidence's slices with the same `of` cover its range together. A `full`
+slice covers a `names` floor, not the reverse.
+
+**Current on a version** means made on it, or carrying to it.
+
+> **Carries** to a version: not `unpinned`, and every slice it is judged by has the same root there. A pass also
+> must not be **contradicted:** no counting fail on the same obligation, where either would carry to the version the
+> other was made on.
+
+So contradiction silences only passes. A fail carries wherever its slices hold, and no pass, on the version judged or
+any other, stops it: a lying pass can make an obligation `disputed`, never `met`. A fail means "this is bad": a change
+to what it read escapes it, and nothing else does. A pass that was contradicted still counts on the version it was
+made on. A fail that carries wrongly, from inputs reported too narrowly, is cleared by a set-aside, which is marked.
+Contradiction is judged per proposal, since `apart` is.
+
+**States**, of an obligation on the version judged:
+
+| State | When |
+| --- | --- |
+| `waived` | A full waiver for this proposal and this obligation |
+| `disputed` | Some current pass and some current fail |
+| `refuted` | Some current fail, and no pass |
+| `met` | Current passes from voices that count for at least `at-least` |
+| `unmet` | Otherwise |
+
+States are computed for every proposal whose version can be made, open, closed or carried out.
+
+## 4. Rulings
+
+A ruling is an event with an action and a target. Two actions mean something to the kernel. Every other action is
+opaque, and means only what the rule says (section 6).
+
+| Action | Target | Needs | Applies when | Effect |
+| --- | --- | --- | --- | --- |
+| `waive` | A proposal and an obligation | `rule/waive` on the obligation's region | Full | The obligation is `waived` for that proposal, at every version. A waiver of one not on the proposal does nothing |
+| `set-aside` | Evidence | `rule/set-aside` on the obligation's region | Full, or closing if the evidence is a pass | It counts for nothing and contradicts nothing |
+| `set-aside` | A ruling, not a waiver or set-aside | `rule/set-aside` on the names of the proposal it targets | Full | It counts for nothing in `none`. It changes no count or `by` |
+| Any other | A proposal | `rule/<action>` on every name it changes | Section 6 | |
+
+A set-aside of a set-aside or of a waiver isn't an event, nor is a waiver or set-aside with the wrong target. A
+set-aside of a pass can only close, so losing authority leaves it closing. Of a fail or a veto it opens, so it needs
+full. Nothing undoes a set-aside or a waiver. Fresh evidence is the way back.
+
+**Marks.** The kernel judges every obligation twice: with its waivers and set-asides, and **bare**, without any. It
+judges the decision twice the same way.
+
+- When the two states differ, the state is marked, and shows both: `met (disputed bare)`. The mark names every waiver
+  that applies to that obligation for the proposal, and every set-aside that applies to any evidence on that
+  obligation, current or not.
+- When the two decisions differ, the decision is marked, with the marks of every obligation whose two states differ,
+  and every set-aside that applies to a ruling on the proposal.
+- A set-aside that changes nothing leaves no mark (A59). A version where it stops mattering has none (A60). A block
+  keeps the marks it was judged with.
+
+## 5. Voices that count
+
+**Voices.** A seat begins a voice when the charter sets `seat/<name>` where no seat is live. Setting it again while
+a seat is live there is a **rotation**: the new seat continues the old one's voice. Removing the entry ends the voice,
+and a seat set at that name later begins another. Counting, voting, `apart` and the electorate all work on voices,
+so a holder who rotates keys is one voice throughout. A voice is named by the seat that began it. The old key's
+rulings and evidence count as the voice's where the rotating block honored them: what it reached, and what any
+`ended/` in it honors. A rotation in the same block as an `ended/` for the old seat still continues the voice; the
+`ended/` only cuts the old key's other work.
+
+**Sponsors.** A voice's sponsors are fixed when it begins: the voices with a full ruling on that proposal in the
+charter block's reach, of an action named in a `count`, `share-of` or `by` term anywhere in the charter's rule before
+the block, and allowed to vote on it (section 6). A rotation sponsors nothing. Founders have none.
+
+**Vouches.** A full `vouch` for any seat of a voice adds a sponsorship path to that voice. It never makes the voucher
+a sponsor for `apart`. The charter block that made the seat it names is in its reach, or it isn't an event.
+
+**Roots.** A live voice is a root while its name has a `root/<name>` entry. A root needs no powers: it lends paths.
+A voice that ends is no root, so a root that leaves strands those who reach roots only through it. Before a root
+leaves, confirm another, and have others vouch for those it sponsored. A `root/<name>` entry must name a live
+seat: removing a seat removes its entry in the same block, which touches the `root/` region, so the rule for roots
+decides it. Genesis sets `root/` for the founders unless the group chooses otherwise. Confirming a seat is setting
+its entry.
+
+**The graph,** in a reach: every voice on the line, the sponsors of each, the full vouches, and as roots the live
+voices with `root/` entries in the charter in force. **Counting** is [counting](counting.md): the largest number of
+paths from roots to a set of voices that share no voice. Voices set apart are taken out of the graph first.
+
+A voice that nobody sponsored and isn't a root counts for nothing, even toward an obligation's `at-least` of 1.
+
+Keys under one seat that disagree: a fail or a veto stands, and the seat's pass or approval still counts where
+nothing closes. The kernel can't tell opaque actions apart, so it doesn't look further. [Counting](counting.md) now
+says the same.
+
+**Citing** ([blocks](blocks.md) §4) evidence, a waiver or a set-aside of evidence needs a grant that could have made
+it: one holding the action on the obligation's region, as defined by any definition with that id in the citer's reach:
+a charter `oblige/` entry on its line, a proposal's own list, or an `obligation` event. A citer whose reach holds none
+can't cite evidence or a waiver, and cites a set-aside of evidence only with `rule/set-aside` on every name of every
+commons, inside a single capability.
+
+## 6. The rule language
+
+`rule/<commons>` holds one rule. No entry: nothing opens there.
+
+```
+rule = all[+ rule] / any[+ rule]
+     / met                                       every obligation on the proposal met or waived
+     / count(action, by, at-least, apart)        the voices with that ruling count for at least that many
+     / share-of(action, by, num, den, apart)     they count for at least num/den of the electorate, and for one
+     / by(seat-name, action)                     the voice at that name made that ruling
+     / none(action, by, apart)                   no ruling of that action, closing or full, from those seats
+     / changes(from, to, rule)                   where the proposal changes a name in the range, rule must hold
+by     = a range of seat names, or subjects
+apart  = author / author and sponsors / subjects, in any combination
+```
+
+- **Who may vote.** A ruling counts in `count`, `share-of` and `by` only if it is full, and its voice was live in the
+  charter in force where the proposal was made and still is. So nobody admitted afterwards votes on it (A23), nobody
+  removed since, and a rotation keeps its votes.
+- **The electorate** of `share-of` is every voice in range whose live seat, in either charter, holds `rule/<action>`
+  on the names the proposal changes, live where the proposal was made or where it is judged. The yes side counts
+  from the roots where it is judged. The electorate alone also counts from the roots live where the proposal was
+  made, ended since or not, so that removing a root never lowers the bar. Voices set apart leave both sides. So
+  removing those who object raises the bar, and backdating a proposal gains nothing.
+- **Vetoes** are `none`. A veto counts only where the rule names it and only from the seat names it names. A veto from
+  a voice that has ended still stands. **`subjects`** are the voices live, where the proposal was made or where it is
+  judged, at the names whose `seat/` entries a charter proposal changes. A proposal on any other commons has none.
+  As a seat set, `subjects` limits a term to them: `none(veto, subjects)` lets only the seat whose entry changes veto
+  it. An admission has no subject, so `count(approve, subjects, 1)` on `seat/` names forbids every admission: use the
+  veto form, which an admission passes.
+- **`changes`** gives regions their own rules: entrenchment is `changes("rule/", "rule0", ...)` with more behind it.
+- Actions are names. `approve` and `veto` are conventions. A group may count `ratify`, or veto with `object`.
+- No scripting, and at most 8 deep, counting the outer term as 1. Every term but `none` is monotone in rulings and
+  evidence. `share-of` isn't monotone in the graph: a vouch for a silent member raises the electorate as well, and can
+  close a decision. With one root, every other member reaches roots through it, so any one member's approval is the
+  whole electorate. Confirm roots.
+
+Presets, as illustrations:
+
+| Preset | `rule/main` |
+| --- | --- |
+| Solo | `by(me, approve)` |
+| Company | `all[met, count(approve, *, 1, author)]`, every seat a root |
+| Maintainer | `any[met, by(owner, approve)]` |
+| Council | `all[met, count(approve, council/, 3), none(veto, council/, subjects)]` |
+| Open | `all[met, share-of(approve, *, 2, 3), none(veto, stewards/)]`, with roots confirmed as the group grows |
+
+## 7. Decisions and what exists
+
+> A proposal's decision is **open** in a reach when its commons has a rule, the proposal is full, it hasn't been
+> carried out, its version can be made, and the rule holds there with its waivers and set-asides.
+
+**The version judged.** For the charter, the charter in force; a charter proposal's `base-root` is ignored. For another
+commons, the proposal's base: the highest block on the chain in the reach whose root is the proposal's `base-root`.
+Blocks with one root have one manifest, so which doesn't matter. At landing, the block before the landed one, whatever
+`base-root` says. Other commons are taken at their heads.
+
+- **No version, no states.** If no block on the chain has that root, as when the base is undone, or the change doesn't
+  apply, the decision is closed and there are no states. The evidence and obligations stay in the record. Nothing opens
+  without a version.
+- **Landed states stay.** A proposal carried out by a block that names it keeps the judgment that block was made with,
+  its list of obligations included: for the charter, in the charter block's reach without the block itself, under the
+  charter before it; otherwise in the reach, without itself, of the first report naming it whose id is lowest as a byte
+  string ([formats](formats.md) §8). A proposal carried out by another's block is judged on its base as before.
+
+**Levels.** What opens needs full. What closes needs closing. So losing authority takes away opening and never closing.
+
+| Opens | Closes |
+| --- | --- |
+| A pass, an approving ruling, a waiver, a vouch | A fail, a veto, an obligation |
+| A set-aside of a fail or a veto | A set-aside of a pass |
+
+A vouch is listed as opening because it needs full. In `share-of` it can also close (section 6).
+
+**Landing.** [Blocks](blocks.md) §5 matches a report when it names a proposal for exactly that change, and the
+decision is open in the report's reach as of the block before. With this draft, that judgment is at the landed
+version, with every obligation on the proposal there, standing ones from proposals named by matched blocks below it
+included. Evidence about the base and about the proposal count alike. A block with more than the proposal is
+unmatched (A51).
+
+**Carried out once** gains one case, for [blocks](blocks.md) §5. A proposal is carried out while some matched block on
+the chain makes exactly its change and the proposal hadn't seen that block reported, **or a first report of that block
+names the proposal**. So a proposal that saw a report which later dropped, and then landed by a report naming it, is
+carried out. For the kernel, blocks §5's sentence becomes: "**A proposal is carried out once:** its decision is closed
+while some `matched` block on the chain makes exactly its change and either the proposal hadn't seen that block
+reported, or a first report of that block names the proposal." The charter's rule (blocks §3) is unchanged: a charter
+block names one proposal and is its only report.
+
+**The charter's own decisions** use `rule/charter` and the charter's obligations, the same way. A charter block can
+be adopted ([blocks](blocks.md) §3) only if every `seat/`, `commons/`, `rule/`, `ended/`, `root/`, `oblige/` and
+`lifted/` entry reads, and its rule could still open some change. And for **each** `oblige/` entry on the charter, the
+live seats whose grant holds `rule/waive` on every name of its region, inside a single capability, must count, by the
+count rule on sponsorship at admission, for at least 2: no one voice, an attacker or one gone silent, holds the only
+way to clear that obligation. Each obligation is judged alone; different pairs may hold different ones. A charter that
+sets `sealed` skips this and the rest of "could open". **Genesis** is judged the same way, as a
+charter block with nothing before it: an `ended/` entry makes it invalid, and if it couldn't be adopted, nothing is an
+event on that ledger.
+
+> **Could open:** for some live seat that may propose, and some single **free** name, the rule holds when every live
+> seat makes every ruling it may, waivers included, except an action a `none` term forbids it. Every charter
+> obligation can then be waived, so `met` holds. Counted on sponsorship at
+> admission and the roots, never on vouches.
+
+- **Free names** are those whose change alone adoption can never refuse: any name but `seat/`, `root/`, `ended/`,
+  `commons/` and `oblige/` ones, `rule/charter` and `sealed`. A charter in which only those can change is refused.
+- A single name is the easiest proposal, since `changes` only adds conditions. The names tried are, for each range
+  between the empty name and the ends of the rule's `changes` ranges and of the charter's `oblige/` entries, its
+  first free name.
+- **Forbidden rulings.** For the name tried, a seat that a `none(a, by, apart)` term binding that name would count
+  makes no `a` ruling in the best case: one in its `by` that its `apart` doesn't set apart for the proposer tried. A
+  `none` binds a name unless it sits inside a `changes` whose range misses it. So `all[count(approve, *, 1),
+  none(approve, *)]` is refused, and `none(approve, *, author)` or one inside `changes("rule/", "rule0", ...)` is
+  not. A free name has no subjects.
+- Vouches are left out so that no later revocation can make the rule impossible (promise 7). A group whose rule needs
+  vouched paths confirms roots instead.
+- Entrenchment is allowed: a region nobody can change passes, so long as something can be changed. A charter that sets
+  `sealed` skips this.
+
+## 8. Later
+
+- **Verdicts** sign the result of this section over a cut, with the marks. A rule that names several judges becomes
+  a count over verdicts, each judged in its own reach, so one orderer can't leave out a veto (blocks §8).
+- **Certificates** are enough matching verdicts. The rule language counts them the same way it counts rulings.
+- **The strength report** reads the rule: the fewest voices that make each term hold, by the count rule, and who can
+  waive, set aside, rotate or confirm what. The best-case evaluation above is its first part.
+- **Forks of a ledger** carry obligations as definitions, so ids survive. Evidence from the old ledger counts only as
+  the new charter says.
+
+## 9. What's given up
+
+- **A rotation takes over a voice,** a root's included, and is governed by the rule for `seat/` names. A group that
+  admits easily should let each seat veto changes to its own entry: `changes("seat/", "seat0", none(veto, subjects))`.
+  That lets a seat refuse its own removal too. To remove one anyway, add another way through:
+  `changes("seat/", "seat0", any[none(veto, subjects), count(approve, *, 3)])`.
+- **A rule that names one voice rests on it.** A voice whose own chain has two events at one `seq` opens nothing from
+  there ([blocks](blocks.md) §4), and only a charter block settles it. Under `by(owner, approve)` that block needs the
+  owner, so a branch, a lost key or a refusal freezes it. Evidence no longer can (promise 7), but the rule's own
+  approvers are the rule's choice, and stay a stated limit. Keep a share made before any branch, which still serves,
+  or give the rule another way through.
+- **A fail that carries wrongly stays until it is set aside or waived.** On the charter, two voices can always do it.
+- **Two voices that may waive guard against one, not two.** If one is hostile and the other silent, lost or branched,
+  the hostile one's fail on the charter can freeze it. Keep a share of each waiving seat, made before any branch,
+  offline; or give three independent voices `rule/waive` on the charter, which survives any two.
+- **A root that leaves strands** those who reach roots only through it. Confirm more roots, and vouch.
+- **Removing a root needs the rule for `root/`,** since its entry goes with it.
+- **Obligations only accumulate.** A charter can't loosen a proposal in flight. Propose again.
+- **A key granted `oblige` can stall any proposal in its region** of another commons, and a standing obligation
+  nobody can meet freezes its region until the charter lifts it. That is the grant, and the strength report says so.
+  The charter can't be frozen this way.
+- **Graph at the judged reach.** A vouch after a proposal raises its counts, and in `share-of` may lower it.
+  Admission doesn't (who may vote).
+- **Contradiction is per proposal,** because `apart` is.
+- **`met` takes no selector,** and nobody admitted at the end votes (O23, O24).
+- **Narrowing is trusted.** Narrowed evidence carries as far as the slices it names. The floor is the only bound.
+- **Keeping fails carrying refuses good work** until a set-aside. In [evidence-inputs](evidence-inputs.md)' model,
+  with 30% of inputs under-reported, silencing only passes landed 782 of 1,800 proposals, 76 broken, and refused
+  291 good ones. Silencing both landed 1,068, 93 broken, refusing none. With flakes at 5% as well: 742 refused, to
+  65. One liar could exploit silencing both; nobody can exploit this, so we pay it.
+- **Carry is only as good as the inputs** ([evidence-inputs](evidence-inputs.md)). In the model, lying evidence, a
+  flipped result or a short list of slices under a grant to narrow, carried about 160 times in each 1,000 worlds. The
+  kernel can't tell a lie from a result. Contradiction, disputes and set-aside are the remedies.
+
+## 10. What broke
+
+"On paper" means an attack written out, then a scenario that now fails if the rule comes back. Every row runs in
+`research/judging/sim.py`.
+
+**Draft 5,** by an attacker's scripts and the second implementation:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| A fail heard where a charter block reached it, with that block in force | The block that removed a reviewer's only root reached its honest fail, and there it counted for nothing: the proposal it refuted went `met`, unmarked, and landed | Heard under the charter before the first block that reached it |
+| Two who may waive | One branched and one hostile froze the charter | Stated, with advice; three would ask too much of small groups |
+| "May waive" with no region | The model held waive on every name; the text grants it on a region | Per obligation, on its whole region |
+
+The second implementation's open choices were written down: the lowest first report naming the proposal, the
+landed list of obligations kept, a charter block's own judgment without itself, and a sealed charter skipping the
+waiver check.
+
+**Draft 4,** by an attacker's scripts, a second implementation, and our own:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| One live seat that may set aside or waive each charter obligation | The only holder filed a fail on slices of the current charter, which no charter change can escape, and never cleared it. Or an honest holder branched, its set-aside only closing, and another's fail froze the charter | Those who may waive count for at least 2 |
+| A fail heard where it was made | A voice that counted for nothing signed a fail today from a reach before its root was removed, and refuted | Heard where judged, or where a charter block reached it |
+| "Could count" with `apart` left in | The second implementation took it out; 4,507 differences | Taken out, as for a pass |
+| Carried out only if the block was unseen | A proposal that saw a report which dropped, then landed by its own report, stayed open | Also carried out when a first report names it |
+| Citing without the definition | The model let a citer that never saw the obligation keep a revoked fail closing | A citer must hold a definition with that id |
+| Genesis with `ended/` | The model admitted it | Invalid |
+
+With two voices able to waive, the best case's check that someone could give each charter obligation's evidence never
+mattered, so it was deleted.
+
+**Draft 3,** by an attacker's scripts, a second implementation, and our own:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Narrowed evidence with no slices carries everywhere | One slice-less fail on the charter's review obligation refuted every charter change for good, its own removal and the obligation's included. Filed against the definition in the pending proposal that added it, it froze the charter at once | No slices: judged by everything |
+| Charter obligations need no one to clear them | A stolen session's fail, cited once by an honest event and then revoked, stayed closing and froze the charter | Adoption needs a live seat that may set aside or waive each charter obligation |
+| A fail from any voice refutes | A voice that counted for nothing, its passes worthless, refuted every proposal in its region | A fail needs a voice that could count (O17) |
+| A `none` forbids its action everywhere in the best case | `changes("rule/", "rule0", none(approve, *))` with one approval elsewhere was refused, though it opens a note. A genesis with it, unchecked, could land nothing | Scoped to the name tried, and to its `apart`; genesis checked |
+| The consent idiom `count(approve, subjects, 1)` | No admission could open, since an admission has no subject | Withdrawn; the veto form is the idiom |
+
+A62 still holds: a revoked session's fail that someone who could have made it cited stays closing, on its own version
+and wherever its slices hold.
+
+**Draft 2,** by an attacker's scripts and our own:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Evidence made on the version judged contradicts nothing there | One liar passed on the version judged and on the fail's own version. The second pass contradicted the honest fail, which then carried nowhere: `met`, unmarked, and it landed | Contradiction silences only passes |
+| "Could open" tries any name | A rule that let only `root/zz` or `ended/zz` change was adopted, though no such change alone can be | Only free names are tried |
+| "Could open" assumes no `none` fires | `all[count(approve, *, 1), none(approve, *)]` was adopted, and nothing could open again. In draft 1 too | A `none` forbids its seats the action in the best case |
+| Promise 7 as written | One key's branch froze a charter whose rule was `by(s0, approve)` | Promise 7 restated; a share made before still serves (section 9) |
+| Advice: `none(veto, *)` on `seat/` | It gave every seat a veto over every seat change | `subjects` as a seat set: `none(veto, subjects)` |
+| A carried-out proposal judged on its base | It landed `met` and read `refuted` afterwards; removing its reviewer later turned `met` to `unmet` | A proposal keeps the judgment its own block was made with |
+
+**Draft 1,** by an attacker's scripts and our own:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| A rotation is a new seat, and a seat that ends keeps its root | One seat that could admit rotated between admissions, and it and its fakes counted 4. A rotated reviewer met `at-least 2` alone | A rotation continues a voice. Only live voices are roots |
+| A seat that ends keeps its root | A root removed with its entry stayed a root, and its fakes kept their paths | The same |
+| A `root/` entry may outlive its seat | A seat removed without its entry, and one admitted at that name by a lighter rule, was a root at once (our attack) | The entry must name a live seat |
+| Subjects from any `seat/` name | An entry named `seat/s2` on main set s2's veto apart | Subjects only on the charter |
+| Lifted where the proposal was made | A proposal made from a reach while the obligation was lifted escaped it after it was reimposed | Lifted only if lifted across the span |
+| Evidence from any full seat | A removed reviewer's pass met obligations on proposals made after | A pass needs a live voice |
+| Contradiction by evidence made on the version judged | One lying pass on that version silenced a carried honest fail: `refuted` became `met`, unmarked | Draft 2: it disputes. Draft 3: no pass silences a fail |
+| Standing obligations on the charter from proposals and keys | A proposal's standing obligation, met by one reviewer, froze the charter once the reviewer left. A key granted `oblige` could do the same | Nothing a key adds binds the charter |
+| Floors and reads unchecked at adoption | A floor on what wasn't read, or reads of a missing commons, froze the charter | Floors only on what is read; `oblige/` reads only what exists |
+| Adoption counts vouches | A vouch revoked later could leave a charter no rule could open (O26) | Adoption counts only sponsorship at admission |
+| A base named by root, judged on the head | The text didn't say which block a root named | The latest block on the chain with that root |
+
+Draft 1's attacks 7, 8 and 11 found the text unclear, not the rule wrong: which proposal's standing obligations a
+block carries, one member as the whole electorate, and vouches closing `share-of`. Sections 2 and 6 now say each.
+
+**Draft 1, written:**
+
+| Rule | Found | What happened |
+| --- | --- | --- |
+| A seat's sponsors include those who vouched for it | Random worlds | A vouch for the author, with `apart sponsors`, took the voucher out of every count of the author's proposals. A charter nobody could change was adopted |
+| States only for open proposals | Random worlds | A proposal carried out lost its states, so an obligation looked removed |
+| The electorate where the proposal was made | On paper | A proposal from an old reach chose three founders as its electorate, and opened with two votes when there were six members |
+| The obligations of the charter in force | On paper | A charter decision removed a refuted obligation, and a proposal in flight opened, unmarked |
+| A closing pass contradicts | On paper | A revoked key's pass stopped a fail from carrying, and opened a decision |
+| Adoption judges `changes` term by term | On paper | Impossible rules over regions that together cover every name passed |
+| A set-aside of any ruling | On paper | The kernel can't know whether an opaque action opens or closes, so a revoked key's set-aside could do either |
+| Sponsors named in the seat's entry | On paper | One seat that could admit made seats "sponsored" by honest roots who never signed, and each counted |
+
+## 11. Checked
+
+`research/judging/sim.py` runs named scenarios, then random worlds of members who mostly behave, with lying evidence,
+rotations, forks, revocations and every ended key attacking, and checks each judgment against a second computation
+from this text. That one finds voices its own way, compares manifests rather than roots, counts by brute force, and
+shares only levels and manifests with the model.
+
+| Test | Result |
+| --- | --- |
+| Scenarios: every attack on drafts 1 to 5 and the comparison's cases, A11, A46, A50, A51, A53 to A55, A57 to A62, A80 to A105, floors, narrowing, citing, lifting, rotation | 88 of 88 |
+| States and decisions against the second computation, two seeds of 1,000 worlds | 0 differences in 20,609 judgments and 4,689 landings, 134 blocks with first reports naming two proposals, 61 geneses refused |
+| Honest evidence that carried | 3,674 times, 0 wrong |
+| Every ended or revoked key attacking | 704 worlds, nothing raised, opened, removed or given a path |
+| Counts against the fewest capturing voices by brute force; seats vouching freely for each other | 0 differences; never more than themselves |
+| A state changed by a ruling, or a decision | 270 and 47 times, always marked, naming the set-aside that mattered |
+| Every adopted charter, its live seats cooperating | Something could always be changed |
+| Deliberately broken models caught | 115 of 115. Each that survived a first run was a rule the random worlds never reached, and now has a scenario |
+| A second implementation from the text | Against draft 3, 0 differences in 34.7 million comparisons. Against draft 4, 5,329 in 35.6 million, from four causes, all settled. Against draft 5, 0 in 34.1 million, every rule reached |
+
+`research/blocks/sim.py` still passes unchanged: this model loads the blocks model and changes nothing in it. The
+worlds depend on Python's hash order, so `sim.py` and `mutants.py` fix it, and runs repeat exactly.
+
+**The kernel** (`crates/kernel`) was built from this text and checked against the model by
+`crates/sim/tests/judging.rs`, with real keys, encodings, signatures, tries and ids. [Formats](formats.md) §10 has the
+details.
+
+| Test | Result |
+| --- | --- |
+| Kernel against model: the 88 scenarios as 96 worlds, and 3,000 random ones | 0 differences in 171,521 events, 69,054 judgments, 46,251 obligation states and 361,180 levels |
+| What the model can't express (below) | Each a case in `crates/sim/tests/judging_cases.rs` |
+| Mutated kernel: 389 mutants of the new files | 4 survive, each apparently equivalent |
+| Cost: 20,000 events, Ed25519, one core | 38.7 seconds to admit, 3.0 to judge, 241 MB at most. Admission is still quadratic, and needs an index |
+
+**What the model simplifies,** so the kernel's own tests must cover it:
+
+| Rule | The model |
+| --- | --- |
+| Every action's names: `propose` on changed names, `rule/<action>` on changed names or a region, `evidence/<kind>`, `narrow/<kind>` and `oblige` on the obligation's region, `vouch` on the seat's name, `rule/waive` on each charter obligation's whole region | Holds an action on every name and commons. Ordinary rulings share one action, `rule` |
+| A citer's grant on the obligation's region | Checks only that a definition with that id is in its reach |
+| Ids, digests and roots | Event indices and hashes of Python values. "Lowest id" is the lowest index |
+| Manifests | Dicts of small values; roots are digests of their sorted items, not tries |
+| Bytes, encodings, signatures | Not modeled; formats and the vectors check them |
