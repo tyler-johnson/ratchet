@@ -187,3 +187,27 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A135 | A block is matched at its pin only through a ruling the left-out change held | It shows that ruling's mark |
 | A122 | A charter names a kernel version genesis didn't list, by mistake or not | Refused. Genesis can't name one either |
 | A123 | Evidence is set aside before the judges sign, closing a certified decision | Closed, open bare, and marked |
+| A145 | A veto in a report's reach is left out of the proof of its block, which claims it matched | Refused: missing. With the veto, unmatched |
+| A146 | An orderer leaves a veto out of its report's reach, and someone asks for a proof of the block | Matched, as reached, and the proof shows the veto absent from the reach. Pinned by a block that holds it, still matched (A79) |
+| A147 | A share signed by a key other than its parent's | Not an event, nor anything that stands on it: refused |
+| A148 | A share beyond its parent's capabilities approves, and a proof says the block is matched | The claim is refused. The block is unmatched, and the share counts for nothing |
+| A149 | A landing left out a rule change; a proof from before its pin claims its status final | Refused. Before the pin it is provisional; at the pin, judged again, unmatched and final, and the same from any later reach |
+| A150 | After a block's pin, a co-orderer reports it naming nothing, and its reporter is revoked | Nothing changes: final stays final |
+| A151 | Before any pin, a co-orderer reports the block naming nothing | The provisional status changes, matched to unmatched |
+| A152 | A proof from another line of the same ledger | Refused by a checker holding its own line; accepted, naming its line, by one holding none. Anchors on two lines: refused |
+| A153 | Any event the anchors reach is left out: a charter block, the proposal, a verdict, the report | Refused: missing |
+| A154 | A block is matched only through a set-aside, and the proof drops the mark or the bare status | Refused. The answer names the set-aside and says it would have been unmatched |
+| A155 | An orderer claims matched for an unmatched block, or anchors a proof on a charter block made without an open decision | Refused: a different answer; not an event |
+| A156 | Under a certified rule, the orderer leaves out a veto that came after two judges signed | Matched, and the certificate in the answer names both judges. With one, unmatched |
+| A157 | A proof is replayed to another genesis: as it is, with the other genesis, or with its events renamed | Refused: another ledger, another ledger, not an event |
+| A158 | A checker lacks a version: one a report, a charter block, only the pin's re-judgment, a verdict or an act is judged under | Held, naming the version. Accepted by one that has it |
+| A159 | A later approval is smuggled into a proof to open a decision; events are reordered or repeated | Refused: extra; not canonical |
+| A160 | A delta against a reach the checker holds; to a checker without it; listing what that reach holds; short an event | Accepted, and smaller. Refused: no base, extra, missing |
+| A161 | An event outside a proof's reach is claimed in it, also to a checker that holds it from another proof | Shown absent from that reach; the claim refused |
+| A162 | A false verdict is claimed true; a charter verdict names a block only its `at` reaches | Refused; that block is in its reach and in the proof |
+| A163 | A proof that an act was permitted, kept after the commons moved | Still accepted for its reach. A later proof says not permitted |
+| A164 | A judge's other branch is outside a proof's reach, then inside; the other side is withheld; an answer names another line or version | Counts outside, not inside. Withheld or misnamed, refused |
+| A165 | Several first reports name one proposal, and the one with the lowest id arrived last | The landed judgment is the lowest id's |
+| A166 | A share's standing, before and after its revocation | It stands, then doesn't. What the revocation honored stays full |
+| A167 | A question about a block, proposal or event outside the reach | Refused: no subject |
+| A168 | An event in another encoding of its content, signed by its own key | Not an event |
