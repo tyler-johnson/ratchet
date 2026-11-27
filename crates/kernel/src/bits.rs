@@ -1,8 +1,23 @@
 //! Sets of events, by position.
 
 /// A set of small numbers.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Bits(Vec<u64>);
+
+/// Two are equal when they hold the same numbers, whatever zero words either ends with: taking a number
+/// out leaves its word.
+impl PartialEq for Bits {
+    fn eq(&self, other: &Self) -> bool {
+        let (short, long) = match self.0.len() <= other.0.len() {
+            true => (&self.0, &other.0),
+            false => (&other.0, &self.0),
+        };
+        let word = |at: usize| short.get(at).copied().unwrap_or(0);
+        long.iter().enumerate().all(|(at, w)| *w == word(at))
+    }
+}
+
+impl Eq for Bits {}
 
 const WIDTH: usize = 64;
 
@@ -107,5 +122,18 @@ mod tests {
         let mut long: Bits = [400].into_iter().collect();
         long.join(&[5].into_iter().collect());
         assert_eq!(long.iter().collect::<Vec<_>>(), vec![5, 400]);
+    }
+
+    #[test]
+    fn equal_sets_are_equal_however_made() {
+        let mut taken: Bits = [1, 64].into_iter().collect();
+        taken.remove(64);
+        let one: Bits = [1].into_iter().collect();
+        assert!(taken == one && one == taken);
+        assert!(taken != Bits::default() && Bits::default() != taken);
+        taken.remove(1);
+        assert!(taken == Bits::default() && Bits::default() == taken);
+        let two: Bits = [1, 200].into_iter().collect();
+        assert!(two != one && one != two);
     }
 }

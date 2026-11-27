@@ -55,6 +55,7 @@ python3 research/judging/mutants.py 200      # and broken rule by rule
 python3 research/verdicts/sim.py 400 1       # verdicts, modeled on top of judging, attacked and raced
 python3 research/verdicts/mutants.py 200     # and broken rule by rule
 cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world
+scripts/equiv.sh <old-tree> <new-tree> 100 2000  # two kernels, compared on seeded worlds and every order
 ```
 
 `vectors/judging.json` and its answers come from `research/judging/dump.py`: every hand-built scenario of

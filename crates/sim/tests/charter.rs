@@ -449,3 +449,88 @@ fn a_pinned_tick_ends_for_good() {
     assert_eq!(view.level(&late), Some(Level::None));
     assert_eq!(view.chain(b"main").unwrap().0, vec![genesis, block]);
 }
+
+/// What a charter block reached stays closing at the level it had there, though the key that did it had
+/// already branched: revoked later, honoring nothing, and cited by nobody who could have done the same.
+#[test]
+fn a_charter_block_holds_what_a_branched_key_did() {
+    let mut g = Group::new();
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let key = g.share(a, 8, vec![]);
+    // An orderer that holds only `order`, so that its block cites nothing the key did.
+    let order = vec![cap(("order", "order\0"), ("", ""))];
+    let body = share(&Signer::new(9).public(), order, false, None);
+    let orderer = g.sign(a, "share", body, &[]).unwrap();
+    g.keys.insert(orderer, 9);
+    let (target, ..) = g.propose(bb, &[("policy/x", Some(vec![1]))]);
+    let yes = g.approve(key, target);
+    // The key branches after its approval: two events after it.
+    let one = g.veto(key, target, &[]);
+    g.tips.insert(key, (0, yes));
+    let other = g.approve(key, target);
+    assert_ne!(one, other);
+    g.land(orderer, None, &[("main", genesis)], &[one, other])
+        .unwrap();
+    assert_eq!(
+        [g.level(&yes), g.level(&one), g.level(&other)],
+        [Level::Full, Level::Closing, Level::Closing]
+    );
+    let revoke = sim::unshare(&key, &[]);
+    g.sign(a, "unshare", revoke, &[]).unwrap();
+    assert_eq!(
+        [g.level(&yes), g.level(&one), g.level(&other)],
+        [Level::Closing; 3]
+    );
+}
+
+/// A pin is the last pin, or a backed block with the last pin below it: never a block below the last.
+#[test]
+fn a_pin_never_goes_below_the_last() {
+    let mut g = Group::new();
+    let a = g.seat("a");
+    let genesis = g.ledger.genesis().id;
+    let mut manifest = Manifest::new();
+    let mut prev = genesis;
+    let mut blocks = Vec::new();
+    for (height, name) in [(1, "t"), (2, "u")] {
+        let change = Value::Array(vec![Value::Array(vec![
+            b(name),
+            Value::Null,
+            Digest::of(ENTRY, &[1]).value(),
+        ])]);
+        manifest = manifest.with(name.as_bytes(), Some(Digest::of(ENTRY, &[1])));
+        let root = manifest.root(Root::Full);
+        let body = fields([
+            (0, b("main")),
+            (1, Value::Int(height)),
+            (2, prev.value()),
+            (3, change),
+            (4, root.value()),
+            (5, Value::Null),
+            (6, Value::Null),
+        ]);
+        g.sign(a, "block", body, &[]).unwrap();
+        prev = Report {
+            commons: b"main".to_vec(),
+            height: height as u64,
+            prev,
+            change: vec![],
+            root,
+            outside: None,
+            proposal: None,
+        }
+        .id();
+        blocks.push(prev);
+    }
+    let top = g.land(a, None, &[("main", blocks[1])], &[]).unwrap();
+    assert_eq!(
+        g.ledger.line(&top).unwrap().chain(b"main").unwrap().0,
+        vec![genesis, blocks[0], blocks[1]]
+    );
+    assert_eq!(
+        g.land(a, None, &[("main", blocks[0])], &[]),
+        Err(Refused::NotAnEvent(kernel::ledger::Why::Charter))
+    );
+    g.land(a, None, &[("main", blocks[1])], &[]).unwrap();
+}

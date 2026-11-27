@@ -1427,3 +1427,65 @@ fn citing_a_set_aside_without_a_definition_needs_it_everywhere() {
     let part = vec![cap(("rule/set-aside", "rule/set-aside\0"), ("a", "b"))];
     assert_eq!(run([rest(), part].concat()), Level::None);
 }
+
+/// A landing is bound by standing obligations only from blocks below it. Another report of a block already
+/// on the chain, naming another proposal for the same change, isn't bound by the standing obligation of the
+/// proposal the block carried out: that block is at the landing's height, not below it.
+#[test]
+fn a_block_binds_no_standing_obligation_at_its_own_height() {
+    let gate = obligation("main", "", None, vec![(9, Value::Bool(true))]);
+    let mut g = Group::new(
+        &[
+            ("a", everything()),
+            ("b", everything()),
+            ("c", everything()),
+        ],
+        vec![("rule/main", encode(&list(vec![int(2)])))],
+    );
+    let (a, bb, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let genesis = g.ledger.genesis().id;
+    let p = g.propose(a, &[("x", 1)], vec![gate.clone()]);
+    let waived = g
+        .ruling(
+            bb,
+            "waive",
+            vec![int(2), p.value(), id_of(&gate).value()],
+            &[p],
+        )
+        .unwrap();
+    let report = |naming: Digest| {
+        fields([
+            (0, b("main")),
+            (1, int(1)),
+            (2, genesis.value()),
+            (
+                3,
+                list(vec![list(vec![
+                    b("x"),
+                    Value::Null,
+                    Digest::of(ENTRY, &[1]).value(),
+                ])]),
+            ),
+            (4, made(&[("x", 1)]).root(Root::Full).value()),
+            (5, Value::Null),
+            (6, naming.value()),
+        ])
+    };
+    let first = g.add(c, "block", report(p), &[waived]);
+    let (block, matched, _) = g.ledger.report_of(&first).unwrap();
+    assert!(matched);
+    let q = g.propose(bb, &[("x", 1)], vec![]);
+    let again = g.add(a, "block", report(q), &[first, q]);
+    assert_eq!(
+        g.ledger.report_of(&again),
+        Some((block, true, false)),
+        "judged at height 1, below which nothing binds"
+    );
+    let view = g.view();
+    assert_eq!(view.status(&block), "matched");
+    assert_eq!(
+        view.judge(&q).unwrap().states[&id_of(&gate)].state,
+        State::Unmet,
+        "above the block, it binds"
+    );
+}

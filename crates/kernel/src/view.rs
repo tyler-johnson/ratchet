@@ -12,6 +12,7 @@ use crate::scope::Range;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What an event can still do. Losing authority takes away an event's power to open, never its power to
 /// close.
@@ -25,8 +26,48 @@ pub enum Level {
     Full,
 }
 
-/// A commons' standing blocks from genesis, and whether it is halted after them.
-pub(crate) type Chain = (Vec<Digest>, bool);
+/// A commons' standing blocks from genesis, and whether it is halted after them. Those up to the pin are
+/// shared with every view under the same charter block; each block is at its depth.
+#[derive(Clone, Debug)]
+pub(crate) struct Chain {
+    pinned: Arc<Vec<Digest>>,
+    /// The blocks above the pin, from the bottom.
+    above: Vec<Digest>,
+    pub(crate) halted: bool,
+}
+
+impl Chain {
+    pub(crate) fn new(blocks: Vec<Digest>, halted: bool) -> Self {
+        Chain {
+            pinned: Arc::new(blocks),
+            above: Vec::new(),
+            halted,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.pinned.len().saturating_add(self.above.len())
+    }
+
+    pub(crate) fn get(&self, at: usize) -> Option<&Digest> {
+        match at.checked_sub(self.pinned.len()) {
+            Some(above) => self.above.get(above),
+            None => self.pinned.get(at),
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<&Digest> {
+        self.above.last().or(self.pinned.last())
+    }
+
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &Digest> {
+        self.pinned.iter().chain(&self.above)
+    }
+
+    pub(crate) fn starts_with(&self, blocks: &[Digest]) -> bool {
+        self.len() >= blocks.len() && self.iter().zip(blocks).all(|(a, b)| a == b)
+    }
+}
 
 /// A judgment's place: the proposal, the height it lands at, the voice apart as the block's maker, and
 /// whether it is the judged decision, with every `certified` term replaced by its rule.
@@ -51,12 +92,16 @@ pub struct View<'a> {
     pub(crate) ledger: &'a Ledger,
     pub(crate) set: Bits,
     pub(crate) line: usize,
+    /// The charter blocks of the line from genesis, rising: each comes after the one before it.
     pub(crate) path: Vec<usize>,
     cuts: RefCell<BTreeMap<Digest, Vec<Cut>>>,
     full: RefCell<BTreeMap<(usize, bool), bool>>,
     levels: RefCell<BTreeMap<usize, Level>>,
     branches: RefCell<BTreeMap<Digest, Option<u64>>>,
-    chains: RefCell<BTreeMap<Vec<u8>, Chain>>,
+    chains: RefCell<BTreeMap<Vec<u8>, Rc<Chain>>>,
+    statuses: RefCell<BTreeMap<Digest, &'static str>>,
+    /// The voices of the live seats under a charter, by the charter.
+    pub(crate) live: RefCell<BTreeMap<usize, Rc<BTreeSet<Digest>>>>,
     /// Chains taken as given, not found: those a first pin settles where it judges a report again.
     forced: BTreeMap<Vec<u8>, Chain>,
     reaches: RefCell<BTreeMap<usize, Bits>>,
@@ -91,6 +136,8 @@ impl<'a> View<'a> {
             levels: RefCell::default(),
             branches: RefCell::default(),
             chains: RefCell::default(),
+            statuses: RefCell::default(),
+            live: RefCell::default(),
             reaches: RefCell::default(),
             graph: RefCell::default(),
             counts: RefCell::default(),
@@ -127,16 +174,25 @@ impl<'a> View<'a> {
     /// A commons' standing blocks from genesis, and whether it is halted there. `None` if the charter
     /// doesn't name it.
     pub fn chain(&self, commons: &[u8]) -> Option<(Vec<Digest>, bool)> {
-        self.tip()?
-            .pins
-            .contains_key(commons)
-            .then(|| self.chain_of(commons))
+        self.tip()?.pins.contains_key(commons).then(|| {
+            let chain = self.chain_of(commons);
+            (chain.iter().copied().collect(), chain.halted)
+        })
     }
 
     /// A standing block's status: `matched`, `unmatched`, `uncertified`, or `held` where it rests on a
     /// judgment under a version this kernel lacks. Once pinned, also as its first pin judged its first
     /// reports again: unmatched first, then held (verdicts §6).
     pub fn status(&self, block: &Digest) -> &'static str {
+        if let Some(found) = self.statuses.borrow().get(block) {
+            return found;
+        }
+        let found = self.find_status(block);
+        self.statuses.borrow_mut().insert(*block, found);
+        found
+    }
+
+    fn find_status(&self, block: &Digest) -> &'static str {
         let pin = self.first_pin(block);
         let reports = match pin.and_then(|c| c.reports.get(block)) {
             Some(found) => found.clone(),
@@ -188,8 +244,9 @@ impl<'a> View<'a> {
     /// The charter block on this line that first pinned a block, if one did.
     fn first_pin(&self, block: &Digest) -> Option<&'a crate::ledger::Charter> {
         let l = self.ledger;
-        let pins = self.path.iter().skip(1).filter_map(|at| l.charter(*at));
-        pins.into_iter().find(|c| c.reports.contains_key(block))
+        let pins = l.first_pins.get(block).into_iter().flatten();
+        let mut on_line = pins.filter(|c| self.path.binary_search(c).is_ok());
+        on_line.next().and_then(|at| l.charter(*at))
     }
 
     /// Whether a proposal's decision is open here.
@@ -312,7 +369,7 @@ impl<'a> View<'a> {
         if proposal.commons == CHARTER || !self.could_report(actor, &proposal.commons) {
             return false;
         }
-        let (chain, _) = self.chain_of(&proposal.commons);
+        let chain = self.chain_of(&proposal.commons);
         let maker = self.maker(actor);
         self.judgment_as(at, Some(chain.len()), maker, false).open
     }
@@ -357,7 +414,7 @@ impl<'a> View<'a> {
         if !shares.iter().flatten().all(|s| self.full(*s, false)) || self.branch(actor).is_some() {
             return false;
         }
-        self.tip().is_some_and(|c| c.pins.contains_key(commons)) && !self.chain_of(commons).1
+        self.tip().is_some_and(|c| c.pins.contains_key(commons)) && !self.chain_of(commons).halted
     }
 
     fn proposal_at(&self, id: &Digest) -> Option<usize> {
@@ -430,7 +487,9 @@ impl<'a> View<'a> {
         let l = self.ledger;
         let mut out = Vec::new();
         let one = |at: usize| -> Bits { [at].into_iter().collect() };
-        for charter in self.path.iter().skip(1).filter_map(|at| l.charter(*at)) {
+        let ending = l.ending.get(grant).into_iter().flatten();
+        let on_line = ending.filter(|c| self.path.binary_search(c).is_ok());
+        for charter in on_line.filter_map(|at| l.charter(*at)) {
             let Some(at) = charter.at else {
                 continue;
             };
@@ -497,13 +556,8 @@ impl<'a> View<'a> {
         }
         let blocks: Vec<Digest> = match pinned.and_then(|at| l.charter(at)) {
             Some(_) => {
-                let pin = self.tip()?.pins.get(commons)?;
-                let back = l.back(pin);
-                let index = back
-                    .len()
-                    .checked_sub(1)?
-                    .checked_sub(usize::try_from(height).ok()?)?;
-                back.get(index).copied().into_iter().collect()
+                let chain = self.tip()?.chains.get(commons)?;
+                vec![*chain.get(usize::try_from(height).ok()?)?]
             }
             None => {
                 let at_height = makers
@@ -536,16 +590,16 @@ impl<'a> View<'a> {
     /// Valid reports at a height or above that no firm cut drops.
     pub(crate) fn ticks(&self, commons: &[u8], height: u64) -> Vec<usize> {
         let l = self.ledger;
-        let at = |at: &usize| {
-            let block = l.valid.get(at).and_then(|v| l.blocks.get(&v.block));
-            block.is_some_and(|b| b.commons == commons && b.height >= height)
-        };
-        let found: Vec<usize> = l
-            .valid
-            .keys()
-            .copied()
-            .filter(|a| self.set.has(*a) && at(a))
-            .collect();
+        let heights = l
+            .heights
+            .get(commons)
+            .into_iter()
+            .flat_map(|h| h.range(height..));
+        let blocks = heights.flat_map(|(_, blocks)| blocks);
+        let reports = blocks.flat_map(|b| l.reports.get(b).into_iter().flatten());
+        let mut found: Vec<usize> = reports.copied().collect();
+        found.sort_unstable();
+        found.retain(|a| self.set.has(*a));
         found.into_iter().filter(|a| !self.firmly(*a)).collect()
     }
 
@@ -554,7 +608,7 @@ impl<'a> View<'a> {
         let l = self.ledger;
         self.path.iter().skip(1).copied().find(|at| {
             let pin = l.charter(*at).and_then(|c| c.pins.get(commons));
-            pin.is_some_and(|pin| l.back(pin).len() as u64 > height)
+            pin.is_some_and(|pin| l.depth(pin) as u64 >= height)
         })
     }
 
@@ -608,28 +662,31 @@ impl<'a> View<'a> {
         self.dropped(at).iter().any(|(_, cut)| cut.firm)
     }
 
+    /// Whether every covered event done under a grant is full here: no grant on its path has a cut here
+    /// or has branched here, and every share on its path is covered.
+    pub(crate) fn clean(&self, grant: &Digest) -> bool {
+        let l = self.ledger;
+        let Some(path) = l.grants.get(grant).map(|g| &g.path) else {
+            return false;
+        };
+        path.iter().all(|g| {
+            let share = l.position(g).and_then(|at| l.record(at));
+            share.is_none_or(|s| s.covered) && self.cuts(g).is_empty() && self.branch(g).is_none()
+        })
+    }
+
+    /// The first place in a grant's chain where two events here that no firm cut drops both are.
     fn branch(&self, under: &Digest) -> Option<u64> {
         if let Some(found) = self.branches.borrow().get(under) {
             return *found;
         }
         let l = self.ledger;
-        let mut places = BTreeSet::new();
-        let mut first: Option<u64> = None;
-        for at in l
-            .under
-            .get(under)
-            .into_iter()
-            .flatten()
-            .filter(|at| self.set.has(**at))
-        {
-            if self.firmly(*at) {
-                continue;
-            }
-            let seq = l.record(*at).map_or(0, |r| r.event.seq);
-            if !places.insert(seq) {
-                first = Some(first.map_or(seq, |f| f.min(seq)));
-            }
-        }
+        let forks = l.forks.get(under).into_iter().flatten().copied();
+        let first = forks.into_iter().find(|seq| {
+            let there = l.places.get(&(*under, *seq)).into_iter().flatten();
+            let standing = there.filter(|at| self.set.has(**at) && !self.firmly(**at));
+            standing.count() > 1
+        });
         self.branches.borrow_mut().insert(*under, first);
         first
     }
@@ -686,8 +743,8 @@ impl<'a> View<'a> {
         // It closed where a charter block on the line reached it.
         let charters = self.path.iter().skip(1).filter_map(|c| l.charter(*c));
         if charters
-            .filter(|c| c.reach != self.set)
-            .any(|c| c.closing.has(at))
+            .filter(|c| c.closing.has(at))
+            .any(|c| c.reach != self.set)
         {
             return Level::Closing;
         }
@@ -762,68 +819,92 @@ impl<'a> View<'a> {
 
     // ---- other commons
 
-    pub(crate) fn chain_of(&self, commons: &[u8]) -> (Vec<Digest>, bool) {
+    pub(crate) fn chain_of(&self, commons: &[u8]) -> Rc<Chain> {
         if let Some(found) = self.forced.get(commons) {
-            return found.clone();
+            return Rc::new(found.clone());
         }
         if let Some(found) = self.chains.borrow().get(commons) {
             return found.clone();
         }
-        let found = self.find_chain(commons);
+        let found = Rc::new(self.find_chain(commons));
         self.chains
             .borrow_mut()
             .insert(commons.to_vec(), found.clone());
         found
     }
 
-    fn find_chain(&self, commons: &[u8]) -> (Vec<Digest>, bool) {
+    fn find_chain(&self, commons: &[u8]) -> Chain {
         let l = self.ledger;
-        let Some(pin) = self.tip().and_then(|c| c.pins.get(commons)) else {
-            return (vec![l.genesis().id], true);
+        let tip = self.tip();
+        let (Some(pin), Some(pinned)) = (
+            tip.and_then(|c| c.pins.get(commons)),
+            tip.and_then(|c| c.chains.get(commons)),
+        ) else {
+            return Chain::new(vec![l.genesis().id], true);
         };
-        let mut chain = l.back(pin);
-        chain.reverse();
-        let (up, backed) = self.backed(commons, false);
-        let (_, rivals) = self.backed(commons, true);
+        let mut chain = Chain {
+            pinned: pinned.clone(),
+            above: Vec::new(),
+            halted: false,
+        };
+        let backed = self.backed(commons, pin, false);
+        let rivals = self.backed(commons, pin, true);
         while let Some(head) = chain.last().copied() {
-            if rivals.iter().filter(|b| up.get(*b) == Some(&head)).count() > 1 {
-                return (chain, true);
+            let next = self.above(commons, &head);
+            if next.iter().filter(|b| rivals.contains(*b)).count() > 1 {
+                chain.halted = true;
+                break;
             }
-            match backed.iter().find(|b| up.get(*b) == Some(&head)) {
-                Some(next) => chain.push(*next),
+            match next.iter().filter(|b| backed.contains(*b)).min() {
+                Some(next) => chain.above.push(*next),
                 None => break,
             }
         }
-        (chain, false)
+        chain
     }
 
-    /// Blocks with valid events here, each with the one before; and those that some full event is for,
-    /// or for a block above.
-    fn backed(&self, commons: &[u8], weak: bool) -> (BTreeMap<Digest, Digest>, BTreeSet<Digest>) {
+    /// Whether a block of a commons has a valid report here.
+    fn here(&self, commons: &[u8], block: &Digest) -> bool {
         let l = self.ledger;
-        let mine = |v: &&crate::ledger::Valid| {
-            l.blocks.get(&v.block).is_some_and(|b| b.commons == commons)
-        };
-        let here: Vec<(usize, &crate::ledger::Valid)> = l
-            .valid
-            .iter()
-            .filter(|(at, v)| self.set.has(**at) && mine(v))
-            .map(|(a, v)| (*a, v))
-            .collect();
-        let up: BTreeMap<Digest, Digest> = here
-            .iter()
-            .filter_map(|(_, v)| Some((v.block, l.blocks.get(&v.block)?.prev)))
-            .collect();
+        let mut reports = l.reports.get(block).into_iter().flatten();
+        l.blocks.get(block).is_some_and(|b| b.commons == commons)
+            && reports.any(|at| self.set.has(*at))
+    }
+
+    /// The blocks of a commons with valid reports here that are directly on a block.
+    fn above(&self, commons: &[u8], block: &Digest) -> Vec<Digest> {
+        let next = self.ledger.children.get(block).into_iter().flatten();
+        next.filter(|b| self.here(commons, b)).copied().collect()
+    }
+
+    /// Of a block and the blocks with valid reports here above it, those backed: with valid reports here
+    /// themselves, and some full event here for them or for a block above them, through blocks with
+    /// valid reports here.
+    fn backed(&self, commons: &[u8], from: &Digest, weak: bool) -> BTreeSet<Digest> {
+        let l = self.ledger;
+        // Every block here above, each after the one it is on.
+        let mut order = vec![*from];
+        let mut at = 0;
+        while let Some(block) = order.get(at).copied() {
+            order.extend(self.above(commons, &block));
+            at = at.saturating_add(1);
+        }
         let mut out = BTreeSet::new();
-        for (at, v) in &here {
-            if self.full(*at, weak) {
-                let mut block = v.block;
-                while up.contains_key(&block) && out.insert(block) {
-                    block = up.get(&block).copied().unwrap_or(block);
-                }
+        for block in order.iter().rev() {
+            let mut reports = l.reports.get(block).into_iter().flatten();
+            let full = reports.any(|at| self.set.has(*at) && self.full(*at, weak));
+            let next = || self.above(commons, block).iter().any(|b| out.contains(b));
+            if self.here(commons, block) && (full || next()) {
+                out.insert(*block);
             }
         }
-        (up, out)
+        out
+    }
+
+    /// Where a block is on a chain. Each block on one is at its depth.
+    pub(crate) fn place(&self, chain: &Chain, block: &Digest) -> Option<usize> {
+        let depth = self.ledger.depth(block);
+        (chain.get(depth) == Some(block)).then_some(depth)
     }
 
     /// A block's first reports: as they stood where it was first pinned, or else here.
@@ -855,11 +936,9 @@ impl<'a> View<'a> {
     /// A block's first reports here.
     fn reports_here(&self, block: &Digest) -> Vec<usize> {
         let l = self.ledger;
-        let full: Vec<usize> = l
-            .valid
-            .iter()
-            .filter(|(at, v)| v.block == *block && self.set.has(**at) && self.full(**at, true))
-            .map(|(at, _)| *at)
+        let reports = l.reports.get(block).into_iter().flatten().copied();
+        let full: Vec<usize> = reports
+            .filter(|at| self.set.has(*at) && self.full(*at, true))
             .collect();
         let first = |at: &usize| !full.iter().any(|o| o != at && self.reach(*at).has(*o));
         full.iter().copied().filter(first).collect()
@@ -869,16 +948,17 @@ impl<'a> View<'a> {
         if pin == last {
             return true;
         }
-        let (up, backed) = self.backed(commons, false);
-        if !backed.contains(pin) {
+        if !self.backed(commons, pin, false).contains(pin) {
             return false;
         }
         let mut at = *pin;
-        while let Some(below) = up.get(&at) {
-            if below == last {
+        while self.here(commons, &at)
+            && let Some(below) = self.ledger.blocks.get(&at).map(|b| b.prev)
+        {
+            if below == *last {
                 return true;
             }
-            at = *below;
+            at = below;
         }
         false
     }
@@ -892,14 +972,14 @@ impl<'a> View<'a> {
     ) -> Option<(Digest, bool, Option<Judgment>)> {
         let l = self.ledger;
         self.tip()?.pins.get(&report.commons)?;
-        let (chain, halted) = self.chain_of(&report.commons);
+        let chain = self.chain_of(&report.commons);
         let block = report.id();
         let height = usize::try_from(report.height).ok()?;
         if height > chain.len() || chain.get(height.checked_sub(1)?) != Some(&report.prev) {
             return None;
         }
         if height == chain.len() {
-            if halted {
+            if chain.halted {
                 return None;
             }
         } else if chain.get(height) != Some(&block) {
@@ -941,8 +1021,8 @@ impl<'a> View<'a> {
         below: Option<usize>,
     ) -> bool {
         let l = self.ledger;
-        let seen = self.reach(at);
         if commons == CHARTER {
+            let seen = self.reach(at);
             let made = self.path.iter().skip(1).filter_map(|c| l.charter(*c));
             return made.filter_map(|c| c.at).any(|c| {
                 let same = matches!(&l.record(c).map(|r| &r.event.body), Some(Body::Charter(b)) if b.change == change);
@@ -952,22 +1032,24 @@ impl<'a> View<'a> {
         if self.tip().is_none_or(|c| !c.pins.contains_key(commons)) {
             return false;
         }
-        let (chain, _) = self.chain_of(commons);
+        let chain = self.chain_of(commons);
         let end = below.unwrap_or(chain.len()).min(chain.len());
-        chain.iter().take(end).skip(1).any(|block| {
-            let same = l.blocks.get(block).is_some_and(|b| b.change == change)
-                && self.status(block) == "matched";
-            let reported = l
-                .valid
-                .iter()
-                .any(|(r, v)| v.block == *block && self.set.has(*r) && seen.has(*r));
+        let same = l.changes.get(change).into_iter().flatten();
+        let below_end = |b: &&Digest| self.place(&chain, b).is_some_and(|at| at >= 1 && at < end);
+        same.filter(below_end).any(|block| {
+            let same = self.status(block) == "matched";
+            let reported = || {
+                let seen = self.reach(at);
+                let mut reports = l.reports.get(block).into_iter().flatten();
+                reports.any(|r| self.set.has(*r) && seen.has(*r))
+            };
             let id = l.record(at).map(|r| r.event.id);
             let named = || {
                 self.reports_of(block).iter().any(|r| {
                     matches!(l.record(*r).map(|r| &r.event.body), Some(Body::Block(b)) if b.proposal.is_some() && b.proposal == id)
                 })
             };
-            same && (!reported || named())
+            same && (!reported() || named())
         })
     }
 }

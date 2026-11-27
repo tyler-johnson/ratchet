@@ -11,7 +11,7 @@ use crate::id::Digest;
 use crate::ledger::{Grant, Truth};
 use crate::manifest::{Manifest, Root};
 use crate::rule::{Apart, Floor, Obligation, Rule, SET_ASIDE, Seats, WAIVE};
-use crate::scope::{Cap, Need, Range, Region};
+use crate::scope::{Cap, Need, Range};
 use crate::view::{Level, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -31,6 +31,60 @@ impl Version {
             Some(commons) => self.current.get(commons),
         }
     }
+}
+
+/// The evidence offered toward one obligation, arranged so that judging it on a version reads only what
+/// may count there (judging §3). A fail is always read. A pass is read only where it was made or carries,
+/// so only on a version with its own proposed root, or one where every slice it names has its own root.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Offered {
+    /// Every fail, rising. An unable never counts, so it is left out.
+    fails: Vec<usize>,
+    /// Every pass, by the root its own version proposes.
+    by_root: BTreeMap<Digest, Vec<usize>>,
+    /// Every pass that names slices, by those slices without their roots, then by their roots.
+    by_slices: BTreeMap<Vec<Read>, BTreeMap<Vec<Digest>, Vec<usize>>>,
+}
+
+impl Offered {
+    /// Adds evidence made on its own version.
+    pub(crate) fn add(&mut self, at: usize, evidence: &Evidence, own: &Version) {
+        match evidence.outcome {
+            Outcome::Fail => self.fails.push(at),
+            Outcome::Unable => {}
+            Outcome::Pass => {
+                let root = own.proposed.root(Root::Full);
+                self.by_root.entry(root).or_default().push(at);
+                if evidence.slices.is_empty() {
+                    return;
+                }
+                let reads = evidence
+                    .slices
+                    .iter()
+                    .map(|s| (s.of.clone(), s.names.clone(), s.view))
+                    .collect();
+                // The root `holds_in` takes for each: the first slice with its names.
+                let roots = evidence.slices.iter().filter_map(|slice| {
+                    let same = |s: &&event::Slice| {
+                        s.of == slice.of && s.names == slice.names && s.view == slice.view
+                    };
+                    evidence.slices.iter().find(same).map(|s| s.root)
+                });
+                let by_roots = self.by_slices.entry(reads).or_default();
+                by_roots.entry(roots.collect()).or_default().push(at);
+            }
+        }
+    }
+}
+
+/// Evidence that counts toward an obligation, with what it is judged by, and whether it was made on the
+/// version judged or carries to it.
+struct Counted<'e> {
+    at: usize,
+    evidence: &'e Evidence,
+    reads: Vec<Read>,
+    made: bool,
+    carries: bool,
 }
 
 /// An obligation's state on the version judged.
@@ -109,13 +163,6 @@ fn named(action: &str, kind: &[u8]) -> Vec<u8> {
     [action.as_bytes(), kind].concat()
 }
 
-fn need(action: Vec<u8>, region: &Region) -> [Need; 1] {
-    [Need {
-        action,
-        region: region.clone(),
-    }]
-}
-
 /// Whether slices cover every slice of a floor, together. A full slice covers a names floor.
 fn covered(reads: &[Read], floors: &[Floor]) -> bool {
     floors.iter().all(|floor| {
@@ -171,9 +218,15 @@ impl<'a> View<'a> {
             .map_or(&[][..], |g| g.seat_name.as_slice())
     }
 
-    fn live_voices(&self, charter: usize) -> BTreeSet<Digest> {
+    fn live_voices(&self, charter: usize) -> Rc<BTreeSet<Digest>> {
+        if let Some(found) = self.live.borrow().get(&charter) {
+            return found.clone();
+        }
         let live = self.ledger.charter(charter).map(|c| c.live.values());
-        live.into_iter().flatten().map(|s| self.voice(s)).collect()
+        let found: Rc<BTreeSet<Digest>> =
+            Rc::new(live.into_iter().flatten().map(|s| self.voice(s)).collect());
+        self.live.borrow_mut().insert(charter, found.clone());
+        found
     }
 
     pub(crate) fn roots_at(&self, charter: usize) -> BTreeSet<Digest> {
@@ -398,9 +451,9 @@ impl<'a> View<'a> {
         if self.tip().is_none_or(|c| !c.pins.contains_key(commons)) {
             return Vec::new();
         }
-        let (chain, _) = self.chain_of(commons);
+        let chain = self.chain_of(commons);
         let end = below.unwrap_or(chain.len()).min(chain.len());
-        let on_chain: BTreeSet<&Digest> = chain.iter().take(end).skip(1).collect();
+        let on_chain = |b: &Digest| self.place(&chain, b).is_some_and(|at| at >= 1 && at < end);
         let named = |q: usize| {
             let id = l.record(q).map(|r| r.event.id);
             l.cited_by.get(q).into_iter().flatten().any(|r| {
@@ -408,7 +461,7 @@ impl<'a> View<'a> {
                 let Some(valid) = l.valid.get(r).filter(|_| names && self.set.has(*r)) else {
                     return false;
                 };
-                on_chain.contains(&valid.block)
+                on_chain(&valid.block)
                     && self.status(&valid.block) == "matched"
                     && self.reports_of(&valid.block).contains(r)
             })
@@ -434,7 +487,7 @@ impl<'a> View<'a> {
             tip.text.manifest.clone()
         } else {
             tip.pins.get(commons)?;
-            let (chain, _) = self.chain_of(commons);
+            let chain = self.chain_of(commons);
             match below {
                 Some(height) => l.manifest_of(chain.get(height.checked_sub(1)?)?)?,
                 None => chain.iter().rev().find_map(|block| {
@@ -450,7 +503,7 @@ impl<'a> View<'a> {
             current.insert(CHARTER.to_vec(), tip.text.manifest.clone());
         }
         for other in tip.pins.keys().filter(|c| c.as_slice() != commons) {
-            let (chain, _) = self.chain_of(other);
+            let chain = self.chain_of(other);
             if let Some(head) = chain.last().and_then(|b| l.manifest_of(b)) {
                 current.insert(other.clone(), head);
             }
@@ -474,7 +527,7 @@ impl<'a> View<'a> {
     fn judged_by(&self, at: usize, evidence: &Evidence, d: &Obligation) -> Vec<Read> {
         let narrow = self
             .grant_of(at)
-            .is_some_and(|g| g.has(&need(named("narrow/", &evidence.kind), &d.region)));
+            .is_some_and(|g| g.may(&named("narrow/", &evidence.kind), &d.region));
         if narrow && !evidence.slices.is_empty() {
             return evidence
                 .slices
@@ -488,14 +541,15 @@ impl<'a> View<'a> {
         out
     }
 
-    /// Whether evidence counts on an obligation for a proposal, and if so what it is judged by.
+    /// Whether evidence counts on an obligation for a proposal, judged by what it is judged by.
     fn countable(
         &self,
         at: usize,
         evidence: &Evidence,
         d: &Obligation,
         gone: &BTreeSet<Digest>,
-    ) -> Option<Vec<Read>> {
+        reads: &[Read],
+    ) -> Option<()> {
         let version = self.ledger.versions.get(&at)?;
         let (seat, name) = self.seat_of(at)?;
         let voice = self.voice(&seat);
@@ -508,7 +562,7 @@ impl<'a> View<'a> {
             return None;
         }
         let may = self.grant_of(at)?;
-        if !may.has(&need(named("evidence/", &evidence.kind), &d.region)) {
+        if !may.may(&named("evidence/", &evidence.kind), &d.region) {
             return None;
         }
         let heard = match evidence.outcome {
@@ -521,11 +575,10 @@ impl<'a> View<'a> {
         if !heard {
             return None;
         }
-        let reads = self.judged_by(at, evidence, d);
         let present = reads
             .iter()
             .all(|(of, ..)| version.get(of.as_deref()).is_some());
-        (present && covered(&reads, &d.floors)).then_some(reads)
+        (present && covered(reads, &d.floors)).then_some(())
     }
 
     /// Whether a fail's voice could count, alone and with the obligation's apart out: here, or under the
@@ -635,12 +688,34 @@ impl<'a> View<'a> {
             }
             let may = |w: &&usize| {
                 self.grant_of(**w)
-                    .is_some_and(|g| g.has(&need(named("rule/", SET_ASIDE), &d.region)))
+                    .is_some_and(|g| g.may(&named("rule/", SET_ASIDE), &d.region))
             };
             let applying: Vec<usize> = rulings.iter().filter(may).copied().collect();
             if !applying.is_empty() {
                 out.insert(*target, applying);
             }
+        }
+        out
+    }
+
+    /// The evidence on an obligation that may count on a version: every fail, and every pass made on a
+    /// version with its proposed root or whose slices all have their roots here. Any other pass neither
+    /// was made on the version nor carries to it.
+    fn offered(&self, d: &Obligation, version: &Version) -> BTreeSet<usize> {
+        let Some(offered) = self.ledger.evidence.get(&d.id) else {
+            return BTreeSet::new();
+        };
+        let mut out: BTreeSet<usize> = offered.fails.iter().copied().collect();
+        let root = version.proposed.root(Root::Full);
+        out.extend(offered.by_root.get(&root).into_iter().flatten());
+        for (reads, by_roots) in &offered.by_slices {
+            let roots: Option<Vec<Digest>> = reads
+                .iter()
+                .map(|(of, names, view)| {
+                    Some(self.sliced(version.get(of.as_deref())?, names, *view))
+                })
+                .collect();
+            out.extend(roots.and_then(|r| by_roots.get(&r)).into_iter().flatten());
         }
         out
     }
@@ -657,8 +732,8 @@ impl<'a> View<'a> {
     ) -> (State, Vec<usize>) {
         let l = self.ledger;
         let gone = self.apart(d.apart, p, proposal);
-        let mut counted: Vec<(usize, &Evidence, Vec<Read>)> = Vec::new();
-        for at in l.evidence.get(&d.id).into_iter().flatten() {
+        let mut counted: Vec<Counted> = Vec::new();
+        for at in &self.offered(d, version) {
             if !self.set.has(*at) || aside.contains_key(at) {
                 continue;
             }
@@ -667,42 +742,45 @@ impl<'a> View<'a> {
             };
             // A pass matters only where it was made or carries, since only fails contradict: so the
             // cheap test of its roots comes before its level.
-            if evidence.outcome == Outcome::Pass {
-                let reads = self.judged_by(*at, evidence, d);
-                let carries = !evidence.unpinned && self.holds_in(*at, &reads, version);
-                if !carries && !self.made_on(*at, version) {
-                    continue;
-                }
+            let reads = self.judged_by(*at, evidence, d);
+            let made = self.made_on(*at, version);
+            let carries = !evidence.unpinned && self.holds_in(*at, &reads, version);
+            if evidence.outcome == Outcome::Pass && !carries && !made {
+                continue;
             }
-            if let Some(reads) = self.countable(*at, evidence, d, &gone) {
-                counted.push((*at, evidence, reads));
+            if self.countable(*at, evidence, d, &gone, &reads).is_some() {
+                counted.push(Counted {
+                    at: *at,
+                    evidence,
+                    reads,
+                    made,
+                    carries,
+                });
             }
         }
-        let carries = |(at, e, reads): &(usize, &Evidence, Vec<Read>), other: &Version| {
-            !e.unpinned && self.holds_in(*at, reads, other)
+        let carries = |one: &Counted, other: &Version| {
+            !one.evidence.unpinned && self.holds_in(one.at, &one.reads, other)
         };
         let own = |at: usize| l.versions.get(&at);
         // Only a pass is silenced: by a counting fail where either would carry to the other's version.
-        let contradicted = |one: &(usize, &Evidence, Vec<Read>)| {
-            one.1.outcome == Outcome::Pass
+        let contradicted = |one: &Counted| {
+            one.evidence.outcome == Outcome::Pass
                 && counted.iter().any(|other| {
-                    other.1.outcome == Outcome::Fail
-                        && (own(other.0).is_some_and(|v| carries(one, v))
-                            || own(one.0).is_some_and(|v| carries(other, v)))
+                    other.evidence.outcome == Outcome::Fail
+                        && (own(other.at).is_some_and(|v| carries(one, v))
+                            || own(one.at).is_some_and(|v| carries(other, v)))
                 })
         };
-        let current: Vec<&(usize, &Evidence, Vec<Read>)> = counted
+        let current: Vec<&Counted> = counted
             .iter()
-            .filter(|one| {
-                self.made_on(one.0, version) || carries(one, version) && !contradicted(one)
-            })
+            .filter(|one| one.made || one.carries && !contradicted(one))
             .collect();
-        let outcomes = |o: Outcome| current.iter().filter(move |c| c.1.outcome == o);
+        let outcomes = |o: Outcome| current.iter().filter(move |c| c.evidence.outcome == o);
         let passes: BTreeSet<Digest> = outcomes(Outcome::Pass)
-            .filter_map(|c| self.seat_of(c.0).map(|(s, _)| self.voice(&s)))
+            .filter_map(|c| self.seat_of(c.at).map(|(s, _)| self.voice(&s)))
             .collect();
         let fails = outcomes(Outcome::Fail).count() > 0;
-        let at: Vec<usize> = current.iter().map(|c| c.0).collect();
+        let at: Vec<usize> = current.iter().map(|c| c.at).collect();
         let state = if waived {
             State::Waived
         } else if !passes.is_empty() && fails {
@@ -779,14 +857,20 @@ impl<'a> View<'a> {
                         && self.level_at(*w) == Level::Full
                         && self
                             .grant_of(*w)
-                            .is_some_and(|g| g.has(&need(named("rule/", WAIVE), &d.region)))
+                            .is_some_and(|g| g.may(&named("rule/", WAIVE), &d.region))
                 })
                 .map(|(w, ..)| *w)
                 .collect();
             let aside = self.asides_of(d);
             let (state, current) =
                 self.state(d, p, proposal, &version, &aside, !waivers.is_empty());
-            let (bare, _) = self.state(d, p, proposal, &version, &BTreeMap::new(), false);
+            // Bare, it is judged the same way with nothing waived or set aside.
+            let bare = if aside.is_empty() && waivers.is_empty() {
+                state
+            } else {
+                let (bare, _) = self.state(d, p, proposal, &version, &BTreeMap::new(), false);
+                bare
+            };
             let mark = if state == bare {
                 BTreeSet::new()
             } else {
@@ -853,8 +937,17 @@ impl<'a> View<'a> {
             return None;
         }
         self.tip()?.pins.get(&proposal.commons)?;
-        let (chain, _) = self.chain_of(&proposal.commons);
-        for block in chain.iter().skip(1) {
+        let chain = self.chain_of(&proposal.commons);
+        // Only a block with a report naming it can be one whose first report names it: so the blocks of
+        // valid reports that name it, in their order on the chain.
+        let naming = l.cited_by.get(p).into_iter().flatten().filter(|r| {
+            matches!(l.record(**r).map(|r| &r.event.body), Some(Body::Block(b)) if b.proposal == Some(id))
+        });
+        let blocks = naming.filter_map(|r| l.valid.get(r).map(|v| v.block));
+        let placed =
+            blocks.filter_map(|b| Some((self.place(&chain, &b).filter(|at| *at >= 1)?, b)));
+        let placed: BTreeSet<(usize, Digest)> = placed.collect();
+        for (_, block) in &placed {
             if self.status(block) != "matched" {
                 continue;
             }
@@ -996,7 +1089,7 @@ impl<'a> View<'a> {
             return Some(l.charter_id(l.last_change(self.line)));
         }
         self.tip()?.pins.get(&proposal.commons)?;
-        let (chain, _) = self.chain_of(&proposal.commons);
+        let chain = self.chain_of(&proposal.commons);
         match below {
             Some(height) => chain.get(height.checked_sub(1)?).copied(),
             None => chain.iter().rev().copied().find(|block| {
@@ -1122,7 +1215,7 @@ impl<'a> View<'a> {
             {
                 return falsely;
             }
-            let (chain, _) = self.chain_of(&proposal.commons);
+            let chain = self.chain_of(&proposal.commons);
             match chain.iter().position(|b| *b == verdict.at) {
                 Some(at) => Some(at.saturating_add(1)),
                 None => return falsely,
@@ -1191,7 +1284,7 @@ impl<'a> View<'a> {
             _ => return None,
         };
         Some(match self.defined_for(w, &id) {
-            Some(d) => grant.has(&need(action, &d.region)),
+            Some(d) => grant.may(&action, &d.region),
             None if need_definition => false,
             None => {
                 let everywhere = Cap {

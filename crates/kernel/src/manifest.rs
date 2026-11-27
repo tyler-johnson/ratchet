@@ -144,40 +144,41 @@ fn leaf(name: &[u8], digest: Digest) -> Arc<Node> {
     node(name.to_vec(), Some(digest), BTreeMap::new())
 }
 
-/// The least byte string above every one that starts with a prefix, or none if there is none.
-fn past(prefix: &[u8]) -> Option<Vec<u8>> {
-    let mut out = prefix.to_vec();
-    while let Some(last) = out.pop() {
-        if last < u8::MAX {
-            out.push(last.saturating_add(1));
-            return Some(out);
-        }
-    }
-    None
+/// Whether every byte string that starts with a prefix is below another: it is above the prefix and
+/// doesn't start with it.
+fn all_below(prefix: &[u8], other: &[u8]) -> bool {
+    other > prefix && !other.starts_with(prefix)
 }
 
 /// A node with only the names in a range left below it. `None` if nothing is left.
 fn cut(old: &Arc<Node>, range: &Range) -> Option<Arc<Node>> {
     let prefix = old.prefix.as_slice();
-    // Every name below starts with the prefix, so lies in [prefix, past(prefix)).
-    let end = past(prefix);
-    let before = end.as_deref().is_some_and(|end| end <= range.from());
+    // Every name below starts with the prefix.
+    let before = all_below(prefix, range.from());
     let after = range.to().is_some_and(|to| prefix >= to);
     if before || after {
         return None;
     }
-    let ends_inside = match (range.to(), end.as_deref()) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(to), Some(end)) => end <= to,
-    };
-    if range.from() <= prefix && ends_inside {
+    let ends_inside = range.to().is_none_or(|to| all_below(prefix, to));
+    // Kept whole: everything below it is in the range, or it is a leaf whose name is.
+    let leaf = old.children.is_empty() && old.value.is_some();
+    if range.from() <= prefix && ends_inside || leaf && range.contains(prefix) {
         return Some(old.clone());
     }
     let value = old.value.filter(|_| range.contains(prefix));
+    // A child can hold names in the range only if its byte is between the bytes the ends have past the
+    // prefix, where they start with it.
+    let next = |end: &[u8]| {
+        end.strip_prefix(prefix)
+            .and_then(|rest| rest.first())
+            .copied()
+    };
+    let low = next(range.from()).unwrap_or(u8::MIN);
+    let high = range.to().and_then(next).unwrap_or(u8::MAX);
     let children: BTreeMap<u8, Arc<Node>> = old
         .children
         .iter()
+        .filter(|(byte, _)| (low..=high).contains(*byte))
         .filter_map(|(byte, child)| Some((*byte, cut(child, range)?)))
         .collect();
     if value.is_none() && children.len() < 2 {

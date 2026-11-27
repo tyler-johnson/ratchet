@@ -341,11 +341,13 @@ admit them all with Ed25519 or 18.8 with P-256, then under half a second to judg
 
 **Measured with judging,** by `cargo run --release -p sim --bin cost`, on one laptop core with Ed25519: eight seats
 working through sessions, each round a proposal, two narrowed passes, two approvals and a landing, and a charter
-change every fortieth round. 20,000 events, 3,291 landings, all matched: 38.7 seconds to admit, 3.0 to judge every
-proposal again, 241 MB at most. Admission grows with the square of the events (10,000 took 9.2 seconds): each report
-is judged in its own reach, which rebuilds the chain from every valid report and looks at every pass on the
-obligation that might carry. Most of the memory is the evidence current at each landing, which a landed proposal
-keeps. Both want an index, by chain and by slice root, before they want anything else.
+change every fortieth round. 20,000 events, 3,291 landings, all matched: 3.6 seconds to admit, 0.02 to judge every
+proposal again, 255 MB at most; 80,000 events took 15.4 seconds to admit and 0.08 to judge, 1.1 GB at most.
+Both grow about in proportion to the events. Each report is still judged in its own reach, but the ledger keeps indexes as events arrive,
+so that judgment reads the blocks above the pin, not every valid report, and the passes whose roots match the version
+judged, not every pass on the obligation. What still grows with the ledger is small: a word per 64 events for each
+reach, and a step per charter block on the line. Most of the memory is the evidence current at each landing, which a
+landed proposal keeps: here two passes for each of the last 400 names changed.
 
 **Costs, estimated** for 16 weeks of a busy repository (1,165 landings, 10 checks a version, 100 sessions
 a day): about 123,000 events, 60 MB plus up to 540 MB of slices before deduplication. Contradiction is the

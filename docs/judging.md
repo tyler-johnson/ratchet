@@ -493,7 +493,7 @@ details.
 | Kernel against model: the 89 scenarios as 97 worlds, and 3,000 random ones | 0 differences in 172,780 events, 70,063 judgments, 47,948 obligation states and 367,889 levels |
 | What the model can't express (below) | Each a case in `crates/sim/tests/judging_cases.rs` |
 | Mutated kernel: 389 mutants of the new files | 4 survive, each apparently equivalent |
-| Cost: 20,000 events, Ed25519, one core | 38.7 seconds to admit, 3.0 to judge, 241 MB at most. Admission is still quadratic, and needs an index |
+| Cost: 20,000 events, Ed25519, one core | 3.6 seconds to admit, 0.02 to judge, 255 MB at most. Both grow about in proportion to the events: 80,000 took 15.4 and 0.08 |
 
 **What the model simplifies,** so the kernel's own tests must cover it:
 

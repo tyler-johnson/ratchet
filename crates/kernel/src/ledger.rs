@@ -8,13 +8,14 @@ use crate::event::{self, Body, CharterBlock, Event, Evidence, Report, Share, Tar
 use crate::flow::Graph;
 use crate::genesis::{Genesis, seat_id};
 use crate::id::{Digest, EVENT};
-use crate::judge::{Judgment, Version};
+use crate::judge::{Judgment, Offered, Version};
 use crate::key::PublicKey;
 use crate::manifest::Manifest;
 use crate::rule::{Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
-use crate::view::View;
+use crate::view::{Chain, View};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// A path from a seat may hold this many shares.
 pub const MAX_PATH: usize = 16;
@@ -84,8 +85,12 @@ impl Grant {
     }
 
     pub(crate) fn has(&self, needs: &[Need]) -> bool {
-        let wanted: Vec<Cap> = needs.iter().cloned().map(Cap::from).collect();
-        scope::all_inside(&wanted, &self.caps)
+        needs.iter().all(|n| self.may(&n.action, &n.region))
+    }
+
+    /// Whether one capability holds an action on a region.
+    pub(crate) fn may(&self, action: &[u8], region: &Region) -> bool {
+        self.caps.iter().any(|cap| cap.holds(action, region))
     }
 
     /// Whether some capability holds an action on some names of a commons. The rest of an act whose
@@ -136,6 +141,8 @@ pub(crate) struct Charter {
     /// Whether it changed an entry, or is genesis: the charter's last change, if last on the line.
     pub(crate) changes: bool,
     pub(crate) pins: BTreeMap<Vec<u8>, Digest>,
+    /// For each commons it pins, the blocks from genesis to the pin: `back` of the pin, from the bottom.
+    pub(crate) chains: BTreeMap<Vec<u8>, Arc<Vec<Digest>>>,
     pub(crate) reach: Bits,
     /// What was closing or full in its own reach.
     pub(crate) closing: Bits,
@@ -162,7 +169,8 @@ pub(crate) struct Block {
     pub(crate) height: u64,
     pub(crate) prev: Digest,
     pub(crate) manifest: Manifest,
-    pub(crate) change: Vec<event::Change>,
+    /// How many blocks are below it: `back` of it holds one more than this.
+    pub(crate) depth: usize,
 }
 
 /// A report that is valid in its own reach.
@@ -205,12 +213,32 @@ pub struct Ledger {
     index: BTreeMap<Digest, usize>,
     pub(crate) grants: BTreeMap<Digest, Grant>,
     pub(crate) charters: Vec<Charter>,
+    /// Charter blocks by the seats they end or name in `ended/`: for each seat, exactly the charters whose
+    /// `ends` or `named` hold it, rising.
+    pub(crate) ending: BTreeMap<Digest, Vec<usize>>,
+    /// Charter blocks by the blocks they first pinned: for each block, exactly the charters whose
+    /// `reports` hold it, rising.
+    pub(crate) first_pins: BTreeMap<Digest, Vec<usize>>,
     charter_of: BTreeMap<usize, usize>,
     pub(crate) blocks: BTreeMap<Digest, Block>,
+    /// Blocks, by the block before: for each, exactly the blocks in `blocks` whose `prev` it is, in the
+    /// order they came.
+    pub(crate) children: BTreeMap<Digest, Vec<Digest>>,
+    /// Blocks, by their change: exactly those in `blocks`.
+    pub(crate) changes: BTreeMap<Vec<event::Change>, Vec<Digest>>,
+    /// Blocks, by commons and then height: exactly those in `blocks`.
+    pub(crate) heights: BTreeMap<Vec<u8>, BTreeMap<u64, Vec<Digest>>>,
     pub(crate) valid: BTreeMap<usize, Valid>,
+    /// Valid reports, by their block: for each block, exactly the positions in `valid` that are for it,
+    /// rising.
+    pub(crate) reports: BTreeMap<Digest, Vec<usize>>,
     /// Events by the event that names them, the other way round.
     pub(crate) cited_by: Vec<Vec<usize>>,
     pub(crate) under: BTreeMap<Digest, Vec<usize>>,
+    /// Events by their grant and place in its chain: every event, rising.
+    pub(crate) places: BTreeMap<(Digest, u64), Vec<usize>>,
+    /// For each grant, exactly the places in its chain that hold two events or more.
+    pub(crate) forks: BTreeMap<Digest, BTreeSet<u64>>,
     pub(crate) revokes: BTreeMap<Digest, Vec<usize>>,
     /// The voice each rotated seat continues.
     pub(crate) voices: BTreeMap<Digest, Digest>,
@@ -219,7 +247,7 @@ pub struct Ledger {
     /// Events that carry a definition, by its id: proposals and obligation events.
     pub(crate) definitions: BTreeMap<Digest, Vec<usize>>,
     /// Evidence, by the obligation it is offered toward.
-    pub(crate) evidence: BTreeMap<Digest, Vec<usize>>,
+    pub(crate) evidence: BTreeMap<Digest, Offered>,
     pub(crate) obligation_events: Vec<usize>,
     /// Proposals whose own list has a standing obligation.
     pub(crate) standing: Vec<usize>,
@@ -254,11 +282,19 @@ impl Ledger {
             index: BTreeMap::new(),
             grants: BTreeMap::new(),
             charters: Vec::new(),
+            ending: BTreeMap::new(),
+            first_pins: BTreeMap::new(),
             charter_of: BTreeMap::new(),
             blocks: BTreeMap::new(),
+            children: BTreeMap::new(),
+            heights: BTreeMap::new(),
+            changes: BTreeMap::new(),
             valid: BTreeMap::new(),
+            reports: BTreeMap::new(),
             cited_by: Vec::new(),
             under: BTreeMap::new(),
+            places: BTreeMap::new(),
+            forks: BTreeMap::new(),
             revokes: BTreeMap::new(),
             voices: BTreeMap::new(),
             versions: BTreeMap::new(),
@@ -288,6 +324,12 @@ impl Ledger {
                 .commons
                 .iter()
                 .map(|c| (c.clone(), genesis.id))
+                .collect(),
+            chains: genesis
+                .text
+                .commons
+                .iter()
+                .map(|c| (c.clone(), Arc::new(vec![genesis.id])))
                 .collect(),
             reach: Bits::default(),
             closing: Bits::default(),
@@ -516,6 +558,12 @@ impl Ledger {
             return Ok(id);
         };
         self.under.entry(record.event.under).or_default().push(at);
+        let place = (record.event.under, record.event.seq);
+        let there = self.places.entry(place).or_default();
+        there.push(at);
+        if there.len() > 1 {
+            self.forks.entry(place.0).or_default().insert(place.1);
+        }
         match &record.event.body {
             Body::Proposal(proposal) => {
                 for d in &proposal.obligations {
@@ -530,10 +578,10 @@ impl Ledger {
                 self.obligation_events.push(at);
             }
             Body::Evidence(evidence) => {
-                self.evidence
-                    .entry(evidence.obligation)
-                    .or_default()
-                    .push(at);
+                if let Some(own) = &version {
+                    let offered = self.evidence.entry(evidence.obligation).or_default();
+                    offered.add(at, evidence, own);
+                }
             }
             Body::Vouch(_) => self.vouches.push(at),
             Body::Ruling {
@@ -563,6 +611,11 @@ impl Ledger {
             self.voices
                 .extend(charter.rotations.iter().map(|(a, b)| (*a, *b)));
             self.charter_of.insert(at, index);
+            let named = charter.named.iter().map(|e| e.seat);
+            let ended: BTreeSet<Digest> = charter.ends.iter().copied().chain(named).collect();
+            for seat in ended {
+                self.ending.entry(seat).or_default().push(index);
+            }
             self.charters.push(charter);
             self.settle_charter(index);
         }
@@ -792,14 +845,20 @@ impl Ledger {
     }
 
     /// Everything these events refer to, directly or through others, and themselves. `None` if one isn't
-    /// held.
+    /// held. A charter block's reach is held already, so it is taken whole.
     pub(crate) fn closure(&self, start: impl IntoIterator<Item = usize>) -> Bits {
         let mut found = Bits::default();
         let mut waiting: Vec<usize> = start.into_iter().collect();
         while let Some(at) = waiting.pop() {
-            if found.add(at)
-                && let Some(record) = self.records.get(at)
-            {
+            if found.has(at) {
+                continue;
+            }
+            if let Some(charter) = self.charter_of.get(&at).and_then(|c| self.charter(*c)) {
+                found.join(&charter.reach);
+                continue;
+            }
+            found.add(at);
+            if let Some(record) = self.records.get(at) {
                 waiting.extend(&record.refs);
             }
         }
@@ -1033,6 +1092,19 @@ impl Ledger {
         if lacks && proposed.is_some() {
             return Some(Err(Some(self.version(line))));
         }
+        let mut chains = BTreeMap::new();
+        for (commons, pin) in &pins {
+            let kept = before.pins.get(commons) == Some(pin);
+            let chain = match before.chains.get(commons).filter(|_| kept) {
+                Some(chain) => chain.clone(),
+                None => {
+                    let mut chain = self.back(pin);
+                    chain.reverse();
+                    Arc::new(chain)
+                }
+            };
+            chains.insert(commons.clone(), chain);
+        }
         reach.add(at);
         Some(Ok(Charter {
             at: Some(at),
@@ -1044,6 +1116,7 @@ impl Ledger {
             ends,
             named,
             pins,
+            chains,
             reach,
             closing: Bits::default(),
             reports: BTreeMap::new(),
@@ -1148,13 +1221,14 @@ impl Ledger {
             if charter.at.is_some() {
                 before = (*view.graph()).clone();
             }
-            for (commons, pin) in &charter.pins {
+            for commons in charter.pins.keys() {
                 let last = self
                     .charter(up)
                     .and_then(|c| c.pins.get(commons))
                     .copied()
                     .unwrap_or(self.genesis.id);
-                for block in self.back(pin) {
+                let pinned = charter.chains.get(commons).map(|c| c.as_slice());
+                for block in pinned.unwrap_or_default().iter().rev().copied() {
                     if block == last {
                         break;
                     }
@@ -1169,6 +1243,9 @@ impl Ledger {
                 }
             }
         }
+        for block in reports.keys() {
+            self.first_pins.entry(*block).or_default().push(index);
+        }
         if let Some(charter) = self.charters.get_mut(index) {
             charter.reports = reports;
             charter.rejudged = rejudged;
@@ -1177,14 +1254,31 @@ impl Ledger {
         }
         let closing: Bits = {
             let view = View::new(self, reach.clone(), index);
-            reach
-                .iter()
-                .filter(|at| view.level_at(*at) > crate::Level::None)
-                .collect()
+            let mut closing = Bits::default();
+            // Under a clean grant, an event is full if covered and else worth nothing.
+            for (grant, events) in &self.under {
+                let clean = view.clean(grant);
+                for at in events.iter().copied().filter(|at| reach.has(*at)) {
+                    let worth = if clean {
+                        self.record(at).is_some_and(|r| r.covered)
+                    } else {
+                        view.level_at(at) > crate::Level::None
+                    };
+                    if worth {
+                        closing.add(at);
+                    }
+                }
+            }
+            closing
         };
         if let Some(charter) = self.charters.get_mut(index) {
             charter.closing = closing;
         }
+    }
+
+    /// How many blocks are below a block: none below genesis, or anything else that isn't a block.
+    pub(crate) fn depth(&self, block: &Digest) -> usize {
+        self.blocks.get(block).map_or(0, |b| b.depth)
     }
 
     /// A block and those below it, from the top.
@@ -1279,13 +1373,13 @@ impl Ledger {
                 }
                 let mut settled = self.back(pinned);
                 settled.reverse();
-                let (chain, _) = synced.chain_of(other);
+                let chain = synced.chain_of(other);
                 if other.as_slice() == commons {
                     // Below the report, where the set's chain doesn't hold the block before.
                     let holds = h.checked_sub(1).and_then(|b| chain.get(b)) == Some(&report.prev);
                     if !holds {
                         settled.truncate(h);
-                        forced.insert(other.clone(), (settled, false));
+                        forced.insert(other.clone(), Chain::new(settled, false));
                     }
                     continue;
                 }
@@ -1294,12 +1388,12 @@ impl Ledger {
                 }
                 // Up to the highest block the set holds a report of.
                 let reported = |b: &Digest| {
-                    *b == self.genesis.id
-                        || self.valid.iter().any(|(r, v)| v.block == *b && set.has(*r))
+                    let mut reports = self.reports.get(b).into_iter().flatten();
+                    *b == self.genesis.id || reports.any(|r| set.has(*r))
                 };
                 let top = settled.iter().rposition(reported).unwrap_or(0);
                 settled.truncate(top.saturating_add(1));
-                forced.insert(other.clone(), (settled, false));
+                forced.insert(other.clone(), Chain::new(settled, false));
             }
             let maker = self
                 .grants
@@ -1360,6 +1454,7 @@ impl Ledger {
             && let Some(prev) = self.manifest_of(&report.prev)
             && let Some(manifest) = prev.apply(&report.change)
         {
+            let depth = self.depth(&report.prev).saturating_add(1);
             self.blocks.insert(
                 block,
                 Block {
@@ -1367,10 +1462,16 @@ impl Ledger {
                     height: report.height,
                     prev: report.prev,
                     manifest,
-                    change: report.change.clone(),
+                    depth,
                 },
             );
+            self.children.entry(report.prev).or_default().push(block);
+            let same = self.changes.entry(report.change.clone()).or_default();
+            same.push(block);
+            let heights = self.heights.entry(report.commons.clone()).or_default();
+            heights.entry(report.height).or_default().push(block);
         }
+        self.reports.entry(block).or_default().push(at);
         self.valid.insert(
             at,
             Valid {

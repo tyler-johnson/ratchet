@@ -861,6 +861,108 @@ fn the_pin_settles_another_commons_only_as_far_as_the_set_saw() {
     assert_eq!(view.status(&block), "matched");
 }
 
+/// Where the pin pins another commons below the head the synced set holds, the pin's chain is a prefix of
+/// the set's own, and the set's own stands: evidence read on that head still counts at the pin.
+#[test]
+fn the_pin_settles_nothing_on_another_commons_whose_chain_the_set_extends() {
+    let seats = [
+        ("a", everything()),
+        ("b", everything()),
+        ("c", everything()),
+        ("d", everything()),
+    ];
+    let reads = fields([
+        (0, b("main")),
+        (1, b("")),
+        (2, Value::Null),
+        (3, list(vec![b("test")])),
+        (7, list(vec![b("side")])),
+    ]);
+    let rule = certified(
+        1,
+        list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]),
+    );
+    let more = vec![
+        ("commons/side", encode(&fields([]))),
+        ("oblige/0", encode(&reads)),
+        ("rule/main", encode(&rule)),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1)], None);
+    let (a, b_, c, d) = (g.seat("a"), g.seat("b"), g.seat("c"), g.seat("d"));
+    let genesis = g.ledger.genesis().id;
+    let y1 = g.land_on(c, "side", None, &[("t", 1)], &[]);
+    let low = g.ledger.report_of(&y1).unwrap().0;
+    // The side's second block, on the first.
+    let two = made(&[("t", 1), ("t2", 1)]).root(Root::Full);
+    let row = list(vec![b("t2"), Value::Null, Digest::of(ENTRY, &[1]).value()]);
+    let body = fields([
+        (0, b("side")),
+        (1, int(2)),
+        (2, low.value()),
+        (3, list(vec![row])),
+        (4, two.value()),
+        (5, Value::Null),
+        (6, Value::Null),
+    ]);
+    let y2 = g.add(c, "block", body, &[]);
+    let high = g.ledger.report_of(&y2).unwrap().0;
+    let p = g.propose(a, &[("a", 1)], &[y2]);
+    let yes = g.approve(a, p, &[p]);
+    // Evidence made with the side at its second block.
+    let mut heads = kernel::cbor::Map::new();
+    heads.insert(b("side"), y2.value());
+    let at = fields([(0, p.value()), (1, genesis.value()), (2, Value::Map(heads))]);
+    let id = Digest::of(kernel::id::OBLIGATION, &encode(&reads));
+    let evidence = fields([
+        (0, id.value()),
+        (1, int(0)),
+        (2, b("test")),
+        (3, at),
+        (4, list(vec![])),
+    ]);
+    let ev = g.add(b_, "evidence", evidence, &[yes]);
+    let digest = Some(Digest::of(ENTRY, &encode(&rule)));
+    let v = g.add(b_, "verdict", verdict(p, genesis, digest, 1, 0), &[ev]);
+    assert_eq!(g.ledger.truth(&v), Some(Some(true)));
+    let r = g.land(a, p, &[("a", 1)], &[v]);
+    let (block, matched, _) = g.ledger.report_of(&r).unwrap();
+    assert!(matched);
+    // A change that holds the side's blocks, and not the landing.
+    let q = g.amend(b_, "note", encode(&int(1)), &[]);
+    let yes_q = g.approve(d, q, &[q]);
+    let change = g
+        .charter(
+            b_,
+            genesis,
+            Some((q, "note", encode(&int(1)))),
+            &[yes_q, y2],
+        )
+        .unwrap();
+    // The pin pins the landing on main, and the side at its first block, below the head it holds.
+    let mut manifest = Manifest::new();
+    for (name, content) in &g.entries {
+        manifest = manifest.with(name.as_bytes(), Some(Digest::of(ENTRY, content)));
+    }
+    manifest = manifest.with(b"note", Some(Digest::of(ENTRY, &encode(&int(1)))));
+    let mut pins = kernel::cbor::Map::new();
+    pins.insert(b("main"), block.value());
+    pins.insert(b("side"), low.value());
+    let body = fields([
+        (0, change.value()),
+        (1, list(vec![])),
+        (2, manifest.root(Root::Full).value()),
+        (3, Value::Null),
+        (4, Value::Map(pins)),
+    ]);
+    let pin = g.add(d, "charter", body, &[r, change]);
+    let view = g.ledger.line(&pin).unwrap();
+    assert_eq!(view.chain(b"side").unwrap().0, vec![genesis, low, high]);
+    let again = view.rejudged(&block);
+    assert_eq!(again.len(), 1, "judged again: it left out a change");
+    assert!(again[0].1.as_ref().is_some_and(|j| j.open));
+    assert_eq!(view.status(&block), "matched");
+}
+
 /// An act is permitted only to a grant whose every share is in the reach; and the queries of a view
 /// answer only for proposals in it.
 #[test]

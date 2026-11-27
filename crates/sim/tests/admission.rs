@@ -618,6 +618,31 @@ fn a_grant_covers_what_lies_inside_one_capability() {
     ];
     let mixed = b.share(seat, SEAT, Some(narrow), 5, mixed);
     assert_eq!(b.level(&mixed), Level::None);
+    // One commons holds acts on that commons and on no other.
+    let Value::Array(mut parts) = cap(("rule/", "rule0"), ("a", "f")) else {
+        panic!()
+    };
+    parts[2] = bytes(b"main");
+    let ruler = b.share(seat, SEAT, Some(mixed), 6, vec![Value::Array(parts)]);
+    assert_eq!(b.level(&ruler), Level::Full);
+    let here = b.add(
+        ruler,
+        6,
+        None,
+        "ruling",
+        ruling("veto", "main", "a", Some("f")),
+    );
+    let there = b.add(
+        ruler,
+        6,
+        Some(here),
+        "ruling",
+        ruling("veto", "other", "a", Some("f")),
+    );
+    assert_eq!(
+        (b.level(&here), b.level(&there)),
+        (Level::Full, Level::None)
+    );
 }
 
 #[test]

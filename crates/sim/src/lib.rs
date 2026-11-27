@@ -7,8 +7,10 @@
     clippy::panic
 )]
 
+pub mod dump;
 pub mod make;
 pub mod rng;
+pub mod world;
 
 pub use make::{
     Draft, Signer, approvals, cap, genesis, genesis_listing, genesis_of, share, unshare,

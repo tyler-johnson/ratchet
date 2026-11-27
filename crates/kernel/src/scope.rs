@@ -104,6 +104,15 @@ impl Cap {
     }
 }
 
+impl Cap {
+    /// Whether it holds an action on a region: the same as covering that need as a capability. A range
+    /// covers `[a, a\0)` exactly when it holds `a`, since `a\0` is the least string above `a`.
+    pub fn holds(&self, action: &[u8], region: &Region) -> bool {
+        let commons = self.commons.as_ref().is_none_or(|c| *c == region.commons);
+        commons && self.actions.contains(action) && self.names.covers(&region.names)
+    }
+}
+
 impl From<Need> for Cap {
     fn from(need: Need) -> Cap {
         Cap {
