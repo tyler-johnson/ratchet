@@ -526,6 +526,14 @@ def scenarios(P=model):
     tr=b.prove([v],('truth',v)); t=result(tr); lie=restate(tr,(t[0],t[1][:1]+(False,)+t[1][2:])) if t[1] is not None else None
     ok('A266 a truth whose verdict names a block the bare chain doesn\'t hold: true, its judged decision open with rulings and null bare, marked by the waiver; claiming it known bare is refused',
        None not in (cb,b1,b2,v) and acc(b.check(tr)) and t[0] is True and t[1][:2]==(True,None) and m.ids[w] in t[1][2] and all(o[2]==5 for o in t[1][3]) and lie is not None and b.check(lie)==('refused','differs'))
+    # ---- draft 9: a verdict's own reach in the mark (verdicts A268)
+    # A271: a set-aside closed the judged decision in a verdict's own reach, so its judge truthfully signed closed, and a
+    # later pass met the obligation: bare it counts, so the landing is matched only bare, and the set-aside shows
+    T_=ob('main','',None,kinds=('test',))
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('met',))},[T_])); m=b.m; p=b.propose(s1,[('a',None,1)]); k1=b.evidence(s1,T_,'pass',p,[(None,'a','b','full')]); x=b.say(s2,k1,'set-aside')
+    v=b.verdict(s3,p); b.evidence(s2,T_,'pass',p,[(None,'a','b','full')]); l=b.land(s0,p); z=b.say(s3,p,'note'); st=b.st(l,[z]); dec=b.prove([z],('decision',p)); d=result(dec); r_=result(st)
+    ok('A271 a verdict truthfully closed by a set-aside in its own reach, then a fresh pass: the status proof says unmatched, matched bare, and its marks name the set-aside; the decision proof, where it stands with rulings and landed bare, names it too',
+       None not in (x,v,l) and acc(b.check(st)) and r_[:2]==(1,0) and r_[5]==(m.ids[x],) and acc(b.check(dec)) and d[0][0]=='judged' and d[1][:2]==('landed',m.ids[l]) and m.ids[x] in d[2])
     return out
 # ---- random worlds
 def worlds(P,r,w):

@@ -233,7 +233,7 @@ pub(crate) enum Rejudged {
 type Again<'f> = dyn FnMut(usize, Option<(&View, crate::view::Place)>) + 'f;
 
 /// What a verdict says, judged once it is an event (verdicts §2).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Truth {
     /// Whether it is true; `None` under a version this kernel lacks.
     pub(crate) truth: Option<bool>,
@@ -246,6 +246,10 @@ pub(crate) struct Truth {
     /// For a proposal on another commons than the charter, whether the block it names is on the bare
     /// chain in its own reach: genesis always is (verdicts §4).
     pub(crate) on_bare_chain: bool,
+    /// The marks of its judged decision in its own reach: that judgment's, set beside the bare pass, and
+    /// the half one's. A judgment for which its currency differs takes those of the same kind (verdicts
+    /// §4, A268). Empty where it names no block judged there.
+    pub(crate) marks: [BTreeSet<Digest>; 2],
 }
 
 /// Every event held, and nothing that isn't one. Events are admitted only after all they refer to, so any

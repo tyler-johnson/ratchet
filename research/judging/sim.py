@@ -843,6 +843,39 @@ def scenarios(M=Model):
     b,cb,w=note_world(); q=b.propose(s1,[('note2',None,('note',2))],X='charter'); b.say(s1,q,'approve'); e=b.evidence(s3,RV,'pass',q,[]); J=b.judge(q)
     ok('A263 an honest review of a charter proposal judged by everything, on a base a waiver changed: its proposed version in doubt, it bears, so open, unknown bare, marked by the waiver',
        e is not None and b.m.bare_call(b.m.unknown_ev,e,RV) and None in b.m.bare_call(b.m.doubt,e) and J['states'][oid(RV)][:2]==('met',UNK) and J['open'] and J['bare'] is UNK and J['mark']=={w} and inert_ok(b))
+    # ---- draft 13: an obligation's own rulings on the bare line, what a proposed version in doubt holds, and own reach
+    # A267: s9 exists only through waiver w9. On main, p is met only by k, a pass on q carried to p; s9's fail f2 on q
+    # doesn't carry to p but contradicts k. x1 sets k aside, x2 sets f2 aside. With the line as it is, both out at once
+    # leave f2 silencing k, so the state is the same; on the bare line s9 has no seat, and with them in force k is aside
+    b=BookR(genesis(NR,{'charter':('all',C1,('met',)),'main':('met',)},[RV,T])); q9=b.propose(s0,[('seat/s9',None,('seat','ks9',EVERY))],X='charter'); b.say(s1,q9,'approve'); w9=b.say(s2,q9,'waive',ob=oid(RV)); c9=b.land(s0,q9,X='charter'); s9=('seat',c9,'s9')
+    p=b.propose(s1,[('a',None,1)]); q=b.propose(s3,[('a',None,1),('f',None,1)]); k=b.evidence(s1,T,'pass',q,[(None,'a','a\0','full')]); f2=b.evidence(s9,T,'fail',q,[(None,'a','a\0','full'),(None,'f','f\0','full')])
+    x1=b.say(s0,k,'set-aside'); x2=b.say(s0,f2,'set-aside'); J=b.judge(p); a_=b.m.judge1(p,b.R(),b.ch(),None,False,())['states'][oid(T)]
+    ok('A267 an obligation\'s own set-asides, of evidence on another proposal, that change its state only on the bare line: closed, open bare, each named with the waiver, though with the line as it is the two together change nothing',
+       None not in (c9,k,f2,x1,x2) and a_[:2]==('unmet','unmet') and J['states'][oid(T)][:2]==('unmet','met') and not J['open'] and J['bare'] is True and J['mark']=={w9,x1,x2} and inert_ok(b))
+    # A269: a proposed version in doubt is its base in doubt with its change made: a fail judged by everything on a junk
+    # charter proposal that adds note3, after a waiver, can be made on or carry to no version that lacks note3
+    b,cb,w=note_world(NR,{'charter':('all',C1,('met',)),'main':('met',)},(RV,)); q1=b.propose(s3,[('note3',None,('note',3))],X='charter'); u=b.evidence(s3,RV,'fail',q1,[])
+    q2=b.propose(s1,[('note4',None,('note',4))],X='charter'); b.say(s1,q2,'approve'); e2=b.evidence(s2,RV,'pass',q2,[(None,'note4','note4\0','full')]); J=b.judge(q2)
+    ok('A269 a fail judged by everything on a charter proposal adding note3, after a waiver: unknown bare, but its proposed version holds note3 in every world and this one\'s lacks it, so it bears nowhere: open both ways, unmarked',
+       None not in (u,e2) and b.m.bare_call(b.m.unknown_ev,u,RV) and not b.m.bare_call(b.m.unknown_ev,e2,RV) and J['states'][oid(RV)][:2]==('met','met') and J['open'] and J['bare'] is True and not J['mark'] and inert_ok(b))
+    c2=b.land(s0,q2,X='charter'); p=b.propose(s1,[('a',None,1)]); J=b.judge(p)
+    ok('A269 that honest change, landed, is in force bare, so the bare line stays known after it: a proposal on main is open both ways, unmarked',
+       c2 is not None and inf(b,c2) is True and b.m.twin(b.ch()) is not UNKLINE and J['open'] and J['bare'] is True and not J['mark'] and inert_ok(b))
+    b=BookR(genesis(four,{"charter":('all',C1,('met',)),"main":('all',C1,('met',))},[RV,T])); q=b.propose(s0,[('root/s4',None,('root',)),('seat/s4',None,('seat','ks4',EVERY))],X='charter'); b.say(s1,q,'approve'); w=b.say(s2,q,'waive',ob=oid(RV)); cb=b.land(s0,q,X='charter'); s4=('seat',cb,'s4')
+    pa=b.propose(s1,[('a',None,1)]); b.say(s1,pa,'approve'); b.evidence(s3,T,'pass',pa,[]); la=b.land(s4,pa)
+    q1=b.propose(s3,[('f',None,1)],base=root_of({'a':1})); u=b.evidence(s3,T,'fail',q1,[],base=la); p=b.propose(s1,[('z',None,1)],base=root_of({})); b.say(s1,p,'approve'); b.evidence(s2,T,'pass',p,[],base=G); J=b.judge(p)
+    ok('A269 the same on main: a fail on a proposal setting f, based on a block bare isn\'t one, can\'t bear on a proposal on genesis that lacks f: met and open both ways, unmarked',
+       None not in (cb,la,u) and b.m.bare_call(b.m.unknown_ev,u,T) and J['states'][oid(T)][:2]==('met','met') and J['open'] and J['bare'] is True and not J['mark'] and inert_ok(b))
+    q=b.propose(s3,[('a',None,1),('h',None,1)],base=root_of({})); k=b.evidence(s1,T,'pass',q,[(None,'a','g','full')],base=G); p2=b.propose(s1,[('a',None,1),('m',None,1)],base=root_of({})); b.say(s1,p2,'approve'); J=b.judge(p2)
+    ok('A269 and silencing: a pass carried here, narrowed to a range holding f, can be silenced by no fail whose proposed version sets f, either way round: met and open both ways, unmarked',
+       None not in (k,p2) and J['states'][oid(T)][:2]==('met','met') and J['open'] and J['bare'] is True and not J['mark'] and inert_ok(b))
+    # A270: a block is one bare by what is in the evidence's own reach: a report of it valid bare, made after the evidence,
+    # doesn't make it one (formats section 8)
+    b=BookR(genesis(four,{"charter":('all',C1,('met',)),"main":('all',C1,('met',))},[RV,T])); q=b.propose(s0,[('root/s4',None,('root',)),('seat/s4',None,('seat','ks4',EVERY))],X='charter'); b.say(s1,q,'approve'); w=b.say(s2,q,'waive',ob=oid(RV)); cb=b.land(s0,q,X='charter'); s4=('seat',cb,'s4')
+    pa=b.propose(s1,[('a',None,1)]); b.say(s1,pa,'approve'); b.evidence(s3,T,'pass',pa,[]); before=b.all(); la=b.land(s4,pa,seen=before)
+    pz=b.propose(s2,[('z',None,1)],base=root_of({'a':1})); b.say(s1,pz,'approve'); e=b.evidence(s3,T,'pass',pz,[],base=la); la2=b.land(s0,pa,seen=before); m=b.m; J=b.judge(pz)
+    ok('A270 evidence naming a report under a seat only a waiver set, of a block whose only report valid bare is made after the evidence: not one bare in its own reach, so unknown, open, unknown bare, marked by the waiver',
+       None not in (cb,la,e,la2) and m.valid[la][0]==m.valid[la2][0] and not (m.reach[e]>>la2)&1 and m.bare_call(lambda: la2 in m.valid) and m.bare_call(m.unknown_ev,e,T) and J['open'] and J['bare'] is UNK and J['mark']=={w} and inert_ok(b))
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):

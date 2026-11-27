@@ -29,7 +29,7 @@ Software is the first domain.
 | [docs/blocks.md](docs/blocks.md) | The charter, lines and forks, what an event is worth, other commons. Proposed as normative |
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
-| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 8 |
+| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 9 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
@@ -54,6 +54,7 @@ python3 research/blocks/mutants.py 150       # the model, broken rule by rule
 python3 research/judging/sim.py 1000         # judging, modeled on top of blocks, attacked
 python3 research/judging/mutants.py 200      # and broken rule by rule
 python3 research/judging/oracle.py 1200 1    # bare, against the worlds with every waiver and set-aside inert
+python3 research/judging/oracle.py 1200 1 verdicts   # the same, on worlds with verdicts
 python3 research/verdicts/sim.py 400 1       # verdicts, modeled on top of judging, attacked and raced
 python3 research/verdicts/mutants.py 200     # and broken rule by rule
 python3 research/proofs/sim.py 100 1         # proofs, modeled on top of verdicts, attacked

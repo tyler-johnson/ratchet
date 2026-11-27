@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 9. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
+Status: draft 10. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
 [verdicts](verdicts.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a
 ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 
@@ -283,7 +283,8 @@ each value in the `names` view. Those roots are checked here, once. Bare, judgin
 slice's range at the charter block `at` names, with rulings and bare, to say whether it read what a ruling changed; where
 it didn't, and `at` names a version on the bare line, it reads the evidence on that version, where its slices' roots are
 the same ([judging](judging.md) §4). There a block event in `at` stands for the block it reports, by its id: bare, that
-block is one where it is on the bare chain or some report of it is valid, whether or not the event named is.
+block is one where, in the evidence's own reach, it is on the bare chain or some report of it is valid, whether or not
+the event named is; a report made after the evidence doesn't count.
 
 **Lowest id.** Where [judging](judging.md) picks "the first report with the lowest id", ids are compared as byte
 strings, the digest's algorithm number first.
@@ -316,7 +317,7 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | | Checks |
 | --- | --- |
 | `research/blocks/model.py` | The rules of [blocks](blocks.md) and sections 3 and 4, small enough to read. `sim.py` grows worlds and attacks them; `mutants.py` breaks it rule by rule |
-| `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, `oracle.py`, which checks bare against the worlds with every ruling inert, and `dump.py`, which writes its scenarios, random worlds and worlds for rulings on the charter, and its answers, as JSON. A bare value the record can't say is `"unknown"` there |
+| `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, `oracle.py`, which checks bare against the worlds with every ruling inert, worlds with verdicts included, and `dump.py`, which writes its scenarios, random worlds and worlds for rulings on the charter, and its answers, as JSON. A bare value the record can't say is `"unknown"` there |
 | `research/verdicts/model.py` | The rules of [verdicts](verdicts.md), on top of the judging model. The same four files; `dump.py` adds race worlds for what a pin sees, worlds for marks at a pin, worlds for rulings on the charter, and kernels that lack a version |
 | A second model | Written from the text alone by someone who never saw the first, four times over as the text changed |
 | `crates/kernel` | Must give the models' answers on their worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs` and `verdicts.rs` compare them; `judging_cases.rs` and `verdicts_cases.rs` cover what the models can't express |
@@ -327,9 +328,11 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | Before judging, kernel against the blocks model: 3,000 worlds, 174,365 events, every refusal, line, chain, halt, status and open decision | 0 differences, in 632,618 levels. That comparison, on the decisions judging replaced, is retired; the judging worlds below are grown from the same model |
 | Kernel against the judging model: the 89 hand-built scenarios as 97 worlds, and 3,000 random ones, 172,780 events, every refusal, line, chain, halt, status and level, and every judgment where we stand, at each landing and at each charter block: each obligation's state, bare state and mark, and the decision both ways | 0 differences, in 70,063 judgments, 47,948 obligation states and 367,889 levels. 104 geneses refused by both. 49 proposals landed by several first reports naming them, each judged by the lowest real id |
 | Kernel against the verdicts model: 6,047 worlds, 241 of them from scenarios, then random, race and mark worlds, 1,314 on a kernel lacking a version: everything judging compares, and which bytes are events or held, every verdict's truth, statuses with `held`, judged decisions, the verdicts each `certified` term counts, every re-judgment at a first pin, block marks and acts | 0 differences, in 165,655 judgments, 35,354 verdicts, 31,896 of them counted, 3,016 re-judgments at a pin, 1,011 block marks and 156,366 acts |
+| Kernel against judging draft 13's and verdicts draft 18's models: their vectors and the larger sets of [judging](judging.md) §11 and [verdicts](verdicts.md) §12, 19,148 worlds | 0 differences, in 524,843 events, 405,882 judgments, 1,163,822 levels, 15,976 verdicts, 15,649 of them counted, and 232,311 acts; 57,379 bare values unknown |
 | What the judging model can't express: regional `rule/waive` and the two who may waive each charter obligation, regional capabilities in citing, slices on real tries in both views and over prefixes, lowest id as bytes, and the bytes and refusals of every new kind | Each a case in `judging_cases.rs` |
 | What the verdicts model can't express: the bytes of a verdict, the `certified` term, the `kernel` entry and genesis's list of versions, `verdict` on each changed name, a charter `at` as a reference, rule digests of real content, and a kernel that holds what it can't judge | Each a case in `verdicts_cases.rs` |
 | Mutated kernel: `judge.rs`, `adopt.rs`, `flow.rs` and `rule.rs`, 389 mutants (`cargo mutants`) | 4 survive, each changing nothing we could find: an exclusive bound made inclusive where the loop then stops the same, a pre-filter whose test is made again, two bits that never overlap, and a flow mutant that agrees with the fewest cutting voices on 400 random graphs. Eight others survived the first run and now have cases |
+| Mutated kernel, the port to judging draft 13 and verdicts draft 18: 23 mutants of the changed code, applied by hand, since `cargo mutants` ran only the kernel package's own tests | 11 caught, one aborts the tests, 11 survive: four equivalent and seven no world reaches, listed in [judging](judging.md) §11 |
 | Second model against model, draft 4 text: 2,000 worlds, 14,390 queries | Differences only where the text was unclear, and fixed |
 | Model's promises under attack by every ended and revoked key on a line, colluding, on any line | 0 failures in 15,000 worlds |
 | Deliberately broken models caught | 84 of 86, 14 of them only by hand-built scenarios. The other two change nothing, each argued in `research/blocks/mutants.py` |

@@ -12,17 +12,21 @@ charter block that holds otherwise there a name in a range the evidence is judge
 it would have said there, nobody can know. Its own test of that, made here from the two worlds and not the model's, is
 placed(). Where some evidence can't be placed, five worlds are built: the evidence left out; read by range on that
 world's version; made on every version that agrees with what it read of what that world holds as made, the charter and
-what isn't a block there matching anything; and each of those two with its result turned over. A value is known only
+what isn't a block there matching anything, but a proposed version still holding what its change sets and removes; and
+each of those two with its result turned over. A value is known only
 where all five give it. Then every
 known bare value the model gives, each judgment's bare result and states, each block's bare status and chain and each
 event's bare level, must be known here and the same; a value the model gives as unknown and this finds known is counted,
 never a mismatch. And every waiver or set-aside whose removal alone changes a result in any of its worlds must be named
-in its mark. A world that holds verdicts isn't compared: a verdict counts bare by the bare result in its own reach,
-whatever it signed (verdicts section 4), which no world with rulings inert can say.
+in its mark. A verdict signs the outcome: where it was true with rulings, in each world built it signs what that world
+computes in its own reach, open or closed, as verdicts section 4 counts it bare by the bare result in its own reach,
+whatever it signed; its block, rule and version must still be that world's. So a ruling in a verdict's own reach that
+closed it there is one whose removal alone changes a result (A268).
 
-    python3 oracle.py 1200 1      # worlds for rulings below and worlds for rulings on the charter, in turn"""
+    python3 oracle.py 1200 1           # worlds for rulings below and worlds for rulings on the charter, in turn
+    python3 oracle.py 1200 1 verdicts  # worlds with verdicts among rulings, and worlds for marks at a pin"""
 import os, sys, random
-from model import B, Ev, G, bits, root_of, apply, inr, oid, D, UNK, UNKLINE
+from model import B, Ev, G, bits, root_of, apply, inr, oid, D, UNK, UNKLINE, fits, agrees
 def defs(m0):
     """Every obligation definition the model's events and charters hold, by id."""
     if not hasattr(m0,'_defs'):
@@ -40,7 +44,20 @@ def world_of(M):
     class World(M):
         """M with some rulings doing nothing, and charter blocks forced to checkpoints where they no longer are blocks."""
         def __init__(s,g,m0,inert,muted,way):
-            s.m0=m0; s.force={}; s.ghost=set(); s.way=way; s.unplaced=set(); M.__init__(s,g,[]); s.inert=inert; s.muted=frozenset(muted)
+            s.m0=m0; s.force={}; s.ghost=set(); s.way=way; s.unplaced=set(); M.__init__(s,g,[],**({'kernels':m0.kernels} if hasattr(m0,'kernels') else {})); s.inert=inert; s.muted=frozenset(muted)
+        def true(s,j):
+            """A verdict here, in a world with verdicts: it signs the outcome, so where it was true with rulings it may have
+            signed either result, and here signs what this world computes in its own reach (verdicts section 4). Its block,
+            rule and version must still be this world's there. One false with rulings, or unknown, stays so."""
+            if s.BARE: return s.ruled_call(s.true,j)
+            if j in s.truth: return s.truth[j]
+            t0=s.m0.true(j)
+            if t0 is not True: s.truth[j]=t0; return t0
+            b=s.E[j].body; keep=b['result']
+            for res in ('open','closed'):
+                b['result']=res; s.truth.pop(j,None)
+                if M.true(s,j): return True
+            b['result']=keep; return s.truth[j]
         def forced_block(s,n):
             ch=s.line(s.reach[n]&~(1<<n)); c=B.Charter(); c.at=n; c.up=ch; c.height=ch.height+1; c.state=ch.state; c.live=dict(ch.live)
             c.pins={X:v for X,v in s.E[n].body['pins'].items() if 'commons/'+X in c.state}; c.reach=s.reach[n]; c.ends={}; c.named=[]; c.sponsors={}; c.inforce=True; c.change=False
@@ -113,23 +130,26 @@ def world_of(M):
                 for Y,j in ((X,b['base']),)+tuple(b['heads']):
                     if Y!='charter' and not s.here(n,Y,j): dt.add(Y)
                 if X in dt: dt.add(None)
-                V=Loose(s.m0.ats[n]); V.doubt=frozenset(dt); s.ats[n]=V; return V
+                V=Loose(s.m0.ats[n]); V.doubt=frozenset(dt); s.ats[n]=V
+                if None in dt and p is not None: V.fixed={nm:to for nm,_,to in s.m0.E[p].body['change']}   # its change is made, on whatever base
+                return V
             V=s.derive_at(n,s.mani_of(n)); s.ats[n]=V if V is not None else NONE; return s.ats[n]
         def made(s,j,V):
             A=s.ats.get(j)
             if isinstance(A,Loose):                                                      # made on every version that agrees
                 dt=A.doubt
-                return A[0]==V[0] and (None in dt or root_of(A[1])==root_of(V[1])) and all(Y in dt or Y in V[2] and root_of(M)==root_of(V[2][Y]) for Y,M in A[2].items())
+                return A[0]==V[0] and (fits(V[1],A.fixed) if None in dt else root_of(A[1])==root_of(V[1])) and all(Y in dt or Y in V[2] and root_of(M)==root_of(V[2][Y]) for Y,M in A[2].items())
             return super().made(j,V)
         def match(s,j,sl,V):
             A=s.ats.get(j); da=getattr(A,'doubt',()); dv=getattr(V,'doubt',())
             if not da and not dv: return super().match(j,sl,V)
-            return A is not None and all(of in da or of in dv or s.get(A,of) is not None and s.get(V,of) is not None and s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v) for of,lo,hi,v in sl)
+            return A is not None and all(agrees(of,lo,hi,v,A,da,getattr(A,'fixed',{}),V,dv,getattr(V,'fixed',{}),s.get,s.rr) for of,lo,hi,v in sl)
     return World
 NONE=(None,None,{})                                                                # no version: never of an obligation's commons
 class Loose(tuple):
-    """A version as evidence was made, with the parts this world can't hold as made (doubt) matching anything."""
-    doubt=frozenset()
+    """A version as evidence was made, with the parts this world can't hold as made (doubt) matching anything, but a
+    proposed version in doubt still holds what its change fixes (fixed)."""
+    doubt=frozenset(); fixed={}
 WAYS=('out','by-range','by-range-over','everywhere','everywhere-over')
 def rebuild(m0,M,inert=False,muted=(),way='out'):
     """The world from m0's events, admitted again in order. None if some event that was one isn't one there."""
@@ -148,7 +168,9 @@ def rebuild(m0,M,inert=False,muted=(),way='out'):
                     if name.startswith('seat/') and to is not None: m.voices.pop(('seat',k,name[5:]),None)
             m.force[k]=[(name[5:],to) for name,_,to in e.body['change'] if name.startswith('seat/') and to is not None]
             e2=Ev(e.kind,e.under,e.seq,e.prev,e.seen,dict(e.body,change=(),proposal=None,root=root_of(st if st is not None else {})))
-        if m.admit(e2) is None: return None
+        n=m.admit(e2)
+        if n is None: return None
+        if e.kind=='verdict': m.true(n)                                            # it signs what this world computes, before anything reads it
     return m
 def worlds(m0,M,inert=False,muted=()):
     """The worlds bare can be: one, where every event can be held as made; else one for each way."""
@@ -164,10 +186,9 @@ def worlds(m0,M,inert=False,muted=()):
 def known(vals):
     """What the worlds give: their value where all agree, else UNK."""
     return vals[0] if all(v==vals[0] for v in vals[1:]) else UNK
-def compare(m,R,c,contexts,M,stats,bad,w,removals=True,verdicts=False):
+def compare(m,R,c,contexts,M,stats,bad,w,removals=True):
     S=lambda k,v=True: stats.__setitem__(k,stats.get(k,0)+bool(v)); N=lambda k,n: stats.__setitem__(k,stats.get(k,0)+n)
-    if not verdicts and any(e is not None and e.kind=='verdict' for e in m.E):     # bare currency isn't an inert world's
-        S('worlds with verdicts, not compared'); return
+    S('worlds with verdicts',any(e is not None and e.kind=='verdict' for e in m.E))
     Ws=worlds(m,M,inert=True)
     if Ws is None: bad.append((w,'an event is not one with rulings inert')); return
     S('worlds'); S('worlds with evidence that can\'t be placed',len(Ws)>1); N('evidence that can\'t be placed',len(Ws[0].unplaced))
@@ -219,7 +240,27 @@ if __name__=='__main__':
             if not hasattr(s,'log'): s.log=[]
             s.log.append(e); return super().admit(e)
     N=int(sys.argv[1]) if len(sys.argv)>1 else 200; seed=int(sys.argv[2]) if len(sys.argv)>2 else 1; stats={}; bad=[]
-    for w in range(N):
+    if sys.argv[3:4]==['verdicts']:                                              # worlds with verdicts, on the verdicts model
+        import importlib.util
+        VD=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','verdicts')
+        def load(name,path,as_model=None):
+            spec=importlib.util.spec_from_file_location(name,path); mod=importlib.util.module_from_spec(spec); keep=sys.modules.get('model')
+            if as_model is not None: sys.modules['model']=as_model
+            try: spec.loader.exec_module(mod)
+            finally: sys.modules['model']=keep
+            return mod
+        VM=load('verdicts_model',os.path.join(VD,'model.py')); VS=load('verdicts_sim',os.path.join(VD,'sim.py'),VM)
+        class VRec(VM.Model):
+            def admit(s,e):
+                if not hasattr(s,'log'): s.log=[]
+                s.log.append(e); return super().admit(e)
+        for w in range(N):
+            r=random.Random(seed*7489+w); b=(VS.marked if w%3==2 else VS.ruled)(VRec,r); m=b.m
+            if not m.fit: continue
+            stats['verdicts']=stats.get('verdicts',0)+sum(e is not None and e.kind=='verdict' for e in m.E)
+            compare(m,b.R(),b.ch(),sim.contexts,VM.Model,stats,bad,w)
+    else:
+      for w in range(N):
         r=random.Random(seed*7477+w); b=(sim.below_world if w%2 else sim.charter_world)(Rec,r); m=b.m
         if not m.fit: continue
         compare(m,b.R(),b.ch(),sim.contexts,model.Model,stats,bad,w)

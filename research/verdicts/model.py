@@ -1,4 +1,4 @@
-"""The rules of docs/verdicts.md, draft 17: verdicts, certificates and the `certified` term. Built on
+"""The rules of docs/verdicts.md, draft 18: verdicts, certificates and the `certified` term. Built on
 research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
 there changes. Five of its plain functions learn the new term and kind in that copy only.
 
@@ -39,6 +39,11 @@ def strip(r):
     if r[0] in('all','any'): return (r[0],)+tuple(strip(x) for x in r[1:])
     if r[0]=='changes': return r[:3]+(strip(r[3]),)
     return strip(r[4]) if r[0]=='certified' else r
+def cterms(r):
+    """Every certified term of a rule, nested ones and those inside a changes included, in order."""
+    if r[0] in('all','any'): return [t for x in r[1:] for t in cterms(x)]
+    if r[0]=='changes': return cterms(r[3])
+    return [r]+cterms(r[4]) if r[0]=='certified' else []
 def has_cert(r):
     if r[0] in('all','any'): return any(has_cert(x) for x in r[1:])
     if r[0]=='changes': return has_cert(r[3])
@@ -54,7 +59,7 @@ def last_change(c):
     return c.at
 class Model(J.Model):
     def __init__(s,genesis,evs,impl=None,kernels=(1,2,3)):
-        s.forced={}; s.truth={}; s.ownbare={}; s.ownhalf={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set(); s.bunknown=set(); s.hunknown=set(); s._runknown=None
+        s.forced={}; s.truth={}; s.ownbare={}; s.ownhalf={}; s.ownctx={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set(); s.bunknown=set(); s.hunknown=set(); s._runknown=None
         ks=s.kernels; listed=bool(ks) and all(isinstance(v,int) and v>=1 for v in ks) and all(a<b for a,b in zip(ks,ks[1:]))   # rising, none twice
         s.badk=not listed or 'kernel' in genesis and not(kernel_ok(genesis['kernel']) and genesis['kernel'][1] in ks)
         super().__init__(genesis,evs); s.fit=s.fit and not s.badk
@@ -230,7 +235,7 @@ class Model(J.Model):
         if r[0]!='certified': return super().holds(r,p,R,ch,Jd,ruled)
         inner=s.holds(r[4],p,R,ch,Jd,ruled)
         if inner is False: return False
-        V,gone,_,Vu=s.judges(r,p,R,ch,Jd['below'],Jd['x'][0]); E=s.graph(R,ch)
+        V,gone,_,Vu=s.judges(r,p,R,ch,Jd['below'],Jd['x'][0])[:4]; E=s.graph(R,ch)
         if s.count(*E,V,gone)>=r[2]: n=True
         else: n=UNK if Vu and s.count(*E,V|Vu,gone)>=r[2] else False      # bare, verdicts whose currency is UNK
         return AND([inner,n])
@@ -281,7 +286,7 @@ class Model(J.Model):
                 c=s.chain(r,X,ch)[0] if X in ch.pins else []
                 ok=b['at'] in c; below=c.index(b['at'])+1 if ok else None
             if ok:
-                jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK   # onto a block bare isn't on its chain: unknown
+                s.ownctx[j]=(p,r,ch,below); jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK   # onto a block bare isn't on its chain: unknown
                 s.ownhalf[j]=s.ruled_call(s.jd,p,r,ch,below,False,(None,True),'half')['bare']   # with the line as it is: what marks are found against
                 ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')
             s.truth[j]=ok
@@ -299,7 +304,7 @@ class Model(J.Model):
         ruled=not s.BARE; key=('judges',r,p,R,ch.at,below,orderer,ruled)
         if key in s.memo: return s.memo[key]
         _,sc,t,ap,_=r; E,_=s.graph(R,ch); gone=s.apart(ap,p,ch,E)|(frozenset([orderer]) if orderer is not None else frozenset())
-        jd=s.judge(p,R,ch,below,None,True); X=s.E[p].body['commons']; V=set(); used=set(); Vu=set()
+        jd=s.judge(p,R,ch,below,None,True); X=s.E[p].body['commons']; V=set(); used=set(); Vu=set(); uu=set()
         own=s.ownhalf if s.HALF else s.ownbare
         if jd['open'] is not False:
             at=s.onto(p,R,ch,below); path=s.path(ch)
@@ -312,12 +317,42 @@ class Model(J.Model):
                 v=s.vo(s.seat_of(j)); b=e.body
                 if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue
                 if ruled and b['result']!='open' or not s.true(j) or not ruled and own[j] is False: continue
-                if not ruled and (s.vunknown(j) or own[j] is UNK or jd['open'] is UNK): Vu.add(v); continue
+                if not ruled and (s.vunknown(j) or own[j] is UNK or jd['open'] is UNK): Vu.add(v); uu.add(j); continue
                 if s.named_at(b['at'],X)!=at: continue
                 cv=s.line(s.reach[j]&~(1<<j))
                 if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span
                 V.add(v); used.add(j)
-        s.memo[key]=(V,gone,used,Vu-V); return s.memo[key]
+        s.memo[key]=(V,gone,used,Vu-V,uu); return s.memo[key]
+    def combine(s,p,R,ch,below,here,x,kind='full'):
+        """Judging's, and where the two decisions differ, the marks of each verdict's judged decision in its own reach,
+        for every verdict whose currency differs (A268)."""
+        out=super().combine(p,R,ch,below,here,x,kind)
+        if out['open']!=out['bare']:
+            vm=s.verdict_marks(p,R,ch,below,x,kind)
+            if vm-out['mark']: out=dict(out,mark=out['mark']|vm)
+        return out
+    def verdict_marks(s,p,R,ch,below,x,kind='full'):
+        """The verdicts on p whose currency differs with rulings and bare (kind half: with the line as it is): in one of the
+        two certificates and not the other, or of unknown currency bare, every true verdict on p where the bare line is
+        unknown. Gives the union of the marks of their judged decisions in their own reach, of the same kind. A verdict signs
+        the outcome, so a ruling in its own reach that closed it there makes it count bare only, and nowhere else shows."""
+        if len(x)>1 and x[1]: return set()                                           # a judged decision has no certified term
+        X=s.E[p].body['commons']; o=x[0] if x else None; rule=ch.state.get('rule/'+X); a=set(); b=set(); u=set()
+        if rule is not None and s.can_judge(ch):
+            for t in cterms(rule[1]): a|=s.judges(t,p,R,ch,below,o)[2]
+        t_=s.twin(ch) if kind=='full' else ch; call=s.bare_call if kind=='full' else s.half_call
+        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j)}
+        else:
+            rb=t_.state.get('rule/'+X)
+            if rb is not None and s.can_judge(t_):
+                for t in cterms(rb[1]): y=call(s.judges,t,p,R,t_,below,o); b|=y[2]; u|=y[4]
+        out=set()
+        for j in sorted((a^b)|u):
+            c=s.ownctx.get(j)
+            if c is None: continue
+            J_=s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True) if kind=='full' else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')
+            out|=set(J_['mark'])
+        return out
     # ---- adoption: the best case, with some orderer apart
     def could_open(s,c,r):
         """Judging's, with its walk for range ends going into certified terms, and with some orderer apart."""

@@ -716,9 +716,10 @@ def scenarios(M=Model):
     b=Bk(genesis(J4,{'charter':RC,'main':('any',('met',),cert(1,C1))},[RV,TR,OC])); cb,w=via(b,[('seat/s9',None,('seat','ks9',EVERY))]); s9=('seat',cb,'s9')
     b1=b.land(s9,None,change=[('z',None,1)]); b2=b.land(s0,None,change=[('z',1,None)]); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
     b.evidence(s3,OC,'pass',p,[],base=G,heads=(('charter',cb),)); b.evidence(s3,TR,'pass',p,[],base=G); f=b.evidence(s9,TR,'fail',p,[],base=G); x=b.say(s0,f,'set-aside')
-    v=b.verdict(s2,p); J=b.m.judge(p,b.R(),None,None,s0)
-    ok('A264 a verdict onto a block the bare chain doesn\'t hold, current with the line as it is: the decision is open, unknown bare, marked by the waiver alone, not by a set-aside that changed nothing',
-       None not in (cb,b1,b2,v,x) and b.m.ownbare[v] is UNK and b.m.ownhalf[v] is True and J['open'] and J['bare'] is UNK and J['mark']=={w})
+    v=b.verdict(s2,p); J=b.m.judge(p,b.R(),None,None,s0); H=b.m.jd(p,b.R(),b.ch(),None,False,(s0,False),'half')
+    ok('A264 a verdict onto a block the bare chain doesn\'t hold, current with the line as it is: the decision is open, unknown bare; the judgment with the line as it is, open too, names nothing, so the set-aside is named only as the verdict\'s own judged decision names it (A268)',
+       None not in (cb,b1,b2,v,x) and b.m.ownbare[v] is UNK and b.m.ownhalf[v] is True and J['open'] and J['bare'] is UNK and H['open'] and H['bare'] is True and not H['mark'] and J['mark']=={w,x}
+       and x in b.m.judge(*b.m.ownctx[v],None,True)['mark'])
     # A265: a verdict unknown bare from a voice not live where the proposal was made is known not to count: that test is
     # among those listed
     b=Bk(genesis(NR,{'charter':RC,'main':cert(2,C1)},[RV])); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); cb,w=via(b,[('seat/s9',None,('seat','ks9',EVERY))]); s9=('seat',cb,'s9')
@@ -726,15 +727,41 @@ def scenarios(M=Model):
     b1=b.land(s9,None,change=[('z',None,1)]); b2=b.land(s0,None,change=[('z',1,None)]); v2=b.verdict(s2,p); v5=b.verdict(s5,p); J=b.m.judge(p,b.R(),None,None,s0)
     ok('A265 two verdicts unknown bare under certified(2), one from a seat admitted after the proposal: that one is known not to count, so closed both ways, unmarked',
        None not in (cb,c5,b1,b2,v2,v5) and b.m.inforce(b.m.blocks[c5]) is True and b.m.true(v5) and b.m.bare_call(b.m.vunknown,v5) and not J['open'] and J['bare'] is False and not J['mark'])
-    # A226: a verdict that signed closed counts bare where its judged decision was open bare in its own reach (A123), so the
-    # inert world, which counts it nowhere, isn't the bare world here: the oracle compares only worlds without verdicts
+    # A226: a verdict that signed closed counts bare where its judged decision was open bare in its own reach (A123). The
+    # inert world, in which it signed closed, never counted it; now each world built lets it sign what that world computes
+    # in its own reach, as section 4 reads it, and the oracle compares worlds with verdicts
     SO=ob('main','b','c',kinds=('review',),standing=True); TT=ob('main','',None,('test',))
     b=Book(JS0.genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',)))},[TT]),JS0.recorded(M)); p1=b.propose(s1,[('a',None,1)],obliges=(SO,)); b.say(s1,p1,'approve'); b.evidence(s3,TT,'pass',p1,[])
     w=b.say(s0,p1,'waive',ob=oid(SO)); b.verdict(s2,p1); l1=b.land(s0,p1); p2=b.propose(s1,[('b',None,1)]); b.say(s1,p2,'approve'); b.evidence(s3,TT,'pass',p2,[]); v2=b.verdict(s2,p2); l2=b.land(s0,p2)
-    R_=b.R(); ch_=b.ch(); bid=b.m.valid[l2][0]; st={}; bad=[]; JS0.ORACLE.compare(b.m,R_,ch_,JS0.contexts,M,st,bad,0); st2={}; bad2=[]; JS0.ORACLE.compare(b.m,R_,ch_,JS0.contexts,M,st2,bad2,0,verdicts=True)
-    ok('A226 a verdict that signed closed, open bare in its own reach: it counts bare and its block is matched bare; the inert world says otherwise, so the oracle compares no world with verdicts',
+    R_=b.R(); ch_=b.ch(); bid=b.m.valid[l2][0]; st={}; bad=[]; JS0.ORACLE.compare(b.m,R_,ch_,JS0.contexts,M,st,bad,0)
+    ok('A226 a verdict that signed closed, open bare in its own reach: it counts bare and its block is matched bare, and the worlds with rulings inert, each verdict signing what that world computes, agree',
        None not in (l1,v2,l2) and b.m.E[v2].body['result']=='closed' and b.m.true(v2) and b.status(l2)=='unmatched' and b.m.bstatus(R_,'main',bid,ch_)=='matched' and w in b.m.block_marks(R_,'main',bid,ch_)
-       and st.get('worlds with verdicts, not compared')==1 and not bad and any(x[1]=='a bare status differs' for x in bad2))
+       and st.get('worlds with verdicts')==1 and st.get('single removals',0)>0 and not bad)
+    # ---- draft 18: a verdict's own reach in the mark
+    # A268: a set-aside x of the only pass closed the judged decision in the verdict's own reach, so its judge truthfully
+    # signed closed; a later pass meets the obligation. It counts bare only, so the decision differs only through x
+    TT=ob('main','',None,kinds=('test',)); OC=ob('main','',None,kinds=('test',),reads=('charter',)); RV=ob('charter','',None,kinds=('review',))
+    def a268(line=False,rv=False):
+        b=Book(JS0.genesis(J4,{'charter':('all',C1,('met',)),'main':cert(1,('met',))},[TT]+([RV] if line or rv else [])+([OC] if line else [])),JS0.recorded(M)); w=z=None
+        if line:                                                              # a waiver lands a note; a fail that read it, waived
+            q=b.propose(s0,[('y',None,('note',1))],X='charter'); b.say(s1,q,'approve'); w=b.say(s2,q,'waive',ob=oid(RV)); cb=b.land(s0,q,X='charter')
+        p=b.propose(s1,[('a',None,1)]); k1=b.evidence(s1,TT,'pass',p,[(None,'a','b','full')])
+        if line: b.evidence(s3,OC,'fail',p,[],heads=(('charter',cb),)); z=b.say(s0,p,'waive',ob=oid(OC))
+        x=b.say(s2,k1,'set-aside'); v=b.verdict(s3,p); b.evidence(s2,TT,'pass',p,[(None,'a','b','full')])
+        return b,p,x,v,w,z
+    b,p,x,v,w,z=a268(); J=b.m.judge(p,b.R(),None,None,None); st={}; bad=[]; JS0.ORACLE.compare(b.m,b.R(),b.ch(),JS0.contexts,M,st,bad,0)
+    ok('A268 a set-aside that closed the judged decision in a verdict\'s own reach, the verdict truthfully closed, a later pass meeting the obligation: closed, open bare, marked by the set-aside, and the inert worlds agree',
+       None not in (x,v) and b.m.E[v].body['result']=='closed' and b.m.true(v) and not J['open'] and J['bare'] is True and J['mark']=={x} and not bad)
+    l=b.land(s0,p); R_=b.R(); bid=b.m.valid[l][0]
+    ok('A268 landed so, its block is unmatched, matched bare, and its marks name the set-aside',
+       l is not None and b.status(l)=='unmatched' and b.m.bstatus(R_,'main',bid,b.ch())=='matched' and b.m.block_marks(R_,'main',bid,b.ch())=={x})
+    b,p,x,v,w,z=a268(True); J=b.m.judge(p,b.R(),None,None,None); H=b.m.jd(p,b.R(),b.ch(),None,False,(None,False),'half'); st={}; bad=[]; JS0.ORACLE.compare(b.m,b.R(),b.ch(),JS0.contexts,M,st,bad,0)
+    ok('A268 the same, after a waiver landed a note and with a fail that read it, waived: the verdict\'s judged decision in its own reach is unknown bare, so is its currency and the decision; with the line as it is both are closed, so only the verdict\'s own judged decision names the set-aside, beside both waivers',
+       None not in (x,v,w,z) and b.m.true(v) and b.m.E[v].body['result']=='closed' and b.m.ownbare[v] is UNK and not b.m.ownhalf[v] and not J['open'] and J['bare'] is UNK and not H['open'] and not H['bare'] and J['mark']=={w,x,z} and not bad)
+    b,p,x,v,w,z=a268(True); q2=b.propose(s1,[('note2',None,('note',2))],X='charter'); b.say(s1,q2,'approve'); b.evidence(s3,RV,'pass',q2,[]); c2=b.land(s0,q2,X='charter')
+    J=b.m.judge(p,b.R(),None,None,None); H=b.m.jd(p,b.R(),b.ch(),None,False,(None,False),'half')
+    ok('A268 the same, then a change reviewed by everything after the waiver: the bare line is unknown, so every verdict\'s currency is, and the set-aside its own judged decision names is named, though the judgment with the line as it is names nothing',
+       None not in (x,v,c2) and b.m.twin(b.ch()) is UNKLINE and not J['open'] and J['bare'] is UNK and not H['mark'] and {w,x,z}<=J['mark'])
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):
@@ -744,7 +771,7 @@ def strip2(r):
 _acts2=JS.acts2
 JS.acts2=lambda r: JS.acts2(r[4]) if r[0]=='certified' else _acts2(r)
 class Plain(JS.Plain):
-    def __init__(s,m): super().__init__(m); s.ctx=[]; s.tr={}; s.ownbare={}; s.jm={}; s.jc={}; s.only=None
+    def __init__(s,m): super().__init__(m); s.ctx=[]; s.tr={}; s.ownbare={}; s.own={}; s.jm={}; s.jc={}; s.only=None
     def kv(s,ch): return ch.state['kernel'][1] if 'kernel' in ch.state else s.m.kernels[0]
     def rd(s,ch,X): return digest('rule',ch.state['rule/'+X]) if 'rule/'+X in ch.state else None
     def marks(s,p,R,ch,st,below=None,dd=False,own=None):
@@ -821,16 +848,25 @@ class Plain(JS.Plain):
         dr,db=s.done(p,X,R,ch,below,False),s.done(p,X,R,ch,below,True)
         r=strip2(rule[1]) if strip else rule[1]
         s.ctx.append((below,j)); o=not dr and s.holds(r,p,R,ch,st,True); b=not db and s.holds(r,p,R,ch,st,False); s.ctx.pop()
-        out=(o,b,s.marks(p,R,ch,st,below,dr!=db,own) if o!=b else set()); s.jm[key]=out; return out
+        out=(o,b,s.marks(p,R,ch,st,below,dr!=db,own)|(set() if strip else s.vmarks(p,R,ch,below,j,rule[1])) if o!=b else set()); s.jm[key]=out; return out
+    def vmarks(s,p,R,ch,below,j,r):
+        """A123's mark, read off the text: the marks of the judged decision, in its own reach, of each verdict that one of
+        the two judgments counts in some certified term and the other doesn't."""
+        out=set()
+        for t in terms(r):
+            s.ctx.append((below,j)); a=s.voices(t,p,R,ch,below,j,True,True); b=s.voices(t,p,R,ch,below,j,False,True); s.ctx.pop()
+            for k in a^b:
+                pk,rk,ck,bk=s.own[k]; keep=s.only; s.only=None; out|=s.judge(pk,rk,ck,bk,None,True)[2]; s.only=keep
+        return out
     def holds(s,r,p,R,ch,st,ruled):
         if r[0]!='certified': return super().holds(r,p,R,ch,st,ruled)
         if not s.holds(r[4],p,R,ch,st,ruled): return False
         below,j=s.ctx[-1]; V,gone=s.voices(r,p,R,ch,below,j,ruled); E,roots=s.graph(R,ch)
         return s.count(E,roots,V,gone)>=r[2]
-    def voices(s,r,p,R,ch,below,j,ruled):
+    def voices(s,r,p,R,ch,below,j,ruled,ids=False):
         m=s.m; _,sc,t,ap,_=r; E,roots=s.graph(R,ch); gone=set(s.apart(ap,p,ch,E))|({s.seat(j)} if j is not None else set())
         keep=s.only; s.only=None; o,b,mk=s.judge(p,R,ch,below,None,True); s.only=keep
-        if not(o if ruled else b): return set(),gone
+        if not(o if ruled else b): return set() if ids else (set(),gone)
         X=m.E[p].body['commons']; at=s.block_judged(p,R,ch,below); w=lambda x: 'open' if x else 'closed'
         subj=s.apart(('subjects',),p,ch,E); L=s.living(s.made_at(p))&s.living(ch); V=set()
         for k in bits(R):
@@ -845,8 +881,8 @@ class Plain(JS.Plain):
                 span.append(c)
                 if c is cv or c.up is None: break
                 c=c.up
-            if all(s.rd(c,X)==bd['rule'] and s.kv(c)==bd['kernel'] for c in span): V.add(v)
-        return V,gone
+            if all(s.rd(c,X)==bd['rule'] and s.kv(c)==bd['kernel'] for c in span): V.add(k if ids else v)
+        return V if ids else (V,gone)
     def true(s,k):
         if k not in s.tr:
             m=s.m; b=m.E[k].body; p=b['p']; r=m.reach[k]&~(1<<k); ch=m.line(r); X=m.E[p].body['commons']
@@ -856,7 +892,7 @@ class Plain(JS.Plain):
                 below=[h+1 for h,x in enumerate(c) if x==b['at']]; below=below[0] if below else False
             if below is False: s.tr[k]=False
             else:
-                keep=s.only; s.only=None; o,bb,mk=s.judge(p,r,ch,below,None,True); s.only=keep; s.ownbare[k]=bb
+                keep=s.only; s.only=None; o,bb,mk=s.judge(p,r,ch,below,None,True); s.only=keep; s.ownbare[k]=bb; s.own[k]=(p,r,ch,below)
                 s.tr[k]=(b['rule'],b['kernel'],b['result'])==(s.rd(ch,X),s.kv(ch),'open' if o else 'closed')
         return s.tr[k]
 def needs(r,names):
@@ -1150,6 +1186,77 @@ def race(M,r):
     if r.random()<.3:
         for j in r.sample(judges,r.randint(0,len(judges))): b.verdict(j,p)
         L(r.choice(orderers),p,X=X); L(r.choice(orderers),None,change=[],X='charter')
+    return b
+def ruled(M,r):
+    """A world for rulings among verdicts, for oracle.py: certified rules on main and the charter; charter changes landed
+    through a waiver, a note, a seat only a waiver set, or honest ones; blocks reported by any seat, those only a waiver
+    set included; verdicts by live, late and such seats, onto old and current blocks, before and after rulings; evidence
+    on main, some of it set aside; changes of rule/main, reviewed or waived, with charter verdicts."""
+    s0,s1,s2,s3=S('s0'),S('s1'),S('s2'),S('s3'); RV=ob('charter','',None,kinds=('review',)); RC=('all',C1,('met',))
+    TR=ob('main','',None,kinds=('review',)); OC=ob('main','',None,kinds=('test',),reads=('charter',)); T_=ob('main','',None,kinds=('test',))
+    mains=[cert(1,C1),cert(2,C1),('any',('met',),cert(1,C1)),cert(1,('all',C1,('met',))),('all',cert(1,C1),('met',)),cert(1,C1,ALL,('author',)),cert(1,('met',)),cert(1,('met',))]
+    charters=[RC,('all',cert(1,C1),('met',)),('all',C1,('met',),('changes','rule/','rule0',cert(1,C1)))]
+    NR={'s%d'%i:EVERY+('narrow/review','narrow/test') for i in range(4)}
+    b=Book(genesis(NR,{'charter':r.choice(charters),'main':r.choice(mains)},[RV]+[x for x in (TR,OC,T_) if r.random()<.5]),M); m=b.m
+    if not m.fit: return b
+    def via(change):
+        q=b.propose(s0,change,X='charter'); b.say(s1,q,'approve'); b.say(s2,q,'waive',ob=oid(RV)); return b.land(s0,q,X='charter')
+    def honest(change):
+        q=b.propose(s1,change,X='charter'); b.say(s1,q,'approve'); b.evidence(s3,RV,'pass',q,[(None,change[0][0],change[0][0]+'\0','full')]); return b.land(s0,q,X='charter')
+    seats=[s0,s1,s2,s3]; props=[]
+    for step in range(r.randint(6,14)):
+        try:
+            k=r.random(); ch=b.ch()
+            if k<.15:
+                x=r.random(); nm='s%d'%(5+step)
+                if x<.4: via([('note%d'%step,None,('note',1))])
+                elif x<.7:
+                    cb=via([('seat/'+nm,None,('seat','k'+nm,EVERY))]+([('root/'+nm,None,('root',))] if r.random()<.5 else []))
+                    if cb is not None: seats.append(('seat',cb,nm))
+                else:
+                    c=honest([('seat/'+nm,None,('seat','k'+nm,EVERY))]+([('root/'+nm,None,('root',))] if r.random()<.6 else []))
+                    if c is not None: seats.append(('seat',c,nm))
+            elif k<.22:
+                if r.random()<.5: honest([('note2x%d'%step,None,('note',2))])
+                else: b.land(s0,None,change=[],X='charter')
+            elif k<.38:
+                cur=m.manifest(m.chain(b.R(),'main',ch)[0][-1]); n=r.choice(['a','b','z'])
+                p=b.propose(r.choice(seats[:4]),[(n,cur.get(n),r.randint(1,2))] if cur.get(n)!=1 else [(n,1,None)])
+                if p is not None: props.append(p); b.say(s1,p,'approve')
+            elif k<.6 and props:
+                p=r.choice(props); at=None
+                if r.random()<.3: at=r.choice(m.chain(b.R(),'main',b.ch())[0])
+                b.verdict(r.choice(seats),p,at=at,lie='flip' if r.random()<.1 else None)
+            elif k<.72:
+                u=r.choice(seats); cur=m.manifest(m.chain(b.R(),'main',ch)[0][-1])
+                if props and r.random()<.5: b.land(u,r.choice(props))
+                else: b.land(u,None,change=[('z',cur.get('z'),(cur.get('z') or 0)+1)])
+            elif k<.85 and props:
+                p=r.choice(props); d=r.choice(list(m.obligations(p,b.R(),b.ch()).values()) or [None])
+                if d is None: continue
+                hd=(('charter',b.ch().at),) if 'charter' in D(d)['reads'] or r.random()<.3 else ()
+                e=b.evidence(r.choice(seats),d,r.choice(['pass','pass','fail']),p,[],heads=hd,base=r.choice([None,G]))
+                if e is not None and r.random()<.3: b.say(r.choice(seats[:4]),e,'set-aside')
+                if r.random()<.1: b.say(r.choice(seats[:4]),p,'waive',ob=oid(d))
+                if r.random()<.35:                                                     # A123: every obligation passed, one pass set aside, a
+                    ks=[]                                                              # judge signs, then fresh evidence
+                    for d_ in m.obligations(p,b.R(),b.ch()).values():
+                        h_=(('charter',b.ch().at),) if 'charter' in D(d_)['reads'] else (); ks.append((d_,h_,b.evidence(s3,d_,'pass',p,[],heads=h_)))
+                    if ks:
+                        d_,h_,k_=r.choice(ks)
+                        if k_ is not None: b.say(r.choice(seats[:4]),k_,'set-aside')
+                        b.verdict(r.choice(seats),p)
+                        if r.random()<.7: b.evidence(r.choice(seats[:3]),d_,'pass',p,[],heads=h_)
+            elif k<.92 and props:
+                q=b.propose(r.choice(seats[:4]),[('rule/main',ch.state.get('rule/main'),('rule',r.choice(mains)))],X='charter')
+                if q is None: continue
+                b.say(s1,q,'approve')
+                if r.random()<.5: b.evidence(s3,RV,'pass',q,[(None,'rule/main','rule/main\0','full')])
+                else: b.say(s2,q,'waive',ob=oid(RV))
+                for _ in range(r.randint(0,2)): b.verdict(r.choice(seats),q)
+                if r.random()<.7: b.land(s0,q,X='charter')
+            else: b.put(r.choice(seats[:4]),'vouch',dict(seat=r.choice(seats)))
+        except (KeyError,TypeError,IndexError,AttributeError,ValueError): pass
     return b
 def marked(M,r):
     """A world for marks at a pin and in a block's marks. One of: two proposals with the same change, each with its own

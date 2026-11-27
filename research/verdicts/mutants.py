@@ -9,7 +9,7 @@ M=[
 ("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')",'ok=True','every verdict is true'),
 ("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),","ok=(b['rule'],0,b['result'])==(rdig(ch,X),0,",'truth ignores the kernel version'),
 ("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),","ok=(None,b['kernel'],b['result'])==(None,s.kv(ch),",'truth ignores the rule'),
-("                jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare']","                jd=s.ruled_call(s.judge,p,r,ch,below,None,False); s.ownbare[j]=jd['bare']",'verdicts judge the rule with its certified terms'),
+("; jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare']","; jd=s.ruled_call(s.judge,p,r,ch,below,None,False); s.ownbare[j]=jd['bare']",'verdicts judge the rule with its certified terms'),
 ("b['result'] in('open','closed') and","True and","any result reads"),
 # which verdicts are current where counted
 ("    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,s.ord)['open']","    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,None)['open']","the orderer judges its own block"),
@@ -110,7 +110,14 @@ M=[
 # draft 17: the judgment against which marks are found, and the listed known tests
 ("        own=s.ownhalf if s.HALF else s.ownbare\n","        own=s.ownbare\n",'half mode reads a verdict\'s judged decision on the bare line'),
 ("                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue","                if v in gone or not inside(v) or s.level(j,R,ch)!=2 or (ruled or not(s.vunknown(j) or own.get(j) is UNK or jd['open'] is UNK)) and v not in L: continue",'bare, an unknown verdict from a voice not live where the proposal was made counts as unknown'),
+# draft 18: a verdict's own reach in the mark (A268)
+("        if out['open']!=out['bare']:\n            vm=s.verdict_marks","        if False:\n            vm=s.verdict_marks","a differing decision names no verdict's own reach"),
+("        for j in sorted((a^b)|u):","        for j in sorted(a^b):","a verdict of unknown currency bare adds nothing to the mark"),
+("if kind=='full' else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')","if kind=='full' and j not in u else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')","a verdict of unknown currency bare adds only its own reach's mark with the line as it is"),
+("        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j)}","        if t_ is UNKLINE: u=set()","on an unknown line no verdict adds its own reach's mark"),
 ]
+# Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. One counted both ways
+# signed open and its judged decision in its own reach is open bare too, so that judgment's mark is empty.
 # Deleted for draft 13: a bare status reading the pin's re-judgments with rulings (the bare status is now the status in
 # bare mode, and no longer reads left_out's bare flag), and a charter block's maker among its judges on the bare line (no
 # world we could build tells it apart: a charter block valid with rulings has a certificate without its maker).

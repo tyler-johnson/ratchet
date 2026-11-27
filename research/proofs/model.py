@@ -1,4 +1,4 @@
-"""The rules of docs/proofs.md, draft 8: complete proofs, their bytes, and their checker. Built on
+"""The rules of docs/proofs.md, draft 9: complete proofs, their bytes, and their checker. Built on
 research/verdicts/model.py, loaded as it is into a private copy (which loads the judging and blocks models the same way),
 so nothing there changes. Some of its rules are taught here, in this copy only, as the bytes have them: a report naming
 another commons' proposal is judged nowhere (proofs section 13 proposes it for verdicts section 6); a vouch's seat is no

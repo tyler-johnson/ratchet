@@ -176,6 +176,9 @@ pub struct View<'a> {
     /// Single passes, by their place.
     pub(crate) passes: RefCell<BTreeMap<Place, Rc<Pass>>>,
     pub(crate) asides: RefCell<Option<Asides>>,
+    /// Bare, the set-asides that would apply here, their levels read bare: for an obligation's own
+    /// rulings put back on the bare line (judging §4).
+    pub(crate) forced_asides: RefCell<Option<Asides>>,
     /// The same set and line judged bare, and half.
     bare_view: OnceCell<Box<View<'a>>>,
     half_view: OnceCell<Box<View<'a>>>,
@@ -234,6 +237,7 @@ impl<'a> View<'a> {
             judged: RefCell::default(),
             passes: RefCell::default(),
             asides: RefCell::default(),
+            forced_asides: RefCell::default(),
             bare_view: OnceCell::new(),
             half_view: OnceCell::new(),
             landings: RefCell::default(),
@@ -594,10 +598,10 @@ impl<'a> View<'a> {
             };
             let bare = (!self.ledger.unknown(self.line))
                 .then(|| self.sibling(Kind::Full).judges(term, at, proposal, place))
-                .filter(|(.., unknown)| unknown.is_empty())
-                .map(|(_, _, used, _)| ids(used));
+                .filter(|judges| judges.unknown.is_empty())
+                .map(|judges| ids(judges.used));
             out.push(Counted {
-                ruled: ids(self.judges(term, at, proposal, place).2),
+                ruled: ids(self.judges(term, at, proposal, place).used),
                 bare,
             });
         }
