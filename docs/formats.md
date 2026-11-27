@@ -4,8 +4,8 @@ Status: draft 4. Proposed as normative. Everything here, in [blocks](blocks.md),
 [verdicts](verdicts.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a
 ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 
-Notation is CDDL-like. `x` is a placeholder for the project's name, which **must be settled before any
-real ledger exists**, because it is inside every signature.
+Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
+O2). It is inside every signature, so changing it would be a new format.
 
 ## 1. Bytes
 
@@ -24,7 +24,7 @@ carry names that aren't text. Tools print events as JSON. That form is never sig
 
 ```
 PAE(type, body) = "DSSEv1" SP len(type) SP type SP len(body) SP body
-event type      = "application/vnd.x.event.v1+cbor"
+event type      = "application/vnd.ratchet.event.v1+cbor"
 signature       = Sign(key, PAE(type, body))
 ```
 

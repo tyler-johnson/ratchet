@@ -117,12 +117,13 @@
 | P88 | A checker may hold its line, and refuses proofs off it. Without one it learns a proof's line from the answer | Which line is the group's is known, not computed (blocks §8) |
 | P89 | No proof lighter than its reach, for now. Reach indexes in blocks, a state trie, verdicts as proofs, witnessed answers and a group's checkpoints were weighed | Each rests absence on some key's word, and verdicts alone can't show marks or cuts complete. Whether to add one is O29 |
 | P90 | The strength report isn't part of proofs. Once defined, it is another question a proof answers. Refines P11: proofs don't carry it, they let the checker compute it | The charter and graph are in every reach, and a carried summary would be one more answer to check |
+| P91 | The name is Ratchet, and `ratchet` in every media type: `application/vnd.ratchet.<purpose>.v1+cbor` | Answers O2. It is inside every signature, so it had to be settled before any real ledger |
 
 ## Open
 
 | # | Question | Leaning |
 | --- | --- | --- |
-| O2 | Name | Undecided. Needed before the first real ledger, since it is inside every signature |
+| O2 | Name | Answered (P91): Ratchet. Settled before the first real ledger, since it is inside every signature |
 | O3 | How should the software domain name manifest entries? | Files first. Finer is riskier: in one study method-level selection was unsafe in 10.6% of revisions, class-level in 0.2% |
 | O4 | What shows that declared inputs are complete? | Answered in [evidence-inputs](evidence-inputs.md): nothing in the kernel can. A granted key vouches, floors bound it, full passes audit it |
 | O5 | Is the landing rule enough for a busy commons? | Partly measured. Workable only if base and proposal evidence combine; after ten or more moves 14% of landings needed nothing re-run |

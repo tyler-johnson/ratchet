@@ -228,8 +228,8 @@ state      = 0 unmet / 1 met / 2 refuted / 3 disputed / 4 waived
   id; obligations by id; capabilities as the grant lists them.
 - A report naming no proposal has null for its proposal and both judgments; one the first pin didn't judge again has null
   for the second. A `permits` judgment is null where the grant's report couldn't be an event.
-- **Type:** `application/vnd.x.proof.v1+cbor`, for transport. An export may wrap a proof in an in-toto statement whose
-  subject is the block or the manifest root (P6). The wrapper's signatures add nothing the checker reads.
+- **Type:** `application/vnd.ratchet.proof.v1+cbor`, for transport. An export may wrap a proof in an in-toto statement
+  whose subject is the block or the manifest root (P6). The wrapper's signatures add nothing the checker reads.
 - Question 7 is reserved for the strength report (section 11).
 
 ## 8. Checking
@@ -355,8 +355,8 @@ None of these is made in this draft.
 5. **Constitution,** "Strength is stated": "Every proof names the charter in force, whose root is the constitution's hash,
    and lets its checker compute this summary."
 6. **Decisions,** P11: "The kernel reports a constitution's strength, and every proof lets its checker compute it."
-7. **Formats:** a type, `application/vnd.x.proof.v1+cbor`, beside the others (which O2's name will also rename); in §10, a
-   row for `research/proofs/model.py`.
+7. **Formats:** a type, `application/vnd.ratchet.proof.v1+cbor`, beside the others; in §10, a row for
+   `research/proofs/model.py`.
 8. **Blocks §8:** "An outsider needs one block they trust, and can then check everything after it" gains "with proofs
    whose line holds it ([proofs](proofs.md) §5)".
 9. **Scenarios,** A49: "shown in every proof" becomes "computable from every proof".

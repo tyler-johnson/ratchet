@@ -44,7 +44,7 @@ def decode(b):
     return v
 pae=lambda t,b: b'DSSEv1 %d %s %d %s'%(len(t),t.encode(),len(b),b)
 digest=lambda t,b: b'\1'+hashlib.sha256(pae(t,b)).digest()
-T='application/vnd.x.%s.v1+cbor'
+T='application/vnd.ratchet.%s.v1+cbor'
 # ---- Ed25519, cofactored
 p=2**255-19; L=2**252+27742317777372353535851937790883648493; D=-121665*pow(121666,-1,p)%p
 def ed_add(P,Q):

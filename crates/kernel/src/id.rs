@@ -4,23 +4,23 @@ use crate::cbor::Value;
 use sha2::{Digest as _, Sha256};
 use std::fmt;
 
-// `x` is a placeholder for the project's name. It is inside every signature, so it must be settled before
-// any real ledger exists.
+// `ratchet` is the project's name, settled (decisions O2). It is inside every signature, so changing it is a new
+// format.
 
 /// The purpose of an event's bytes.
-pub const EVENT: &str = "application/vnd.x.event.v1+cbor";
+pub const EVENT: &str = "application/vnd.ratchet.event.v1+cbor";
 /// The purpose of a genesis's bytes.
-pub const GENESIS: &str = "application/vnd.x.genesis.v1+cbor";
+pub const GENESIS: &str = "application/vnd.ratchet.genesis.v1+cbor";
 /// The purpose of a manifest node's bytes.
-pub const TRIE: &str = "application/vnd.x.trie.v1+cbor";
+pub const TRIE: &str = "application/vnd.ratchet.trie.v1+cbor";
 /// The purpose of a charter entry's content.
-pub const ENTRY: &str = "application/vnd.x.entry.v1+cbor";
+pub const ENTRY: &str = "application/vnd.ratchet.entry.v1+cbor";
 /// The purpose of a block id's bytes.
-pub const BLOCK: &str = "application/vnd.x.block.v1+cbor";
+pub const BLOCK: &str = "application/vnd.ratchet.block.v1+cbor";
 /// The purpose of a seat id's bytes.
-pub const SEAT: &str = "application/vnd.x.seat.v1+cbor";
+pub const SEAT: &str = "application/vnd.ratchet.seat.v1+cbor";
 /// The purpose of an obligation's definition, whose digest is its id.
-pub const OBLIGATION: &str = "application/vnd.x.obligation.v1+cbor";
+pub const OBLIGATION: &str = "application/vnd.ratchet.obligation.v1+cbor";
 
 const SHA_256: u8 = 1;
 
