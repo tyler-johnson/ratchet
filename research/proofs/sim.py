@@ -512,6 +512,20 @@ def scenarios(P=model):
     p2=b.propose(s1,[('y',None,1)]); b.say(s1,p2,'approve'); b.evidence(s3,T,'pass',p2,[]); l2=b.land(s0,p2); y=b.say(s3,p2,'note'); dl2=b.prove([y],('decision',p2)); st2=b.st(l2,[y])
     ok('A244 a landing after the line became unknown: landed with rulings, its bare side null and its status\'s bare status null, the waiver named',acc(b.check(dl2)) and result(dl2)[0][:2]==('landed',m.ids[l2])
        and result(dl2)[1] is None and m.ids[w] in result(dl2)[2] and acc(b.check(st2)) and result(st2)[1] is None)
+    # ---- draft 7: unknown is exact, so every checker gives one answer
+    # A258: Q70: on an unknown line a decision with no landing fixed before it has a null bare side, never one judged where
+    # it stands; its bare certificate is null; a judgment on a known line under a rule with no certified term has an empty one
+    lie=restate(dec,(d[0],('judged',None,False,d[0][3]),d[2]))
+    ok('A258 on an unknown line a decision that landed nowhere has a null bare side and a null bare certificate; on a known line, a rule with no certified term gives an empty one; a side judged where it stands bare is refused',
+       d[1] is None and d[0][3][5] is None and result(st0)[4][0][2][5]==() and b.check(lie)==('refused','differs'))
+    # ---- draft 8
+    # A266: a truth whose verdict's at is a block the bare chain doesn't hold in its own reach: the judged decision it
+    # states is unknown bare there, as verdicts section 4 reads it, never judged onto another block
+    b=Bk(genesis(J4,{'charter':RC,'main':cert(1,C1)},[RV])); m=b.m; cb,w=via(b,[('seat/s9',None,('seat','ks9',EVERY))]); s9=('seat',cb,'s9')
+    b1=b.land(s9,None,change=[('z',None,1)]); b2=b.land(s0,None,change=[('z',1,None)]); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); v=b.verdict(s2,p)
+    tr=b.prove([v],('truth',v)); t=result(tr); lie=restate(tr,(t[0],t[1][:1]+(False,)+t[1][2:])) if t[1] is not None else None
+    ok('A266 a truth whose verdict names a block the bare chain doesn\'t hold: true, its judged decision open with rulings and null bare, marked by the waiver; claiming it known bare is refused',
+       None not in (cb,b1,b2,v) and acc(b.check(tr)) and t[0] is True and t[1][:2]==(True,None) and m.ids[w] in t[1][2] and all(o[2]==5 for o in t[1][3]) and lie is not None and b.check(lie)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

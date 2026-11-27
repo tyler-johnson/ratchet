@@ -237,8 +237,15 @@ type Again<'f> = dyn FnMut(usize, Option<(&View, crate::view::Place)>) + 'f;
 pub(crate) struct Truth {
     /// Whether it is true; `None` under a version this kernel lacks.
     pub(crate) truth: Option<bool>,
-    /// Whether the judged decision was open bare in its own reach, which nobody signs.
+    /// Whether the judged decision was open bare in its own reach, which nobody signs: unknown onto a
+    /// block that isn't on the bare chain there.
     pub(crate) bare: Tri,
+    /// Whether it was open with rulings inert and the line as it is in its own reach: what marks are
+    /// found against (verdicts §4). Known; where the line doesn't differ bare there, `bare`.
+    pub(crate) half: Tri,
+    /// For a proposal on another commons than the charter, whether the block it names is on the bare
+    /// chain in its own reach: genesis always is (verdicts §4).
+    pub(crate) on_bare_chain: bool,
 }
 
 /// Every event held, and nothing that isn't one. Events are admitted only after all they refer to, so any
@@ -305,9 +312,9 @@ pub struct Ledger {
     pub(crate) bare_valid: BTreeMap<usize, Option<BareValid>>,
     /// Reports valid bare, by their block, rising.
     pub(crate) bare_reports: BTreeMap<Digest, Vec<usize>>,
-    /// Reports valid with rulings inert, the line as it is, by their block, rising: those whose own line
-    /// isn't unknown bare, where nothing is read without rulings.
-    pub(crate) half_reports: BTreeMap<Digest, Vec<usize>>,
+    /// Evidence whose own line differs bare: the commons other than the charter whose block, not
+    /// genesis, its `at` names isn't one bare in its own reach (judging §4).
+    pub(crate) unbare: BTreeMap<usize, BTreeSet<Vec<u8>>>,
 }
 
 impl Ledger {
@@ -358,7 +365,7 @@ impl Ledger {
             bare_charters: vec![Twin::Same],
             bare_valid: BTreeMap::new(),
             bare_reports: BTreeMap::new(),
-            half_reports: BTreeMap::new(),
+            unbare: BTreeMap::new(),
             genesis: genesis.clone(),
         };
         let mut first = Charter {
@@ -706,6 +713,10 @@ impl Ledger {
                 if let Some(own) = &version {
                     let offered = self.evidence.entry(evidence.obligation).or_default();
                     offered.add(at, evidence, own);
+                    if self.differs(record.line) {
+                        let unbare = self.unbare_of(at, evidence, &own.commons, record.line);
+                        self.unbare.insert(at, unbare);
+                    }
                 }
             }
             Body::Vouch(_) => self.vouches.push(at),
@@ -853,6 +864,43 @@ impl Ledger {
             Body::Verdict(verdict) => is_proposal(&verdict.proposal),
             _ => true,
         }
+    }
+
+    /// Bare, the commons other than the charter whose block, not genesis, evidence's `at` names isn't one
+    /// bare in its own reach: the block the event named reports, by its id, is one where it is on the bare
+    /// chain there, unless the bare line is unknown there, or some report of it there is valid bare.
+    fn unbare_of(
+        &self,
+        at: usize,
+        evidence: &Evidence,
+        commons: &[u8],
+        line: usize,
+    ) -> BTreeSet<Vec<u8>> {
+        let reach = self.closure([at]);
+        let view =
+            (!self.unknown(line)).then(|| View::in_mode(self, reach.clone(), line, Mode::Bare));
+        let named = std::iter::once((commons, &evidence.at.base))
+            .chain(evidence.at.heads.iter().map(|(c, b)| (c.as_slice(), b)));
+        let mut out = BTreeSet::new();
+        for (of, named) in named {
+            if of == CHARTER || *named == self.genesis.id {
+                continue;
+            }
+            let block = self
+                .position(named)
+                .and_then(|p| self.valid.get(&p))
+                .map(|v| v.block);
+            let bare = block.is_some_and(|block| {
+                let chain = view.as_ref().map(|v| v.chain_of(of));
+                let on = chain.is_some_and(|c| c.iter().any(|b| *b == block));
+                let reports = self.bare_reports.get(&block).into_iter().flatten();
+                on || reports.into_iter().any(|r| reach.has(*r))
+            });
+            if !bare {
+                out.insert(of.to_vec());
+            }
+        }
+        out
     }
 
     /// The version evidence was made on, if it can be made and every slice's root is its own.
@@ -1994,9 +2042,6 @@ impl Ledger {
         if let Some(valid) = &ruled {
             self.add_block(valid.block, report);
             self.reports.entry(valid.block).or_default().push(at);
-            if !self.unknown(line) {
-                self.half_reports.entry(valid.block).or_default().push(at);
-            }
             if bare.is_none() {
                 self.bare_reports.entry(valid.block).or_default().push(at);
             }

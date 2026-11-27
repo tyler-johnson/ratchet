@@ -1,4 +1,4 @@
-"""The rules of docs/proofs.md, draft 6: complete proofs, their bytes, and their checker. Built on
+"""The rules of docs/proofs.md, draft 8: complete proofs, their bytes, and their checker. Built on
 research/verdicts/model.py, loaded as it is into a private copy (which loads the judging and blocks models the same way),
 so nothing there changes. Some of its rules are taught here, in this copy only, as the bytes have them: a report naming
 another commons' proposal is judged nowhere (proofs section 13 proposes it for verdicts section 6); a vouch's seat is no
@@ -220,6 +220,13 @@ class Model(V.Model):
             b=e.body; ch=s.line(s.reach[n]&~(1<<n)); new=None if ch is None else s.apply(ch.state,b['change'])
             b['root']=root_of(new) if new is not None and idroot(s,new)==e.wire[0][6]['root'] else None
         return super().charter_block(n)
+    OFF='off the bare chain'
+    def mode_call(s,kind,f,p,R,ch,*a):
+        """Judging's, and for a truth's judged decision whose verdict's at is a block the bare chain doesn't hold in the
+        verdict's own reach, marked OFF in what it adds: its bare half is unknown, since verdicts section 4 reads that
+        decision bare only where the block is on the bare chain there."""
+        if kind=='full' and a and isinstance(a[-1],tuple) and len(a[-1])>2 and a[-1][2]==s.OFF: return UNK
+        return super().mode_call(kind,f,p,R,ch,*a)
     deem=False
     def open(s,p,R,ch=None,below=None):
         if s.deem and s.E[p].body['commons']=='charter': return True           # held_version: only the decision deemed open
@@ -352,13 +359,16 @@ def chain_versions(m,p,R,ch):
     for h,bid in chain_needs(m,p,R,ch)+bw: out|=status_versions(m,X,bid,h,R,ch)
     return out
 def truth_judgment(m,v,I):
-    """The judged decision a verdict states, in its own reach, or None where its at names nothing it could be judged on."""
+    """The judged decision a verdict states, in its own reach, or None where its at names nothing it could be judged on.
+    Bare, where its at names a block the bare chain doesn't hold there, that decision is unknown (verdicts section 4)."""
     b=m.E[v].body; p=b['p']; r=m.reach[v]&~(1<<v); ch=m.line(r); X=m.E[p].body['commons']; below=None
     if X=='charter': ok=b['at']==V.last_change(ch)
     else:
         c=m.chain(r,X,ch)[0] if X in ch.pins else []
         ok=b['at'] in c; below=c.index(b['at'])+1 if ok else None
-    return enc(m.judge(p,r,ch,below,None,True),I) if ok else None
+    if not ok: return None
+    if X!='charter' and not m.on_bare_chain(v): return enc(m.jd(p,r,ch,below,False,(None,True,m.OFF)),I)
+    return enc(m.judge(p,r,ch,below,None,True),I)
 def standing(m,R,ch,g):
     """Whether a grant's next event, reaching R, would be full there so far as its grant goes, and what it may do."""
     gr=m.grants[g]; path=gr['path']; mine=[j for j in bits(R) if m.E[j].under==g]

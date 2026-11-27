@@ -3,15 +3,17 @@ bare results are computed in a mode with rulings inert; this builds that world i
 it with rulings, as the model judges anything. Each event is admitted again in order. A waiver or set-aside stays an
 event and does nothing. A charter block that is no longer a charter block there, its decision closed or its change no
 longer applying, stands as a checkpoint at its place with its pins, and the seats it set have no authority: their events
-count for nothing. Every event says what it said, about what it read: evidence was made on the version its at names, as
-it was made; a pin of a commons that world's charter lacks is none.
+count for nothing. Every event says what it said, about what it read: evidence it can hold as made is made on the version
+its at names in that world, derived there; a pin of a commons that world's charter lacks is none.
 
-That world can't hold every event honestly. Evidence whose at names a block of another commons that isn't one there, or a
+That world can't hold every event honestly. Evidence whose at names a block of another commons that isn't one there (the
+block its event reports, by its id, on the chain there in the evidence's reach or with a report valid there), or a
 charter block that holds otherwise there a name in a range the evidence is judged by, read what the rulings changed: what
 it would have said there, nobody can know. Its own test of that, made here from the two worlds and not the model's, is
-placed(). Where some evidence can't be placed, five worlds are built: the evidence left out, read by range on that
-world's version, made on every version, and each of those two with its result turned over; a value is known only where
-all five give it. Then every
+placed(). Where some evidence can't be placed, five worlds are built: the evidence left out; read by range on that
+world's version; made on every version that agrees with what it read of what that world holds as made, the charter and
+what isn't a block there matching anything; and each of those two with its result turned over. A value is known only
+where all five give it. Then every
 known bare value the model gives, each judgment's bare result and states, each block's bare status and chain and each
 event's bare level, must be known here and the same; a value the model gives as unknown and this finds known is counted,
 never a mismatch. And every waiver or set-aside whose removal alone changes a result in any of its worlds must be named
@@ -56,14 +58,36 @@ def world_of(M):
             keep=b['pins']; b['pins']={X:v for X,v in keep.items() if 'commons/'+X in new}   # pins stand, of the commons it has
             try: return super().charter_block(n)
             finally: b['pins']=keep
+        def here(s,n,Y,j):
+            """Whether a block of a commons other than the charter that evidence's at names is one here: the block the
+            event it names reports, by its id, where in the evidence's own reach it is on the chain here or a report of it
+            is valid here; genesis unless the charter in force in the evidence's own reach has that commons with rulings
+            and not here."""
+            R=s.reach[n]; c=s.line(R)
+            if j!=G:
+                bid=B.block_id(s.E[j].body)
+                if c is not None and Y in c.pins and bid in s.chain(R,Y,c)[0]: return True
+                return any(i in s.valid and s.valid[i][0]==bid for i in bits(R))
+            c0=s.m0.line(s.m0.reach[n])
+            return c is not None and ('commons/'+Y in c.state or 'commons/'+Y not in c0.state)
+        def mani_of(s,n):
+            """The manifests evidence n's at names here: a block of another commons by the block its event reports, where
+            that block is one here."""
+            def f(j,X):
+                if X=='charter' or j==G: return s.mani(j,X)
+                e=s.E[j]
+                return s.manifest(B.block_id(e.body)) if e is not None and e.kind=='block' and e.body['commons']==X and s.here(n,X,j) else None
+            return f
         def placed(s,n):
-            """Whether this world can hold evidence as it was made: every block of another commons its at names is one
-            here, and no slice it is judged by, of a charter block its at names, has in its range a name whose entry the
-            charter there holds otherwise here (for a names slice, a name one holds and the other doesn't)."""
+            """Whether this world can hold evidence as it was made: its at names a version here (every block of another
+            commons it names is one here, and its change applies to its base here), and no slice it is judged by, of the
+            charter block its at names, has in its range a name whose entry the charter there holds otherwise here (for a
+            names slice, a name one holds and the other doesn't)."""
             e=s.E[n]; b=e.body; p=b['p']; X=s.m0.E[p].body['commons'] if p is not None else b.get('commons'); at={X:b['base']}
             for Y,j in b['heads']: at[Y]=j
             for Y,j in at.items():
-                if Y!='charter' and j!=G and j not in s.valid: return False
+                if Y!='charter' and not s.here(n,Y,j): return False
+            if s.derive_at(n,s.mani_of(n)) is None: return False
             if 'charter' not in at: return True
             j=at['charter']; A=s.m0.gen if j==G else s.m0.blocks[j].state; Bm=s.gen if j==G else s.blocks[j].state
             d=defs(s.m0).get(b['ob'])
@@ -74,22 +98,38 @@ def world_of(M):
                 if any(inr(k,lo,hi) for k in diff): return False
             return True
         def at_of(s,n):
-            """Evidence's version in this world: as it was made, where this world can hold it. Where it can't, the way this
-            world was built says: left out, or read by range on what its at names here (its slices' roots were checked
-            where it was made, and an event stays one), its result as made or turned over. With no version here it counts
-            for nothing."""
+            """Evidence's version in this world: where this world can hold it as it was made, the version its at names
+            here, derived in this world (its slices' roots were checked where it was made, and an event stays one). Where it
+            can't, the way this world was built says: left out; read by range on what its at names here; or made on every
+            version that agrees with what it read of what this world holds as made, the charter and what isn't a block here
+            matching anything; its result as made or turned over. With no version here it counts for nothing."""
             if n not in s.m0.ats: return super().at_of(n)
-            if s.placed(n): s.ats[n]=s.m0.ats[n]; return s.ats[n]
+            if s.placed(n): V=s.derive_at(n,s.mani_of(n)); s.ats[n]=V; return V
             s.unplaced.add(n)
             if s.way=='out': s.ats[n]=NONE; return NONE
             if s.way.endswith('over'): b=s.E[n].body; b['result']={'pass':'fail','fail':'pass'}.get(b['result'],b['result'])
-            if s.way.startswith('every'): s.ats[n]=s.m0.ats[n]; return s.ats[n]
-            V=s.derive_at(n,s.mani); s.ats[n]=V if V is not None else NONE; return s.ats[n]
+            if s.way.startswith('every'):
+                b=s.E[n].body; p=b['p']; X=s.m0.E[p].body['commons'] if p is not None else b.get('commons'); dt={'charter'}
+                for Y,j in ((X,b['base']),)+tuple(b['heads']):
+                    if Y!='charter' and not s.here(n,Y,j): dt.add(Y)
+                if X in dt: dt.add(None)
+                V=Loose(s.m0.ats[n]); V.doubt=frozenset(dt); s.ats[n]=V; return V
+            V=s.derive_at(n,s.mani_of(n)); s.ats[n]=V if V is not None else NONE; return s.ats[n]
         def made(s,j,V):
-            if s.way.startswith('every') and j in s.unplaced: return True                # made on whatever version is judged
+            A=s.ats.get(j)
+            if isinstance(A,Loose):                                                      # made on every version that agrees
+                dt=A.doubt
+                return A[0]==V[0] and (None in dt or root_of(A[1])==root_of(V[1])) and all(Y in dt or Y in V[2] and root_of(M)==root_of(V[2][Y]) for Y,M in A[2].items())
             return super().made(j,V)
+        def match(s,j,sl,V):
+            A=s.ats.get(j); da=getattr(A,'doubt',()); dv=getattr(V,'doubt',())
+            if not da and not dv: return super().match(j,sl,V)
+            return A is not None and all(of in da or of in dv or s.get(A,of) is not None and s.get(V,of) is not None and s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v) for of,lo,hi,v in sl)
     return World
 NONE=(None,None,{})                                                                # no version: never of an obligation's commons
+class Loose(tuple):
+    """A version as evidence was made, with the parts this world can't hold as made (doubt) matching anything."""
+    doubt=frozenset()
 WAYS=('out','by-range','by-range-over','everywhere','everywhere-over')
 def rebuild(m0,M,inert=False,muted=(),way='out'):
     """The world from m0's events, admitted again in order. None if some event that was one isn't one there."""

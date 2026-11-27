@@ -102,6 +102,14 @@ M=[
 ('        else: n=UNK if Vu and s.count(*E,V|Vu,gone)>=r[2] else False','        else: n=UNK if Vu else False','bare, an unknown verdict leaves a count unknown though all of them would fall short'),
 ("        return 'held' if lo=='held' else 'unmatched' if lo is True else UNK if lo is UNK else st","        return 'held' if lo=='held' else 'unmatched' if lo is True or lo is UNK else st",'bare, a re-judgment at a pin whose result is unknown unmatches'),
 ("                if js: return s.lowest(js) if st=='matched' else st","                if js and st!='held': return s.lowest(js) if st=='matched' else st",'a kernel lacking a version passes over a held block naming the proposal'),
+# draft 16: unknown is exact
+("s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK","s.ownbare[j]=jd['bare']","bare, a verdict's judged decision read onto a block bare isn't on its chain"),
+("(s.inforce(s.blocks[a]) is not True or bool(s.differs(a,'full')))","(s.inforce(s.blocks[a]) is not True and bool(s.differs(a,'full')))",'bare, a charter verdict naming a change in force bare is known, whatever its charter there'),
+("            if st in('matched','held') or st is UNK:\n","            if st=='matched' or st is UNK or st=='held' and not s.BARE:\n",'a kernel lacking a version passes over a block held only bare'),
+("        for _,J in s.pin_judgments(evs,X,h,ch,kind):\n","        for _,J in s.pin_judgments(evs,X,h,ch):\n","a block's marks with the line as it is take its pin's re-judgment bare"),
+# draft 17: the judgment against which marks are found, and the listed known tests
+("        own=s.ownhalf if s.HALF else s.ownbare\n","        own=s.ownbare\n",'half mode reads a verdict\'s judged decision on the bare line'),
+("                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue","                if v in gone or not inside(v) or s.level(j,R,ch)!=2 or (ruled or not(s.vunknown(j) or own.get(j) is UNK or jd['open'] is UNK)) and v not in L: continue",'bare, an unknown verdict from a voice not live where the proposal was made counts as unknown'),
 ]
 # Deleted for draft 13: a bare status reading the pin's re-judgments with rulings (the bare status is now the status in
 # bare mode, and no longer reads left_out's bare flag), and a charter block's maker among its judges on the bare line (no

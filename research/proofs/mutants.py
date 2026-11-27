@@ -101,6 +101,10 @@ M=[
 ('    return (STATUS.index(st),None if bst is UNK else STATUS.index(bst),',"    return (STATUS.index(st),STATUS.index('unmatched') if bst is UNK else STATUS.index(bst),",'an unknown bare status shown unmatched'),
 ("    return (bool(ok),listed(m,g) if gr['sound'] else (),None if m.twin(ch) is UNKLINE else","    return (bool(ok),listed(m,g) if gr['sound'] else (),False if m.twin(ch) is UNKLINE else",'a standing on an unknown line shown not standing bare'),
 ('        pb=m.bare_permits(p,R,g); res=(bool(m.permits(p,R,g)),Jd,None if pb is UNK else bool(pb))','        pb=m.bare_permits(p,R,g); res=(bool(m.permits(p,R,g)),Jd,bool(pb is not UNK and pb))','an act unknown bare shown not permitted bare'),
+# draft 7: unknown is exact
+("            if t_ is UNKLINE: b=None\n","",'a bare certificate on an unknown line is empty'),
+# draft 8
+("    if X!='charter' and not m.on_bare_chain(v): return","    if False: return","a truth's judged decision read bare onto a block the bare chain doesn't hold"),
 ]
 # Deleted for draft 5, argued: a judgment's bare half needing no version of its own (a version in force bare is one the
 # line was under with rulings until a change of version not in force bare, judged under it, so wherever the bare half's

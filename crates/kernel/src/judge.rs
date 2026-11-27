@@ -94,6 +94,32 @@ struct Counted<'e> {
     carries: bool,
 }
 
+/// How evidence is counted (judging §3, §4): as it said; or, for evidence unknown bare, as a pass or as
+/// a fail, whichever it would have said, or as a fail only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Said,
+    Either,
+    Fail,
+}
+
+/// Bare, the parts of a version that evidence unknown bare read as the record can't hold them, which
+/// match anything (judging §4): the charter always, every commons whose block it names isn't one bare,
+/// and the proposed version where its own commons is among them.
+struct Doubt {
+    proposed: bool,
+    commons: BTreeSet<Vec<u8>>,
+}
+
+impl Doubt {
+    fn has(&self, of: Option<&[u8]>) -> bool {
+        match of {
+            None => self.proposed,
+            Some(commons) => self.commons.contains(commons),
+        }
+    }
+}
+
 /// An obligation's state on the version judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -107,9 +133,12 @@ pub enum State {
     Met,
     /// Otherwise.
     Unmet,
-    /// Bare only: what the record can't say, the evidence it rests on having read what a charter ruling
-    /// changed, or whether it binds resting on a block whose bare status is unknown (judging §4).
+    /// Bare only: what the record can't say, some evidence that read what a charter ruling changed bearing
+    /// on it, or whether it binds resting on a block whose bare status is unknown (judging §4).
     Unknown,
+    /// Bare only: unknown, but a known fail is current, which no pass silences, so not met. Its name is
+    /// `unknown` (judging §4).
+    UnknownNotMet,
 }
 
 impl State {
@@ -121,7 +150,7 @@ impl State {
             State::Refuted => "refuted",
             State::Met => "met",
             State::Unmet => "unmet",
-            State::Unknown => "unknown",
+            State::Unknown | State::UnknownNotMet => "unknown",
         }
     }
 }
@@ -873,7 +902,8 @@ impl<'a> View<'a> {
         out
     }
 
-    /// Whether evidence counts on an obligation for a proposal, judged by what it is judged by.
+    /// Whether evidence counts on an obligation for a proposal, judged by what it is judged by, read as
+    /// it said or, unknown bare, as either or as a fail. An unable counts for nothing either way.
     fn countable(
         &self,
         at: usize,
@@ -881,6 +911,7 @@ impl<'a> View<'a> {
         d: &Obligation,
         gone: &BTreeSet<Digest>,
         reads: &[Read],
+        reading: Reading,
     ) -> Option<()> {
         let version = self.ledger.versions.get(&at)?;
         let (seat, name) = self.seat_of(at)?;
@@ -897,12 +928,14 @@ impl<'a> View<'a> {
         if !may.may(&named("evidence/", &evidence.kind), &d.region) {
             return None;
         }
-        let heard = match evidence.outcome {
-            Outcome::Pass => {
-                self.level_at(at) == Level::Full && self.live_voices(self.line).contains(&voice)
-            }
-            Outcome::Fail => self.level_at(at) >= Level::Closing && self.heard(at, voice, gone),
-            Outcome::Unable => false,
+        let pass =
+            || self.level_at(at) == Level::Full && self.live_voices(self.line).contains(&voice);
+        let fail = || self.level_at(at) >= Level::Closing && self.heard(at, voice, gone);
+        let heard = match (evidence.outcome, reading) {
+            (Outcome::Unable, _) => false,
+            (_, Reading::Either) => pass() || fail(),
+            (_, Reading::Fail) | (Outcome::Fail, Reading::Said) => fail(),
+            (Outcome::Pass, Reading::Said) => pass(),
         };
         if !heard {
             return None;
@@ -965,10 +998,7 @@ impl<'a> View<'a> {
     }
 
     /// Whether evidence was made on a version: its proposed root, and the root of every commons it names.
-    fn made_on(&self, at: usize, other: &Version) -> bool {
-        let Some(own) = self.ledger.versions.get(&at) else {
-            return false;
-        };
+    fn made_on(own: &Version, other: &Version) -> bool {
         let same = |a: &Manifest, b: &Manifest| a.root(Root::Full) == b.root(Root::Full);
         own.commons == other.commons
             && same(&own.proposed, &other.proposed)
@@ -1052,53 +1082,106 @@ impl<'a> View<'a> {
         out
     }
 
-    /// Bare, where the line differs: if some evidence that counts on an obligation, by section 3's table
-    /// as it was made, is unknown, the evidence that counts and is known. Otherwise none.
-    fn unknown_evidence(&self, d: &Obligation, gone: &BTreeSet<Digest>) -> Option<Vec<usize>> {
-        if self.mode != Mode::Bare || !self.differs() {
-            return None;
+    /// Bare, where the line differs: the version known evidence is read on (judging §4), the one its
+    /// `at` names on the bare line, each charter block as the bare line holds it: for a charter
+    /// proposal its base and so its proposed version, and otherwise its `charter` head. `None` where
+    /// there is none: its change doesn't apply to its base there, or the line is unknown there.
+    fn bare_version(&self, at: usize) -> Option<Rc<Version>> {
+        if let Some(found) = self.facts.bare_versions.borrow().get(&at) {
+            return found.clone();
         }
-        let offered = self.ledger.evidence.get(&d.id)?;
-        let (mut known, mut unknown) = (Vec::new(), false);
-        for at in offered.all.iter().copied().filter(|at| self.set.has(*at)) {
-            let Some(evidence) = self.evidence(at) else {
-                continue;
+        let found = self.find_bare_version(at).map(Rc::new);
+        self.facts
+            .bare_versions
+            .borrow_mut()
+            .insert(at, found.clone());
+        found
+    }
+
+    fn find_bare_version(&self, at: usize) -> Option<Version> {
+        let l = self.ledger;
+        let own = l.versions.get(&at)?;
+        let evidence = self.evidence(at)?;
+        let text = |block: &Digest| {
+            let index = l.charter_index(block)?;
+            l.bare_charter(index).map(|c| c.text.manifest.clone())
+        };
+        let mut out = own.clone();
+        if own.commons == CHARTER {
+            let base = text(&evidence.at.base)?;
+            out.proposed = match evidence.at.proposal.and_then(|p| l.event(&p)) {
+                Some(event) => match &event.body {
+                    Body::Proposal(proposal) => base.apply(&proposal.change)?,
+                    _ => return None,
+                },
+                None => base.clone(),
             };
-            let reads = self.judged_by(at, evidence, d);
-            if self.countable(at, evidence, d, gone, &reads).is_none() {
-                continue;
-            }
-            if self.unknown_ev(at, evidence, &reads) {
-                unknown = true;
-            } else {
-                known.push(at);
-            }
+            out.current.insert(CHARTER.to_vec(), base);
+        } else if let Some((_, head)) = evidence
+            .at
+            .heads
+            .iter()
+            .find(|(c, _)| c.as_slice() == CHARTER)
+        {
+            out.current.insert(CHARTER.to_vec(), text(head)?);
         }
-        unknown.then_some(known)
+        Some(out)
+    }
+
+    /// The version evidence is read on here: bare where the line differs, the one its `at` names on the
+    /// bare line; otherwise the one it was made on.
+    fn read_on<R>(&self, at: usize, f: impl FnOnce(&Version) -> R) -> Option<R> {
+        if self.mode == Mode::Bare && self.differs() {
+            return self.bare_version(at).map(|v| f(&v));
+        }
+        self.ledger.versions.get(&at).map(f)
+    }
+
+    /// Bare, whether a block of a commons other than the charter that evidence's `at` names is one: any
+    /// but genesis as its own reach found it (`Ledger::unbare_of`); genesis unless the charter in force in the
+    /// evidence's own reach has that commons with rulings and not bare, or the bare line is unknown there.
+    fn block_bare(&self, at: usize, commons: &[u8], block: &Digest) -> bool {
+        let l = self.ledger;
+        if *block != l.genesis().id {
+            return !l.unbare.get(&at).is_some_and(|c| c.contains(commons));
+        }
+        let Some(line) = l.record(at).map(|r| r.line) else {
+            return false;
+        };
+        let has = |c: &crate::ledger::Charter| c.text.commons.contains(commons);
+        l.bare_charter(line)
+            .is_some_and(|bare| has(bare) || !l.charter(line).is_some_and(has))
+    }
+
+    /// The commons evidence's `at` names, and the block each.
+    fn named_by<'e>(
+        commons: &'e [u8],
+        evidence: &'e Evidence,
+    ) -> impl Iterator<Item = (&'e [u8], &'e Digest)> {
+        std::iter::once((commons, &evidence.at.base))
+            .chain(evidence.at.heads.iter().map(|(c, b)| (c.as_slice(), b)))
     }
 
     /// Bare, whether evidence read what a charter ruling changed, so that what it would have said can't
-    /// be said (judging §4): a block of another commons its `at` names isn't one bare, or a slice it is
-    /// judged by of a charter block its `at` names holds, in its range, a name that block holds otherwise
-    /// bare.
+    /// be said (judging §4): its `at` names no version on the bare line (a block of another commons it
+    /// names isn't one bare, or its change doesn't apply to its base there), or a slice it is judged by
+    /// of the charter block its `at` names holds, in its range, a name that block holds otherwise bare.
     fn unknown_ev(&self, at: usize, evidence: &Evidence, reads: &[Read]) -> bool {
         let l = self.ledger;
         let genesis = l.genesis().id;
         let Some(commons) = l.versions.get(&at).map(|v| v.commons.as_slice()) else {
             return false;
         };
-        let named = std::iter::once((commons, &evidence.at.base))
-            .chain(evidence.at.heads.iter().map(|(c, b)| (c.as_slice(), b)));
         let mut charter = None;
-        for (of, block) in named {
+        for (of, block) in Self::named_by(commons, evidence) {
             if of == CHARTER {
                 charter = Some(*block);
-                continue;
-            }
-            let valid = l.position(block).is_some_and(|b| self.seen(b).is_some());
-            if *block != genesis && !valid {
+            } else if !self.block_bare(at, of, block) {
                 return true;
             }
+        }
+        if self.bare_version(at).is_none() {
+            return true;
         }
         let Some(block) = charter.filter(|b| *b != genesis) else {
             return false;
@@ -1106,7 +1189,6 @@ impl<'a> View<'a> {
         let Some(index) = l.charter_index(&block) else {
             return false;
         };
-        // A charter block in an evidence's reach is on a line a bare view reads, so never unknown.
         let (Some(ruled), Some(bare)) = (l.charter(index), l.twin(index)) else {
             return false;
         };
@@ -1117,7 +1199,84 @@ impl<'a> View<'a> {
         })
     }
 
-    /// An obligation's state on a version, and the evidence current there.
+    /// Bare, the parts of evidence unknown bare that the record can't hold as made.
+    fn doubt(&self, at: usize, evidence: &Evidence, own: &Version) -> Doubt {
+        let mut commons: BTreeSet<Vec<u8>> = [CHARTER.to_vec()].into_iter().collect();
+        for (of, block) in Self::named_by(&own.commons, evidence) {
+            if of != CHARTER && !self.block_bare(at, of, block) {
+                commons.insert(of.to_vec());
+            }
+        }
+        Doubt {
+            proposed: commons.contains(&own.commons),
+            commons,
+        }
+    }
+
+    /// Whether every slice evidence is judged by has the same root in two versions, a part in doubt
+    /// matching anything, there or not.
+    fn carries_loosely(&self, reads: &[Read], from: &Version, to: &Version, doubt: &Doubt) -> bool {
+        reads.iter().all(|(of, names, view)| {
+            let of = of.as_deref();
+            doubt.has(of)
+                || match (from.get(of), to.get(of)) {
+                    (Some(a), Some(b)) => {
+                        self.sliced(a, names, *view) == self.sliced(b, names, *view)
+                    }
+                    _ => false,
+                }
+        })
+    }
+
+    /// Bare, whether evidence unknown bare could bear on a state on a version, its parts in doubt
+    /// matching anything, there or not (judging §4): made on it, or carrying to it.
+    fn bears(&self, at: usize, evidence: &Evidence, reads: &[Read], version: &Version) -> bool {
+        let Some(own) = self.ledger.versions.get(&at) else {
+            return false;
+        };
+        let doubt = self.doubt(at, evidence, own);
+        let same = |a: &Manifest, b: &Manifest| a.root(Root::Full) == b.root(Root::Full);
+        let made = own.commons == version.commons
+            && (doubt.proposed || same(&own.proposed, &version.proposed))
+            && own.current.iter().all(|(c, m)| {
+                doubt.has(Some(c)) || version.current.get(c).is_some_and(|o| same(m, o))
+            });
+        made || !evidence.unpinned && self.carries_loosely(reads, own, version, &doubt)
+    }
+
+    /// Bare, the passes current on a version only by carrying that evidence unknown bare, as a fail,
+    /// could contradict, either way round, its parts in doubt matching anything (judging §4): it carrying
+    /// to the version the pass is read on, or the pass to its own.
+    fn silences(
+        &self,
+        at: usize,
+        evidence: &Evidence,
+        reads: &[Read],
+        carried: &[&Counted],
+    ) -> BTreeSet<usize> {
+        let Some(own) = self.ledger.versions.get(&at) else {
+            return BTreeSet::new();
+        };
+        let doubt = self.doubt(at, evidence, own);
+        let pinned = !evidence.unpinned;
+        let silenced = |pass: &&&Counted| {
+            self.read_on(pass.at, |there| {
+                // A pass current only by carrying is never unpinned.
+                pinned && self.carries_loosely(reads, own, there, &doubt)
+                    || self.carries_loosely(&pass.reads, there, own, &doubt)
+            }) == Some(true)
+        };
+        carried
+            .iter()
+            .filter(silenced)
+            .map(|pass| pass.at)
+            .collect()
+    }
+
+    /// An obligation's state on a version, and the evidence current there. Bare, where the line differs,
+    /// it is computed from the evidence known bare, each read on the bare line; it is unknown where
+    /// some evidence unknown bare that would count could bear on it, and then not met where a known fail
+    /// is current, since no pass silences a fail (judging §4).
     fn state(
         &self,
         d: &Obligation,
@@ -1127,30 +1286,41 @@ impl<'a> View<'a> {
         aside: &BTreeMap<usize, Vec<usize>>,
         waived: bool,
     ) -> (State, Vec<usize>) {
-        let l = self.ledger;
         let gone = self.apart(d.apart, p, proposal);
-        // Bare, where some evidence that counts read what a charter ruling changed, the state rests on what
-        // can't be said.
-        if let Some(known) = self.unknown_evidence(d, &gone) {
-            return (State::Unknown, known);
-        }
+        let bare = self.mode == Mode::Bare && self.differs();
+        // Bare, a pass may be made on the version judged or carry there only on the bare line, so every
+        // one is read.
+        let offered = if bare {
+            let all = self.ledger.evidence.get(&d.id).map(|o| o.all.iter());
+            all.into_iter().flatten().copied().collect()
+        } else {
+            self.offered(d, version)
+        };
         let mut counted: Vec<Counted> = Vec::new();
-        for at in &self.offered(d, version) {
+        let mut unknown = Vec::new();
+        for at in &offered {
             if !self.set.has(*at) || aside.contains_key(at) {
                 continue;
             }
             let Some(evidence) = self.evidence(*at) else {
                 continue;
             };
+            let reads = self.judged_by(*at, evidence, d);
+            if bare && self.unknown_ev(*at, evidence, &reads) {
+                unknown.push((*at, evidence, reads));
+                continue;
+            }
             // A pass matters only where it was made or carries, since only fails contradict: so the
             // cheap test of its roots comes before its level.
-            let reads = self.judged_by(*at, evidence, d);
-            let made = self.made_on(*at, version);
+            let made = self.read_on(*at, |own| Self::made_on(own, version)) == Some(true);
             let carries = !evidence.unpinned && self.holds_in(*at, &reads, version);
             if evidence.outcome == Outcome::Pass && !carries && !made {
                 continue;
             }
-            if self.countable(*at, evidence, d, &gone, &reads).is_some() {
+            if self
+                .countable(*at, evidence, d, &gone, &reads, Reading::Said)
+                .is_some()
+            {
                 counted.push(Counted {
                     at: *at,
                     evidence,
@@ -1160,17 +1330,16 @@ impl<'a> View<'a> {
                 });
             }
         }
-        let carries = |one: &Counted, other: &Version| {
-            !one.evidence.unpinned && self.holds_in(one.at, &one.reads, other)
+        let carries = |one: &Counted, other: usize| {
+            !one.evidence.unpinned
+                && self.read_on(other, |v| self.holds_in(one.at, &one.reads, v)) == Some(true)
         };
-        let own = |at: usize| l.versions.get(&at);
         // Only a pass is silenced: by a counting fail where either would carry to the other's version.
         let contradicted = |one: &Counted| {
             one.evidence.outcome == Outcome::Pass
                 && counted.iter().any(|other| {
                     other.evidence.outcome == Outcome::Fail
-                        && (own(other.at).is_some_and(|v| carries(one, v))
-                            || own(one.at).is_some_and(|v| carries(other, v)))
+                        && (carries(one, other.at) || carries(other, one.at))
                 })
         };
         let current: Vec<&Counted> = counted
@@ -1178,21 +1347,59 @@ impl<'a> View<'a> {
             .filter(|one| one.made || one.carries && !contradicted(one))
             .collect();
         let outcomes = |o: Outcome| current.iter().filter(move |c| c.evidence.outcome == o);
-        let passes: BTreeSet<Digest> = outcomes(Outcome::Pass)
-            .filter_map(|c| self.seat_of(c.at).map(|(s, _)| self.voice(&s)))
-            .collect();
         let fails = outcomes(Outcome::Fail).count() > 0;
+        // The state the known evidence gives, with some current passes left out.
+        let known = |quiet: &BTreeSet<usize>| {
+            let passes: BTreeSet<Digest> = outcomes(Outcome::Pass)
+                .filter(|c| !quiet.contains(&c.at))
+                .filter_map(|c| self.seat_of(c.at).map(|(s, _)| self.voice(&s)))
+                .collect();
+            if !passes.is_empty() && fails {
+                State::Disputed
+            } else if fails {
+                State::Refuted
+            } else if self.count(&passes, &gone) >= d.at_least {
+                State::Met
+            } else {
+                State::Unmet
+            }
+        };
         let at: Vec<usize> = current.iter().map(|c| c.at).collect();
+        // Bare, what it rests on can't be said where evidence unknown bare that would count bears on it,
+        // or where leaving out every pass it could silence, all at once, changes the state.
+        if !unknown.is_empty() {
+            let bears = unknown.iter().any(|(u, evidence, reads)| {
+                self.countable(*u, evidence, d, &gone, reads, Reading::Either)
+                    .is_some()
+                    && self.bears(*u, evidence, reads, version)
+            });
+            let silenced = || {
+                let carried: Vec<&Counted> = outcomes(Outcome::Pass)
+                    .filter(|c| !c.made)
+                    .copied()
+                    .collect();
+                let mut quiet = BTreeSet::new();
+                for (u, evidence, reads) in &unknown {
+                    let fail = self.countable(*u, evidence, d, &gone, reads, Reading::Fail);
+                    if fail.is_some() {
+                        quiet.extend(self.silences(*u, evidence, reads, &carried));
+                    }
+                }
+                !quiet.is_empty() && known(&quiet) != known(&BTreeSet::new())
+            };
+            if bears || silenced() {
+                let state = if fails {
+                    State::UnknownNotMet
+                } else {
+                    State::Unknown
+                };
+                return (state, at);
+            }
+        }
         let state = if waived {
             State::Waived
-        } else if !passes.is_empty() && fails {
-            State::Disputed
-        } else if fails {
-            State::Refuted
-        } else if self.count(&passes, &gone) >= d.at_least {
-            State::Met
         } else {
-            State::Unmet
+            known(&BTreeSet::new())
         };
         (state, at)
     }
@@ -1748,6 +1955,7 @@ impl<'a> View<'a> {
             Rule::Met => Tri::all(judged.states.values().map(|s| match s.state {
                 State::Unknown => Tri::Unknown,
                 State::Met | State::Waived => Tri::True,
+                // Unknown but not met, with the rest.
                 _ => Tri::False,
             })),
             Rule::Changes { names, rule } => {
@@ -1942,10 +2150,11 @@ impl<'a> View<'a> {
             if self.level_at(k) != Level::Full || truth.truth != Some(true) {
                 continue;
             }
-            let signed = if ruled {
-                Tri::known(verdict.open)
-            } else {
-                truth.bare
+            // Half, with the line as it is: its judged decision so in its own reach (verdicts §4).
+            let signed = match self.mode {
+                Mode::Ruled => Tri::known(verdict.open),
+                Mode::Bare => truth.bare,
+                Mode::Half => truth.half,
             };
             if signed == Tri::False {
                 continue;
@@ -1980,9 +2189,11 @@ impl<'a> View<'a> {
     }
 
     /// Bare, whether a verdict was judged by what a charter ruling changed, so whether it would count
-    /// can't be said (verdicts §4): on the charter, the block its `at` names isn't in force bare with the
-    /// same charter; otherwise the block its `at` names isn't one bare, or the charter in force in its own
-    /// reach holds its rule entry or kernel version otherwise bare.
+    /// can't be said (verdicts §4): the bare line is unknown in its own reach; on the charter, the block
+    /// its `at` names isn't known to be in force bare, or holds bare a charter that differs from its
+    /// charter with rulings; otherwise the block its `at` names isn't on the bare chain in its own reach
+    /// (genesis always is), or the charter in force there holds its rule entry or kernel version
+    /// otherwise bare.
     fn vunknown(&self, k: usize, verdict: &Verdict, commons: &[u8]) -> bool {
         let l = self.ledger;
         let Some(line) = l.record(k).map(|r| r.line) else {
@@ -2012,11 +2223,7 @@ impl<'a> View<'a> {
         if entry(ruled) != entry(twin) {
             return true;
         }
-        if verdict.at == genesis {
-            return false;
-        }
-        let reach = self.reach_of(k);
-        !self.valid_of(&verdict.at).iter().any(|r| reach.has(*r))
+        !l.truths.get(&k).is_some_and(|t| t.on_bare_chain)
     }
 
     /// Whether a verdict says what the kernel computes in its own reach, which is this view: the judged
@@ -2027,10 +2234,12 @@ impl<'a> View<'a> {
         let unknown = Truth {
             truth: None,
             bare: Tri::False,
+            half: Tri::False,
+            on_bare_chain: false,
         };
         let falsely = Truth {
             truth: Some(false),
-            bare: Tri::False,
+            ..unknown
         };
         if !l.judges_under(self.line) {
             return unknown;
@@ -2060,15 +2269,31 @@ impl<'a> View<'a> {
             }
         };
         let decided = self.judgment_as(p, below, None, true);
+        let half = self
+            .judged_kind((p, below, None, true, false), Kind::Half)
+            .bare;
         let says = (verdict.rule, verdict.kernel, verdict.open);
         let is = (
             self.rule_digest(self.line, &proposal.commons),
             l.version(self.line),
             decided.open,
         );
+        // Onto a block the bare chain here doesn't hold, the judged decision bare is unknown.
+        let on_bare_chain = verdict.at == l.genesis().id
+            || !l.unknown(self.line)
+                && (self.sibling(Kind::Full).chain_of(&proposal.commons))
+                    .iter()
+                    .any(|b| *b == verdict.at);
+        let charter = proposal.commons == CHARTER;
         Truth {
             truth: Some(says == is),
-            bare: decided.bare,
+            bare: if charter || on_bare_chain {
+                decided.bare
+            } else {
+                Tri::Unknown
+            },
+            half,
+            on_bare_chain,
         }
     }
 

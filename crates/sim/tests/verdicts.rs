@@ -29,22 +29,15 @@ fn the_kernel_judges_verdicts_as_the_model_does() {
     let worlds = file["worlds"].as_array().unwrap();
     assert_eq!(worlds.len(), answers.len());
     let mut t = Tally::default();
-    let (mut scenarios, mut refused, mut lacking, mut skipped) = (0, 0, 0, 0);
-    let mut seen = std::collections::BTreeSet::new();
+    let (mut scenarios, mut refused, mut lacking) = (0, 0, 0);
     for (n, (world, answer)) in worlds.iter().zip(&answers).enumerate() {
-        // The dump records every model made, the worlds `research/judging/oracle.py` rebuilds with
-        // rulings inert included: those aren't ledgers a kernel can hold.
-        if worlds::rebuilt(world, &mut seen) {
-            skipped += 1;
-            continue;
-        }
         scenarios += usize::from(world["scenario"].as_bool().unwrap_or(false));
         refused += usize::from(!answer["fit"].as_bool().unwrap());
         lacking += usize::from(!world["impl"].is_null());
         check(&mut t, n, world, answer, &defs);
     }
     println!(
-        "{} worlds ({skipped} rebuilt by the oracle skipped, {scenarios} from scenarios, {refused} geneses refused, {lacking} on a kernel lacking a version), {} events, {} held, {} verdicts, {} levels, {} judgments ({} by the lowest of several reports), {} obligation states ({} binding one way only), {} bare statuses ({} unlike the status), {} queries whose line differs bare, {} bare values unknown, {} verdicts counted, {} reports judged again at a pin ({} marks there), {} block marks, {} acts: {} differences",
+        "{} worlds ({scenarios} from scenarios, {refused} geneses refused, {lacking} on a kernel lacking a version), {} events, {} held, {} verdicts, {} levels, {} judgments ({} by the lowest of several reports), {} obligation states ({} binding one way only), {} bare statuses ({} unlike the status), {} queries whose line differs bare, {} bare values unknown, {} verdicts counted, {} reports judged again at a pin ({} marks there), {} block marks, {} acts: {} differences",
         worlds.len(),
         t.events,
         t.held,

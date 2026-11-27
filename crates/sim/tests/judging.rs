@@ -17,29 +17,37 @@ fn the_kernel_judges_as_the_model_does() {
         std::env::var(var)
             .unwrap_or_else(|_| format!("{}/../../vectors/{file}", env!("CARGO_MANIFEST_DIR")))
     };
-    let file: J =
-        serde_json::from_slice(&std::fs::read(path("WORLDS", "judging.json")).unwrap()).unwrap();
-    let answers: Vec<J> =
-        serde_json::from_slice(&std::fs::read(path("ANSWERS", "judging-answers.json")).unwrap())
-            .unwrap();
+    compare(
+        &path("WORLDS", "judging.json"),
+        &path("ANSWERS", "judging-answers.json"),
+    );
+}
+
+/// Worlds the model's scenarios don't reach, built by its own `Book` and dumped as `dump.py` dumps
+/// scenarios: unknown evidence that could only silence a pass current by carrying, as made or unpinned,
+/// either way round (judging §4, P127); and a fail naming, at genesis, a commons that exists neither
+/// way, which is known bare.
+#[test]
+fn the_kernel_judges_where_unknown_evidence_bears_as_the_model_does() {
+    let here = |file: &str| format!("{}/tests/worlds/{file}", env!("CARGO_MANIFEST_DIR"));
+    compare(&here("bears.json"), &here("bears-answers.json"));
+}
+
+fn compare(worlds: &str, answers: &str) {
+    let file: J = serde_json::from_slice(&std::fs::read(worlds).unwrap()).unwrap();
+    let answers: Vec<J> = serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();
     let defs = Defs::new(&file["obligations"]);
     let worlds = file["worlds"].as_array().unwrap();
     assert_eq!(worlds.len(), answers.len());
     let mut t = Tally::default();
-    let (mut scenarios, mut refused, mut skipped) = (0, 0, 0);
-    let mut seen = std::collections::BTreeSet::new();
+    let (mut scenarios, mut refused) = (0, 0);
     for (n, (world, answer)) in worlds.iter().zip(&answers).enumerate() {
-        // A world `research/judging/oracle.py` rebuilt from another isn't a ledger a kernel can hold.
-        if worlds::rebuilt(world, &mut seen) {
-            skipped += 1;
-            continue;
-        }
         scenarios += usize::from(world["scenario"].as_bool().unwrap_or(false));
         refused += usize::from(!answer["fit"].as_bool().unwrap());
         check(&mut t, n, world, answer, &defs);
     }
     println!(
-        "{} worlds ({skipped} rebuilt by the oracle skipped, {scenarios} from scenarios, {refused} geneses refused), {} events, {} levels, {} judgments ({} by the lowest of several reports), {} obligation states ({} binding one way only), {} bare statuses ({} unlike the status), {} queries whose line differs bare, {} bare values unknown: {} differences",
+        "{} worlds ({scenarios} from scenarios, {refused} geneses refused), {} events, {} levels, {} judgments ({} by the lowest of several reports), {} obligation states ({} binding one way only), {} bare statuses ({} unlike the status), {} queries whose line differs bare, {} bare values unknown: {} differences",
         worlds.len(),
         t.events,
         t.levels,

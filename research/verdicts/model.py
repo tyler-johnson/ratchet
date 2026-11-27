@@ -1,4 +1,4 @@
-"""The rules of docs/verdicts.md, draft 15: verdicts, certificates and the `certified` term. Built on
+"""The rules of docs/verdicts.md, draft 17: verdicts, certificates and the `certified` term. Built on
 research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
 there changes. Five of its plain functions learn the new term and kind in that copy only.
 
@@ -54,7 +54,7 @@ def last_change(c):
     return c.at
 class Model(J.Model):
     def __init__(s,genesis,evs,impl=None,kernels=(1,2,3)):
-        s.forced={}; s.truth={}; s.ownbare={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set(); s.bunknown=set(); s.hunknown=set(); s._runknown=None
+        s.forced={}; s.truth={}; s.ownbare={}; s.ownhalf={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set(); s.bunknown=set(); s.hunknown=set(); s._runknown=None
         ks=s.kernels; listed=bool(ks) and all(isinstance(v,int) and v>=1 for v in ks) and all(a<b for a,b in zip(ks,ks[1:]))   # rising, none twice
         s.badk=not listed or 'kernel' in genesis and not(kernel_ok(genesis['kernel']) and genesis['kernel'][1] in ks)
         super().__init__(genesis,evs); s.fit=s.fit and not s.badk
@@ -249,17 +249,25 @@ class Model(J.Model):
         return a
     def vunknown(s,j):
         """Bare, whether a verdict was judged by what a charter ruling changed, so whether it would count can't be said:
-        for the charter, the block its at names isn't in force bare with the same charter; otherwise the block its at
-        names isn't one bare, or the charter in force in its own reach holds its rule entry or kernel version otherwise
-        bare."""
+        the bare line is unknown in its own reach; for the charter, the block its at names isn't known to be in force bare
+        or holds, bare, a charter that differs from its charter with rulings in any entry; otherwise the block its at names
+        isn't on the bare chain in its own reach (genesis always is), or the charter in force in its own reach holds its
+        rule entry or kernel version otherwise bare."""
         if not s.BARE or s.HALF: return False
         key=('vunk',j)
         if key in s.memo: return s.memo[key]
         b=s.E[j].body; X=s.E[b['p']].body['commons']; cv=s.ruled_call(s.line,s.reach[j]&~(1<<j)); t=s.twin(cv); a=b['at']
         if t is UNKLINE: out=True
         elif X=='charter': out=a!=G and a in s.blocks and (s.inforce(s.blocks[a]) is not True or bool(s.differs(a,'full')))
-        else: out=any(cv.state.get(k)!=t.state.get(k) for k in ('rule/'+X,'kernel')) or a!=G and not any(e in s.valid and s.valid[e][0]==a for e in bits(s.reach[j]))
+        else: out=any(cv.state.get(k)!=t.state.get(k) for k in ('rule/'+X,'kernel')) or not s.on_bare_chain(j)
         s.memo[key]=out; return out
+    def on_bare_chain(s,j):
+        """Whether the block a verdict on another commons than the charter names is on the bare chain in its own reach:
+        genesis always is. Its judged decision bare there, onto that block, is read only where it is."""
+        b=s.E[j].body; a=b['at']; X=s.E[b['p']].body['commons']; r=s.reach[j]&~(1<<j)
+        if a==G: return True
+        c=s.bare_chain(r,X,s.ruled_call(s.line,r)) if not s.BARE else s.chain(r,X,s.line(r)) if s.line(r) is not UNKLINE else UNK
+        return c is not UNK and a in c[0]
     def true(s,j):
         """Whether a verdict says what the kernel computes in its own reach: the judged decision with the change put
         onto the block it names, and the rule and kernel version in force there. Fixed once it is an event. Also keeps
@@ -273,7 +281,8 @@ class Model(J.Model):
                 c=s.chain(r,X,ch)[0] if X in ch.pins else []
                 ok=b['at'] in c; below=c.index(b['at'])+1 if ok else None
             if ok:
-                jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare']
+                jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK   # onto a block bare isn't on its chain: unknown
+                s.ownhalf[j]=s.ruled_call(s.jd,p,r,ch,below,False,(None,True),'half')['bare']   # with the line as it is: what marks are found against
                 ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')
             s.truth[j]=ok
         return s.truth[j]
@@ -284,12 +293,14 @@ class Model(J.Model):
         charter block from its own to this one, and, ruled, signing open; bare, the judged decision open bare in its own
         reach. Here it must be open, ruled or bare. Bare is the mode: on the bare line, the block judged, the rule and the
         version are the bare line's; a verdict judged by what a charter ruling changed (vunknown), or whose judged decision
-        bare in its own reach or here is UNK, is UNK, unless something known stops it counting."""
+        bare in its own reach or here is UNK, is UNK, unless something known stops it counting. In half mode, where marks
+        are found, its judged decision in its own reach is read the same way, rulings inert and the line as it is, and
+        none is UNK."""
         ruled=not s.BARE; key=('judges',r,p,R,ch.at,below,orderer,ruled)
         if key in s.memo: return s.memo[key]
         _,sc,t,ap,_=r; E,_=s.graph(R,ch); gone=s.apart(ap,p,ch,E)|(frozenset([orderer]) if orderer is not None else frozenset())
         jd=s.judge(p,R,ch,below,None,True); X=s.E[p].body['commons']; V=set(); used=set(); Vu=set()
-        own=s.ownbare
+        own=s.ownhalf if s.HALF else s.ownbare
         if jd['open'] is not False:
             at=s.onto(p,R,ch,below); path=s.path(ch)
             subj=s.apart(('subjects',),p,ch,E) if sc=='subjects' else None

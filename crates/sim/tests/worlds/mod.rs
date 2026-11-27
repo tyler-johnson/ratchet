@@ -1076,41 +1076,6 @@ fn ids_of(w: &World, list: &J) -> BTreeSet<Digest> {
         .collect()
 }
 
-/// Whether a world is one `research/judging/oracle.py` rebuilt from a scenario's, which a dump that records
-/// every model made writes too: the same inputs as a world before it, which adds nothing, or a scenario's
-/// charter block followed by the checkpoint the oracle forces in its place, under the same grant at the
-/// same place in its chain, which no kernel holds in that order.
-pub fn rebuilt(world: &J, seen: &mut BTreeSet<String>) -> bool {
-    let inputs = [
-        &world["genesis"],
-        &world["impl"],
-        &world["kernels"],
-        &world["events"],
-    ];
-    if !seen.insert(serde_json::to_string(&inputs).unwrap()) {
-        return true;
-    }
-    // Only a scenario asks the oracle.
-    if world["scenario"] != true {
-        return false;
-    }
-    let events = world["events"].as_array().unwrap();
-    let charter = |e: &J| e["kind"] == "block" && e["body"]["commons"] == "charter";
-    events.windows(2).any(|pair| {
-        let (a, b) = (&pair[0], &pair[1]);
-        charter(a)
-            && charter(b)
-            && a["under"] == b["under"]
-            && a["seq"] == b["seq"]
-            && a["body"]["prev"] == b["body"]["prev"]
-            && a["body"]["change"]
-                .as_array()
-                .is_some_and(|c| !c.is_empty())
-            && b["body"]["change"].as_array().is_some_and(Vec::is_empty)
-            && b["body"]["proposal"].is_null()
-    })
-}
-
 /// A bare value in the model's answers: a bool, or "unknown".
 pub fn tri(value: &J) -> Tri {
     match value {
@@ -1205,6 +1170,15 @@ fn verdicts(
             decided,
         );
         let got = view.counted(&w.ids[at], None, None);
+        // The same verdicts as pairs, bare none read as empty.
+        let pairs = got.as_ref().map(|terms| {
+            let pair = |c: &kernel::Counted| [c.ruled.clone(), c.bare.clone().unwrap_or_default()];
+            terms.iter().map(pair).collect::<Vec<_>>()
+        });
+        if view.certified(&w.ids[at], None, None) != pairs {
+            t.differences
+                .push(format!("world {n}: {place}: certified, as counted"));
+        }
         counted(t, n, w, &place, got, &answer["certified"][p]);
     }
     for (commons, chain) in answer["chains"].as_object().unwrap() {

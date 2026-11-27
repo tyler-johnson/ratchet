@@ -1,4 +1,4 @@
-"""The rules of docs/judging.md, draft 10: obligations, evidence, rulings, counting and the rule language. Built on
+"""The rules of docs/judging.md, draft 12: obligations, evidence, rulings, counting and the rule language. Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -8,10 +8,11 @@ at one name: a rotation continues it, and counting and voting work on voices.
 
 Bare is one computation: the same rules with every waiver and set-aside left out, everywhere. The model runs it as a mode
 (bare_call), with its own memory: rulings are inert, the blocks below are read by their bare statuses, and the charter
-line is read bare, each charter block in force bare, read as a checkpoint at its place, or unknown (twin). Evidence is
-read bare as it was made; evidence that read what a charter ruling changed is unknown bare (unknown_ev), and so is
-whatever rests on it: a bare value is True, False or UNK, combined by Kleene's rules, and a charter block whose bare
-decision is UNK leaves the bare line unknown from there on (UNKLINE)."""
+line is read bare, each charter block in force bare, read as a checkpoint at its place, or unknown (twin). Evidence that
+read nothing a charter ruling changed is read bare on the version its at names on the bare line (bare_at); evidence that
+did is unknown bare (unknown_ev), and so is whatever it bears on (bears): a bare value is True, False or UNK, combined by
+Kleene's rules, exactly, and a charter block whose bare decision is UNK leaves the bare line unknown from there on
+(UNKLINE)."""
 import os, sys, types
 _p=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','blocks','model.py')
 B=types.ModuleType('blocks'); exec(compile(open(_p).read(),_p,'exec'),B.__dict__)
@@ -27,6 +28,7 @@ if 'ratchet_unknown' not in sys.modules:                                       #
     _u.Unknown=Unknown; _u.UNK=Unknown('unknown'); _u.UNKLINE=Unknown('an unknown line'); sys.modules['ratchet_unknown']=_u
 UNK=sys.modules['ratchet_unknown'].UNK                                          # a bare result, state, status or level
 UNKLINE=sys.modules['ratchet_unknown'].UNKLINE                                  # the bare charter at and after a block whose bare decision is UNK
+UNKNM=object()                                                                  # from state() only: UNK, and a known fail is current, so not met
 def AND(xs):
     """Kleene's and: False if any is, else UNK if any is, else True. Evaluated in order, and stops at the first False."""
     u=False
@@ -287,7 +289,7 @@ class Model(B.Model):
         """Bare, whether a report is valid, and matched: as at admission, on the bare line."""
         e=s.E[n]
         if e.kind!='block' or not isinstance(e.body,dict) or e.body.get('commons')=='charter': return None
-        if s.ruled_call(s.line,s.reach[n]&~(1<<n)) is not None and s.twin(s.ruled_call(s.line,s.reach[n]&~(1<<n))) is UNKLINE: return None   # never read where the line is known
+        if not s.HALF and s.ruled_call(s.line,s.reach[n]&~(1<<n)) is not None and s.twin(s.ruled_call(s.line,s.reach[n]&~(1<<n))) is UNKLINE: return None   # never read where the line is known; half mode never reads the bare line
         keep=s.memo; s.memo={}                                                         # judged with itself left out
         try: v=s.bare_call(s.world_block,n)
         finally: s.memo=keep
@@ -384,9 +386,41 @@ class Model(B.Model):
             if view not in('full','names') or not rng_ok(lo,hi) or s.get(V,of) is None or s.rr(s.get(V,of),lo,hi,view)!=root: return None
         s.ats[n]=V; return V
     def at(s,j):
-        """The version evidence was made on, bare too: it says what it said, about what it read. Where what it read
-        differs bare, it is unknown bare instead (unknown_ev), and never read on the bare line."""
+        """The version evidence was made on. Bare, evidence known bare is read on the version its at names on the bare
+        line (bare_at): nothing it is judged by differs there, so it says what it said. Evidence unknown bare is never read
+        so: its version as made is read only to say what it could bear on (bears)."""
+        if s.BARE and not s.HALF: return s.bare_at(j)
         return s.ats[j]
+    def bare_mani(s,n,j,X):
+        """The manifest a base or head of evidence n names, on the bare line: a charter block as its twin holds it, a block
+        of another commons as it is where that block is one bare (block_bare); None where there is none."""
+        if X=='charter':
+            if j==G: return s.gen
+            t=s.twin(s.blocks[j]) if j in s.blocks else None
+            return None if t is None or t is UNKLINE else t.state
+        if j==G: return {}
+        e=s.E[j]
+        return s.manifest(B.block_id(e.body)) if e.kind=='block' and e.body['commons']==X and s.block_bare(n,X,j) else None
+    def bare_at(s,j):
+        """The version evidence's at names on the bare line, or None if there is none."""
+        key=('bat',j)
+        if key not in s.memo: s.memo[key]=s.derive_at(j,lambda k,X: s.bare_mani(j,k,X))
+        return s.memo[key]
+    def block_bare(s,j,Y,k):
+        """Bare, whether a block of a commons other than the charter that evidence's at names is one. The at names a block
+        event; the block is the block it reports, by its id: one bare where, in the evidence's own reach, it is on the bare
+        chain (none is where the bare line there is unknown), or a report of it is valid bare. Genesis is one unless the
+        charter in force in the evidence's own reach has that commons with rulings and not bare, or the bare line there is
+        unknown."""
+        if k!=G:
+            key=('bb',j,Y,k)
+            if key not in s.memo:
+                bid=B.block_id(s.E[k].body); R=s.reach[j]; t=s.line(R)
+                on=t is not None and t is not UNKLINE and bid in s.chain(R,Y,t)[0]
+                s.memo[key]=on or any(s.E[i] is not None and s.E[i].kind=='block' and s.E[i].body.get('commons')==Y and B.block_id(s.E[i].body)==bid and i in s.valid for i in bits(R))
+            return s.memo[key]
+        c=s.ruled_call(s.line,s.reach[j]); t=s.twin(c)
+        return t is not UNKLINE and ('commons/'+Y in t.state or 'commons/'+Y not in c.state)
     def differs(s,j,view):
         """The names whose entries a charter block, or genesis, holds otherwise bare: for a names view, the names one holds
         and the other doesn't."""
@@ -397,16 +431,18 @@ class Model(B.Model):
         if view=='names': return set(A)^set(Bm)
         return {n for n in set(A)|set(Bm) if A.get(n)!=Bm.get(n)}
     def unknown_ev(s,j,d):
-        """Bare, whether evidence read what a charter ruling changed, so the record can't say what it would have been: a
-        block of another commons its at names isn't one bare, or a slice it is judged by of a charter block its at names
-        holds, in its range, a name that block holds otherwise bare. Only in bare mode on the bare line; never at a version
-        made before the line differs bare, since nothing there differs."""
+        """Bare, whether evidence read what a charter ruling changed, so the record can't say what it would have been: its
+        at names no version on the bare line (a block of another commons it names isn't one bare, or its change doesn't
+        apply to its base there), or a slice it is judged by of the charter block its at names holds, in its range, a name
+        that block holds otherwise bare. Only in bare mode on the bare line; never at a version made before the line
+        differs bare, since nothing there differs."""
         if not s.BARE or s.HALF: return False
         key=('unk',j)
         if key in s.memo: return s.memo[key]
         b=s.E[j].body; p=b['p']; X=s.E[p].body['commons'] if p is not None else b.get('commons'); named={X:b['base']}
         for Y,k in b['heads']: named[Y]=k
-        out=any(k!=G and k not in s.valid for Y,k in named.items() if Y!='charter')        # bare, no report of it is valid
+        out=any(not s.block_bare(j,Y,k) for Y,k in named.items() if Y!='charter')      # bare, it isn't a block
+        if not out and s.bare_at(j) is None: out=True                                     # its version isn't one bare
         if not out and 'charter' in named:
             k=named['charter']
             for of,lo,hi,view in s.eff(j,d):
@@ -665,12 +701,17 @@ class Model(B.Model):
     def made(s,j,V):
         A=s.at(j)
         return A is not None and A[0]==V[0] and root_of(A[1])==root_of(V[1]) and all(Y in V[2] and root_of(M)==root_of(V[2][Y]) for Y,M in A[2].items())
-    def countable(s,j,d,R,ch,gone):
-        e=s.E[j]; b=e.body; x=D(d); seat=s.seat_of(j); A=s.at(j)
+    def countable(s,j,d,R,ch,gone,either=False):
+        """Section 3's table but for currency. either, for evidence unknown bare, read as made: 'either', it counts as a
+        pass or as a fail, whichever it would have said; 'fail', it counts as a fail. Unable still counts for nothing."""
+        e=s.E[j]; b=e.body; x=D(d); seat=s.seat_of(j); A=s.ats[j] if either else s.at(j)
         if A is None: return False                                                     # bare, no version: counts for nothing
         if b['ob']!=oid(d) or b['kind'] not in x['kinds'] or A[0]!=x['commons'] or not inr(seat[2],*x['scope']) or s.vo(seat) in gone: return False
-        l=s.level(j,R,ch)
-        if not(b['result']=='pass' and l==2 and s.vo(seat) in s.live(ch) or b['result']=='fail' and l>=1 and s.heard(j,R,ch,gone)): return False    # a pass only from a live voice
+        l=s.level(j,R,ch); ps=lambda: l==2 and s.vo(seat) in s.live(ch); fl=lambda: l>=1 and s.heard(j,R,ch,gone)
+        if either=='fail': ok=b['result'] in('pass','fail') and fl()
+        elif either: ok=b['result'] in('pass','fail') and (ps() or fl())
+        else: ok=b['result']=='pass' and ps() or b['result']=='fail' and fl()
+        if not ok: return False                                                        # a pass only from a live voice
         sl=s.eff(j,d)
         return all(s.get(A,of) is not None for of,_,_,_ in sl) and covered(sl,x['floor'])
     def heard(s,j,R,ch,gone):
@@ -682,19 +723,54 @@ class Model(B.Model):
         if first is not None: at.append((first.reach&~(1<<first.at),first.up))
         return any(s.count(*s.graph(X,c),{v},gone)>=1 for X,c in at)
     def state(s,d,p,R,ch,V,aside,waived):
-        """An obligation's state on a version, and the evidence current there."""
+        """An obligation's state on a version, and the evidence current there. Bare, it is computed from the evidence known
+        bare; it is unknown where some evidence unknown bare that would count could bear on it (bears), or where leaving
+        out every pass that unknown evidence counted as a fail could silence (silences) changes it; and then UNKNM, not
+        met, where a known fail is current, since no pass silences a fail."""
         x=D(d); E,roots=s.graph(R,ch); gone=s.apart(x['apart'],p,ch,E); i=oid(d)
-        ev=[j for j in bits(R) if s.E[j].kind=='evidence' and s.E[j].body['ob']==i and j not in aside and s.countable(j,d,R,ch,gone)]
-        if any(s.unknown_ev(j,d) for j in ev): return UNK,[j for j in ev if not s.unknown_ev(j,d)]   # bare, it rests on what can't be said
+        cand=[j for j in bits(R) if s.E[j].kind=='evidence' and s.E[j].body['ob']==i and j not in aside]
+        U=[j for j in cand if s.unknown_ev(j,d)]
+        ev=[j for j in cand if j not in U and s.countable(j,d,R,ch,gone)]
         sl={j:s.eff(j,d) for j in ev}; res=lambda j: s.E[j].body['result']
         can=lambda j,W: not s.E[j].body.get('unpinned') and s.match(j,sl[j],W)
         contra=lambda j: res(j)=='pass' and any(res(k)=='fail' and (can(j,s.at(k)) or can(k,s.at(j))) for k in ev)   # only a pass is silenced
         cur=[j for j in ev if s.made(j,V) or can(j,V) and not contra(j)]
         P=[j for j in cur if res(j)=='pass']; F=[j for j in cur if res(j)=='fail']
+        def known(P):
+            if P and F: return 'disputed'
+            if F: return 'refuted'
+            return 'met' if s.count(E,roots,{s.vo(s.seat_of(j)) for j in P},gone)>=x['t'] else 'unmet'
+        if U:                                                                            # bare: what it rests on can't be said
+            carried=[j for j in P if not s.made(j,V)]                                    # current only by carrying: a fail can silence them
+            quiet=set().union(set(),*[s.silences(u,d,carried) for u in U if s.countable(u,d,R,ch,gone,'fail')])
+            if any(s.bears(u,d,V) for u in U if s.countable(u,d,R,ch,gone,'either')) or quiet and known([j for j in P if j not in quiet])!=known(P): return (UNKNM if F else UNK),cur
         if waived: return 'waived',cur
-        if P and F: return 'disputed',cur
-        if F: return 'refuted',cur
-        return ('met' if s.count(E,roots,{s.vo(s.seat_of(j)) for j in P},gone)>=x['t'] else 'unmet'),cur
+        return known(P),cur
+    def doubt(s,j):
+        """Bare, the parts of evidence unknown bare that the record can't hold as made: the charter always, every commons
+        whose block it names isn't one bare, and the proposed version where its own commons is in doubt, a charter
+        proposal's always. The rest it read as made."""
+        b=s.E[j].body; p=b['p']; X=s.E[p].body['commons'] if p is not None else b.get('commons'); out={'charter'}
+        for Y,k in ((X,b['base']),)+tuple(b['heads']):
+            if Y!='charter' and not s.block_bare(j,Y,k): out.add(Y)
+        if X in out: out.add(None)
+        return out
+    def carry(s,j,sl,src,dst,dsrc,ddst):
+        """Whether evidence j's slices sl have the same roots on src and dst, the parts in doubt on either side matching
+        anything."""
+        return not s.E[j].body.get('unpinned') and all(of in dsrc or of in ddst or s.get(src,of) is not None and s.get(dst,of) is not None and s.rr(s.get(src,of),lo,hi,v)==s.rr(s.get(dst,of),lo,hi,v) for of,lo,hi,v in sl)
+    def bears(s,u,d,V):
+        """Whether evidence unknown bare could bear on a state on V, its parts in doubt matching anything, there or not: made
+        on V, or carrying to V."""
+        dt=s.doubt(u); A=s.ats[u]; sl=s.eff(u,d)
+        if A[0]==V[0] and (None in dt or root_of(A[1])==root_of(V[1])) and all(Y in dt or Y in V[2] and root_of(M)==root_of(V[2][Y]) for Y,M in A[2].items()): return True
+        return s.carry(u,sl,A,V,dt,())
+    def silences(s,u,d,carried):
+        """The passes current on V only by carrying that evidence unknown bare, counted as a fail, could contradict, either
+        way round: it carrying to the version the pass was made on, or the pass to its own, its parts in doubt matching
+        anything."""
+        dt=s.doubt(u); A=s.ats[u]; sl=s.eff(u,d)
+        return {k for k in carried if s.carry(u,sl,A,s.at(k),dt,()) or s.carry(k,s.eff(k,d),s.at(k),A,(),dt)}
     def asides(s,R,ch):
         """Set-asides that apply, by target: full ones, and closing ones of a pass, which can only close. Bare, none."""
         if s.BARE or s.inert: return {}
@@ -742,7 +818,7 @@ class Model(B.Model):
         rulings, current evidence)."""
         key=('judge1',p,R,ch.at,below,here,x)
         if key in s.memo: return s.memo[key]
-        X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X); out=dict(states={},own={},on=set(),open=False,done=False,V=None,below=below,x=x)
+        X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X); out=dict(states={},own={},on=set(),open=False,done=False,V=None,below=below,x=x,nm=set())
         if not s.can_judge(ch): s.memo[key]=out; return out
         if below is None and not here:                                           # carried out by its own block: as it landed
             ev=s.landed_at(p,R,ch)
@@ -755,7 +831,8 @@ class Model(B.Model):
         for i,d in sorted(obs.items()):
             w=[] if quiet else [j for j in bits(R) if s.E[j].kind=='ruling' and s.E[j].body['say']=='waive' and s.E[j].body['target']==p and s.E[j].body['ob']==i and s.level(j,R,ch)==2 and j not in s.muted]
             st,cur=s.state(d,p,R,ch,V,set(A),bool(w)); bare=st if quiet else s.state(d,p,R,ch,V,set(),False)[0]
-            if i in U: st=bare=UNK                                                 # whether it binds is UNK
+            if st is UNKNM: st=bare=UNK; out['nm'].add(i)                           # unknown, but a known fail is current: not met
+            if i in U: st=bare=UNK; out['nm'].discard(i)                           # whether it binds is UNK
             out['states'][i]=(st,bare,cur); out['own'][i]=set(w)|{r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs}
         if rule is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out
         out['done']=s.done(p,X,R,ch,below); out['on']={r for t,rs in A.items() if s.E[t].kind=='ruling' and s.E[t].body['target']==p for r in rs}
@@ -836,7 +913,7 @@ class Model(B.Model):
         op=r[0]; E,roots=s.graph(R,ch); f=lambda x: s.holds(x,p,R,ch,J,ruled)
         if op=='all': return AND(map(f,r[1:]))
         if op=='any': return OR(map(f,r[1:]))
-        if op=='met': return AND(UNK if v[0 if ruled else 1] is UNK else v[0 if ruled else 1] in('met','waived',None) for v in J['states'].values())   # None: not on it that way
+        if op=='met': return AND(False if i in J.get('nm',()) else UNK if v[0 if ruled else 1] is UNK else v[0 if ruled else 1] in('met','waived',None) for i,v in J['states'].items())   # None: not on it that way
         if op=='changes': return True if not any(inr(n,r[1],r[2]) for n,_,_ in s.E[p].body['change']) else f(r[3])
         if op=='by': return r[1] in ch.live and s.vo(ch.live[r[1]]) in s.yes(p,R,ch,r[2])
         subj=s.apart(('subjects',),p,ch,E) if r[2]=='subjects' else None; gone=s.apart(r[-1],p,ch,E)

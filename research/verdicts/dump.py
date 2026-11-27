@@ -22,11 +22,14 @@ def root_of(m):
     r=_root(m); ROOTS.setdefault(r,sorted(m.items(),key=repr)); return r
 for mod in (J,model,sim,sim.JS0,sim.JS): mod.oid=oid
 for mod in (B,J,model,sim,sim.JS0,sim.JS,sim.JS0.BS,sim.JS.BS): mod.root_of=root_of
-# ---- every model made, with every event offered to it, admitted or not
+# ---- every model made, with every event offered to it, admitted or not; not the worlds research/judging/oracle.py
+# rebuilds with rulings inert to check a scenario, which aren't ledgers a kernel holds
 MODELS=[]
 _init,_admit=model.Model.__init__,model.Model.admit
 def init(s,genesis,evs,impl=None,kernels=(1,2,3)):
-    s.offered=[]; MODELS.append(s); _init(s,genesis,evs,impl,kernels)
+    s.offered=[]
+    if not hasattr(s,'m0'): MODELS.append(s)                                     # a world oracle.py rebuilds is no ledger
+    _init(s,genesis,evs,impl,kernels)
 def admit(s,e):
     s.offered.append(e); return _admit(s,e)
 model.Model.__init__,model.Model.admit=init,admit

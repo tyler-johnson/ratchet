@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 7. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
+Status: draft 9. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
 [verdicts](verdicts.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a
 ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 
@@ -279,9 +279,11 @@ a proposal, `at` names a version that is a block, and 3, then required, says of 
 left out. Evidence is an event only if the proposal's change applies to the base, every `of` names the proposed
 version, the base's commons or one in 2, every range is non-empty, and every slice's root is that manifest's
 restricted to its range in that view: the trie of section 5, of the entries with `from <= name < to`, with `true` for
-each value in the `names` view. Those roots are checked here, once. Bare, judging reads evidence as it was made, and
-compares only the entries in each slice's range at the charter block `at` names, with rulings and bare, to say whether it
-read what a ruling changed ([judging](judging.md) §4).
+each value in the `names` view. Those roots are checked here, once. Bare, judging compares only the entries in each
+slice's range at the charter block `at` names, with rulings and bare, to say whether it read what a ruling changed; where
+it didn't, and `at` names a version on the bare line, it reads the evidence on that version, where its slices' roots are
+the same ([judging](judging.md) §4). There a block event in `at` stands for the block it reports, by its id: bare, that
+block is one where it is on the bare chain or some report of it is valid, whether or not the event named is.
 
 **Lowest id.** Where [judging](judging.md) picks "the first report with the lowest id", ids are compared as byte
 strings, the digest's algorithm number first.

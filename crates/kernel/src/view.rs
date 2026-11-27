@@ -147,6 +147,8 @@ pub(crate) struct Facts {
     pub(crate) plain: RefCell<PlainStates>,
     /// Blocks' first reports.
     firsts: RefCell<BTreeMap<Digest, Rc<Vec<usize>>>>,
+    /// Bare, where the line differs: the version each evidence's `at` names on the bare line.
+    pub(crate) bare_versions: RefCell<BTreeMap<usize, Option<Rc<Version>>>>,
 }
 
 /// The version each proposal is judged on, by the proposal and the height it lands at.
@@ -252,12 +254,9 @@ impl<'a> View<'a> {
             Kind::Half if differs => (&self.half_view, Mode::Half),
             _ => (&self.bare_view, Mode::Bare),
         };
-        // Half reads no report whose own line is unknown bare, so it can share nothing where that line is.
-        let own = match mode {
-            Mode::Bare => differs,
-            _ => self.ledger.unknown(self.line),
-        };
-        let facts = if own {
+        // Half reads every report this view reads (judging §4), so it shares its facts; bare, where the
+        // line differs, reads other reports and levels.
+        let facts = if mode == Mode::Bare && differs {
             Rc::default()
         } else {
             self.facts.clone()
@@ -289,10 +288,6 @@ impl<'a> View<'a> {
                 held: v.held,
             });
         }
-        // Without rulings, nothing is read of a report whose own line is unknown bare.
-        if self.mode == Mode::Half && l.record(at).is_some_and(|r| l.unknown(r.line)) {
-            return None;
-        }
         l.valid.get(&at).map(|v| Seen {
             block: v.block,
             matched: match self.mode {
@@ -310,8 +305,8 @@ impl<'a> View<'a> {
         let l = self.ledger;
         let index = match self.mode {
             Mode::Bare => &l.bare_reports,
-            Mode::Half => &l.half_reports,
-            Mode::Ruled => &l.reports,
+            // Half mode never reads the bare line: a report valid with rulings is valid with them inert.
+            Mode::Half | Mode::Ruled => &l.reports,
         };
         index.get(block).map_or(&[], Vec::as_slice)
     }
@@ -493,9 +488,7 @@ impl<'a> View<'a> {
                 Mode::Bare => full.bare,
             }),
         };
-        // Half reads no report whose own line is unknown bare, nor so its re-judgment.
-        let read = |j: &usize| self.mode != Mode::Half || self.seen(*j).is_some();
-        let again = again.into_iter().flatten().filter(|(j, _)| read(j));
+        let again = again.into_iter().flatten();
         again.map(|(_, r)| open(r)).collect()
     }
 
@@ -1254,10 +1247,7 @@ impl<'a> View<'a> {
 
     /// A block's first reports: as they stood where it was first pinned, or else here.
     pub(crate) fn reports_of(&self, block: &Digest) -> Vec<usize> {
-        let pin = self.first_pin_at(block);
-        // Half, a pin where the bare line is unknown fixed them reading reports half doesn't read.
-        let half = self.mode == Mode::Half && pin.is_some_and(|p| self.ledger.unknown(p));
-        if !half && let Some(found) = self.first_pin(block).and_then(|c| c.reports.get(block)) {
+        if let Some(found) = self.first_pin(block).and_then(|c| c.reports.get(block)) {
             return found.clone();
         }
         if let Some(found) = self.facts.firsts.borrow().get(block) {
