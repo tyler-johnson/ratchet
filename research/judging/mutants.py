@@ -4,7 +4,7 @@ import sim
 SRC=open(__file__.replace('mutants.py','model.py')).read()
 M=[
 # evidence: carry, contradiction, floors, narrowing
-("return all(s.get(V,of) is not None and s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v) for of,lo,hi,v in sl)","return True","carry ignores slices"),
+("return A is not None and all(s.get(V,of) is not None and s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v) for of,lo,hi,v in sl)","return True","carry ignores slices"),
 ("s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v)","s.rr(s.get(A,of),lo,hi,'names')==s.rr(s.get(V,of),lo,hi,'names')","every slice reads names only"),
 ("can=lambda j,W: not s.E[j].body.get('unpinned') and s.match","can=lambda j,W: s.match","unpinned evidence carries"),
 ("if 'narrow/'+e.body['kind'] in s.grants[e.under]['acts'] and e.body['slices']: return", "if e.body['slices']: return", 'anyone narrows'),
@@ -19,23 +19,23 @@ M=[
 ("b['kind'] not in x['kinds'] or ","","any kind counts"),
 ("or not inr(seat[2],*x['scope']) or s.vo(seat) in gone",'or s.vo(seat) in gone','scope of evidence ignored'),
 ("or not inr(seat[2],*x['scope']) or s.vo(seat) in gone","or not inr(seat[2],*x['scope'])","the author's own evidence counts"),
-(" or s.ats[j][0]!=x['commons']","","evidence about another commons counts"),
+(" or A[0]!=x['commons']","","evidence about another commons counts"),
 ("        if P and F: return 'disputed',cur\n","","disputed is refuted"),
 ("return ('met' if s.count(E,roots,{s.vo(s.seat_of(j)) for j in P},gone)>=x['t'] else","return ('met' if len(P)>=x['t'] else",'evidence counted by key'),
 ("or s.rr(s.get(V,of),lo,hi,view)!=root: return None","or False: return None","slice roots unchecked"),
 # rulings
-("if l==2 or l==1 and t.kind=='evidence' and t.body['result']=='pass':","if l>=1:","a closing set-aside of a fail applies"),
-("if l==2 or l==1 and t.kind=='evidence' and t.body['result']=='pass':","if l==2:","a closing set-aside of a pass doesn't"),
-("for r in rs} if st!=bare else set()","for r in rs} if False else set()","no marks"),
-("bare,_=s.state(d,p,R,ch,V,set(),False)","bare,_=s.state(d,p,R,ch,V,set(A),False)","bare state sets aside"),
-("bare,_=s.state(d,p,R,ch,V,set(),False)","bare,_=s.state(d,p,R,ch,V,set(),bool(w))","bare state waives"),
-("s.E[j].body['ob']==i and s.level(j,R,ch)==2]","s.E[j].body['ob']==i and s.level(j,R,ch)>=1]","a closing waiver applies"),
+("if (l==2 or l==1 and t.kind=='evidence' and t.body['result']=='pass') and j not in s.muted:","if l>=1 and j not in s.muted:","a closing set-aside of a fail applies"),
+("if (l==2 or l==1 and t.kind=='evidence' and t.body['result']=='pass') and j not in s.muted:","if l==2 and j not in s.muted:","a closing set-aside of a pass doesn't"),
+("                if a is not None and a[0]!=a[1]: mk|=Jr['own'][i]","                if False: mk|=Jr['own'][i]","no marks"),
+("        if s.BARE or s.inert: return {}\n        key=('aside',R,ch.at)","        key=('aside',R,ch.at)","bare state sets aside"),
+("            w=[] if quiet else [j for j in bits(R)","            w=[] if s.inert else [j for j in bits(R)","bare state waives"),
+("s.E[j].body['ob']==i and s.level(j,R,ch)==2 and j not in s.muted]","s.E[j].body['ob']==i and s.level(j,R,ch)>=1 and j not in s.muted]","a closing waiver applies"),
 ("s.E[j].body['target']==p and s.E[j].body['ob']==i and","s.E[j].body['target']==p and","a waiver waives everything"),
 ("        if out['open']!=out['bare']:\n","        if False:\n","decisions unmarked"),
 ("t.kind=='evidence' or t.kind=='ruling' and t.body['say'] not in SPECIAL","t.kind in('evidence','ruling')","a set-aside of a set-aside"),
 # the rule language
-("return not any(inr(n,r[1],r[2]) for n,_,_ in s.E[p].body['change']) or f(r[3])","return f(r[3])","changes always applies"),
-("return not any(inr(n,r[1],r[2]) for n,_,_ in s.E[p].body['change']) or f(r[3])","return True","changes never applies"),
+("return True if not any(inr(n,r[1],r[2]) for n,_,_ in s.E[p].body['change']) else f(r[3])",'return f(r[3])','changes always applies'),
+("return True if not any(inr(n,r[1],r[2]) for n,_,_ in s.E[p].body['change']) else f(r[3])",'return True','changes never applies'),
 ('return r[1] in ch.live and s.vo(ch.live[r[1]]) in s.yes(p,R,ch,r[2])','return bool(s.yes(p,R,ch,r[2]))','by any seat'),
 (" and j not in A and inside(s.seat_of(j))"," and j not in A","vetoes from anyone"),
 (' and s.vo(s.seat_of(j)) not in gone and s.level(j,R,ch)>=1 for j',' and s.level(j,R,ch)>=1 for j','no veto set apart'),
@@ -76,10 +76,10 @@ M=[
 ("for d in b.get('obliges',()): out[oid(d)]=d","pass","a proposal's own obligations ignored"),
 ("touch=lambda d: D(d)['commons']==X and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)","touch=lambda d: D(d)['commons']==X","an obligation's region ignored"),
 # versions, decisions, kinds
-("        elif below is not None: M=s.manifest(s.chain(R,X,ch)[0][below-1])\n","","landings judged on their own base"),
+("            M=s.manifest(c[below-1]) if len(c)>=below else None\n","            M=None\n","landings judged on their own base"),
 ("            if Y!=X: cur[Y]=s.manifest(s.chain(R,Y,ch)[0][-1])\n","            pass\n","other commons not current"),
-("or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below)","or s.done(p,X,R,ch,below)","dead proposals open"),
-("or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below)","or s.level(p,R,ch)!=2","carried out twice"),
+("if rule is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out","if rule is None: s.memo[key]=out; return out","dead proposals open"),
+("        out['done']=s.done(p,X,R,ch,below); out['on']","        out['done']=False; out['on']","carried out twice"),
 ("for h,bid in enumerate(s.chain(R,X,ch)[0][1:below],1):","for h,bid in enumerate(s.chain(R,X,ch)[0][1:],1):","standing obligations from blocks above a landing"),
 ("and need(e) in g['acts']","","anything covered"),
 ("return s.within(w) and need(e) in s.grants[s.E[w].under]['acts']","return s.within(w)","powerless keys cite"),
@@ -100,14 +100,14 @@ M=[
 ("and all(len(f)==4 and (f[0] is None or f[0] in x['reads']) and",'and all(len(f)==4 and',"a floor on what isn't read"),
 ("E|={(s.vo(s.seat_of(j)),s.vo(s.E[j].body['seat'])) for j in bits(R)","E|={(s.seat_of(j),s.E[j].body['seat']) for j in bits(R)",'vouches by seat, not voice'),
 ('y=s.count(E,roots,{s.vo(x) for x in live if within(x,r[2]) and makes(x,r[1])},gone(r[-1]))', 'y=len({x for x in live if within(x,r[2]) and makes(x,r[1])}-gone(r[-1]))', 'adoption counts seats plainly'),
-('can(j,s.ats[k]) or can(k,s.ats[j])) for k in ev)   # only','can(k,s.ats[j])) for k in ev)   # only','contradiction one way only'),
+('can(j,s.at(k)) or can(k,s.at(j))) for k in ev)   # only','can(k,s.at(j))) for k in ev)   # only','contradiction one way only'),
 ("contra=lambda j: res(j)=='pass' and any(res(k)=='fail' and",'contra=lambda j: any(res(k)!=res(j) and','a pass silences a fail'),
 ("contra=lambda j: res(j)=='pass' and any(res(k)=='fail' and","contra=lambda j: res(j)=='pass' and any(",'agreement contradicts'),
 ('cur=[j for j in ev if s.made(j,V) or can(j,V) and not contra(j)]','cur=[j for j in ev if (s.made(j,V) or can(j,V)) and not contra(j)]',"contradicted evidence doesn't count where it was made"),
 ('b=sorted(ends); names=[x for x in (free(lo,hi) for lo,hi in zip(b,b[1:]+[None])) if x is not None]','b=sorted(ends); names=b','adoption tries names it would refuse'),
 ("makes=lambda x,act: has(x,'rule') and not any(within(x,sc) and s.vo(x) not in gone(ap) for sc,ap in no.get(act,()))", "makes=lambda x,act: has(x,'rule')", 'adoption ignores none on what it counts'),
 ('inside=lambda x: s.vo(x) in subj if subj is not None else inr(x[2],*r[2])','inside=lambda x: True if subj is not None else inr(x[2],*r[2])','subjects as a seat set means everyone'),
-('            at=s.landed(p,R,ch)\n','            at=None\n','landed states drift'),
+("        if below is None and not here: Lr=s.landed_at(p,R,ch); Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)","        if False: Lr=s.landed_at(p,R,ch); Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)",'landed states drift'),
 ('if a<=x<b: x=b','if False: x=b','every name is free'),
 ("in s.grants[e.under]['acts'] and e.body['slices']: return","in s.grants[e.under]['acts']: return",'narrowed with no slices carries everywhere'),
 ('return nones(r[3],nm) if inr(nm,r[1],r[2]) else {}','return nones(r[3],nm)','a none binds outside its region'),
@@ -124,9 +124,64 @@ M=[
 ('return any(s.count(*s.graph(X,c),{v},gone)>=1 for X,c in at)','return any(s.count(*s.graph(X,c),{v})>=1 for X,c in at)','heard ignores apart'),
 ('first=next((c for c in s.path(ch)[1:] if (c.reach>>j)&1),None)','first=next((c for c in s.path(ch)[::-1][:-1] if (c.reach>>j)&1),None)','heard under the last block that reached it'),
 ("and ('sealed' in s.gen or s.could_open(s.root,0))",'and s.could_open(s.root,0)','a sealed genesis is checked'),
-('if js: r=s.reach[js[0]]&~(1<<js[0]); return (p,r,s.line(r),h)','if js: r=s.reach[js[-1]]&~(1<<js[-1]); return (p,r,s.line(r),h)','landed by the last first report'),
-("if s.E[c.at].body['proposal']==p: return (p,c.reach&~(1<<c.at),c.up,None)","if s.E[c.at].body['proposal']==p: return (p,c.reach,c,None)","a charter block's judgment includes itself"),
+("    def lowest(s,js): return js[0]","    def lowest(s,js): return js[-1]","landed by the last first report"),
+("        r=s.reach[ev]&~(1<<ev); return (p,r,s.line(r),","        r=s.reach[ev]; return (p,r,s.line(r),","a charter block's judgment includes itself"),
+# draft 7: bare, the blocks below are read bare too
+('            x=st(R,X,bid,ch)\n',"            x=s.ruled_call(s.status,R,X,bid,getattr(ch,'real',ch))\n",'bare, standing obligations from the ruled statuses below'),
+('        return OR(AND([ISM(st(R,X,b,ch)),',"        return OR(AND([ISM(s.ruled_call(s.status,R,X,b,getattr(ch,'real',ch))),",'bare, carried out by the ruled statuses below'),
+("                if a is None or b is None: mk|=s.brought(i,p,R,ch,below,kind)","                if False: mk|=s.brought(i,p,R,ch,below,kind)","an obligation that binds one way only is unmarked"),
+("st=a[0] if a else None; bare=b[0] if b else None; mk=set()","st=a[0] if a else b[0]; bare=b[0] if b else a[0]; mk=set()","an obligation that binds one way binds both"),
+("open=Jr['open'] if Lr is None else False,bare=Jb['bare'] if Lb is None or Lb is UNK else False","open=Jr['open'] if Lr is None else False,bare=False",'a landing is closed bare, however it landed'),
+("        try: v=s.bare_call(s.world_block,n)","        try: v=s._rvalid.get(n)","bare, a report is matched as it was with rulings"),
+("            if Jr['done']!=Jb['done']: out['mark']|=s.differing(R,s.E[p].body['commons'],ch,below,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)","            if Jr['done']!=Jb['done']: out['mark']|=s.differing(R,s.E[p].body['commons'],ch,below,lambda h,bid: True,kind)","carried out one way only, marked by every block below"),
+# draft 8: bare through the charter, one-way obligations' own rulings, bare landings, rulings below that cancel
+('        if up is c.up:                                                               # the line so far as it is: in force iff open bare\n','        if up is c.up: return c\n        if False:\n','bare, every charter block is in force'),
+('        if o is not UNK and not o: return None\n','        o=True\n',"bare, a charter block's decision isn't judged again"),
+("        return s.BARE and not s.HALF and not s.made_bare(g)","        return False","bare, a seat set only through a ruling keeps its grant"),
+("            if name.startswith('seat/') and name[5:] in t.live: t.ends[t.live.pop(name[5:])]=None","            if False: t.ends[t.live.pop(name[5:])]=None","bare, a seat a block in force bare removes stays live"),
+("Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)   #",'Lb=Lr   #','the bare landing is the landing with rulings'),
+("                mk|=lm                                                                    # the charter line differs bare","                pass","a state the charter line changes is unmarked"),
+("|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|s.read_marks(p,R,ch,below,kind)","a decision the charter line changes names only its own rulings"),
+("|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|lm","rulings below that cancel go unnamed"),
+("                if a is not None and a[0]!=a[1]: mk|=Jr['own'][i]","                if a is not None and b is not None and a[0]!=a[1]: mk|=Jr['own'][i]","a one-way obligation's own rulings go unnamed"),
+("        if kind=='full' and not same: out=s.overlay(out,s.jd(p,R,ch,below,here,x,'half'))","        pass","marks found only against the bare line"),
+('                if p is not None and s.inforce(c) is not True: out|=','                if False: out|=','the charter line has no marks'),
+# draft 9: bare reads what each event names on the bare line, and the rules the round settled
+('        o=s.block_open(n,r,up)  ','        o=s.ruled_call(s.half_call,s.block_open,n,r,c.up)  ',"bare, a charter block's decision judged on the line as it is"),
+("        if not e.covered or s.phantom(path[0]) or","        if not e.covered or s.level(n,s.reach[n],up)!=2 or s.phantom(path[0]) or","bare, a charter block's maker must be full"),
+("        if out['open']!=out['bare']:\n            out['mark']=set().union(","        if True:\n            out['mark']=set().union(","rulings that cancel mark a decision the same both ways"),
+("        binds=lambda d: D(d)['standing'] and D(d)['commons']==X","        binds=lambda d: D(d)['commons']==X","a marked decision reads blocks below by the obligations both list"),
+("        t.pins={X:v for X,v in c.pins.items() if 'commons/'+X in t.state}","        t.pins=c.pins","bare, a commons only a ruling added keeps its chain"),
+("        return s.differing(R,X,ch,None,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)|lm","        return s.differing(R,X,ch,None,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)","a landing on another commons leaves out the line's marks"),
+# draft 10: what read what a charter ruling changed is unknown bare, and unknown is combined by Kleene's rules
+("        if not s.BARE or s.HALF: return False\n        key=('unk',j)","        return False\n        key=('unk',j)",'bare, evidence that read what a ruling changed is known, read as it was made'),
+("        if not s.BARE or s.HALF: return False\n        key=('unk',j)","        return False\n        key=('unk',j)\n    def at(s,j):\n        if not s.BARE or s.HALF: return s.ats[j]\n        return s.derive_at(j,lambda k,X: (s.gen if k==G else s.twin(s.blocks[k]).state if k in s.blocks else None) if X=='charter' else s.mani(k,X))\n    def _p110(s):\n        key=None",'bare, evidence re-read on the bare line, as draft 9 read it'),
+("        out=any(k!=G and k not in s.valid for Y,k in named.items() if Y!='charter')",'        out=False',"bare, evidence on a block that bare isn't one is known"),
+("        if view=='names': return set(A)^set(Bm)\n",'',"bare, a names slice is unknown wherever an entry's content differs"),
+('        if any(s.unknown_ev(j,d) for j in ev): return UNK,','        if False: return UNK,','bare, unknown evidence on an obligation leaves its state known'),
+('            return UNKLINE if ok else None  ','            return t if ok else None  ','bare, a re-read charter block whose decision is unknown is in force'),
+("        if op=='met': return AND(UNK if v[0 if ruled else 1] is UNK","        if op=='met': return AND(True if v[0 if ruled else 1] is UNK",'bare, an unknown state counts as met'),
+("        if op=='any': return OR(map(f,r[1:]))","        if op=='any': x=list(map(f,r[1:])); return UNK if any(y is UNK for y in x) else OR(x)",'bare, any is unknown wherever a term is'),
+('        elif not x: return False\n    return UNK if u else True','        elif not x: return UNK if u else False\n    return UNK if u else True','bare, all is unknown where an earlier term is, though a later one is false'),
+('                if p is not None and s.inforce(c) is not True: out|=','                if p is not None and s.inforce(c) is False: out|=',"the line's marks leave out a block unknown in force bare"),
+('            if i in U: st=bare=UNK  ','            if False: st=bare=UNK  ','bare, an obligation from a block below whose bare status is unknown binds'),
+('            if i in U: st=bare=UNK  ','            if i in U: continue  ',"bare, an obligation from a block below whose bare status is unknown doesn't bind"),
+("            if st=='matched' or st is UNK:\n","            if st=='matched':\n",'bare, a landing passes over a block below whose bare status is unknown'),
+("def ISM(st): return UNK if st is UNK else st=='matched'","def ISM(st): return st=='matched'",'bare, carried out passes over a block whose bare status is unknown'),
+("        return UNK if a is UNK else 'unmatched'","        return 'unmatched'",'bare, a block with a report whose match is unknown is unmatched'),
+('        t=s.twin(ch); return UNK if t is UNKLINE else s.bare_call(s.level,i,R,t)','        t=s.twin(ch); return s.half_call(s.level,i,R,ch) if t is UNKLINE else s.bare_call(s.level,i,R,t)','bare, a level on an unknown line is read on the line as it is'),
 ]
+# Deleted for draft 10 as equivalent, argued: a charter block whose bare decision is unknown taken as in force, or as a
+# checkpoint, where the line before it is as it is (_twin's first branch). There every charter block before it is its own
+# twin, so no charter block any evidence or verdict in its reach names differs bare, no block of another commons is a block
+# with rulings only, and no block below is unknown: its decision bare is never UNK there. Where the line before it differs,
+# bare_block decides, and A215, A217 and A233 catch both readings.
+# Deleted as equivalent, each argued: a landing one way only marked without the blocks that make its change differ, and
+# carried out one way only unmarked (those blocks make its change, so a marked decision names every mark in them anyway,
+# read_marks); matched bare with another change, and matched bare when open with rulings (bare_match is no longer what the
+# bare status reads: that is the status in bare mode, and the blocks model's mutants cover its rules); a charter change
+# applying bare whatever it started from (its decision's own version applies the same change first, and fails the same);
+# and bare, a landing keeping no judgment (where one landed bare, the judgment goes to landed_judgment, never this branch).
 if __name__=='__main__':
     import os
     if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))

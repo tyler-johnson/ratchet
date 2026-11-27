@@ -33,10 +33,10 @@ pub use event::{
 };
 pub use genesis::Genesis;
 pub use id::Digest;
-pub use judge::{Judged, Judgment, State};
+pub use judge::{Judged, Judgment, State, Tri};
 pub use key::{PublicKey, Signature};
 pub use ledger::{Ledger, Refused};
 pub use manifest::{Manifest, Root};
 pub use rule::{Apart, Floor, Obligation, Rule, Seats};
 pub use scope::{Cap, Need, Region};
-pub use view::{Level, View};
+pub use view::{Counted, Level, View};

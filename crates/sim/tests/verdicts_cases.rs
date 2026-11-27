@@ -12,9 +12,9 @@
 
 use kernel::cbor::{Value, encode};
 use kernel::genesis::seat_id;
-use kernel::id::ENTRY;
+use kernel::id::{ENTRY, OBLIGATION};
 use kernel::ledger::Why;
-use kernel::{Body, Digest, Event, Genesis, Ledger, Manifest, Refused, Root, Rule, Verdict};
+use kernel::{Body, Digest, Event, Genesis, Ledger, Manifest, Refused, Root, Rule, Tri, Verdict};
 use sim::make::fields;
 use sim::{Draft, Signer};
 use std::collections::BTreeMap;
@@ -996,4 +996,520 @@ fn an_act_needs_its_share_in_the_reach() {
     assert!(without.certified(&yes, None, None).is_none());
     assert!(without.decided(&q, None).is_none(), "not in the view");
     assert!(g.ledger.reach(&[q]).unwrap().decided(&q, None).is_some());
+}
+
+/// A seat rotated by a charter change that landed only through a waiver of the charter's review continues
+/// its voice with rulings, so its approval counts where the old seat's would. Bare that change isn't in
+/// force, so the new seat doesn't exist and its approval counts for nothing (judging §4, A201).
+#[test]
+fn a_seat_rotated_only_through_a_waiver_is_its_voice_with_rulings_and_nothing_bare() {
+    let review = fields([
+        (0, b("charter")),
+        (1, b("")),
+        (2, Value::Null),
+        (3, list(vec![b("test")])),
+    ]);
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [
+        ("a", everything()),
+        ("b", everything()),
+        ("c", everything()),
+    ];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review)),
+        ("rule/main", encode(&count(2))),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1)], None);
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let p = g.propose(a, &[("x", 1)], &[]);
+    // Rotate c: a new key under the same name.
+    let old = g
+        .entries
+        .iter()
+        .find(|(n, _)| n == "seat/c")
+        .map(|(_, c)| c.clone())
+        .unwrap();
+    let new = seat_content(200, everything());
+    let row = list(vec![
+        b("seat/c"),
+        Digest::of(ENTRY, &old).value(),
+        Digest::of(ENTRY, &new).value(),
+    ]);
+    let body = fields([
+        (0, b("charter")),
+        (1, Manifest::new().root(Root::Full).value()),
+        (2, list(vec![row.clone()])),
+        (3, list(vec![Value::Bytes(new.clone())])),
+    ]);
+    let rotate = g.add(a, "proposal", body, &[]);
+    let yes = g.approve(a, rotate, &[rotate]);
+    let review_id = Digest::of(OBLIGATION, &encode(&review));
+    let waive = fields([
+        (0, b("waive")),
+        (1, list(vec![int(2), rotate.value(), review_id.value()])),
+        (2, Digest::of("why", b"").value()),
+    ]);
+    let waiver = g.add(bb, "ruling", waive, &[rotate]);
+    let mut manifest = Manifest::new();
+    for (name, content) in &g.entries {
+        let content = if name == "seat/c" { &new } else { content };
+        manifest = manifest.with(name.as_bytes(), Some(Digest::of(ENTRY, content)));
+    }
+    let mut pins = kernel::cbor::Map::new();
+    pins.insert(b("main"), genesis.value());
+    let block_body = fields([
+        (0, genesis.value()),
+        (1, list(vec![row])),
+        (2, manifest.root(Root::Full).value()),
+        (3, rotate.value()),
+        (4, Value::Map(pins)),
+    ]);
+    let block = g.add(a, "charter", block_body, &[yes, waiver]);
+    let rotated = seat_id(&block, b"c");
+    g.keys.insert(rotated, 200);
+    g.approve(a, p, &[p]);
+    g.approve(rotated, p, &[p, block]);
+    let view = g.view();
+    assert!(view.line_differs_bare());
+    let judged = view.judge(&p).unwrap();
+    assert_eq!((judged.open, judged.bare), (true, Tri::known(false)));
+    assert!(judged.mark.contains(&waiver), "the line's marks");
+    let approval = view.bare_level(&g.tips[&rotated].1);
+    assert_eq!(approval, Some(Some(kernel::Level::None)));
+}
+
+/// A kernel version set only through a waiver of the charter's review is in force with rulings and not
+/// bare. A kernel that implements only the first judges nothing with rulings there, and judges bare under
+/// the version in force bare, the waiver marking the difference (verdicts §2, A206).
+#[test]
+fn a_version_set_only_through_a_waiver_is_judged_bare_by_a_kernel_lacking_it() {
+    let review = fields([
+        (0, b("charter")),
+        (1, b("")),
+        (2, Value::Null),
+        (3, list(vec![b("test")])),
+    ]);
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review)),
+        ("rule/main", encode(&count(1))),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1), int(2)], Some(&[1]));
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let up = g.amend(a, "kernel", encode(&int(2)), &[]);
+    let yes = g.approve(a, up, &[up]);
+    let review_id = Digest::of(OBLIGATION, &encode(&review));
+    let waive = fields([
+        (0, b("waive")),
+        (1, list(vec![int(2), up.value(), review_id.value()])),
+        (2, Digest::of("why", b"").value()),
+    ]);
+    let waiver = g.add(bb, "ruling", waive, &[up]);
+    let block = g
+        .charter(
+            a,
+            genesis,
+            Some((up, "kernel", encode(&int(2)))),
+            &[yes, waiver],
+        )
+        .unwrap();
+    let p = g.propose(a, &[("x", 1)], &[block]);
+    g.approve(a, p, &[p]);
+    let judged = g.view().judge(&p).unwrap();
+    assert_eq!((judged.open, judged.bare), (false, Tri::known(true)));
+    assert!(judged.mark.contains(&waiver));
+}
+
+// ---- the bare charter line (judging §4, verdicts §2)
+
+/// A charter's entries by name, to make proposals and blocks on it with real roots.
+type Entries = BTreeMap<String, Vec<u8>>;
+
+/// The charter's review, which a change needs met or waived.
+fn review() -> Value {
+    fields([
+        (0, b("charter")),
+        (1, b("")),
+        (2, Value::Null),
+        (3, list(vec![b("test")])),
+    ])
+}
+
+/// Seats that may do anything, the charter's rule its review and one approval, and `rule/main`.
+fn reviewed(names: &[&str], main: Value) -> Group {
+    let seats: Vec<(&str, Vec<Value>)> = names.iter().map(|n| (*n, everything())).collect();
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review())),
+        ("rule/main", encode(&main)),
+    ];
+    Group::new(&seats, more, vec![int(1)], None)
+}
+
+impl Group {
+    fn text(&self) -> Entries {
+        self.entries.iter().cloned().collect()
+    }
+
+    /// The rows and contents that set entries of a text, each to new content or removed, by name.
+    fn rows(text: &Entries, set: &[(&str, Option<Vec<u8>>)]) -> (Value, Value) {
+        let digest = |c: &Vec<u8>| Digest::of(ENTRY, c).value();
+        let rows = set.iter().map(|(name, to)| {
+            let from = text.get(*name).map_or(Value::Null, digest);
+            list(vec![b(name), from, to.as_ref().map_or(Value::Null, digest)])
+        });
+        let contents = set
+            .iter()
+            .filter_map(|(_, to)| to.clone().map(Value::Bytes));
+        (list(rows.collect()), list(contents.collect()))
+    }
+
+    /// A proposal on the charter, changing entries of a text.
+    fn change(
+        &mut self,
+        by: Digest,
+        text: &Entries,
+        set: &[(&str, Option<Vec<u8>>)],
+        seen: &[Digest],
+    ) -> Digest {
+        let (rows, contents) = Self::rows(text, set);
+        let body = fields([
+            (0, b("charter")),
+            (1, Manifest::new().root(Root::Full).value()),
+            (2, rows),
+            (3, contents),
+        ]);
+        self.add(by, "proposal", body, seen)
+    }
+
+    /// The charter block that carries a change out, after `prev`, whose text is `text`; and the text after
+    /// it. Every commons stays pinned at genesis.
+    fn carry(
+        &mut self,
+        by: Digest,
+        prev: Digest,
+        text: &Entries,
+        p: Digest,
+        set: &[(&str, Option<Vec<u8>>)],
+        seen: &[Digest],
+    ) -> (Digest, Entries) {
+        let mut after = text.clone();
+        for (name, to) in set {
+            match to {
+                Some(content) => after.insert(name.to_string(), content.clone()),
+                None => after.remove(*name),
+            };
+        }
+        let mut manifest = Manifest::new();
+        for (name, content) in &after {
+            manifest = manifest.with(name.as_bytes(), Some(Digest::of(ENTRY, content)));
+        }
+        let genesis = self.ledger.genesis().id;
+        let mut pins = kernel::cbor::Map::new();
+        for name in after.keys() {
+            if let Some(commons) = name.strip_prefix("commons/") {
+                pins.insert(b(commons), genesis.value());
+            }
+        }
+        let (rows, _) = Self::rows(text, set);
+        let body = fields([
+            (0, prev.value()),
+            (1, rows),
+            (2, manifest.root(Root::Full).value()),
+            (3, p.value()),
+            (4, Value::Map(pins)),
+        ]);
+        (self.add(by, "charter", body, seen), after)
+    }
+
+    /// A waiver of the review for a charter proposal.
+    fn waive(&mut self, by: Digest, p: Digest) -> Digest {
+        let id = Digest::of(OBLIGATION, &encode(&review()));
+        let body = fields([
+            (0, b("waive")),
+            (1, list(vec![int(2), p.value(), id.value()])),
+            (2, Digest::of("why", b"").value()),
+        ]);
+        self.add(by, "ruling", body, &[p])
+    }
+
+    /// A pass of the review for a charter proposal made on the charter block `base`, reading slices.
+    fn pass(&mut self, by: Digest, p: Digest, base: Digest, slices: Vec<Value>) -> Digest {
+        let id = Digest::of(OBLIGATION, &encode(&review()));
+        let at = fields([(0, p.value()), (1, base.value())]);
+        let body = fields([
+            (0, id.value()),
+            (1, int(0)),
+            (2, b("test")),
+            (3, at),
+            (4, list(slices)),
+        ]);
+        self.add(by, "evidence", body, &[p])
+    }
+}
+
+/// A change lowering `rule/main` that lands only through a waiver of the charter's review isn't in force
+/// bare: a proposal under the lower rule is open, closed bare, marked by the waiver. Through a pass, it is
+/// in force bare and nothing is marked (A198). A change built on the first doesn't apply bare, so it isn't in
+/// force bare either, and the first waiver marks what it decides (A203). Blocks on that line are judged by
+/// its rules: one landing a proposal with two approvals is matched bare only.
+#[test]
+fn a_rule_lowered_only_through_a_waiver_isnt_in_force_bare() {
+    for through_pass in [false, true] {
+        let mut g = reviewed(&["a", "b"], count(2));
+        let (a, bb) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let text = g.text();
+        let set = [("rule/main", Some(encode(&count(1))))];
+        let p = g.change(a, &text, &set, &[]);
+        let yes = g.approve(a, p, &[p]);
+        let ruling = if through_pass {
+            g.pass(bb, p, genesis, vec![])
+        } else {
+            g.waive(bb, p)
+        };
+        let (block, lowered) = g.carry(a, genesis, &text, p, &set, &[yes, ruling]);
+        let q = g.propose(a, &[("x", 1)], &[block]);
+        g.approve(a, q, &[q]);
+        let view = g.view();
+        let judged = view.judge(&q).unwrap();
+        assert_eq!(view.line_differs_bare(), !through_pass);
+        if through_pass {
+            assert_eq!((judged.open, judged.bare), (true, Tri::known(true)));
+            assert!(judged.mark.is_empty());
+            continue;
+        }
+        assert_eq!((judged.open, judged.bare), (true, Tri::known(false)));
+        assert!(judged.mark.contains(&ruling));
+        // Built on it: the change no longer applies bare.
+        let set = [("rule/main", Some(encode(&count(3))))];
+        let p2 = g.change(a, &lowered, &set, &[block]);
+        let yes2 = g.approve(a, p2, &[p2]);
+        let pass = g.pass(bb, p2, block, vec![]);
+        let (raised, _) = g.carry(a, block, &lowered, p2, &set, &[yes2, pass]);
+        let r = g.propose(a, &[("y", 1)], &[raised]);
+        g.approve(a, r, &[r]);
+        g.approve(bb, r, &[r]);
+        let judged = g.view().judge(&r).unwrap();
+        assert_eq!(
+            (judged.open, judged.bare),
+            (false, Tri::True),
+            "count 3, and 2 bare"
+        );
+        assert!(judged.mark.contains(&ruling));
+        // Two approvals: unmatched under the rule of three, matched bare under that of two; a report
+        // naming the proposal for another change is unmatched both ways.
+        let both = g.propose(a, &[("z", 1)], &[raised]);
+        let approvals = [g.approve(a, both, &[both]), g.approve(bb, both, &[both])];
+        let seen = [approvals.as_slice(), &[raised]].concat();
+        let landed = g.land(a, both, &[("z", 1)], &seen);
+        let other = g.land(bb, both, &[("w", 1)], &seen);
+        let view = g.view();
+        let want = [
+            (landed, ("unmatched", "matched")),
+            (other, ("unmatched", "unmatched")),
+        ];
+        for (report, want) in want {
+            let (block, ..) = g.ledger.report_of(&report).unwrap();
+            assert_eq!((view.status(&block), view.bare_status(&block)), want);
+        }
+    }
+}
+
+/// After a change in force only through a waiver, a change removing a seat, its review passed by evidence
+/// that reads only what both lines share, is in force bare: the seat is gone bare too, and its approval
+/// afterwards counts for nothing either way (A202).
+#[test]
+fn a_removal_after_a_change_not_in_force_bare_is_in_force_bare() {
+    let mut g = reviewed(&["a", "b", "c"], count(1));
+    let (a, bb, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    let note = [("note", Some(encode(&int(1))))];
+    let p1 = g.change(a, &text, &note, &[]);
+    let yes = g.approve(a, p1, &[p1]);
+    let waiver = g.waive(bb, p1);
+    let (first, noted) = g.carry(a, genesis, &text, p1, &note, &[yes, waiver]);
+    let remove = [("root/c", None), ("seat/c", None)];
+    let p2 = g.change(a, &noted, &remove, &[first]);
+    let yes2 = g.approve(a, p2, &[p2]);
+    // The proposed text, read over root/ and seat/ only: the same on both lines.
+    let mut proposed = Manifest::new();
+    for (name, content) in &noted {
+        if name != "root/c" && name != "seat/c" {
+            proposed = proposed.with(name.as_bytes(), Some(Digest::of(ENTRY, content)));
+        }
+    }
+    let range = kernel::scope::Range::new(b"root/".to_vec(), Some(b"seat0".to_vec())).unwrap();
+    let root = proposed.restrict(&range).root(Root::Full);
+    let slice = list(vec![
+        Value::Null,
+        b("root/"),
+        b("seat0"),
+        int(0),
+        root.value(),
+    ]);
+    let pass = g.pass(bb, p2, first, vec![slice]);
+    let (removed, _) = g.carry(a, first, &noted, p2, &remove, &[yes2, pass]);
+    let q = g.propose(a, &[("x", 1)], &[removed]);
+    let late = g.approve(c, q, &[q, removed]);
+    let view = g.view();
+    assert!(view.line_differs_bare());
+    assert_eq!(view.bare_level(&late), Some(Some(kernel::Level::None)));
+    let judged = view.judge(&q).unwrap();
+    assert_eq!((judged.open, judged.bare), (false, Tri::known(false)));
+}
+
+/// A seat set only through a waiver doesn't exist bare: its report of a block counts for nothing bare, so
+/// the block it alone reports is matched, and unmatched bare. Its proposal stands bare where it was, open
+/// (A204).
+#[test]
+fn a_block_reported_by_a_seat_set_only_through_a_waiver_isnt_one_bare() {
+    let mut g = reviewed(&["a", "b"], count(1));
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    let content = seat_content(200, everything());
+    let add = [("seat/d", Some(content))];
+    let p1 = g.change(a, &text, &add, &[]);
+    let yes = g.approve(a, p1, &[p1]);
+    let waiver = g.waive(bb, p1);
+    let (block, _) = g.carry(a, genesis, &text, p1, &add, &[yes, waiver]);
+    let d = seat_id(&block, b"d");
+    g.keys.insert(d, 200);
+    let q = g.propose(a, &[("x", 1)], &[block]);
+    let approval = g.approve(a, q, &[q]);
+    let report = g.land(d, q, &[("x", 1)], &[approval, block]);
+    let view = g.view();
+    let (landed, ..) = g.ledger.report_of(&report).unwrap();
+    assert_eq!(
+        (view.status(&landed), view.bare_status(&landed)),
+        ("matched", "unmatched")
+    );
+    let judged = view.judge(&q).unwrap();
+    assert_eq!((judged.open, judged.bare), (false, Tri::known(true)));
+    assert!(judged.mark.contains(&waiver));
+}
+
+/// A slice of the proposed version over a range of names, with the root those names have there.
+fn slice_of(proposed: &Entries, from: &str, to: &str) -> Value {
+    let mut manifest = Manifest::new();
+    for (name, content) in proposed {
+        manifest = manifest.with(name.as_bytes(), Some(Digest::of(ENTRY, content)));
+    }
+    let range = kernel::scope::Range::new(from.as_bytes().to_vec(), Some(to.as_bytes().to_vec()));
+    let root = manifest.restrict(&range.unwrap()).root(Root::Full);
+    list(vec![Value::Null, b(from), b(to), int(0), root.value()])
+}
+
+/// The text a change makes.
+fn after(text: &Entries, set: &[(&str, Option<Vec<u8>>)]) -> Entries {
+    let mut out = text.clone();
+    for (name, to) in set {
+        match to {
+            Some(content) => out.insert(name.to_string(), content.clone()),
+            None => out.remove(*name),
+        };
+    }
+    out
+}
+
+/// An `ended/` entry naming a seat that has ended only through a waiver is no entry bare: the change
+/// setting it isn't in force bare, so the seat's later approval counts bare. Where the seat ended in force
+/// bare, the change is in force bare too.
+#[test]
+fn an_ended_entry_needs_its_seat_ended_bare() {
+    for through_pass in [false, true] {
+        let mut g = reviewed(&["a", "b", "c"], count(1));
+        let (a, bb, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+        let genesis = g.ledger.genesis().id;
+        let text = g.text();
+        let remove = [("root/c", None), ("seat/c", None)];
+        let p1 = g.change(a, &text, &remove, &[]);
+        let yes = g.approve(a, p1, &[p1]);
+        let ruling = if through_pass {
+            g.pass(bb, p1, genesis, vec![])
+        } else {
+            g.waive(bb, p1)
+        };
+        let (first, removed) = g.carry(a, genesis, &text, p1, &remove, &[yes, ruling]);
+        let entry = encode(&fields([
+            (0, c.value()),
+            (1, Value::Map(kernel::cbor::Map::new())),
+        ]));
+        let name = [("ended/c", Some(entry))];
+        let p2 = g.change(a, &removed, &name, &[first]);
+        let yes2 = g.approve(a, p2, &[p2]);
+        let slice = slice_of(&after(&removed, &name), "ended/", "ended0");
+        let pass = g.pass(bb, p2, first, vec![slice]);
+        let (named, _) = g.carry(a, first, &removed, p2, &name, &[yes2, pass]);
+        let q = g.propose(a, &[("x", 1)], &[named]);
+        g.approve(c, q, &[q, named]);
+        let judged = g.view().judge(&q).unwrap();
+        assert_eq!(
+            (judged.open, judged.bare),
+            (false, Tri::known(!through_pass))
+        );
+    }
+}
+
+/// A change whose charter could open only through a seat set by a change not in force bare isn't in force
+/// bare: there the voices that could clear the charter's review are one. So the seat it removed is live
+/// bare, and its later approval counts bare.
+#[test]
+fn a_change_whose_charter_could_open_only_with_rulings_isnt_in_force_bare() {
+    let mut g = reviewed(&["a", "b"], count(1));
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    let add = [
+        ("root/d", Some(encode(&fields([])))),
+        ("seat/d", Some(seat_content(200, everything()))),
+    ];
+    let p1 = g.change(a, &text, &add, &[]);
+    let yes = g.approve(a, p1, &[p1]);
+    let waiver = g.waive(bb, p1);
+    let (first, added) = g.carry(a, genesis, &text, p1, &add, &[yes, waiver]);
+    let remove = [("root/b", None), ("seat/b", None)];
+    let p2 = g.change(a, &added, &remove, &[first]);
+    let yes2 = g.approve(a, p2, &[p2]);
+    let slice = slice_of(&after(&added, &remove), "root/b", "root/c");
+    let pass = g.pass(bb, p2, first, vec![slice]);
+    let (removed, _) = g.carry(a, first, &added, p2, &remove, &[yes2, pass]);
+    let q = g.propose(a, &[("x", 1)], &[removed]);
+    g.approve(bb, q, &[q, removed]);
+    let judged = g.view().judge(&q).unwrap();
+    assert_eq!((judged.open, judged.bare), (false, Tri::known(true)));
+    assert!(judged.mark.contains(&waiver));
+}
+
+/// A seat removed only through a waiver is live bare: its report of a block is valid bare and lands the
+/// proposal bare, so that proposal is open, and closed bare as carried out, marked by the waiver.
+#[test]
+fn a_block_reported_by_a_seat_removed_only_through_a_waiver_lands_bare() {
+    let mut g = reviewed(&["a", "b", "c"], count(1));
+    let (a, bb, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    let remove = [("root/c", None), ("seat/c", None)];
+    let p1 = g.change(a, &text, &remove, &[]);
+    let yes = g.approve(a, p1, &[p1]);
+    let waiver = g.waive(bb, p1);
+    let (block, _) = g.carry(a, genesis, &text, p1, &remove, &[yes, waiver]);
+    let q = g.propose(a, &[("x", 1)], &[block]);
+    let approval = g.approve(a, q, &[q]);
+    let report = g.land(c, q, &[("x", 1)], &[approval, block]);
+    assert!(
+        g.ledger.report_of(&report).is_none(),
+        "not valid with rulings"
+    );
+    let judged = g.view().judge(&q).unwrap();
+    assert_eq!((judged.open, judged.bare), (true, Tri::known(false)));
+    assert!(judged.mark.contains(&waiver));
 }

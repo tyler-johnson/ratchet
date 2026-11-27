@@ -2,7 +2,8 @@
 random worlds, where an honest proof of every question must be accepted and say what the ledger computes, a final status
 must be the status on that line however much more is known, a checker that lacks a version must hold and never refuse,
 and every mutated proof must be refused or say no more than is true. The worlds are the verdicts sim's: its random
-worlds, its race worlds for what a pin sees, and its worlds for marks. Usage: sim.py [worlds] [seed]"""
+worlds, its race worlds for what a pin sees, and its worlds for marks, each with one of the judging sim's worlds for rulings
+below. Usage: sim.py [worlds] [seed]"""
 import importlib.util, os, random, sys
 import model
 HERE=os.path.dirname(os.path.abspath(__file__))
@@ -26,15 +27,16 @@ def without(P,*xs):
 def adding(P,*ws):
     e=evs(P); e.update({model.eid(w[0]):w for w in ws}); return put(P,3,tuple(e[i] for i in sorted(e)))
 def result(P): return P[5][2]
-def restate(P,res): return put(P,5,P[5][:2]+(res,))
+def restate(P,res): return put(P,5,P[5][:2]+(res,)+P[5][3:])
 def relabel(P,entries,kernels=None):
     """The same events under another genesis, every id they name and every id of the answer renamed, signatures kept:
     what a replayer without the keys can make."""
-    kernels=kernels or P[1][1]; lid=model.ledger_id(entries,kernels); pool=evs(P); new={}
-    for i in model.order(pool,set(pool)):
+    kernels=kernels or P[1][1]; lid=model.ledger_id(entries,kernels); olid=model.ledger_id(*P[1]); pool=evs(P); new={}; stab=model.seats_of(P[1][0],olid,pool)
+    gs=lambda y: (model.sid(lid if stab[y][0]==G else new.get(stab[y][0],stab[y][0]),stab[y][1]) if y in stab else new.get(y,y))
+    for i in model.order(pool,set(pool),None,stab):
         x,sg=pool[i]; f=lambda y,ref: new.get(y,y)
-        u,pv,sn,b=model.walk(x[1],x[2],x[4],x[5],x[6],f,model.cv_enc(pool,x)); y=(lid,x[1],u,x[3],pv,tuple(sorted(sn)),b,x[7]); new[i]=model.eid(y); pool[new[i]]=(y,sg)
-    olid=model.ledger_id(*P[1]); ren=lambda v: tuple(ren(a) for a in v) if isinstance(v,tuple) else lid if v==olid else new.get(v,v)
+        u,pv,sn,b=model.walk(x[1],x[2],x[4],x[5],x[6],f,model.cv_enc(pool,x),lambda y,ref: gs(y)); y=(lid,x[1],u,x[3],pv,tuple(sorted(sn)),b,x[7]); new[i]=model.eid(y); pool[new[i]]=(y,sg)
+    ren=lambda v: tuple(ren(a) for a in v) if isinstance(v,tuple) else lid if v==olid else gs(v) if v in stab else new.get(v,v)
     ws=sorted(((pool[new[i]]) for i in evs(P)),key=lambda w: model.eid(w[0]))
     return {0:P[0],1:(entries,kernels),2:tuple(sorted(new.get(a,a) for a in P[2])),3:tuple(ws),4:ren(P[4]),5:ren(P[5])}
 def bundle(m,anchors,q,ans):
@@ -48,7 +50,7 @@ def raw(m,u,kind,body,seen,seq=None,prev=-1):
     e=model.Ev(kind,u,seq,last,[j for j in seen if j!=last],body); n=len(m.E); m.E.append(e)
     try: x=model.encode(m,n)
     finally: m.E.pop()
-    i=model.eid(x); return (x,model.sign(model.key_of(m.entries,m.wire,x[2]),i))
+    i=model.eid(x); return (x,model.sign(model.skey(m,u),i))
 class Book(VS.Book):
     def __init__(s,g,P=model): super().__init__(g,P.Model); s.P=P
     def prove(s,anchors,q,base=()): return s.P.prove(s.m,anchors,q,base)
@@ -77,7 +79,7 @@ def scenarios(P=model):
     seats=dict(J4); seats['s3']=tuple(a for a in EVERY if a!='rule'); b=Bk(genesis(seats,{'charter':C1,'main':C1}))
     k=b.put(s3,'share',dict(acts=EVERY,may=False,max=None,at=None)); p=b.propose(s2,[('a',None,1)]); b.say(k,p,'approve'); l=b.land(s0,p)
     pr=b.st(l,[l]); lie=restate(pr,(0,0)+result(pr)[2:]); sk=b.prove([l],('standing',k))
-    ok('A148 a share beyond its parent: unmatched, and a claim of matched is refused',acc(b.check(pr)) and result(pr)[0]==1 and b.check(lie)==('refused','differs') and result(sk)==(False,()) and acc(b.check(sk)))
+    ok('A148 a share beyond its parent: unmatched, and a claim of matched is refused',acc(b.check(pr)) and result(pr)[0]==1 and b.check(lie)==('refused','differs') and result(sk)[:2]==(False,()) and acc(b.check(sk)))
     # A149: a stale pin. Before its first pin a status is provisional; a proof claiming it final is refused; once pinned
     # it is judged again under the rule change the landing left out, and every later reach on the line says the same
     b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
@@ -113,12 +115,12 @@ def scenarios(P=model):
     # have been, are in the answer, and a proof without them is refused
     b=Bk(genesis(J4,{'charter':C1,'main':('all',('met',),C1)},[T])); p=b.propose(s1,[('a',None,1)]); b.evidence(s1,T,'pass',p,[(None,'a','b','full')])
     f=b.evidence(s2,T,'fail',p,[(None,'a','b','full')]); x=b.say(s3,f,'set-aside'); b.say(s1,p,'approve'); l=b.land(s0,p); pr=b.st(l,[l]); r_=result(pr)
-    nomark=restate(pr,r_[:5]+((),)); nobare=restate(pr,(0,0)+r_[2:]); dec=b.prove([l],('decision',p)); st_=result(dec)[2][3][0]
+    nomark=restate(pr,r_[:5]+((),)); nobare=restate(pr,(0,0)+r_[2:]); dec=b.prove([l],('decision',p)); st_=result(dec)[0][3][3][0]
     D_=model.STATE.index
     ok('A154 a block matched by a set-aside shows the mark and that it would have been unmatched',acc(b.check(pr)) and r_[:2]==(0,1) and r_[5]==(b.m.ids[x],))
     ok('A154 a proof that drops the mark, or the bare status, is refused',b.check(nomark)==('refused','differs') and b.check(nobare)==('refused','differs'))
-    ok('A154 the decision shows the obligation met, disputed bare, naming the set-aside',acc(b.check(dec)) and result(dec)[0]=='landed' and st_[1:]==(D_('met'),D_('disputed'),(b.m.ids[x],)))
-    ok('A154 the decision is open, would have been closed, and its mark names the set-aside',result(dec)[2][:3]==(True,False,(b.m.ids[x],)))
+    ok('A154 the decision shows the obligation met, disputed bare, naming the set-aside',acc(b.check(dec)) and result(dec)[0][0]=='landed' and st_[1:]==(D_('met'),D_('disputed'),(b.m.ids[x],)))
+    ok('A154 the decision is open, would have been closed, and its mark names the set-aside',result(dec)[0][3][:3]==(True,False,(b.m.ids[x],)))
     # A155: a lying orderer. A claim of matched for an unmatched block is refused; a charter block whose decision is closed,
     # signed by the orderer, is no event, and a proof anchored on it is refused
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); l=b.land(s0,p); pr=b.st(l,[l]); lie=restate(pr,(0,0)+result(pr)[2:])
@@ -153,7 +155,7 @@ def scenarios(P=model):
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); x=b.say(s2,p,'note'); a=b.say(s1,p,'approve')
     pr=b.prove([x],('decision',p)); big=b.prove([x,a],('decision',p)); smug=put(put(big,2,pr[2]),5,big[5])
     ws=list(pr[3]); ws[0],ws[1]=ws[1],ws[0]; ro=put(pr,3,tuple(ws)); du=put(pr,3,pr[3]+pr[3][-1:])
-    ok('A159 a later approval smuggled in, to open a decision, is refused',not result(pr)[2][0] and result(big)[2][0] and b.check(smug)==('refused','extra'))
+    ok('A159 a later approval smuggled in, to open a decision, is refused',not result(pr)[0][3][0] and result(big)[0][3][0] and b.check(smug)==('refused','extra'))
     ok('A159 events out of order, or twice, are refused',b.check(ro)==('refused','not-canonical') and b.check(du)==('refused','not-canonical'))
     # A160: deltas. A checker that holds one pin's reach takes the next proof as what is new
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p); c1=b.land(s2,None,change=[],X='charter')
@@ -171,7 +173,7 @@ def scenarios(P=model):
     # A162: a verdict's truth
     b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); f=b.verdict(s2,p,lie='flip'); t=b.verdict(s3,p)
     pf=b.prove([f],('truth',f)); pt=b.prove([t],('truth',t))
-    ok('A162 a false verdict is shown false, a true one true, and a claim otherwise refused',result(pf) is False and result(pt) is True and acc(b.check(pf)) and b.check(restate(pf,True))==('refused','differs'))
+    ok('A162 a false verdict is shown false, a true one true, and a claim otherwise refused',result(pf)[0] is False and result(pt)[0] is True and acc(b.check(pf)) and b.check(restate(pf,(True,)+result(pf)[1:]))==('refused','differs'))
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('note',None,('note',1))],X='charter'); c=b.charter(s3,[('other',None,('note',2))],s3)
     v=b.put(s2,'verdict',dict(p=p,at=c,rule=model.V.rdig(b.ch(),'charter'),kernel=1,result='closed'),seen=[p]); pv=b.prove([v],('truth',v))
     ok('A162 a charter verdict names its block by reference: the block is in its reach, and the proof',v is not None and not (b.m.reach[p]>>c)&1 and b.m.ids[c] in evs(pv) and acc(b.check(pv)))
@@ -184,7 +186,7 @@ def scenarios(P=model):
     b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1,('s3','s4'))})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); e0=b.say(s3,p,'approve'); v=b.verdict(s3,p)
     fk=b.after(s3,e0,'ruling',dict(target=p,say='approve'),b.all()); top=b.put(s1,'ruling',dict(target=p,say='note'))
     one=b.prove([v],('decision',p)); both=b.prove([top],('decision',p))
-    ok('A164 a branch outside the reach changes nothing there; with both sides, the judge counts for nothing',fk is not None and result(one)[2][0] and not result(both)[2][0] and acc(b.check(one)) and acc(b.check(both)))
+    ok('A164 a branch outside the reach changes nothing there; with both sides, the judge counts for nothing',fk is not None and result(one)[0][3][0] and not result(both)[0][3][0] and acc(b.check(one)) and acc(b.check(both)))
     ok('A164 the other side cannot be withheld',b.check(without(both,b.m.ids[fk]))==('refused','missing'))
     ok('A164 the judge stands where one side is known, and not where both are',result(b.prove([v],('standing',s3)))[0] and not result(b.prove([top],('standing',s3)))[0])
     ok('A164 an answer must name its line and version',b.check(put(one,5,('x',)+one[5][1:]))==('refused','differs') and b.check(put(one,5,one[5][:1]+(9,)+one[5][2:]))==('refused','differs'))
@@ -197,19 +199,319 @@ def scenarios(P=model):
         b,p,la,lb=two_reports(n)
         if b.m.ids[la]>b.m.ids[lb]: break
     dec=b.prove([la,lb],('decision',p))
-    ok('A165 several first reports name the proposal: the landed judgment is the lowest id\'s, not the first to arrive',b.m.ids[la]>b.m.ids[lb] and acc(b.check(dec)) and result(dec)[1]==b.m.ids[lb])
+    ok('A165 several first reports name the proposal: the landed judgment is the lowest id\'s, not the first to arrive',b.m.ids[la]>b.m.ids[lb] and acc(b.check(dec)) and result(dec)[0][1]==b.m.ids[lb])
     # A166: a grant's standing in a reach
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); k=b.put(s1,'share',dict(acts=('rule',),may=False,max=None,at=None)); a=b.put(k,'ruling',dict(target=b.propose(s2,[('a',None,1)]),say='approve'))
     pre=b.prove([a],('standing',k)); u=b.put(s1,'unshare',dict(of=k,honor={k:a})); post=b.prove([u],('standing',k)); lv=b.prove([u],('level',a))
-    ok('A166 a share stands until a cut in the reach; what it honored stays full',result(pre)==(True,('rule',)) and result(post)==(False,('rule',)) and result(lv)==2 and all(acc(b.check(x)) for x in (pre,post,lv)))
+    ok('A166 a share stands until a cut in the reach; what it honored stays full',result(pre)[:2]==(True,('rule',)) and result(post)[:2]==(False,('rule',)) and result(lv)[0]==2 and all(acc(b.check(x)) for x in (pre,post,lv)))
     # A168: an event in another encoding of the same content, signed by its own key, is no event
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s2,p,'note'); b.say(s3,p,'note'); x=b.say(s1,p,'approve'); pr=b.prove([x],('decision',p))
     w,_=evs(pr)[b.m.ids[x]]; y=w[:5]+(tuple(reversed(w[5])),)+w[6:]; yi=model.eid(y); two=put(adding(without(pr,b.m.ids[x]),(y,model.sign('ks1',yi))),2,(yi,))
-    ok('A168 an event that is not the one encoding of its content is no event',len(w[5])>1 and b.check(two)==('refused','not-an-event'))
+    b2=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p2=b2.propose(s1,[('a',None,1)]); v2=b2.verdict(s2,p2); w2,_=b2.m.wire[b2.m.ids[v2]]; z=w2[:6]+(dict(w2[6],at=0),)+w2[7:]; zi=model.eid(z)
+    num=put(adding(without(b2.prove([v2],('level',v2)),b2.m.ids[v2]),(z,model.sign('ks2',zi))),2,(zi,))
+    ok('A168 an event that is not the one encoding of its content is no event: seen out of order, a verdict\'s at a number',len(w[5])>1 and b.check(two)==('refused','not-an-event')
+       and b2.check(num)==('refused','not-an-event'))
     # A167: a question about nothing in the reach is refused
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); x=b.say(s2,p,'note'); b.say(s1,p,'approve'); l=b.land(s0,p); pr=b.st(l,[l])
     ok('A167 a question about a block, a proposal or an event outside the reach is refused',b.check(put(pr,2,(b.m.ids[x],)))==('refused','extra')
        and b.check(put(b.prove([x],('level',x)),4,('level',b.m.ids[l])))==('refused','no-subject') and b.check(put(b.prove([x],('in',x)),4,('status','main',b.bid(l))))==('refused','no-subject'))
+    # ---- draft 2: each break of round 1, and each rule a question of the second implementer changed
+    orders=lambda P_,Q,**kw: {(c.check(Q),c.named) for c in [P.Checker(b.m.lid,rng=random.Random(k),**kw) for k in range(6)]}
+    # A169: held is all or nothing for a decision. The version moves to 2; a lower block naming the proposal keeps only a
+    # first report made under 2; a higher one, made under 1, names the same proposal. A checker with 1 alone must hold,
+    # never pass over the lower block and accept the higher one's landing
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m
+    sw=b.charter(s2,[('kernel',None,('kernel',2))],s3); k0=b.put(s0,'share',dict(acts=EVERY,may=False,max=None,at=None),seen=[]); p=b.propose(s1,[('a',None,1)],seen=[])
+    lo1=b.land(k0,p,seen=[k0,p]); ap=b.put(s1,'ruling',dict(target=p,say='approve'),seen=[p]); mid=b.land(s0,None,change=[('a',1,None)],seen=[lo1])
+    hi=b.land(s0,p,seen=[mid,ap]); lo2=b.put(s3,'block',dict(m.E[lo1].body),seen=[sw,ap,lo1]); un=b.put(s0,'unshare',dict(of=k0,honor={}))
+    pr=b.prove([un],('decision',p)); ck1=P.Checker(m.lid,impl={1}); lie=None
+    try: st_=P.seats_of(pr[1][0],P.ledger_id(*pr[1]),evs(pr)); m1,ix=ck1.rebuild(pr[1][0],pr[1][1],evs(pr),set(evs(pr)),st_); lie=put(pr,5,P.answer(m1,P.reach(m1,[ix[a] for a in pr[2]]),ck1.question(pr[4],ix,st_),P.ids_of(m1)))
+    except P.Held: pass
+    ok('A169 a decision whose lower block a checker can\'t judge: accepted by a full checker, landed by the lower block; held by one with version 1 alone',
+       None not in (sw,lo1,hi,lo2,un) and acc(b.check(pr)) and result(pr)[0][1]==m.ids[lo2] and b.check(pr,impl={1})==('held',2) and b.check(pr,impl={2})==('held',1))
+    ok('A169 what a version-1 checker would compute, landed by the higher block, is held by it and refused by a full one',lie is None or b.check(lie,impl={1})==('held',2) and b.check(lie)==('refused','differs'))
+    # A170: a report naming another commons' proposal: unmatched, its proposal named and no judgment, never judged again
+    g=genesis(J4,{'charter':C1,'main':cert(1,C1),'acts':C1},more={'commons/acts':('commons',)}); b=Bk(g); m=b.m
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p); q=b.propose(s1,[('x',None,1)],X='acts'); b.say(s1,q,'approve'); keep=b.all()
+    b.charter(s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,C1)))],s3)
+    r_=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=keep)
+    own=b.st(r_,[r_]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(r_,[cp]); dec=b.prove([cp],('decision',p))
+    ok('A170 a report naming another commons\' proposal: unmatched, naming it, with no judgment, at its pin too',r_ is not None and acc(b.check(own)) and acc(b.check(fin))
+       and result(own)[:2]==(1,1) and result(own)[4]==((m.ids[r_],m.ids[q],None,None),) and result(fin)[:3]==(1,1,True) and result(fin)[4]==result(own)[4])
+    ok('A170 a decision that reads that block is proved as usual',acc(b.check(dec)) and result(dec)[0][:3]==('landed',m.ids[l],True))
+    b=Bk(g); m=b.m; b.charter(s2,[('kernel',None,('kernel',2))],s3); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p); q=b.propose(s1,[('x',None,1)],X='acts')
+    r_=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=[q]+b.all())
+    st=b.prove([r_],('status','main',m.valid[r_][0]))
+    ok('A170 it needs no judgment: a checker lacking the version it was made under shows it unmatched',acc(b.check(st,impl={1})) and result(st)[:2]==(1,1) and b.check(st,impl={1})==b.check(st))
+    # A171: a landed decision is final only when its landing's status is. In A149's world, from the report it landed,
+    # provisionally; from the pin it was never carried out, and a claim that the first answer was final is refused
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); keep=b.all()
+    b.charter(s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,C1)))],s3); l=b.land(s0,p,seen=keep)
+    pre=b.prove([l],('decision',p)); cp=b.land(s2,None,change=[],X='charter'); post=b.prove([cp],('decision',p)); claim=restate(pre,(result(pre)[0][:2]+(True,)+result(pre)[0][3:],)+result(pre)[1:])
+    ok('A171 landed from the report, provisional; from the pin, judged where it stands and closed; claimed final, refused',acc(b.check(pre)) and result(pre)[0][:3]==('landed',b.m.ids[l],False)
+       and result(pre)[0][3][0] and acc(b.check(post)) and result(post)[0][:3]==('judged',None,False) and not result(post)[0][3][0] and b.check(claim)==('refused','differs'))
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p); cp=b.land(s2,None,change=[],X='charter')
+    a=b.prove([cp],('decision',p)); b.put(s3,'block',dict(b.m.E[l].body,proposal=None),seen=[j for j in b.all() if not (b.m.reach[j]>>l)&1]); z=b.prove([b.say(s1,p,'note')],('decision',p))
+    ok('A171 once its landing is pinned, a landed decision is final, and the same from any later reach',result(a)[0][:3]==('landed',b.m.ids[l],True) and result(z)==result(a))
+    # A172: admission in any order. A held charter block and an unrelated non-event: not an event, whatever the claimed
+    # time; two non-events: the lower id named; an event that cites a held block: held, unchecked
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p0=b.propose(s2,[('z',None,1)]); c=b.charter(s0,[('kernel',None,('kernel',2))],s1); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p); m=b.m
+    pr=b.st(l,[l]); bads=[]
+    for t in (0,10**6,3):
+        x,_=raw(m,s3,'ruling',dict(target=p0,say='note'),[p0],seq=0,prev=None); x=x[:7]+(t,); bads.append((x,model.sign('kforger',model.eid(x))))
+    one=[adding(put(pr,2,tuple(sorted(pr[2]+(model.eid(w[0]),)))),w) for w in bads[:2]]
+    two=adding(put(pr,2,tuple(sorted(pr[2]+tuple(model.eid(w[0]) for w in bads[1:])))),*bads[1:])
+    low=min(model.eid(w[0]) for w in bads[1:])
+    y,_=raw(m,s2,'ruling',dict(target=p,say='note'),[c],seq=0,prev=None); cites=adding(put(pr,2,tuple(sorted(pr[2]+(model.eid(y),)))),(y,model.sign('kforger',model.eid(y))))
+    ok('A172 a held block beside a non-event: not an event, whatever the claimed time or the order, for a checker lacking the version too',
+       all(orders(P,Q,impl={2})=={(('refused','not-an-event'),Q[2][0] if Q[2][0]!=m.ids[l] else Q[2][1])} and orders(P,Q)==orders(P,Q,impl={2}) for Q in one))
+    ok('A172 two non-events: the lower id is named, in every order',orders(P,two)=={(('refused','not-an-event'),low)})
+    ok('A172 a non-event that cites only a held block is held, unchecked; a full checker refuses it',orders(P,cites,impl={2})=={(('held',1),None)} and b.check(cites)==('refused','not-an-event'))
+    # A173: a body that doesn't read is no event, found when the bodies are read, before any reference is followed
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); a=b.say(s1,p,'approve'); m=b.m; pr=b.prove([a],('level',a))
+    x,_=m.wire[m.ids[a]]; body=dict(x[6]); del body['target']; y=x[:6]+(body,)+x[7:]; yi=model.eid(y)
+    bad=put(adding(without(pr,m.ids[a]),(y,model.sign('ks1',yi))),2,(yi,)); worse=without(bad,m.ids[p])
+    ok('A173 a signed ruling with no target is not an event, even where a reference is missing too',b.check(bad)==('refused','not-an-event') and b.check(worse)==('refused','not-an-event'))
+    # A174: a seat is no reference. A vouch must have its seat's block in its reach by its other references
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); nb=b.charter(s0,[('seat/n1',None,('seat','kn1',EVERY))],s1); n1=('seat',nb,'n1'); m=b.m
+    v0=b.put(s2,'vouch',dict(seat=n1),seen=[]); v1=b.put(s2,'vouch',dict(seat=n1),seen=[nb]); pv=b.prove([v1],('level',v1))
+    x,_=raw(m,s2,'vouch',dict(seat=n1),[],seq=0,prev=None); lone=put(put(bundle(m,[],('level',model.eid(x)),('',0,0,0,())),2,(model.eid(x),)),3,((x,model.sign('ks2',model.eid(x))),))
+    both_=put(adding(lone,m.wire[m.ids[nb]]),2,tuple(sorted((model.eid(x),m.ids[nb]))))
+    both_=adding(put(both_,3,()),*[m.wire[i] for i in model.closure(m.wire,[m.ids[nb]])],(x,model.sign('ks2',model.eid(x))))
+    ok('A174 a vouch citing nothing is no event, in a proof too, also beside its seat\'s block; one citing the block is, and its proof holds it',v0 is None and v1 is not None and acc(b.check(pv)) and m.ids[nb] in evs(pv)
+       and b.check(lone)==('refused','not-an-event') and b.check(both_)==('refused','not-an-event'))
+    # A175: one proof per anchors, base and question; with another base, another proof
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p); c1=b.land(s2,None,change=[],X='charter'); c2=b.land(s2,None,change=[],X='charter')
+    q_=('level',c2); full=b.prove([c2],q_); d1=b.prove([c2],q_,[c1]); d2=b.prove([c2],q_,[l]); ck=P.Checker(b.m.lid); ck.check(b.prove([c1],('level',c1)))
+    ok('A175 the same anchors, base and question give the same bytes; each base its own proof, each accepted',b.prove([c2],q_)==full and b.prove([c2],q_,[c1])==d1 and len({repr(full),repr(d1),repr(d2)})==3
+       and acc(ck.check(d1)) and acc(ck.check(d2)) and acc(b.check(full)))
+    # A176: a proof with no base is read alone: what a checker holds changes no refusal of it
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); a=b.say(s1,p,'approve'); m=b.m
+    ck=P.Checker(m.lid); ck.check(b.prove([a],('level',a))); headless=put(without(b.prove([a],('level',a)),m.ids[a]),2,(m.ids[a],)); short=without(b.prove([a],('level',a)),m.ids[p])
+    ok('A176 a checker holding the anchor, or a missing event, refuses a proof with no base as one holding nothing does',ck.check(headless)==b.check(headless)==('refused','no-anchor') and ck.check(short)==b.check(short)==('refused','missing'))
+    # A177: a verdict's truth shows the ruling it rests on. True only through a waiver: the waiver marks it, and it would
+    # have been closed
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',)))},[T])); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); w=b.say(s0,p,'waive',ob=model.oid(T)); v=b.verdict(s2,p)
+    pt=b.prove([v],('truth',v)); res=result(pt); nomark=restate(pt,(res[0],res[1][:2]+((),)+res[1][3:])) if res[1] else pt
+    ok('A177 a verdict true through a waiver: true, open, closed bare, marked by the waiver; without the mark, refused',acc(b.check(pt)) and res[0] is True and res[1] is not None
+       and res[1][:3]==(True,False,(b.m.ids[w],)) and b.check(nomark)==('refused','differs'))
+    # A178: the order of refusals: a question out of form before another ledger, too many events before their order,
+    # extra before missing
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); x=b.say(s2,p,'note'); a=b.say(s1,p,'approve'); pr=b.prove([x],('level',x)); m=b.m
+    ws=list(pr[3]); ws[0],ws[1]=ws[1],ws[0]; y=b.say(s3,p,'note'); ck=P.Checker(m.lid); ck.check(pr); d=b.prove([a],('level',a),[p]); both=adding(without(d,m.ids[x]),m.wire[m.ids[y]])
+    ok('A178 refusals in their order: malformed before other-ledger, too-large before not-canonical, extra before missing',P.Checker('x').check(put(pr,4,('level',)))==('refused','malformed')
+       and b.check(put(pr,3,tuple(ws)),limit=1)==('refused','too-large') and ck.check(both)==('refused','extra') and ck.check(without(d,m.ids[x]))==('refused','missing'))
+    # A179: roots on the wire name events by id. A charter block ending a seat honors an event in an ended/ entry; its
+    # proof is accepted, with the same answer, in every order of admission
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s2,p,'note'); e=b.put(s1,'ruling',dict(target=p,say='approve'),seen=[p]); b.say(s3,p,'note')
+    c=b.propose(s0,[('ended/s1',None,('ended',s1,((s1,e),))),('root/s1',('root',),None),('seat/s1',b.ch().state['seat/s1'],None)],X='charter'); b.say(s0,c,'approve'); cb=b.land(s0,c,X='charter')
+    pe=b.prove([cb],('level',e)); ost=orders(P,pe)
+    c2=b.propose(s0,[('note',None,('note',1))],X='charter'); ev=b.evidence(s2,T,'pass',c2,[(None,'ended/','ended0','full')]); pv=b.prove([ev],('level',ev))
+    ok('A179 a charter holding an ended/ entry, and evidence whose slice reads it: accepted in every order, with one answer',cb is not None and ost=={(('accepted',pe[5]),None)} and result(pe)[0]==2
+       and ev is not None and orders(P,pv)=={(('accepted',pv[5]),None)})
+    # ---- draft 3
+    # A186: a waiver lands p1 and its standing obligation closes p2. Bare, the block below is unmatched, so p2 is open
+    # bare: the decision and the status show the waiver, and the obligation binds p2 only with rulings
+    O_=model.ob('main','b','c',kinds=('review',),standing=True); oi=model.oid(O_); D_=model.STATE.index
+    b=Bk(genesis(J4,{'charter':C1,'main':('all',C1,('met',))},[T])); m=b.m
+    p1=b.propose(s1,[('a',None,1)],obliges=(O_,)); b.say(s1,p1,'approve'); b.evidence(s3,T,'pass',p1,[]); w=b.say(s0,p1,'waive',ob=oi); l1=b.land(s0,p1)
+    p2=b.propose(s2,[('b',None,1)]); b.say(s1,p2,'approve'); b.evidence(s3,T,'pass',p2,[]); x=b.say(s3,p2,'note')
+    dec=b.prove([x],('decision',p2)); J_=result(dec)[0][3]; ob_=[o for o in J_[3] if o[0]==oi]; l2=b.land(s0,p2); st=b.st(l2,[l2]); r_=result(st)
+    lie=restate(dec,(result(dec)[0][:3]+((J_[0],J_[0],())+J_[3:],),)+result(dec)[1:])
+    ok('A186 a waiver below decides a later proposal: closed, open bare, its mark the waiver, the obligation on it only with rulings',acc(b.check(dec)) and result(dec)[0][0]=='judged'
+       and J_[:3]==(False,True,(m.ids[w],)) and ob_==[(oi,D_('unmet'),None,(m.ids[w],))] and b.check(lie)==('refused','differs'))
+    ok('A186 its block: unmatched, matched bare, marked by the waiver',acc(b.check(st)) and r_[:2]==(1,0) and r_[5]==(m.ids[w],))
+    # A187: a proposal's ended/ content names a seat whose block its reach doesn't hold: the seat is a value
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; start=b.all()
+    nb=b.charter(s0,[('seat/n1',None,('seat','kn1',EVERY))],s1); n1=('seat',nb,'n1')
+    e=b.put(s2,'ruling',dict(target=b.propose(s2,[('a',None,1)],seen=start),say='note'),seen=start)
+    q=b.propose(s3,[('ended/n1',None,('ended',n1,((s2,e),)))],X='charter',seen=start+[e]); pq=b.prove([q],('level',q))
+    ok('A187 a seat named only in a proposal\'s content, its block outside the reach: accepted, the block not in the proof',q is not None and acc(b.check(pq)) and m.ids[nb] not in evs(pq) and orders(P,pq)=={(('accepted',pq[5]),None)})
+    # A188: a change whose names don't rise isn't an event, so two reports of one block can't carry its change in two orders
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; k=b.put(s3,'share',dict(acts=EVERY,may=False,max=None,at=None),seen=[])
+    p=b.propose(s1,[('a',None,1),('b',None,1)],seen=[]); ap=b.say(s1,p,'approve'); r1=b.land(s0,p,seen=[p,ap]); pr=b.st(r1,[r1])
+    y,_=raw(m,k,'block',dict(m.E[r1].body,change=(('b',None,1),('a',None,1)),proposal=None),[k,p,ap]); yi=model.eid(y)
+    Q=adding(put(pr,2,tuple(sorted(pr[2]+(yi,)))),(y,model.sign(model.key_of(m.entries,m.wire,y[2],model.seats_of(m.gen,m.lid,m.wire)),yi)))
+    ok('A188 a report whose change\'s names don\'t rise is not an event, in every order, found when bodies are read',acc(b.check(pr)) and orders(P,Q)=={(('refused','not-an-event'),yi)}
+       and b.check(without(Q,m.ids[k]))==('refused','not-an-event'))
+    # A189: a charter block under a version the checker lacks is held only if it fails for want of that alone
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); b.charter(s0,[('kernel',None,('kernel',2))],s1); m=b.m
+    q=b.propose(s1,[('note',None,('note',1))],X='charter'); a=b.say(s1,q,'approve'); ch=b.ch(); chg=m.E[q].body['change']; good_root=model.root_of(model.V.apply(ch.state,chg))
+    def cb(**kw): return raw(m,s0,'block',dict(dict(commons='charter',prev=ch.at,change=chg,root=good_root,proposal=q,pins=dict(ch.pins)),**kw),b.all())
+    base=b.prove([a],('in',a)); outs={}
+    for name,kw in (('right',{}),('root',dict(root='0'*16)),('pins',dict(pins={})),('prev',dict(prev=G))):
+        w_=cb(**kw); P_=put(adding(put(base,2,(model.eid(w_[0]),)),w_),4,('in',model.eid(w_[0]))); outs[name]=(b.check(P_)[0:2],b.check(P_,impl={1}))
+    ok('A189 a charter block with a wrong root, no pins or another prev: not an event to a checker lacking the version too; right but for it, held',
+       outs['right'][1]==('held',2) and all(outs[k][0]==('refused','not-an-event') and outs[k][1]==('refused','not-an-event') for k in ('root','pins','prev')))
+    # A190: which event a refusal names can depend on the checker's versions: what cites a held block is held, unchecked
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p0=b.propose(s2,[('z',None,1)]); c=b.charter(s0,[('kernel',None,('kernel',2))],s1)
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p); m=b.m; pr=b.st(l,[l])
+    def forged(target,seen,t):
+        x_,_=raw(m,s3,'ruling',dict(target=target,say='note'),seen,seq=0,prev=None); x_=x_[:7]+(t,); return (x_,model.sign('kforger',model.eid(x_)))
+    y=forged(p,[c],0); z=next(z_ for z_ in (forged(p0,[p0],t) for t in range(1,500)) if model.eid(z_[0])>model.eid(y[0])); yi,zi=model.eid(y[0]),model.eid(z[0])
+    Q=adding(put(pr,2,tuple(sorted(pr[2]+(yi,zi)))),y,z)
+    ok('A190 a forged event citing only a held block is named by a full checker; one lacking the version names the next, in every order',
+       orders(P,Q)=={(('refused','not-an-event'),yi)} and orders(P,Q,impl={2})=={(('refused','not-an-event'),zi)})
+    # A191: every id a proof's envelope and question name is a digest, read at step 1
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); x=b.say(s2,p,'note'); a=b.say(s1,p,'approve'); l=b.land(s0,p); m=b.m
+    pr=b.prove([x],('level',x)); d=b.prove([a],('level',a),[p]); sp=b.st(l,[l]); junk='a'*5
+    bads=[put(pr,2,(junk,)),put(pr,4,('level',junk)),put(pr,4,('in',junk)),put(d,6,(junk,)),put(sp,4,('status','main',junk)),put(pr,4,('standing',('seat',junk,'s1')))]
+    ok('A191 an anchor, a base entry or any id a question names that isn\'t a digest, a status\'s block id included: malformed',all(b.check(Q)==('refused','malformed') for Q in bads) and acc(b.check(sp)))
+    # A192: the ledger id is no reference: a charter verdict before any charter change names it as its at
+    b=Bk(genesis(J4,{'charter':cert(1,C1),'main':C1})); q=b.propose(s1,[('note',None,('note',1))],X='charter'); b.say(s1,q,'approve'); v=b.verdict(s2,q); pv=b.prove([v],('truth',v))
+    ok('A192 a charter verdict whose at is the ledger id: accepted, nothing missing',v is not None and b.m.E[v].body['at']==G and acc(b.check(pv)) and result(pv)[0] is True)
+    # A193: standing's capabilities in the order the grant lists them
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); k=b.put(s1,'share',dict(acts=('rule','order','propose'),may=False,max=None,at=None)); m=b.m
+    pk=b.prove([k],('standing',k)); ps=b.prove([k],('standing',s1)); srt=restate(pk,(True,tuple(sorted(result(pk)[1])),result(pk)[2]))
+    ok('A193 a share\'s and a seat\'s capabilities come as they list them; sorted, refused',acc(b.check(pk)) and result(pk)[:2]==(True,('rule','order','propose')) and result(ps)[:2]==(True,tuple(EVERY))
+       and acc(b.check(ps)) and b.check(srt)==('refused','differs'))
+    # A194: keeping events: a copy the checker holds stays as it was, and a proof with no base is read alone
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); a=b.say(s1,p,'approve'); m=b.m; ck=P.Checker(m.lid); first=b.prove([p],('level',p)); ck.check(first)
+    held=ck.store[m.ids[p]]; pr=b.prove([a],('level',a)); badsig=put(pr,3,tuple((w_[0],'0'*16) if model.eid(w_[0])==m.ids[p] else w_ for w_ in pr[3]))
+    o1=ck.check(badsig); kept=ck.store[m.ids[p]] is held; o2=ck.check(pr)
+    ok('A194 a proof with no base carrying a held event with a bad signature is refused; the held copy stays, and after an accepted proof too',o1==('refused','not-an-event') and kept and acc(o2) and ck.store[m.ids[p]] is held)
+    # A195: an act on the charter is [false, null, false], and needs the version in force like every act
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); b.charter(s0,[('kernel',None,('kernel',2))],s1); q=b.propose(s1,[('note',None,('note',1))],X='charter'); b.say(s1,q,'approve'); pq=b.prove([b.all()[-1]],('permits',q,s3))
+    ok('A195 an act on the charter: not permitted either way, no judgment; held by a checker lacking the version in force',acc(b.check(pq)) and result(pq)==(False,None,False) and b.check(pq,impl={1})==('held',2))
+    # A196: on another commons, content under an ended/ name is a digest on the wire: it names nothing
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; p=b.propose(s1,[('a',None,1)]); e=b.say(s2,p,'note'); start=[p]
+    q=b.propose(s3,[('ended/x',None,('ended',s2,((s2,e),)))],seen=start); pq=b.prove([q],('level',q))
+    ok('A196 an ended/ entry on another commons is content: no reference, and the event it seems to name is not in the proof',q is not None and not (m.reach[q]>>e)&1 and acc(b.check(pq)) and m.ids[e] not in evs(pq))
+    # A197: a truth judgment has nobody apart and an empty certificate: the verdict's signer's approval counts in it
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s2,p,'approve'); v=b.verdict(s2,p); pv=b.prove([v],('truth',v)); r_=result(pv)
+    ok('A197 a verdict\'s judged decision: its signer apart from nothing, its certificate empty',acc(b.check(pv)) and r_[0] is True and r_[1][0] is True and r_[1][4:]==((),()))
+    # ---- draft 4
+    ob,oid=model.ob,model.oid
+    blind=lambda b,xs: [j for j in b.all() if not any((b.m.reach[j]>>x)&1 for x in xs)]
+    # A208: a landing matched at its pin only through a set-aside the left-out change held: the decision shows it, both ways
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',)))},[T])); m=b.m; ev=b.put(s3,'share',dict(acts=('evidence/test',),may=False,max=None,at=None))
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s1,T,'pass',p,[(None,'',None,'full')]); b.verdict(s2,p); keep=b.all(); l=b.land(s0,p,seen=keep)
+    f=b.evidence(ev,T,'fail',p,[(None,'',None,'full')],base=G,seen=blind(b,[l])); x=b.put(s1,'ruling',dict(target=f,say='set-aside'),seen=blind(b,[l]))
+    sn=blind(b,[l]); q=b.propose(s3,[('note',None,('note',1))],X='charter',seen=sn); a=b.put(s3,'ruling',dict(target=q,say='approve'),seen=sn+[q]); b.land(s3,q,X='charter',seen=sn+[q,a])
+    pin=b.land(s2,None,change=[],X='charter'); st=b.st(l,[pin]); dec=b.prove([pin],('decision',p)); d=result(dec); lie=restate(dec,(d[0],d[0],()))
+    ok('A208 a landing its block shows only through a set-aside: landed and final with rulings, bare never carried out, and the set-aside named',acc(b.check(st)) and result(st)[:3]==(0,1,True) and m.ids[x] in result(st)[5]
+       and acc(b.check(dec)) and d[0][:3]==('landed',m.ids[l],True) and d[1][0]=='judged' and m.ids[x] in d[2] and b.check(lie)==('refused','differs'))
+    # A209: carried out bare and not with rulings: the bare side lands, and keeps its landing's judgment
+    Q2=ob('main','',None,kinds=('review',),standing=True,q='all')
+    b=Bk(genesis(J4,{'charter':C1,'main':('all',C1,('met',))},[T])); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); P_=b.evidence(s3,T,'pass',p,[]); S_=b.say(s0,P_,'set-aside'); l=b.land(s0,p)
+    q=b.propose(s2,[('b',None,1)],obliges=(Q2,)); b.say(s1,q,'approve'); P2=b.evidence(s3,T,'pass',q,[]); b.evidence(s2,Q2,'pass',q,[]); b.say(s0,P2,'set-aside'); b.land(s0,q); x=b.say(s3,p,'note')
+    dec=b.prove([x],('decision',p)); d=result(dec)
+    ok('A209 a landing only bare: where it stands with rulings, landed bare by its report with that report\'s judgment, the set-aside named',acc(b.check(dec)) and d[0][0]=='judged' and d[1][:2]==('landed',m.ids[l])
+       and oid(Q2) not in [o[0] for o in d[1][3][3]] and m.ids[S_] in d[2])
+    # A210: a charter change in force only through a waiver: every proof on the line names it, and shows the bare line
+    RV=ob('charter','',None,kinds=('review',)); RC=('all',C1,('met',)); C2=('count','approve',ALL,2,())
+    b=Bk(genesis(J4,{'charter':RC,'main':C2},[RV])); m=b.m; c=b.propose(s0,[('rule/main',b.ch().state['rule/main'],('rule',C1))],X='charter'); b.say(s1,c,'approve'); w=b.say(s2,c,'waive',ob=oid(RV)); cb=b.land(s0,c,X='charter')
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); x=b.say(s3,p,'note'); dec=b.prove([x],('decision',p)); lv=b.prove([x],('level',x)); d=result(dec); quiet=put(dec,5,dec[5][:4]+((),))
+    ok('A210 a charter change in force only through a waiver: open, closed bare, the waiver named, in the line\'s marks of every proof on the line',cb is not None and acc(b.check(dec)) and dec[5][4]==(m.ids[w],) and lv[5][4]==(m.ids[w],)
+       and d[0][3][:3]==(True,False,(m.ids[w],)) and b.check(quiet)==('refused','differs'))
+    b=Bk(genesis(J4,{'charter':RC,'main':C2},[RV])); m=b.m; c=b.propose(s0,[('root/s4',None,('root',)),('seat/s4',None,('seat','ks4',EVERY))],X='charter'); b.say(s1,c,'approve'); w=b.say(s2,c,'waive',ob=oid(RV)); cb=b.land(s0,c,X='charter')
+    p=b.propose(s1,[('a',None,1)]); a4=b.say(('seat',cb,'s4'),p,'approve'); lv=b.prove([a4],('level',a4)); sd=b.prove([a4],('standing',('seat',cb,'s4'))); lie=restate(lv,(2,2))
+    ok('A210 a seat set only through a waiver: its approval full, none bare, and it stands only with rulings; a level claimed full bare is refused',cb is not None and acc(b.check(lv)) and result(lv)==(2,0)
+       and result(sd)[0] and not result(sd)[2] and lv[5][4]==(m.ids[w],) and b.check(lie)==('refused','differs'))
+    b=Bk(genesis(J4,{'charter':RC,'main':cert(1,C1)},[RV])); m=b.m; c=b.propose(s0,[('kernel',None,('kernel',2))],X='charter'); b.say(s1,c,'approve'); w=b.say(s2,c,'waive',ob=oid(RV)); cb=b.land(s0,c,X='charter')
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); v=b.verdict(s2,p); x=b.say(s3,p,'note'); dec=b.prove([x],('decision',p)); d=result(dec)
+    ok('A211 a kernel version in force only through a waiver: the answer names version 2, and 1 bare, a verdict under 2 unknown bare so the decision too; a checker lacking 1 holds at admission, one lacking 2 at the answer',cb is not None and acc(b.check(dec))
+       and dec[5][1]==2 and dec[5][3]==1 and d[0][3][:2]==(True,None) and m.ids[w] in d[0][3][2] and b.check(dec,impl={2})==('held',1) and b.check(dec,impl={1})==('held',2))
+    # A212: a seat is one digest on the wire: an event under a seat whose block is in nothing the proof holds is missing
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; nb=b.charter(s0,[('seat/n1',None,('seat','kn1',EVERY))],s1); n1=('seat',nb,'n1'); p0=b.propose(s1,[('a',None,1)],seen=[])
+    xw=raw(m,n1,'ruling',dict(target=p0,say='note'),[p0],seq=0,prev=None); xi=model.eid(xw[0]); pool={model.eid(w_[0]):w_ for w_ in [m.wire[m.ids[p0]]]}; pool[xi]=xw
+    lone={0:1,1:(dict(m.gen),tuple(m.kernels)),2:(xi,),3:tuple(pool[i] for i in sorted(pool)),4:('in',xi),5:(m.lid,1,True,1,())}
+    good=b.put(n1,'ruling',dict(target=p0,say='note')); pg=b.prove([good],('level',good))
+    ok('A212 a seat whose block nothing in the proof holds is a missing reference; with its block in the reach, an event',b.check(lone)==('refused','missing') and model.is_digest(xw[0][2]) and acc(b.check(pg)) and m.ids[nb] in evs(pg))
+    # A213: a block's outside id is bytes, not an id: a git commit's forty hex digits read as they are
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); c_=m.chain(b.R(),'main',b.ch())[0]
+    l=b.put(s0,'block',dict(commons='main',height=len(c_),prev=c_[-1],change=m.E[p].body['change'],root=model.root_of(model.J.apply({},m.E[p].body['change'])),outside='ab'*20,proposal=p)); st=b.st(l,[l])
+    ok('A213 a report whose outside id is a forty-digit git hash: an event, and matched',l is not None and acc(b.check(st)) and result(st)[0]==0 and not model.is_digest('ab'*20))
+    # A214: a charter block right but for a version the checker lacks, whose charter names an event, is held, not refused
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; p=b.propose(s1,[('a',None,1)]); e=b.put(s1,'ruling',dict(target=p,say='approve'),seen=[p])
+    c=b.propose(s0,[('ended/s1',None,('ended',s1,((s1,e),))),('root/s1',('root',),None),('seat/s1',b.ch().state['seat/s1'],None)],X='charter'); b.say(s0,c,'approve'); cb=b.land(s0,c,X='charter'); pr=b.prove([cb],('level',e))
+    ok('A214 a charter holding an ended/ entry, under a version the checker lacks: held, in every order; a full checker accepts',cb is not None and acc(b.check(pr)) and orders(P,pr,impl={2})=={(('held',1),None)})
+    # ---- draft 5
+    def via(b,change,u=s0,approvers=(s1,)):
+        q=b.propose(u,change,X='charter')
+        for a_ in approvers: b.say(a_,q,'approve')
+        w=b.say(s2,q,'waive',ob=oid(RV)); return b.land(u,q,X='charter'),w
+    # A218: held both ways. A block unmatched with rulings through a closing set-aside, so the walk with rulings passes it;
+    # bare it is matched, and its first report there was made under version 2. A checker lacking 2 holds
+    b=Bk(genesis(J4,{'charter':C1,'main':('all',C1,('met',))},[T])); m=b.m
+    p=b.propose(s1,[('a',None,1)],seen=[]); k=b.put(s2,'share',dict(acts=EVERY,may=False,max=None,at=None),seen=[]); j0=b.land(k,p,seen=[p,k])
+    a=b.put(s1,'ruling',dict(target=p,say='approve'),seen=[p]); P_=b.evidence(s3,T,'pass',p,[],base=G,seen=[p])
+    kp=b.propose(s3,[('kernel',None,('kernel',2))],X='charter',seen=[P_]); akp=b.put(s3,'ruling',dict(target=kp,say='approve'),seen=[kp]); c1=b.land(s3,kp,X='charter',seen=[kp,akp])
+    r=b.propose(s1,[('a',1,None)],seen=[a,j0]); ar=b.put(s1,'ruling',dict(target=r,say='approve'),seen=[r]); Pr=b.evidence(s2,T,'pass',r,[],base=j0,seen=[r,j0]); jr=b.land(s0,r,seen=[j0,r,ar,Pr])
+    j2=b.land(s0,p,seen=[jr,p,a,P_]); x=b.put(s1,'ruling',dict(target=P_,say='set-aside'),seen=[P_,ar]); j1=b.put(s1,'block',dict(m.E[j0].body),seen=[x,ar,j0])
+    b.put(s2,'unshare',dict(of=k,honor={}),seen=[Pr]); j3=b.put(s3,'block',dict(m.E[j0].body),seen=[c1,p,a]); z=b.say(s0,p,'note')
+    dec=b.prove([z],('decision',p)); d=result(dec); forged=restate(dec,(d[0],d[0],()))
+    ok('A218 a decision needs each version both ways: bare, a block the walk with rulings passes is matched under version 2, so a checker lacking 2 holds the honest proof and a forged one',
+       None not in (j0,c1,j1,j3) and acc(b.check(dec)) and d[0][1]==m.ids[j2] and d[1][1]==m.ids[j3] and b.check(dec,impl={1})==('held',2) and b.check(forged)==('refused','differs') and b.check(forged,impl={1})==('held',2))
+    NR={'s%d'%i:EVERY+('narrow/review',) for i in range(4)}
+    b=Bk(genesis(NR,{'charter':RC,'main':('all',C1,('met',))},[RV,T])); m=b.m; c0,w=via(b,[('root/s4',None,('root',)),('seat/s4',None,('seat','ks4',EVERY))]); s4=('seat',c0,'s4')
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s3,T,'pass',p,[],base=G); jp=b.land(s4,p); pre=[j for j in b.all() if j!=jp]
+    kp=b.propose(s3,[('kernel',None,('kernel',2))],X='charter',seen=pre); ak=b.put(s3,'ruling',dict(target=kp,say='approve'),seen=pre+[kp])
+    ev=b.evidence(s2,RV,'pass',kp,[(None,'kernel','kernel\0','full')],seen=pre+[kp]); c1=b.land(s3,kp,X='charter',seen=pre+[kp,ak,ev]); j3=b.put(s0,'block',dict(m.E[jp].body)); z=b.say(s0,p,'note')
+    st=b.prove([z],('status','main',m.valid[jp][0]))
+    ok('A218 a status needs each version both ways: a first report only bare, made under version 2, holds a checker lacking 2',None not in (c0,jp,c1,j3) and acc(b.check(st)) and b.check(st,impl={1})==('held',2)
+       and b.check(b.prove([z],('decision',p)),impl={1})==('held',2))
+    # A218: the bare walk reaches a block the walk with rulings never does: b1 lands p only through a waiver; bare, p lands
+    # at H, whose first reports were made under 2 and 1; b3 above lands p again, and in its own reach a dropped report of H
+    # sinks H, so b3 is matched bare. A checker lacking 2 that walked only the chain with rulings would pass over H bare
+    Oo=ob('main','',None,('review',),q='o')
+    b=Bk(genesis(J4,{'charter':C1,'main':('all',C1,('met',))},[T])); m=b.m
+    p=b.propose(s1,[('a',None,1)],obliges=(Oo,)); b.say(s1,p,'approve'); b.evidence(s3,T,'pass',p,[],base=G); b.say(s0,p,'waive',ob=oid(Oo)); l1=b.land(s0,p)
+    r=b.propose(s1,[('a',1,None)]); b.say(s1,r,'approve'); b.evidence(s3,T,'pass',r,[]); lr=b.land(s0,r)
+    k=b.put(s2,'share',dict(acts=EVERY,may=False,max=None,at=None)); j0=b.land(k,p); nj=lambda: [j for j in b.all() if j!=j0]
+    b.evidence(s3,Oo,'pass',p,[],base=G,seen=nj()); pre=nj(); kq=b.propose(s0,[('kernel',None,('kernel',2))],X='charter',seen=pre); ka=b.put(s0,'ruling',dict(target=kq,say='approve'),seen=pre+[kq])
+    c1=b.land(s0,kq,X='charter',seen=pre+[kq,ka]); j2a=b.put(s0,'block',dict(m.E[j0].body),seen=nj()); j2b=b.put(s1,'block',dict(m.E[j0].body),seen=pre); q_=pre+[j0,j2b]
+    r2=b.propose(s1,[('a',1,None)],seen=q_); a2=b.put(s1,'ruling',dict(target=r2,say='approve'),seen=q_+[r2]); t2=b.evidence(s1,T,'pass',r2,[],base=j2b,seen=q_+[r2,a2])
+    lr2=b.put(s1,'block',dict(commons='main',height=4,prev=m.valid[j2b][0],change=m.E[r2].body['change'],root=m.E[lr].body['root'],outside=None,proposal=r2),seen=q_+[r2,a2,t2])
+    j3=b.put(s1,'block',dict(commons='main',height=5,prev=m.valid[lr2][0],change=m.E[p].body['change'],root=m.E[j0].body['root'],outside=None,proposal=p),seen=q_+[r2,a2,t2,lr2])
+    b.put(s2,'unshare',dict(of=k,honor={}),seen=nj()); z=b.say(s3,p,'note'); dec=b.prove([z],('decision',p)); d=result(dec)
+    ok('A218 the bare walk passes a block the walk with rulings never reaches: landed with rulings at b1, bare at a block with a first report under 2, so a checker lacking 2 holds rather than find the landing above it',
+       None not in (l1,c1,j2a,j2b,lr2,j3) and acc(b.check(dec)) and d[0][1]==m.ids[l1] and d[1][1]==min(m.ids[j2a],m.ids[j2b]) and b.check(dec,impl={1})==('held',2)
+       and b.check(restate(dec,(d[0],('landed',m.ids[j3])+d[1][2:],d[2])),impl={1})==('held',2))
+    # A219: an act's answer is bare too: permitted with rulings, its judgment, and permitted bare, on the bare line
+    b=Bk(genesis(J4,{'charter':RC,'main':C1},[RV])); m=b.m; cb,w=via(b,[('root/s3',('root',),None),('seat/s3',b.ch().state['seat/s3'],None)])
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); x=b.say(s1,p,'note'); pa=b.prove([x],('permits',p,s3))
+    b2=Bk(genesis(J4,{'charter':RC,'main':C1},[RV])); cb2,w2=via(b2,[('root/s4',None,('root',)),('seat/s4',None,('seat','ks4',EVERY))]); s4=('seat',cb2,'s4')
+    p2=b2.propose(s1,[('a',None,1)]); b2.say(s1,p2,'approve'); x2=b2.say(s1,p2,'note'); pb=b2.prove([x2],('permits',p2,s4)); lie=restate(pb,result(pb)[:2]+(True,))
+    ok('A219 an act bare: a seat removed only through a waiver may act bare and not with rulings; one set only through a waiver, the reverse; and the line\'s marks name the waiver',None not in (cb,cb2)
+       and acc(b.check(pa)) and result(pa)==(False,None,True) and pa[5][4]==(m.ids[w],) and acc(b2.check(pb)) and result(pb)[0] is True and result(pb)[2] is False and b2.check(lie)==('refused','differs'))
+    # A221: a side judged where it stands is judged there both ways: its half with rulings doesn't see the landing
+    b=Bk(genesis(J4,{'charter':RC,'main':C2},[RV])); m=b.m; c=b.propose(s0,[('rule/main',b.ch().state['rule/main'],('rule',C1))],X='charter'); b.say(s1,c,'approve'); w=b.say(s2,c,'waive',ob=oid(RV))
+    cb=b.land(s0,c,X='charter'); x=b.say(s3,c,'note'); dec=b.prove([x],('decision',c)); d=result(dec)
+    ok('A221 landed with rulings, where it stands bare: that side\'s judgment is made where it stands, both halves, its change already applied with rulings, so no state that way',cb is not None and acc(b.check(dec))
+       and d[0][:2]==('landed',m.ids[cb]) and d[1][0]=='judged' and dict((o[0],o[1:3]) for o in d[1][3][3]).get(oid(RV))==(None,0) and d[1][3][:2]==(False,False) and m.ids[w] in d[2])
+    # A223: a decision on another commons whose sides differ names the line's marks too, wherever the line differs bare:
+    # here the landing came before the charter change the waiver made
+    b=Bk(genesis(J4,{'charter':RC,'main':('all',C1,('met',))},[RV,T])); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s3,T,'pass',p,[])
+    f=b.evidence(s2,T,'fail',p,[]); xs=b.say(s0,f,'set-aside'); l=b.land(s0,p); cb,w=via(b,[('note',None,('note',1))]); z=b.say(s3,p,'note')
+    dec=b.prove([z],('decision',p)); d=result(dec); st=b.st(l,[z])
+    ok('A223 a main proposal landed only through a set-aside, then a charter change only through a waiver: its decision names the set-aside and the line\'s waiver, its status only the set-aside',None not in (cb,l) and acc(b.check(dec))
+       and d[0][:2]==('landed',m.ids[l]) and d[1][0]=='judged' and {m.ids[xs],m.ids[w]}<=set(d[2]) and acc(b.check(st)) and m.ids[w] not in result(st)[5] and st[5][4]==(m.ids[w],))
+    # A225: a seat resolves from the event's own reach: a charter proposal's ended/ content naming a seat whose block it
+    # doesn't reach is a value, whether or not the checker holds that block
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; start=b.all(); nb=b.charter(s0,[('seat/n1',None,('seat','kn1',EVERY))],s1); n1=('seat',nb,'n1')
+    e=b.put(s2,'ruling',dict(target=b.propose(s2,[('a',None,1)],seen=start),say='note'),seen=start); q=b.propose(s3,[('ended/n1',None,('ended',n1,((s2,e),)))],X='charter',seen=start+[e])
+    ck=P.Checker(m.lid); o1=ck.check(b.prove([nb],('level',nb))); o2=ck.check(b.prove([q],('level',q),(nb,)))
+    ok('A225 a delta against a seat\'s block: an ended/ content naming that seat, from a proposal that doesn\'t reach it, is a value, and the proposal an event, as in its full proof',q is not None
+       and acc(b.check(b.prove([q],('level',q)))) and acc(o1) and acc(o2))
+    # ---- draft 6: what the record can't say is unknown in the answer, and the ruling is named
+    def honest(b,change,sl=()):
+        q=b.propose(s1,change(b.ch().state),X='charter'); b.say(s1,q,'approve'); b.evidence(s3,RV,'pass',q,list(sl)); return q,b.land(s0,q,X='charter')
+    b=Bk(genesis(J4,{'charter':RC,'main':C2},[RV,T])); m=b.m; c=b.propose(s0,[('note',None,('note',1))],X='charter'); b.say(s1,c,'approve'); w=b.say(s2,c,'waive',ob=oid(RV)); cb=b.land(s0,c,X='charter')
+    p0=b.propose(s1,[('x',None,1)]); b.say(s1,p0,'approve'); b.say(s2,p0,'approve'); b.evidence(s3,T,'pass',p0,[]); l0=b.land(s0,p0); pin=b.land(s2,None,change=[],X='charter'); st0=b.st(l0,[pin])
+    q2,c2=honest(b,lambda st: [('rule/main',st['rule/main'],('rule',C1))]); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s3,T,'pass',p,[]); x=b.say(s3,p,'note')
+    dec=b.prove([x],('decision',p)); lv=b.prove([x],('level',x)); d=result(dec); st1=b.st(l0,[x]); dl=b.prove([x],('decision',p0)); sd=b.prove([x],('standing',s1)); pm=b.prove([x],('permits',p,s0))
+    claim=restate(dec,(d[0][:3]+((d[0][3][0],True)+d[0][3][2:],),)+d[1:]); claimv=put(dec,5,dec[5][:3]+(1,)+dec[5][4:])
+    ok('A241 after a change whose review read what a waiver let in: the decision is open, its bare result null, the version bare null, the waiver named in its mark and the line\'s marks; claiming it known is refused',
+       None not in (cb,c2) and acc(b.check(dec)) and d[0][3][:2]==(True,None) and m.ids[w] in d[0][3][2] and dec[5][3] is None and dec[5][4]==(m.ids[w],) and [o[1:3] for o in d[0][3][3]]==[(1,5)]
+       and b.check(claim)==('refused','differs') and b.check(claimv)==('refused','differs'))
+    ok('A242 on that line every bare level, standing and act is null, and named',acc(b.check(lv)) and result(lv)==(2,None) and lv[5][3] is None and lv[5][4]==(m.ids[w],)
+       and acc(b.check(sd)) and result(sd)[0] and result(sd)[2] is None and acc(b.check(pm)) and result(pm)[0] and result(pm)[2] is None)
+    ok('A243 a status final before the line became unknown keeps its bare status, the same from its pin as from later; and a landing so fixed keeps its bare side',
+       acc(b.check(st0)) and acc(b.check(st1)) and result(st0)[:3]==(0,0,True) and result(st1)==result(st0) and acc(b.check(dl)) and result(dl)[0][:2]==('landed',m.ids[l0]) and result(dl)[1]==result(dl)[0])
+    p2=b.propose(s1,[('y',None,1)]); b.say(s1,p2,'approve'); b.evidence(s3,T,'pass',p2,[]); l2=b.land(s0,p2); y=b.say(s3,p2,'note'); dl2=b.prove([y],('decision',p2)); st2=b.st(l2,[y])
+    ok('A244 a landing after the line became unknown: landed with rulings, its bare side null and its status\'s bare status null, the waiver named',acc(b.check(dl2)) and result(dl2)[0][:2]==('landed',m.ids[l2])
+       and result(dl2)[1] is None and m.ids[w] in result(dl2)[2] and acc(b.check(st2)) and result(st2)[1] is None)
     return out
 # ---- random worlds
 def worlds(P,r,w):
@@ -303,11 +605,101 @@ def mutate(P,m,r):
 def truth(P,m,Q):
     """What the ledger says for an accepted proof's anchors and question: the answer it must have stated."""
     if Q[1][0]!=m.gen or tuple(Q[1][1])!=tuple(m.kernels) or any(a not in m.idx for a in Q[2]): return None
-    q=Q[4]; f=lambda x: m.idx.get(x,-1) if isinstance(x,str) else -1
-    g=lambda x: ('seat',x[1] if x[1]==G else f(x[1]),x[2]) if model.is_seat(x) else f(x)
+    q=Q[4]; f=lambda x: m.idx.get(x,-1) if isinstance(x,str) else -1; stab=model.seats_of(m.gen,m.lid,m.wire)
+    g=lambda x: ('seat',G if stab[x][0]==G else f(stab[x][0]),stab[x][1]) if x in stab else f(x)
     qi=q if q[0]=='status' else (q[0],f(q[1]),g(q[2])) if q[0]=='permits' else (q[0],g(q[1])) if q[0]=='standing' else (q[0],f(q[1]))
     try: return P.answer(m,model.reach(m,[m.idx[a] for a in Q[2]]),qi,P.ids_of(m))
     except P.Refused: return 'refused'
+def oneway(x):
+    """Whether an answer holds an obligation that binds only with rulings or only bare: a state null (judging section 4)."""
+    if not isinstance(x,tuple): return False
+    if len(x)==4 and isinstance(x[0],str) and (x[1] is None)!=(x[2] is None) and isinstance(x[3],tuple) and all(isinstance(y,str) for y in x[3]): return True
+    return any(oneway(y) for y in x)
+def unknowns(x):
+    """The judgments in an answer whose bare result is unknown, each with its mark."""
+    if not isinstance(x,tuple): return []
+    if len(x)==6 and isinstance(x[0],bool) and x[1] is None and isinstance(x[2],tuple) and isinstance(x[3],tuple): return [x]
+    return [y for z in x for y in unknowns(z)]
+def world_checks(P,m,c,r,w,St,bad):
+    """Every check of one world, on the line that ends at c."""
+    A=m.on(c); St('worlds'); St('events on the line',bin(A).count('1')); ck=P.Checker(m.lid)
+    lines=[m.ids[x.at] for x in m.path(c)]
+    for anchors,q,how in questions(m,c,r):
+        try: pr=P.prove(m,anchors,q)
+        except P.Refused: continue
+        except P.Held: continue
+        o=ck.check(pr); St('proofs'); St('proofs, %s'%q[0]); St('events in proofs',len(pr[3])); St('events on their lines',bin(A).count('1'))
+        if o!=('accepted',pr[5]): bad('an honest proof was not accepted: %s %s'%(q[0],o[1] if o[0]!='accepted' else 'another answer'),w); continue
+        if r.random()<.5:                                                     # in another order of admission
+            St('proofs admitted in another order')
+            if P.Checker(m.lid,rng=random.Random(r.random())).check(pr)!=o: bad('an honest proof depends on the order of admission',w)
+        if oneway(pr[5][2]): St('answers with an obligation binding one way only')
+        if pr[5][4]: St('answers naming the line\'s marks')
+        if pr[5][1]!=pr[5][3]: St('answers whose version differs bare')
+        U=unknowns(pr[5][2])                                                 # what the record can't say still names the rulings
+        if pr[5][3] is None: St('answers whose bare line is unknown')
+        if U: St('answers with a judgment unknown bare')
+        if q[0]=='decision' and pr[5][2][1] is None: St('decisions whose bare side is unknown')
+        if (pr[5][3] is None or U) and not pr[5][4]: bad('an answer the record can\'t say bare names no line\'s marks',w)
+        if any(not J_[2] for J_ in U): bad('a judgment unknown bare names no ruling',w)
+        if q[0]=='level' and pr[5][2][0]!=pr[5][2][1]: St('levels that differ bare')
+        if q[0]=='decision' and pr[5][2][0][0]=='landed':
+            res=pr[5][2][0]; full=P.answer(m,A,q,P.ids_of(m))[2]; St('decisions landed, %s'%('final' if res[2] else 'provisional'))
+            if res[2] and res!=full[0]: bad('a final landed decision that differs from the whole line',w)
+            if not res[2] and res!=full[0]: St('decisions landed, provisional, the answer changed on the whole line')
+            if pr[5][2][1] is not None and pr[5][2][1][0]=='landed' and pr[5][2][1][2] and pr[5][2][1]!=full[1]: bad('a final bare landing that differs from the whole line',w)
+            if pr[5][2][0]!=pr[5][2][1]: St('decisions landed one way and not the other, or by two events')
+        if not P.Checker(m.lid,line=lines).check(pr)[0]=='accepted': bad('an honest proof on the line is off it',w)
+        if q[0]=='status':
+            res=pr[5][2]; full=P.answer(m,A,q,P.ids_of(m))[2]; St('statuses, %s'%how)
+            if res[2]:
+                St('statuses final')
+                if res!=full: bad('a final status that differs from the whole line',w)
+            else:
+                St('statuses provisional')
+                if res!=full: St('statuses provisional, the answer changed on the whole line')
+                if res[0]!=full[0]: St('statuses provisional, the status changed on the whole line')
+            if how=='pin' and not res[2]: bad('a status at its first pin not final',w)
+            if res[4] and any(x[3] is not None for x in res[4]): St('statuses judged again at a pin')
+            if res[5]: St('statuses with marks')
+            if res[0]!=res[1]: St('statuses a ruling changed')
+        if r.random()<.25:                                                    # a checker that lacks a version holds
+            vs=sorted({m.kv(x) for x in m.path(c)})
+            if len(vs)>1 or vs!=[m.kernels[0]]:
+                imp={r.choice(vs)}; o2=P.Checker(m.lid,impl=imp).check(pr); St('proofs to a kernel lacking a version')
+                if o2[0]=='held': St('held')
+                elif o2!=('accepted',pr[5]): bad('a kernel lacking a version refused or misread an honest proof',w)
+        for _ in range(2):                                                    # mutated
+            kind,Q=mutate(pr,m,r)
+            if Q is None: continue
+            c1=P.Checker(m.lid); o=c1.check(Q); St('mutated'); St('mutated, %s: %s'%(kind,o[1] if o[0]!='accepted' else 'accepted'))
+            c2=P.Checker(m.lid,rng=random.Random(r.random()))
+            if (c2.check(Q),c2.named)!=(o,c1.named): bad('a mutated proof\'s outcome depends on the order of admission',w)
+            if o[0]=='error': bad('the checker failed: %s'%o[1][:40],w)
+            if o[0]=='accepted':
+                t=truth(P,m,Q)
+                if t!=Q[5] or t!=o[1]: bad('a mutated proof (%s) accepted with a claim the ledger does not make'%kind,w)
+                if Q!=pr: St('mutated and accepted, its claim true')
+            elif o[0]=='held': bad('a full kernel held a mutated proof',w)
+    # deltas: a checker that took one charter block's proof takes a later one's as what is new
+    pins=[x for x in m.path(c)[1:]]
+    if len(pins)>=2:
+        a,b=sorted(r.sample(pins,2),key=lambda x:x.height); X=r.choice(list(c.pins)) if c.pins else None
+        qs=[('level',a.at)]; ck2=P.Checker(m.lid)
+        try: p1=P.prove(m,[a.at],qs[0]); p2=P.prove(m,[b.at],('level',b.at),[a.at])
+        except (P.Refused,P.Held): p1=None
+        if p1 is not None:
+            o1=ck2.check(p1); o2=ck2.check(p2); St('deltas'); St('events in deltas',len(p2[3])); St('events in their full proofs',len(P.prove(m,[b.at],('level',b.at))[3]))
+            if o1!=('accepted',p1[5]) or o2!=('accepted',p2[5]): bad('an honest delta was not accepted',w)
+            if P.Checker(m.lid).check(p2)!=('refused','no-base'): bad('a delta to a checker without its base was not refused',w)
+    # another line: proofs from other leaves are off a checker's line
+    for x in m.leaves():
+        if x is c or x.at==G or (A>>x.at)&1: continue
+        try: pr=P.prove(m,[x.at],('level',x.at))
+        except (P.Refused,P.Held): continue
+        St('proofs from another line'); o=P.Checker(m.lid,line=lines).check(pr)
+        if o!=('refused','off-line'): bad('a proof from another line was taken as on it',w)
+        if P.Checker(m.lid).check(pr)!=('accepted',pr[5]): bad('a proof from another line was refused by a checker with no line',w)
 def check(P,worlds_,seed,stats=None,stop=True,only=None):
     fails={}; stats=stats if stats is not None else {}
     def bad(k,w): fails[k]=fails.get(k,0)+1; fails.setdefault('worlds',[]).append((k,w))
@@ -315,62 +707,11 @@ def check(P,worlds_,seed,stats=None,stop=True,only=None):
     for w in (only or range(worlds_)):
         r=random.Random(seed*100003+w); m,c=worlds(P,r,w)
         if c is None: St('worlds that are no ledger'); continue
-        A=m.on(c); St('worlds'); St('events on the line',bin(A).count('1')); ck=P.Checker(m.lid)
-        lines=[m.ids[x.at] for x in m.path(c)]
-        for anchors,q,how in questions(m,c,r):
-            try: pr=P.prove(m,anchors,q)
-            except P.Refused: continue
-            except P.Held: continue
-            o=ck.check(pr); St('proofs'); St('proofs, %s'%q[0]); St('events in proofs',len(pr[3]))
-            if o!=('accepted',pr[5]): bad('an honest proof was not accepted: %s %s'%(q[0],o[1] if o[0]!='accepted' else 'another answer'),w); continue
-            if not P.Checker(m.lid,line=lines).check(pr)[0]=='accepted': bad('an honest proof on the line is off it',w)
-            if q[0]=='status':
-                res=pr[5][2]; full=P.answer(m,A,q,P.ids_of(m))[2]; St('statuses, %s'%how)
-                if res[2]:
-                    St('statuses final')
-                    if res!=full: bad('a final status that differs from the whole line',w)
-                else:
-                    St('statuses provisional')
-                    if res!=full: St('statuses provisional, the answer changed on the whole line')
-                    if res[0]!=full[0]: St('statuses provisional, the status changed on the whole line')
-                if how=='pin' and not res[2]: bad('a status at its first pin not final',w)
-                if res[4] and any(x[3] is not None for x in res[4]): St('statuses judged again at a pin')
-                if res[5]: St('statuses with marks')
-                if res[0]!=res[1]: St('statuses a ruling changed')
-            if r.random()<.25:                                                    # a checker that lacks a version holds
-                vs=sorted({m.kv(x) for x in m.path(c)})
-                if len(vs)>1 or vs!=[m.kernels[0]]:
-                    imp={r.choice(vs)}; o2=P.Checker(m.lid,impl=imp).check(pr); St('proofs to a kernel lacking a version')
-                    if o2[0]=='held': St('held')
-                    elif o2!=('accepted',pr[5]): bad('a kernel lacking a version refused or misread an honest proof',w)
-            for _ in range(2):                                                    # mutated
-                kind,Q=mutate(pr,m,r)
-                if Q is None: continue
-                o=P.Checker(m.lid).check(Q); St('mutated'); St('mutated, %s: %s'%(kind,o[1] if o[0]!='accepted' else 'accepted'))
-                if o[0]=='accepted':
-                    t=truth(P,m,Q)
-                    if t!=Q[5] or t!=o[1]: bad('a mutated proof (%s) accepted with a claim the ledger does not make'%kind,w)
-                    if Q!=pr: St('mutated and accepted, its claim true')
-                elif o[0]=='held': bad('a full kernel held a mutated proof',w)
-        # deltas: a checker that took one charter block's proof takes a later one's as what is new
-        pins=[x for x in m.path(c)[1:]]
-        if len(pins)>=2:
-            a,b=sorted(r.sample(pins,2),key=lambda x:x.height); X=r.choice(list(c.pins)) if c.pins else None
-            qs=[('level',a.at)]; ck2=P.Checker(m.lid)
-            try: p1=P.prove(m,[a.at],qs[0]); p2=P.prove(m,[b.at],('level',b.at),[a.at])
-            except (P.Refused,P.Held): p1=None
-            if p1 is not None:
-                o1=ck2.check(p1); o2=ck2.check(p2); St('deltas'); St('events in deltas',len(p2[3])); St('events in their full proofs',len(P.prove(m,[b.at],('level',b.at))[3]))
-                if o1!=('accepted',p1[5]) or o2!=('accepted',p2[5]): bad('an honest delta was not accepted',w)
-                if P.Checker(m.lid).check(p2)!=('refused','no-base'): bad('a delta to a checker without its base was not refused',w)
-        # another line: proofs from other leaves are off a checker's line
-        for x in m.leaves():
-            if x is c or x.at==G or (A>>x.at)&1: continue
-            try: pr=P.prove(m,[x.at],('level',x.at))
-            except (P.Refused,P.Held): continue
-            St('proofs from another line'); o=P.Checker(m.lid,line=lines).check(pr)
-            if o!=('refused','off-line'): bad('a proof from another line was taken as on it',w)
-            if P.Checker(m.lid).check(pr)!=('accepted',pr[5]): bad('a proof from another line was refused by a checker with no line',w)
+        world_checks(P,m,c,r,w,St,bad)
+        b_=VS.JS0.below_world(P.Model,random.Random(seed*7477+w)); m=b_.m                # and one for rulings below
+        if m.fit: St('below worlds'); world_checks(P,m,max(m.leaves(),key=lambda x:(x.height,-(x.at if x.at!=G else -1))),random.Random(seed*7919+w),w,St,bad)
+        b_=VS.JS0.charter_world(P.Model,random.Random(seed*7481+w)); m=b_.m               # and one for rulings on the charter
+        if m.fit: St('charter worlds'); world_checks(P,m,max(m.leaves(),key=lambda x:(x.height,-(x.at if x.at!=G else -1))),random.Random(seed*7927+w),w,St,bad)
         if stop and fails: break
     return fails
 if __name__=='__main__':

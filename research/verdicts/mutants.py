@@ -9,15 +9,15 @@ M=[
 ("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')",'ok=True','every verdict is true'),
 ("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),","ok=(b['rule'],0,b['result'])==(rdig(ch,X),0,",'truth ignores the kernel version'),
 ("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),","ok=(None,b['kernel'],b['result'])==(None,s.kv(ch),",'truth ignores the rule'),
-("                jd=s.judge(p,r,ch,below,None,True); s.ownbare[j]=jd['bare']","                jd=s.judge(p,r,ch,below,None,False); s.ownbare[j]=jd['bare']",'verdicts judge the rule with its certified terms'),
+("                jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare']","                jd=s.ruled_call(s.judge,p,r,ch,below,None,False); s.ownbare[j]=jd['bare']",'verdicts judge the rule with its certified terms'),
 ("b['result'] in('open','closed') and","True and","any result reads"),
 # which verdicts are current where counted
 ("    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,s.ord)['open']","    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,None)['open']","the orderer judges its own block"),
 ("        keep=s.ord; s.ord=s.vo(s.seat_of(n))\n        try: c=super().charter_block(n)","        keep=s.ord; s.ord=None\n        try: c=super().charter_block(n)","the charter's orderer judges its own block"),
-("if js: r=s.reach[js[0]]&~(1<<js[0]); return (p,r,s.line(r),h,s.vo(s.seat_of(js[0])))","if js: r=s.reach[js[0]]&~(1<<js[0]); return (p,r,s.line(r),h,None)","a landed judgment forgets the orderer"),
-(' or not s.true(j) or not ruled and not s.ownbare[j]: continue',' or not ruled and not s.ownbare.get(j): continue','false verdicts count'),
+('    def ctx_of(s,p,ev): return super().ctx_of(p,ev)+(s.vo(s.seat_of(ev)),)','    def ctx_of(s,p,ev): return super().ctx_of(p,ev)+(None,)','a landed judgment forgets the orderer'),
+(' or not s.true(j) or not ruled and own[j] is False: continue',' or not ruled and own.get(j) is False: continue','false verdicts count'),
 ('            at=s.onto(p,R,ch,below); path=s.path(ch)','            at=s.onto(p,R,ch,below); path=s.path(ch); at=None','verdicts on any block count'),
-("        if jd['open' if ruled else 'bare']:\n","        if jd['open']:\n","bare counts only where ruled is open"),
+("        if jd['open'] is not False:\n","        if s.ruled_call(s.judge,p,R,getattr(ch,'real',ch),below,None,True)['open']:\n",'bare counts only where ruled is open'),
 ("        if X=='charter': return last_change(ch)\n        if X not in ch.pins: return None\n        c=s.chain(R,X,ch)[0]\n        if below is not None: return c[below-1]","        if X=='charter': return last_change(ch)\n        if X not in ch.pins: return None\n        c=s.chain(R,X,ch)[0]\n        if below is not None: return c[-1]","a landing counts verdicts on the head"),
 ("        return next((x for x in c[::-1] if root_of(s.manifest(x))==s.E[p].body['base']),None)","        return c[-1]","where nothing lands, verdicts on the head"),
 ("            L=s.live(s.line(s.reach[p]))&s.live(ch)\n            for j in bits(R):","            L=s.live(ch)\n            for j in bits(R):","judges admitted after the proposal count"),
@@ -26,9 +26,9 @@ M=[
 ("                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue","                if v in gone or v not in L or s.level(j,R,ch)!=2: continue","judges out of range count"),
 ("gone=s.apart(ap,p,ch,E)|(frozenset([orderer]) if orderer is not None else frozenset())","gone=(frozenset([orderer]) if orderer is not None else frozenset())","apart ignored for judges"),
 ("                V.add(v); used.add(j)","                V.add(s.E[j].under); used.add(j)","every share a judge"),
-("        return s.count(*s.graph(R,ch),V,gone)>=r[2]","        return len(V)>=r[2]","judges counted as seats, not by paths"),
-("        if not s.holds(r[4],p,R,ch,Jd,ruled): return False\n","","certified ignores its rule"),
-("        if r[0]!='certified': return super().holds(r,p,R,ch,Jd,ruled)\n        if not","        if r[0]!='certified': return super().holds(r,p,R,ch,Jd,ruled)\n        return s.holds(r[4],p,R,ch,Jd,ruled)\n        if not","certified needs no verdicts"),
+('        if s.count(*E,V,gone)>=r[2]: n=True','        if len(V)>=r[2]: n=True','judges counted as seats, not by paths'),
+('        inner=s.holds(r[4],p,R,ch,Jd,ruled)\n        if inner is False: return False\n','        inner=True\n','certified ignores its rule'),
+('        inner=s.holds(r[4],p,R,ch,Jd,ruled)\n','        return s.holds(r[4],p,R,ch,Jd,ruled)\n        inner=None\n','certified needs no verdicts'),
 ("    return strip(r[4]) if r[0]=='certified' else r","    return r","verdicts sign the rule with its certified terms"),
 ("    if r[0]=='changes': return r[:3]+(strip(r[3]),)\n","","strip misses changes"),
 # the rule language, adoption, entries
@@ -39,13 +39,13 @@ M=[
 # draft 2
 ("            if x[0]=='certified': walk(x[4])\n","","adoption's walk skips certified"),
 ("    while c.up is not None and not c.change: c=c.up\n","","a charter verdict names the charter in force, checkpoints included"),
-('        if s.impl is not None and s.kv(ch) not in s.impl: s.memo[key]=out; return out','        pass',"a kernel judges versions it doesn't implement"),
+('    def can_judge(s,ch): return s.impl is None or s.kv(ch) in s.impl','    def can_judge(s,ch): return True',"a kernel judges versions it doesn't implement"),
 ("return s.judge(p,R,ch,len(s.chain(R,X,ch)[0]),s.vo(s.grants[actor]['path'][0]))['open']","return s.judge(p,R,ch,len(s.chain(R,X,ch)[0]),None)['open']","an act is permitted with the actor among its judges"),
 ("return s.judge(p,R,ch,len(s.chain(R,X,ch)[0]),s.vo(s.grants[actor]['path'][0]))['open']","return s.judge(p,R,ch,None,s.vo(s.grants[actor]['path'][0]))['open']","an act is permitted on the base"),
 # draft 3
 ("                if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span\n","","rule and version compared only where signed and counted"),
-(' or not ruled and not s.ownbare[j]: continue'," or not ruled and b['result']!='open': continue",'bare counts by the signed result'),
-("            if name=='kernel' and to is not None and not(kernel_ok(to) and to[1] in s.kernels): return None","            pass","any version may be named"),
+(' or not s.true(j) or not ruled and own[j] is False: continue'," or not s.true(j) or not ruled and b['result']!='open': continue",'bare counts by the signed result'),
+("            if name=='kernel' and to is not None and not(kernel_ok(to) and to[1] in s.kernels): return None      # a version the ledger doesn't list",'            pass','any version may be named'),
 ("        if s.badk: s.E.append(None); s.reach.append(0); return None","        pass","a genesis may name an unlisted version"),
 ("J.EXACT=J.EXACT+('kernel',)","J.EXACT=J.EXACT","kernel is a free name"),
 ("        return X in ch.pins and not s.chain(R,X,ch)[1]","        return X in ch.pins","an act is permitted on a halted commons"),
@@ -55,10 +55,10 @@ M=[
 ('s.truth[j]=None; return None         # unknown here','s.truth[j]=False; return False         # unknown here','a verdict a kernel cannot judge is false'),
 # draft 4
 ('        lo=s.left_out(evs,X,h,ch)\n','        lo=False\n','a pin forgives a left-out change of the rule or version'),
-("        if any(J is None or J!='held' and not J['open'] for _,J in js): return True\n",'        if any(J is None for _,J in js): return True\n','a pin forgives what it knew'),
+("        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)",'        c=OR(True if J is None else False for _,J in js)','a pin forgives what it knew'),
 ('for c in [cj]+left): continue','for c in [cj]): continue','a pin judges again only under a rule certified at the report'),
 ('            if not changed or not any(','            if not left or not any(','a pin judges again past a checkpoint'),
-('            if not forced: out.append((j,s.judge(p,Rs,ch_,h,s.vo(s.seat_of(j))))); continue','            if not forced: out.append((j,s.judge(p,Rs,ch_,h,None))); continue','a pin judges again with the maker among the judges'),
+('J_=lambda: s.judge(p,Rs,ch_,h,s.vo(s.seat_of(j)))','J_=lambda: s.judge(p,Rs,ch_,h,None)','a pin judges again with the maker among the judges'),
 (' and all(a<b for a,b in zip(ks,ks[1:]))','',"genesis's list need not rise"),
 ("        if set(b)!=set(VERDICT) or s.E[b['p']].kind!='proposal': return False","        if s.E[b['p']].kind!='proposal': return False",'a verdict may carry other fields'),
 ("        ok_at=b['at']==G or isinstance(b['at'],int) if",'        ok_at=True if','a charter at need not be an event'),
@@ -69,20 +69,43 @@ M=[
 ('            if s.impl is not None and s.kv(ch) not in s.impl: s.truth[j]=None; return None','            pass','truth under a version a kernel lacks is decided anyway'),
 ('            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)','            Rs=sum(1<<e_ for e_ in bits(pin.reach&~(1<<pin.at)) if not (s.reach[e_]>>j)&1); ch_=s.line(Rs)',"a pin judges again over all it knew that didn't reach the report"),
 ('            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)','            Rs=(s.reach[j]&~(1<<j))|changed[0].reach; ch_=s.line(Rs)','a pin judges again as if synced with the first left-out block only'),
-("        return 'held' if lo=='held' else 'unmatched' if lo else st","        return 'unmatched' if lo else st",'a re-judgment a kernel cannot make unmatches'),
+("        return 'held' if lo=='held' else 'unmatched' if lo is True else","        return 'unmatched' if lo=='held' or lo is True else",'a re-judgment a kernel cannot make unmatches'),
 ('            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)','            Rs=(s.reach[j]&~(1<<j))|left[-1].reach; ch_=s.line(Rs)','a pin judges again as if synced with trailing checkpoints too'),
-("            if lo is True or any(not s.valid[j][2] or not s.valid[j][1] for j in evs if j not in s.unknown): return 'unmatched'\n",'','held comes before unmatched'),
+("            if lo is True or any(not s.valid[j][2] or s.valid[j][1] is False for j in evs if j not in s.unknown): return 'unmatched'\n",'','held comes before unmatched'),
 ('if not (c.reach>>j)&1]\n            changed=','if not any((c.reach>>e)&1 for e in evs)]\n            changed=','a block holding another report shields it'),
-("            if J not in (None,'held'): out|=set(J['mark'])\n",'            pass\n',"a block's marks leave out its pin judgments"),
+("            if J not in (None,'held'): out|=marks(J)\n",'            pass\n',"a block's marks leave out its pin judgments"),
 ('if not (c.reach>>j)&1]\n            changed=',']\n            changed=','every charter block before the pin is left out'),
 ('                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)','                out.append((j,None)); continue\n                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)','without the block before in the synced set, a report is unmatched'),
 ('        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)','        return next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>len(s.back(b))-1),None)','the first pin of any block at that height'),
 ("            if c[:len(st)]==st: continue                                                  # Rs's own chain goes past the pin\n",'            continue\n','other commons at their heads in the synced set'),
 ('            out[(Rs,Y)]=(st[:held[-1]+1],False)','            out[(Rs,Y)]=(st,False)','other commons settled past what the set holds'),
-("            finally: s.forced,s.memo=keepf,keep","            finally: s.forced,s.memo={},keep","a nested re-judgment drops the outer one's settled chains"),
-('        for i,d in s.obligations(p,R,ch,below).items():','        for i,d in s.obligations(p,R,ch).items():','standing obligations from blocks above a report'),
+('            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep','            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep; s.forced={}',"a nested re-judgment drops the outer one's settled chains"),
+# draft 12: bare, the blocks below are read bare too
+('        lo=s.left_out(evs,X,h,ch)\n','        lo=s.left_out(evs,X,h,ch) if not s.BARE else False\n',"a bare status forgives the pin's re-judgments"),
+('        keep=s.ord; s.ord=s.vo(s.seat_of(n)); r=s.reach[n]&~(1<<n)','        keep=s.ord; s.ord=s.vo(s.seat_of(n)) if not s.BARE else None; r=s.reach[n]&~(1<<n)','a report matched bare with its maker among the judges'),
 ("def need(e): return 'verdict' if e.kind=='verdict' else _need(e)","def need(e): return 'rule' if e.kind=='verdict' else _need(e)","verdicts need only rule"),
+# draft 13: verdicts, versions, pins and makers on the bare line. Retired: standing obligations from blocks above a
+# report, bare standing obligations and carrying out from the ruled statuses below, one-way and carried-out marks;
+# they live in judging's model now and run with its mutants
+("        if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue","        if any(rdig(getattr(c,'real',c),X)!=b['rule'] or s.kv(getattr(c,'real',c))!=b['kernel'] for c in path[path.index(cv):]): continue",'bare, a verdict current on the rule and version in force with rulings'),
+("        if X=='charter': return last_change(ch)","        if X=='charter': return last_change(getattr(ch,'real',ch))",'bare, a charter verdict names the last change with rulings'),
+('            changed=[c for c in left if s.cchange(c)]',"            changed=[c for c in left if s.E[c.at].body['change']]",'bare, a left-out change in force only with rulings is judged again'),
+('    def kv(s,ch): return kver(ch,s.kernels[0])',"    def kv(s,ch): return kver(getattr(ch,'real',ch),s.kernels[0])",'bare, the version in force with rulings'),
+# draft 14: what a verdict names, read on the bare line; acts bare
+(" or s.phantom(path[0]): return False   # bare,",": return False   # bare,","bare, an act permitted to a seat only a ruling set"),
+# draft 15: a verdict judged by what a charter ruling changed is unknown bare
+("        if not s.BARE or s.HALF: return False\n        key=('vunk',j)","        return False\n        key=('vunk',j)",'bare, a verdict judged by what a ruling changed counts as it was signed'),
+("        if not s.BARE or s.HALF: return False\n        key=('vunk',j)","        if s.BARE and not s.HALF: return True\n        if not s.BARE or s.HALF: return False\n        key=('vunk',j)",'bare, every verdict is unknown'),
+("        elif X=='charter': out=a!=G and a in s.blocks and (s.inforce(s.blocks[a]) is not True or bool(s.differs(a,'full')))","        elif X=='charter': out=False",'bare, a charter verdict naming a change not in force bare is known'),
+("        else: out=any(cv.state.get(k)!=t.state.get(k) for k in ('rule/'+X,'kernel')) or",'        else: out=False and','bare, a verdict under a rule or version a ruling changed is known'),
+('        else: n=UNK if Vu and s.count(*E,V|Vu,gone)>=r[2] else False','        else: n=False','bare, a verdict whose currency is unknown counts for nothing'),
+('        else: n=UNK if Vu and s.count(*E,V|Vu,gone)>=r[2] else False','        else: n=UNK if Vu else False','bare, an unknown verdict leaves a count unknown though all of them would fall short'),
+("        return 'held' if lo=='held' else 'unmatched' if lo is True else UNK if lo is UNK else st","        return 'held' if lo=='held' else 'unmatched' if lo is True or lo is UNK else st",'bare, a re-judgment at a pin whose result is unknown unmatches'),
+("                if js: return s.lowest(js) if st=='matched' else st","                if js and st!='held': return s.lowest(js) if st=='matched' else st",'a kernel lacking a version passes over a held block naming the proposal'),
 ]
+# Deleted for draft 13: a bare status reading the pin's re-judgments with rulings (the bare status is now the status in
+# bare mode, and no longer reads left_out's bare flag), and a charter block's maker among its judges on the bare line (no
+# world we could build tells it apart: a charter block valid with rulings has a certificate without its maker).
 # Deleted as equivalent, each argued in docs/verdicts.md section 12: a verdict's cut including itself (the judged
 # decision reads no verdicts); counting only where the judged decision holds (the decision implies it); certified's own
 # depth check (its rule is checked deeper still); verdicts as sponsors (no ruling has that action).

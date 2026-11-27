@@ -1,8 +1,11 @@
 # Judging
 
-Status: draft 6. Proposed as normative, and built in `crates/kernel`. Obligations, evidence, rulings and the rule language: how the kernel judges
+Status: draft 10. Proposed as normative, and built in `crates/kernel`, drafts 7 to 10 included: bare, the blocks below are
+read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every event
+is read as it was made, and what read what a charter ruling changed is unknown, and so is whatever rests on it (section 4,
+P116). Obligations, evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
-`research/judging/model.py`, on top of the blocks model, which it doesn't change, and the kernel agrees with it on 3,097
+`research/judging/model.py`, on top of the blocks model, which it doesn't change, and the kernel agrees with it on 6,563
 worlds (section 11). The bytes are in [formats](formats.md). Drafts 1 to 5 each went to an attacker and to a second implementer writing from
 the text alone. Against draft 5 the two agreed in 7,500 worlds and 34.1 million comparisons, with a sensitivity check
 that reached every rule. Section 10 lists what broke, and this text settles each place where the second implementer had to
@@ -20,8 +23,9 @@ Section 8 says how.
    `met` and votes on nothing. A fail, a veto or an obligation stays closing wherever [blocks](blocks.md) §1 says
    closing stays.
 3. Nothing removes an obligation from a proposal. Only a waiver, which is marked, gets past one.
-4. A ruling that changes a state or a decision leaves a mark that names it, on every version where it makes the
-   difference, and only there.
+4. A ruling that changes a state or a decision, or leaves the record unable to say what it would have been, leaves a
+   mark that names it, on every version where it makes the difference, and only there. Rulings change a result where it differs with them and bare, every one of them out at
+   once.
 5. A count of t can't be made by fewer than t voices. Rotating a key never adds a voice and never loses a vote.
 6. A proposal gains nothing by being made from an older reach.
 7. No single voice's evidence, or its absence, makes a charter unchangeable: clearing it never rests on one voice.
@@ -157,15 +161,141 @@ set-aside of a pass can only close, so losing authority leaves it closing. Of a 
 full. Nothing undoes a set-aside or a waiver. Fresh evidence is the way back.
 
 **Marks.** The kernel judges every obligation twice: with its waivers and set-asides, and **bare**, without any. It
-judges the decision twice the same way.
+judges the decision twice the same way. Bare is one computation: the same rules with every waiver and set-aside left
+out, everywhere: in the judgment, in the blocks below it, and in the charter line.
 
-- When the two states differ, the state is marked, and shows both: `met (disputed bare)`. The mark names every waiver
+> **Bare is the same events, each read as it was made, with every waiver and set-aside left out.** Every event says what
+> it said, about what it read. Where what it read, or was judged by, is what a charter ruling changed, nobody can say
+> what it would have said without the ruling: bare it is **unknown**, and so is whatever rests on it.
+
+- When the two states differ, the state is marked, and shows both: `met (disputed bare)`. Unknown differs from every
+  known value, so a state or decision unknown bare is always marked, `met (unknown bare)`: the record can't say what it
+  would have been, and the mark names the rulings that make it so. The mark names every waiver
   that applies to that obligation for the proposal, and every set-aside that applies to any evidence on that
-  obligation, current or not.
+  obligation, current or not, wherever they change its state: where its state with them differs from its state with
+  only them left out. That holds for an obligation that binds one way only as well (A199).
 - When the two decisions differ, the decision is marked, with the marks of every obligation whose two states differ,
-  and every set-aside that applies to a ruling on the proposal.
+  every set-aside that applies to a ruling on the proposal, and every mark anywhere in the judgments of the blocks below
+  that it reads: one that makes its change, or one whose first reports name a proposal with a standing obligation whose
+  region holds a name this one changes (A224). Two rulings below can cancel in a block's status, bare and not, and each
+  still decides what binds above it (A204).
+- **Rulings that cancel.** Marks compare the result with rulings against bare, every ruling out at once. A state or
+  decision the same both ways is unmarked, even where two rulings cancel and either alone would decide it (A220): what
+  guarantee 7 asks for is the outcome rulings changed, and together they changed none. Once a decision differs, it
+  names every mark the blocks it reads below hold, those that cancel included.
 - A set-aside that changes nothing leaves no mark (A59). A version where it stops mattering has none (A60). A block
   keeps the marks it was judged with.
+- **Bare, the blocks below are bare too.** A judgment reads the statuses of the blocks below it on its commons' chain
+  in three places: the standing obligations of the proposals they carried out (section 2), whether this proposal was
+  carried out already, and, for one carried out by a block naming it, which judgment it keeps (section 7). With rulings,
+  each reads a block's status. Bare, each reads its **bare status**: the status it would have with no waiver or
+  set-aside anywhere, which is `matched` only where every first report names a proposal of that commons for exactly
+  its change and is open bare in its own reach, and, where its first pin judged it again, open bare there too
+  ([verdicts](verdicts.md) §6). Each of those judgments reads the blocks below it bare in turn, so bare is bare all the
+  way down.
+- So **an obligation can bind only one way.** A standing one that a block matched only through a ruling carried in
+  binds with rulings and not bare, and one that a ruling kept out binds bare only. Its state the other way is none, and
+  it is marked with the marks of the blocks below whose status and bare status differ and that carried it in, and with
+  its own waivers and set-asides where they change its state. Where the decision is marked and the proposal was carried
+  out one way only, its mark also has the marks of the blocks below whose two statuses differ and that make its change.
+  Each side keeps the judgment of its own landing: bare, the landing is found by bare statuses, the lowest first report
+  naming it of the first block on the chain matched bare whose first reports name it. A proposal carried out with
+  rulings but not bare keeps the judgment it landed with, closed; bare, it is judged where it stands. One carried out
+  bare but not with rulings is judged where it stands with rulings and keeps, bare, its bare landing's judgment, closed
+  (A180 to A184, A200).
+- **Bare, the charter line is bare too.**
+
+  > A charter block is **in force bare** when it names no proposal, or when, with the line before it read bare and
+  > known, it would be a charter block: its maker as admission tests it ([blocks](blocks.md) §3: its grant covers `order` on the
+  > charter, its seat exists bare, no cut on the bare line drops it, and no share on its path has an `at-block` ending;
+  > its level isn't read), its decision open bare in its reach without itself, its maker apart, its change applying to
+  > the bare charter before it (each name's `from` the bare charter's, absent being null), its `ended/` entries naming
+  > seats ended on the bare line once its own change is made, and its charter adopted on the bare graph (section 7). Its
+  > root, `prev` and pins are not judged again: they stand, and no root is read bare. A block for which all of that
+  > holds but its decision, which is unknown bare, is **unknown in force bare**. Any other charter block is **read as a
+  > checkpoint** bare: at its place, with its reach and pins, and the bare charter before it.
+
+  A pin stands only for a commons the bare charter has. A commons that only a block not in force bare added has no
+  chain bare: nothing on it is valid, carried out or given a version bare (A227).
+
+  The **bare charter line** is the line with each block read so, and the **bare charter** at a block is that line's
+  charter there: genesis, then each change in force bare. Every bare judgment reads it: **the rule in force bare** is
+  its `rule/<commons>`, **the version in force bare** its `kernel` entry or genesis's first ([verdicts](verdicts.md) §2),
+  and its `oblige/`, `lifted/`, `seat/` and `root/` entries are the ones a bare judgment reads across the span. A charter
+  proposal is carried out bare only by a block in force bare.
+
+  **From a block unknown in force bare, the bare line is unknown:** the bare charter there and at every later block, the
+  version in force bare, and every bare value read on it, results, states, statuses, chains, levels, standings and acts,
+  are unknown. Only what a charter block before it fixed stays: the status of a block, bare status included, once a
+  charter block before it pins the block's commons at its height or above, and a landing on such a block, or by a
+  charter block in force bare, are the same in every later reach on the line ([proofs](proofs.md) §4), so they keep the
+  bare value they had there (A243).
+- **What read what a charter ruling changed is unknown.** Bare, evidence is read as it was made: its version is the one
+  its `at` names, its slices and their roots as they are. Nothing it names is read on the bare line, except in this
+  test:
+
+  > Evidence is **unknown bare** when a block of another commons that its `at` names isn't one bare (no report of it is
+  > valid on the bare line), or when a slice it is judged by, of a charter block its `at` names, holds in its range a
+  > name whose entry that charter block holds otherwise bare: for a `full` slice, a name the two hold with different
+  > digests, or that only one holds; for a `names` slice, a name that only one holds.
+
+  The test compares the charter with rulings and the bare charter at the one block the evidence names, by the slices it
+  is judged by (section 3). So evidence made on a version from before the line differs bare, narrowed to names no ruling
+  touched, or that read no charter at all, is known (A228). Evidence judged by everything, on a charter after a
+  block not in force bare, read what that block changed, and is unknown (A215). A verdict's test is in
+  [verdicts](verdicts.md) §4.
+- **How unknown spreads.** A bare value is true, false or unknown, combined by Kleene's rules: `all` is false if any
+  term is, else unknown if any is; `any` is true if any term is, else unknown if any is; `met` is false where some state
+  is known and neither `met`, `waived` nor none, else unknown where some state is (A235). An obligation's bare state is
+  **unknown** where evidence on it that is unknown bare would count there by section 3's table, read as it was made,
+  since it could have said anything, contradicted a pass or failed; and where the obligation binds only through a block
+  below whose bare status is unknown (A234). A decision is unknown bare where its rule is, or where whether the proposal
+  was carried out is. A first report's bare match is its judgment's bare result, and a block's bare status is `matched`
+  where every first report is matched bare, `uncertified` where none names a proposal, `unmatched` where one is known
+  not matched bare, and otherwise unknown. A walk to a landing that meets a block whose bare status is unknown, its
+  first reports naming the proposal, can't say where the proposal landed: that side is unknown. Verdicts' currency and
+  acts follow ([verdicts](verdicts.md) §4, §6).
+- **Why unknown.** Draft 8 kept each later event's version as it was made and asked whether it carried to the bare line:
+  a review made on the charter as it stood never carried to the bare charter, so every later change was out of force
+  bare, and every decision under a rule one set showed closed bare, which nobody could know. Draft 9 moved each event
+  onto the bare line instead: evidence was made, bare, on the version its `at` names there, its slices read by range.
+  That invented claims too: a fail that said `y` is bad, moved onto a charter that never had `y`, said that no `y` is
+  bad, and refuted every later change bare, for good; a pass moved so met a change nobody had reviewed, and hid the
+  waiver that later landed it (section 10). Every event made after a charter ruling was made in the world where the
+  ruling happened, and the record holds no other. So bare reads each event as it was made, and where that is what the
+  ruling changed, it says so: unknown, by the owner's decision (P116), and guarantee 7 says the record can't say.
+  Judging a later block's decision on the line as it is would be no answer either: a waiver that lowered `rule/charter`
+  would let every later change land bare on the lower rule, the waiver named nowhere (A217).
+- **Seats and grants bare.** A seat that a block not in force bare set doesn't exist bare: every event under it, or under
+  a share of it, counts for nothing bare. A seat it removed or ended is live bare, its events judged as if that block
+  had changed nothing. Voices, sponsors, roots and levels are read on the bare line. What is an event never changes:
+  bare reads the same events, so everything that cites a block read as a checkpoint is still an event. Bare, a report is
+  valid and matched as admission would find it on the bare line, every rule of blocks §5 read there: its signer's seat
+  exists bare and no cut there is on its path, it is full in its own reach on the bare line, no share on its path has an
+  `at-block` ending, and it builds on the bare chain. So first reports and chains are read bare as well.
+- **Where marks are found.** The rules above find marks against the judgment bare with the charter line as it is, which
+  is where every ruling but the charter's can be seen. Where the charter line differs bare, a state or decision that
+  differs is marked with the **line's marks** too, on any commons, whether or not the line made the difference (A223):
+  over every charter block on the line that isn't known to be in force bare, not in force or unknown, the mark of its
+  own decision, judged in its reach without itself, its maker apart, which names its states' marks wherever that
+  decision differs. So a waiver that let a charter block lower a rule marks every decision the rule opened afterwards,
+  and says it would have been closed (A198); a change built on that block no longer applies bare, isn't in force bare
+  either, and the same waiver marks it (A203); and a change whose review read what the waiver let in is unknown in force
+  bare, so every decision after it is unknown bare, marked by the waiver and by any ruling that landed that change
+  (A215, A233). That is [foundations](foundations.md) guarantee 7 for the charter (P103, P116).
+- That is how a ruling shows on every block and proof that relies on it (foundations §5 and guarantee 7): a waiver
+  that landed a proposal, and so bound its standing obligation on every proposal after it, marks each one that
+  obligation closes, and says it would have been open. A ruling below that the judgment doesn't read marks nothing
+  above it.
+- **The check.** Bare is what the world with every waiver and set-aside inert gives with rulings: each event admitted
+  again in order, saying what it said, read as it was made, a charter block that is no longer one standing as a
+  checkpoint with the seats it set counting for nothing, judged as any world is. Where that world can't hold some
+  evidence as it was made, by its own test of the rule above, it is built five ways: that evidence left out, read by
+  range there, made on every version, and the last two with their results turned over. A value is known only where all
+  five agree, and every known bare value must be theirs. `research/judging/oracle.py` builds them and compares (section
+  11, P119). It compares no world that holds verdicts: a
+  verdict counts bare by the bare result in its own reach, whatever it signed ([verdicts](verdicts.md) §4), and no world
+  with rulings inert can say that (A226).
 
 ## 5. Voices that count
 
@@ -270,7 +400,9 @@ Blocks with one root have one manifest, so which doesn't matter. At landing, the
 - **Landed states stay.** A proposal carried out by a block that names it keeps the judgment that block was made with,
   its list of obligations included: for the charter, in the charter block's reach without the block itself, under the
   charter before it; otherwise in the reach, without itself, of the first report naming it whose id is lowest as a byte
-  string ([formats](formats.md) §8). A proposal carried out by another's block is judged on its base as before.
+  string ([formats](formats.md) §8). A proposal carried out by another's block is judged on its base as before. Bare,
+  the landing is found the same way by bare statuses and on the bare line, and its judgment's bare side is kept
+  (section 4).
 
 **Levels.** What opens needs full. What closes needs closing. So losing authority takes away opening and never closing.
 
@@ -284,7 +416,7 @@ A vouch is listed as opening because it needs full. In `share-of` it can also cl
 **Landing.** [Blocks](blocks.md) §5 matches a report when it names a proposal for exactly that change, and the
 decision is open in the report's reach as of the block before. With this draft, that judgment is at the landed
 version, with every obligation on the proposal there, standing ones from proposals named by matched blocks below it
-included. Evidence about the base and about the proposal count alike. A block with more than the proposal is
+included (bare, blocks matched bare: section 4). Evidence about the base and about the proposal count alike. A block with more than the proposal is
 unmatched (A51).
 
 **Carried out once** gains one case, for [blocks](blocks.md) §5. A proposal is carried out while some matched block on
@@ -292,8 +424,8 @@ the chain makes exactly its change and the proposal hadn't seen that block repor
 names the proposal**. So a proposal that saw a report which later dropped, and then landed by a report naming it, is
 carried out. For the kernel, blocks §5's sentence becomes: "**A proposal is carried out once:** its decision is closed
 while some `matched` block on the chain makes exactly its change and either the proposal hadn't seen that block
-reported, or a first report of that block names the proposal." The charter's rule (blocks §3) is unchanged: a charter
-block names one proposal and is its only report.
+reported, or a first report of that block names the proposal." Bare, that block is one matched bare (section 4).
+The charter's rule (blocks §3) is unchanged: a charter block names one proposal and is its only report.
 
 **The charter's own decisions** use `rule/charter` and the charter's obligations, the same way. A charter block can
 be adopted ([blocks](blocks.md) §3) only if every `seat/`, `commons/`, `rule/`, `ended/`, `root/`, `oblige/` and
@@ -368,11 +500,86 @@ event on that ledger.
 - **Carry is only as good as the inputs** ([evidence-inputs](evidence-inputs.md)). In the model, lying evidence, a
   flipped result or a short list of slices under a grant to narrow, carried about 160 times in each 1,000 worlds. The
   kernel can't tell a lie from a result. Contradiction, disputes and set-aside are the remedies.
+- **Bare over the same events.** Without the ruling, a charter block that landed through it wouldn't exist, nor
+  anything that cites it, and events made in its reach might have been made otherwise; the kernel can't know how. Bare
+  reads it instead as a checkpoint at its place, with its pins, and keeps every event as it was made, a seat it set
+  counting for nothing. Evidence and verdicts that read what it changed are unknown; everything else is taken to have
+  been done as it was: an approval is an approval bare, and a pass that read only what both lines share is that pass.
+  Bare says what the rules give without the rulings, or that the record can't say, and never what anyone would have
+  done instead. Bare, a landing is judged as of the block at its height on the bare chain, and has no version where that
+  chain is shorter.
+- **Unknown is easy to cause, and never hides a ruling.** After a charter change in force only through a ruling, a later
+  charter change reviewed by everything, as reviews are by default, read what the ruling changed: it is unknown in force
+  bare, and so is the bare line after it, for good. One piece of evidence about what the ruling changed, which anyone who
+  may give evidence can file, does the same. Every value it makes unknown names the ruling. Reviews narrowed to what they
+  change stay known, and so does whatever read no charter.
+- **Unknown over-approximates.** A state is unknown where unknown evidence could count, though it might have changed
+  nothing; past a block unknown in force bare, every bare value is unknown, though most read nothing that block changed,
+  a level say. In the oracle's worlds, 906 of 1,876 bare results the model gave as unknown, and 5,572 of 5,681 levels,
+were the same in all five worlds it builds; none the model gave as known differed in any of them (section 11).
+- **Rulings that cancel go unmarked.** A decision the same with rulings and bare names nothing, though one of two rulings
+  alone would have changed it (A220).
+- **Marks over-approximate across the line and below.** Where the charter line differs bare, a marked state or decision
+  names every charter block's marks that the line holds out of force bare, whether or not that change made the
+  difference; and a marked decision names every mark in the blocks below it reads. A mark can name a ruling whose
+  removal alone would change nothing there. None it should name was left out in the model's worlds: removing each
+  waiver and set-aside alone, every one that changed a result was in its mark (section 11).
 
 ## 10. What broke
 
 "On paper" means an attack written out, then a scenario that now fails if the rule comes back. Every row runs in
 `research/judging/sim.py`.
+
+**Draft 9, from the fifth attack on [proofs](proofs.md)** and the third comparison of it, which found faults only in the
+second implementation:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Bare, evidence was made on the version its `at` names on the bare line, its slices read by range | A waiver landed `y`. An honest reviewer under a grant to narrow filed a fail on `y`'s range, on a proposal that never landed. An honest change removed `y`, another lowered `rule/main`. With rulings the fail didn't carry, `y`'s range having changed. Bare it was read on a charter that never had `y`, where it said that no `y` is bad, and carried to every later bare version: each later change was out of force bare, and a proposal under the lowered rule showed open, closed bare, marked by the waiver. Without the waiver there is no `y` and no such fail. Anyone who may give evidence could do it, with a fail judged by everything too, or one saying a removed entry must be there. The oracle shared the reading | Bare reads every event as it was made, and evidence that read what a charter ruling changed is unknown, and so is what rests on it: the later change is unknown in force bare, the proposal unknown bare, marked by the waiver (A229 to A231, P116, P117) |
+| The same, for a pass | A floor asked every review to cover `y`. A narrowed pass that read `y` was moved onto the bare charter, where it met a later change nobody had reviewed: open bare. Landed through a waiver of its own, that change was in force bare, and every decision under the rule it lowered was open both ways and unmarked, though with that waiver alone inert it was closed | The pass is unknown bare; the change is unknown in force bare, so its waiver joins the line's marks and every decision after it names it (A232, A233) |
+
+Our own, while building unknown: a status fixed at its pin before the line became unknown read unknown from a later
+reach, so a final answer changed; it now keeps the value fixed there, and so does a landing on such a block (A243).
+
+**Draft 8, from the fourth attack on [proofs](proofs.md)** and the second comparison of it:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Bare reads each later event as it was made with rulings | A waiver landed a note. Every later honest charter change was reviewed, as a review is by default, on the whole charter as it stood, so its review never carried to the bare charter, which lacks the note, and nothing after was in force bare. A main proposal under a rule one of them set, with no ruling near it, showed open, closed bare, marked by the note's waiver: what it said would have been was false. The oracle agreed, since it kept the versions evidence read | Bare reads what each event names on the bare line: evidence was made on the version its `at` names there (A215). Not on the line as it is, which would land bare every change a waiver that lowered `rule/charter` let through (A217) |
+| Rulings that cancel | A set-aside and a waiver on one landing left its block unmatched both ways; either alone would have matched it and bound a standing obligation that closed a later proposal, which showed open, open bare and unmarked. A204's reason read as if each ruling should be named | Stated: marks compare with rulings against bare, every ruling out at once, and a decision the same both ways is unmarked (A220) |
+| A commons that only a waiver added | Its pins stood bare, so it kept a chain there, though the bare charter has no such commons | A pin stands only for a commons the bare charter has (A227) |
+
+The comparison's questions are settled in section 4: "its maker's grant full" is admission's test of the maker, its
+level unread (A222); the maker is apart; no root is read bare; an `ended/` entry names a seat ended once the block's own
+change is made; adoption is on the bare graph; a report is valid bare by every rule of blocks §5 read on the bare line;
+the line's marks are each block's decision's mark, and join wherever the line differs, on every commons (A223); and
+"would bind it" is by region (A224).
+
+Our own, while fixing them: once evidence carried bare, the oracle admitted a charter block made by a seat only a ruling
+set, whose maker has no authority in its world, and now reads it as a checkpoint as the model does; and finding a
+block's twin, the model asked for that same twin while checking whether the seats it sets could adopt it, and recursed
+without end. Draft 8's worlds seldom reached it, since a block after one out of force bare seldom got past its decision.
+
+**Draft 7, from the third attack on [proofs](proofs.md)** and its oracle, which rebuilds each world with every waiver and
+set-aside inert and compares:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| "Bare stops at the charter": a bare result reads the charter line as it is | A charter change lowering `rule/main` landed only through a waiver of the charter's review. A proposal it opened then showed open, open bare and unmarked, the waiver named nowhere; without the waiver it was closed. Guarantee 7, which the owner keeps as written, asks every proof to show it | The charter line is read bare: a block is in force bare only if it would be a charter block on the bare line, and otherwise reads as a checkpoint. Rules, entries, versions, seats and grants come from the bare charter, and the line's marks mark what it changes (A198, A201 to A203) |
+| An obligation binding one way only "is marked with the marks of the blocks below" | A waiver of p1's standing obligation landed p1, so the obligation bound p2 with rulings only; a waiver of it for p2 made it `waived`. Its mark named only the first waiver, and p2's decision, open only through the second, didn't name it. The oracle found nine such judgments in 1,200 worlds. Two mark rules applied and the model used one | Both apply: the obligation's own waivers and set-asides, wherever they change its state, and the blocks below that carried it in (A199) |
+| "Which judgment it keeps", bare, by bare status, in the model | A set-aside left p's block unmatched though it was matched bare. Bare, p was judged where it stands, closed, and bound by a standing obligation from a block above its landing; bare it had landed there first and kept that landing's judgment | Each side keeps its own landing's judgment, the bare one found by bare statuses (A200) |
+| A decision's mark names the blocks below "whose status and bare status differ" | A set-aside of a pass and a set-aside of a veto on one landing canceled: its block was unmatched both ways, yet removing the first alone matched it, which bound its standing obligation on a later proposal and closed that. The later decision's mark didn't name it. The oracle found it in the attack's own worlds | A marked decision names every mark in the judgments of the blocks below it reads (A204) |
+
+Our own, while building the bare line: marks found against the bare line alone missed rulings below whose effect the
+line hid. A set-aside below sank a block whose reporter was a seat that existed only through a charter waiver; bare that
+block wasn't even valid, so it differed from nothing. Marks are now found against the judgment bare with the line as it
+is, and the line's marks are added where it differs.
+
+**Draft 6, from the second attack on [proofs](proofs.md),** which found a judging rule, not a proofs one:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| A judgment's bare result left out only rulings on its own proposal, reading the blocks below by the statuses rulings gave them | A waiver of p1's own standing obligation landed p1, and that obligation then bound p2, a later proposal in its region, and closed it. p2's judgment said closed, closed bare, unmarked, and its block unmatched, unmatched bare, with no marks; without the waiver p2 was open and its block matched. Foundations §5 keeps the mark "on every block and proof that relies on it", and guarantee 7 asks every proof to say what the outcome would have been | Bare, the blocks below are read by their bare statuses, all the way down. An obligation can bind one way only, marked by the blocks that carried it in, and a proposal carried out one way only is marked by the blocks that did it (A180 to A184) |
 
 **After draft 6,** found while drafting [verdicts](verdicts.md):
 
@@ -467,18 +674,26 @@ block carries, one member as the whole electorate, and vouches closing `share-of
 `research/judging/sim.py` runs named scenarios, then random worlds of members who mostly behave, with lying evidence,
 rotations, forks, revocations and every ended key attacking, and checks each judgment against a second computation
 from this text. That one finds voices its own way, compares manifests rather than roots, counts by brute force, and
-shares only levels and manifests with the model.
+shares only levels and manifests with the model. Bare, each world for rulings below and each world for rulings on the
+charter is also checked against `research/judging/oracle.py`: the same events admitted again with every waiver and
+set-aside inert, each read as made, a charter block that is no longer one standing as a checkpoint, judged with rulings,
+and built five ways where that world can't hold some evidence as made (section 4). Draft 10's figures are from
+`python3 research/judging/sim.py 300`, `python3 research/judging/oracle.py 1200 1` and seed 2, and
+`python3 research/judging/mutants.py 200`; the rest are as measured for the draft that last changed them.
 
 | Test | Result |
 | --- | --- |
-| Scenarios: every attack on drafts 1 to 5 and the comparison's cases, A11, A46, A50, A51, A53 to A55, A57 to A62, A80 to A105, A141, floors, narrowing, citing, lifting, rotation | 89 of 89 |
+| Scenarios: every attack on drafts 1 to 9 and the comparisons' cases, A11, A46, A50, A51, A53 to A55, A57 to A62, A80 to A105, A141, A180 to A184, A198 to A204, A215, A217, A220, A222 to A224, A227 to A236, floors, narrowing, citing, lifting, rotation. Those of drafts 9 and 10 are checked against the inert worlds too | 128 of 128 |
 | States and decisions against the second computation, two seeds of 1,000 worlds | 0 differences in 20,609 judgments and 4,689 landings, 134 blocks with first reports naming two proposals, 61 geneses refused |
 | Honest evidence that carried | 3,674 times, 0 wrong |
 | Every ended or revoked key attacking | 704 worlds, nothing raised, opened, removed or given a path |
 | Counts against the fewest capturing voices by brute force; seats vouching freely for each other | 0 differences; never more than themselves |
-| A state changed by a ruling, or a decision | 270 and 47 times, always marked, naming the set-aside that mattered |
+| A state changed by a ruling, or a decision | 271 and 48 times, always marked, naming the set-aside that mattered |
+| Worlds for rulings below: proposals in turn, each with its own standing obligations at random, waived, passed, failed or set aside at random, landed or not, some leaving something out, some with a co-report. Bare statuses, states, decisions and marks against the second computation, which reads the blocks below bare its own way | 300 worlds, 0 differences in 1,797 judgments and every block's bare status. 91 blocks whose bare status differs, 106 obligations binding one way only, 146 decisions marked, 64 of them by a ruling on another proposal, every mark a ruling |
+| Bare against the worlds with every ruling inert, in the sim: those worlds and as many for rulings on the charter, changes of rules, obligations, lifts and seats made, removed or rotated, landing through a waiver, a set-aside or a pass, with proposals on main between | 600 worlds, 0 differences in the known bare values: 3,859 results, 5,058 states, 1,179 statuses, 558 chains and 11,799 levels. 327 charter blocks not known in force bare, in 176 worlds; 160 pieces of evidence the inert world couldn't hold as made, in 98 worlds; the bare line unknown in 42. Unknown bare: 502 results, 534 states, 47 statuses, 42 chains and 1,430 levels, every one named by a ruling. 9,812 rulings made inert alone, in every world built: every one that changed a result was in its mark |
+| The same, `oracle.py` over two seeds of 1,200 worlds | 2,400 worlds, 0 differences in the known bare values: 15,182 results, 19,820 states, 4,621 statuses, 2,227 chains and 45,767 levels. 1,266 charter blocks not known in force bare, in 711 worlds; 594 pieces of evidence the inert world couldn't hold as made, in 370 worlds; the bare line unknown in 173. Unknown bare: 1,876 results, 2,029 states, 147 statuses, 173 chains and 5,681 levels; of those, 906 results, 1,265 states, 136 statuses, 170 chains and 5,572 levels were the same in all five worlds (over-approximation, section 9). 5,149 judgments on a line that differs bare; 3,814 a ruling changed or left unknown, 2,401 of them where the line differs; 610 known levels that differ bare. 36,574 rulings made inert alone: every one that changed a result in any world was in its mark. Before draft 10 the oracle moved evidence onto the inert world's versions, and agreed with the model's false bare results; before draft 9 it kept the versions and agreed with draft 8's |
 | Every adopted charter, its live seats cooperating | Something could always be changed |
-| Deliberately broken models caught | 116 of 116. Each that survived a first run was a rule the random worlds never reached, and now has a scenario |
+| Deliberately broken models caught | 156 of 156. Draft 10 added eighteen, each caught by its scenario: evidence that read what a ruling changed taken as known, read as made or moved onto the bare line as draft 9 did (A215), evidence on a block bare isn't one taken as known (A236), a `names` slice unknown wherever content differs (A228), unknown evidence leaving a state known, a block whose decision is unknown taken as in force, unknown states counted as met, a level on an unknown line read on the line as it is (A215), `any` unknown wherever a term is and `all` unknown where an earlier term is though a later is false (A235), the line's marks without a block unknown in force (A233), and an obligation from a block below whose bare status is unknown taken as binding or not, a landing or carrying out passing over such a block, and such a block taken as unmatched (A234). Draft 9's evidence keeping the version it read is the rule again, and its mutant was retired; ten were rewritten for three values; two, a block whose decision is unknown taken as in force or as a checkpoint where the line before it is as it is, were deleted as equivalent, argued in `mutants.py`: nothing there can be unknown. Four survived a first run and now have scenarios (A228, A234, A235). Draft 9 added seven, each caught by its scenario: evidence keeping the version it read with rulings (A215), a charter block's decision judged bare on the line as it is (A217), rulings that cancel marking a decision the same both ways (A220), a charter block's maker bare needing to be full (A222), a landing on another commons without the line's marks (A223), blocks below read by the obligations both list (A224), and a commons only a ruling added keeping its chain (A227). Each that survived a first run was a rule the random worlds never reached, and now has a scenario: in draft 7, a report matched bare with another change, and marks from every block below rather than those that carried the proposal out. Draft 8 added fourteen for the bare line and rewrote nineteen of draft 7's for the bare mode. A first run looked clean only because the second computation, which has no bare line, flagged every world whose line differs bare; limited to the rest, it left nine alive. Two now have scenarios: a removal in force bare after one that isn't (A202), and a set-aside below a block the bare line can't see (A204). Two were rewritten to break the bare mode itself, and five were deleted as equivalent, with one more before the run, each argued in `mutants.py` |
 | A second implementation from the text | Against draft 3, 0 differences in 34.7 million comparisons. Against draft 4, 5,329 in 35.6 million, from four causes, all settled. Against draft 5, 0 in 34.1 million, every rule reached |
 
 `research/blocks/sim.py` still passes unchanged: this model loads the blocks model and changes nothing in it. The
@@ -486,11 +701,13 @@ worlds depend on Python's hash order, so `sim.py` and `mutants.py` fix it, and r
 
 **The kernel** (`crates/kernel`) was built from this text and checked against the model by
 `crates/sim/tests/judging.rs`, with real keys, encodings, signatures, tries and ids. [Formats](formats.md) §10 has the
-details.
+details. The figures below are draft 8's. `vectors/judging.json` is now draft 10's, with worlds for rulings on the charter
+and unknown bare values, and the kernel fails it until it is ported.
 
 | Test | Result |
 | --- | --- |
-| Kernel against model: the 89 scenarios as 97 worlds, and 3,000 random ones | 0 differences in 172,780 events, 70,063 judgments, 47,948 obligation states and 367,889 levels |
+| Kernel against model, draft 10: `vectors/judging.json`, the 128 scenarios as 135 worlds, 110 random ones and 110 for rulings on the charter | 0 differences in 9,999 events, 5,038 judgments, 4,056 obligation states (134 binding one way only), 22,052 levels and 1,456 bare statuses; 223 queries read a line that differs bare, and 840 bare values are unknown |
+| The same on 6,208 more worlds: three seeds of 800 random worlds and 800 for rulings on the charter, and 1,000 for rulings below; 3,410 of their queries read a line that differs bare | 0 differences in 218,712 events, 106,731 judgments, 94,178 obligation states (2,379 binding one way only), 482,985 levels and 36,500 bare statuses, 14,657 bare values unknown |
 | What the model can't express (below) | Each a case in `crates/sim/tests/judging_cases.rs` |
 | Mutated kernel: 389 mutants of the new files | 4 survive, each apparently equivalent |
 | Cost: 20,000 events, Ed25519, one core | 3.6 seconds to admit, 0.02 to judge, 255 MB at most. Both grow about in proportion to the events: 80,000 took 15.4 and 0.08 |
@@ -504,3 +721,4 @@ details.
 | Ids, digests and roots | Event indices and hashes of Python values. "Lowest id" is the lowest index |
 | Manifests | Dicts of small values; roots are digests of their sorted items, not tries |
 | Bytes, encodings, signatures | Not modeled; formats and the vectors check them |
+| Bare | A mode of the same computation with its own memory: rulings inert, each charter block on the line read in force bare, as a checkpoint or as unknown, reports valid or not as admission finds them on the bare line, evidence read as it was made and unknown where it read what a charter ruling changed. A bare value is True, False or a value `UNK` that raises if read as either, combined by Kleene's rules; past a block unknown in force bare the line is one value, unknown. Marks are found in a second mode, rulings inert with the line as it is. Where nothing on a line differs bare, both are the same computation and share nothing but their answers |

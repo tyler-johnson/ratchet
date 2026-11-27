@@ -11,7 +11,9 @@
 use kernel::cbor::{Map, Value, encode};
 use kernel::genesis::seat_id;
 use kernel::id::{ENTRY, OBLIGATION};
-use kernel::{Digest, Genesis, Judgment, Ledger, Level, Manifest, Refused, Report, Root, View};
+use kernel::{
+    Counted, Digest, Genesis, Judgment, Ledger, Level, Manifest, Refused, Report, Root, Tri, View,
+};
 use serde_json::Value as J;
 use sim::make::fields;
 use sim::{Draft, Signer, cap};
@@ -757,6 +759,15 @@ pub struct Tally {
     pub events: usize,
     pub judgments: usize,
     pub states: usize,
+    /// Obligation states the model gives as none: an obligation binding one way only.
+    pub one_way: usize,
+    /// Bare statuses compared, and of those, how many differ from the status.
+    pub bare: usize,
+    pub bare_differ: usize,
+    /// Queries whose charter line differs bare.
+    pub line_differs: usize,
+    /// Bare values the model gives as unknown: results, states, statuses and counts.
+    pub unknown: usize,
     pub levels: usize,
     /// Judgments of proposals landed by several first reports, chosen by real id.
     pub lowest: usize,
@@ -777,17 +788,31 @@ impl Tally {
     }
 }
 
+/// An obligation's states with rulings and bare, each none where it doesn't bind that way, and its mark.
+type Way<'s> = (Option<&'s str>, Option<&'s str>, BTreeSet<Digest>);
+
 fn compare(t: &mut Tally, n: usize, w: &World, where_: &str, got: Option<Judgment>, want: &J) {
     t.judgments += 1;
-    // Landed by several first reports naming it: the one with the lowest id, as bytes.
+    // Landed by one of several first reports naming it, with rulings or bare: from each set the model
+    // chose among, the one with the lowest id, as bytes.
     let want = match want.get("landed").and_then(J::as_object) {
-        Some(by) => {
+        Some(landed) => {
             t.lowest += 1;
-            let lowest = by
-                .keys()
-                .min_by_key(|j| w.ids[j.parse::<usize>().unwrap()])
-                .unwrap();
-            &by[lowest]
+            let lowest = |set: &J| {
+                let set = set
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|j| j.as_u64().unwrap() as usize);
+                set.min_by_key(|j| w.ids[*j]).unwrap().to_string()
+            };
+            let picks: Vec<String> = landed["sets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(lowest)
+                .collect();
+            &landed["by"][picks.join(",")]
         }
         None => want,
     };
@@ -806,14 +831,19 @@ fn compare(t: &mut Tally, n: usize, w: &World, where_: &str, got: Option<Judgmen
     for (oid, v) in want["states"].as_object().unwrap() {
         want_states.insert(
             w.defs.id(&J::String(oid.clone())),
-            (v[0].as_str().unwrap(), v[1].as_str().unwrap(), ids(&v[2])),
+            (v[0].as_str(), v[1].as_str(), ids(&v[2])),
         );
         t.states += 1;
+        t.one_way += usize::from(v[0].is_null() || v[1].is_null());
     }
-    let got_states: BTreeMap<Digest, (&str, &str, BTreeSet<Digest>)> = got
+    // A state is none where the obligation doesn't bind that way, null in the model's answers.
+    let got_states: BTreeMap<Digest, Way> = got
         .states
         .iter()
-        .map(|(id, s)| (*id, (s.state.name(), s.bare.name(), s.mark.clone())))
+        .map(|(id, s)| {
+            let name = |s: Option<kernel::State>| s.map(kernel::State::name);
+            (*id, (name(s.state), name(s.bare), s.mark.clone()))
+        })
         .collect();
     if got_states != want_states {
         let name = |d: &Digest| {
@@ -823,9 +853,10 @@ fn compare(t: &mut Tally, n: usize, w: &World, where_: &str, got: Option<Judgmen
                 .find(|(_, v)| *v == d)
                 .map_or("?".into(), |(k, _)| k.clone())
         };
-        let show = |m: &BTreeMap<Digest, (&str, &str, BTreeSet<Digest>)>| -> Vec<String> {
+        let show = |m: &BTreeMap<Digest, Way>| -> Vec<String> {
             m.iter()
                 .map(|(k, (a, b, c))| {
+                    let (a, b) = (a.unwrap_or("none"), b.unwrap_or("none"));
                     let c: Vec<usize> = c
                         .iter()
                         .map(|d| w.ids.iter().position(|i| i == d).unwrap())
@@ -844,10 +875,14 @@ fn compare(t: &mut Tally, n: usize, w: &World, where_: &str, got: Option<Judgmen
         );
     }
     let open = (got.open, got.bare);
-    let want_open = (
-        want["open"].as_bool().unwrap(),
-        want["bare"].as_bool().unwrap(),
-    );
+    let want_open = (want["open"].as_bool().unwrap(), tri(&want["bare"]));
+    t.unknown += usize::from(want_open.1 == Tri::Unknown);
+    t.unknown += want["states"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|v| v[1] == "unknown")
+        .count();
     if open != want_open {
         t.differ(n, format!("{where_}: open {open:?}, model {want_open:?}"));
     }
@@ -926,6 +961,7 @@ pub fn check(t: &mut Tally, n: usize, world: &J, answers: &J, defs: &Defs) {
         if view.charter() != charter {
             t.differ(n, format!("query {q}: charter"));
         }
+        t.line_differs += usize::from(view.line_differs_bare());
         for (commons, chain) in answer["chains"].as_object().unwrap() {
             let chain: Vec<Digest> = chain
                 .as_array()
@@ -940,6 +976,19 @@ pub fn check(t: &mut Tally, n: usize, world: &J, answers: &J, defs: &Defs) {
             for (block, status) in answer["status"][commons].as_object().unwrap() {
                 if view.status(&w.block(&J::String(block.clone()))) != status.as_str().unwrap() {
                     t.differ(n, format!("query {q}: status of {block}"));
+                }
+            }
+            // Bare, with no waiver or set-aside anywhere (judging §4).
+            for (block, bare) in answer["bare"][commons].as_object().unwrap() {
+                let found = view.bare_status(&w.block(&J::String(block.clone())));
+                t.bare += 1;
+                t.bare_differ += usize::from(answer["status"][commons][block] != *bare);
+                t.unknown += usize::from(*bare == "unknown");
+                if found != bare.as_str().unwrap() {
+                    t.differ(
+                        n,
+                        format!("query {q}: bare status of {block}: {found}, model {bare}"),
+                    );
                 }
             }
         }
@@ -990,7 +1039,7 @@ pub fn check(t: &mut Tally, n: usize, world: &J, answers: &J, defs: &Defs) {
             compare(t, n, &w, &format!("{place}, decided"), got, decided);
             let got = view
                 .as_ref()
-                .and_then(|v| v.certified(&w.ids[p], Some(height), Some(by)));
+                .and_then(|v| v.counted(&w.ids[p], Some(height), Some(by)));
             counted(t, n, &w, &place, got, &landing["certified"]);
         }
     }
@@ -1009,7 +1058,7 @@ pub fn check(t: &mut Tally, n: usize, world: &J, answers: &J, defs: &Defs) {
         if let Some(want) = block.get("certified") {
             let got = view
                 .as_ref()
-                .and_then(|v| v.certified(&w.ids[p], None, Some(by)));
+                .and_then(|v| v.counted(&w.ids[p], None, Some(by)));
             counted(t, n, &w, &place, got, want);
         }
     }
@@ -1027,22 +1076,67 @@ fn ids_of(w: &World, list: &J) -> BTreeSet<Digest> {
         .collect()
 }
 
-/// The verdicts each `certified` term counts, with rulings and bare.
-fn counted(
-    t: &mut Tally,
-    n: usize,
-    w: &World,
-    place: &str,
-    got: Option<Vec<[BTreeSet<Digest>; 2]>>,
-    want: &J,
-) {
-    let want: Vec<[BTreeSet<Digest>; 2]> = want
+/// Whether a world is one `research/judging/oracle.py` rebuilt from a scenario's, which a dump that records
+/// every model made writes too: the same inputs as a world before it, which adds nothing, or a scenario's
+/// charter block followed by the checkpoint the oracle forces in its place, under the same grant at the
+/// same place in its chain, which no kernel holds in that order.
+pub fn rebuilt(world: &J, seen: &mut BTreeSet<String>) -> bool {
+    let inputs = [
+        &world["genesis"],
+        &world["impl"],
+        &world["kernels"],
+        &world["events"],
+    ];
+    if !seen.insert(serde_json::to_string(&inputs).unwrap()) {
+        return true;
+    }
+    // Only a scenario asks the oracle.
+    if world["scenario"] != true {
+        return false;
+    }
+    let events = world["events"].as_array().unwrap();
+    let charter = |e: &J| e["kind"] == "block" && e["body"]["commons"] == "charter";
+    events.windows(2).any(|pair| {
+        let (a, b) = (&pair[0], &pair[1]);
+        charter(a)
+            && charter(b)
+            && a["under"] == b["under"]
+            && a["seq"] == b["seq"]
+            && a["body"]["prev"] == b["body"]["prev"]
+            && a["body"]["change"]
+                .as_array()
+                .is_some_and(|c| !c.is_empty())
+            && b["body"]["change"].as_array().is_some_and(Vec::is_empty)
+            && b["body"]["proposal"].is_null()
+    })
+}
+
+/// A bare value in the model's answers: a bool, or "unknown".
+pub fn tri(value: &J) -> Tri {
+    match value {
+        J::Bool(b) => Tri::known(*b),
+        J::String(s) if s == "unknown" => Tri::Unknown,
+        other => panic!("not a bare value: {other}"),
+    }
+}
+
+/// The verdicts each `certified` term counts, with rulings and bare: "unknown" bare where that can't be
+/// said.
+fn counted(t: &mut Tally, n: usize, w: &World, place: &str, got: Option<Vec<Counted>>, want: &J) {
+    let want: Vec<Counted> = want
         .as_array()
         .unwrap()
         .iter()
-        .map(|term| [ids_of(w, &term[0]), ids_of(w, &term[1])])
+        .map(|term| Counted {
+            ruled: ids_of(w, &term[0]),
+            bare: term[1].is_array().then(|| ids_of(w, &term[1])),
+        })
         .collect();
-    t.counted += want.iter().map(|[a, b]| a.len() + b.len()).sum::<usize>();
+    t.counted += want
+        .iter()
+        .map(|c| c.ruled.len() + c.bare.as_ref().map_or(0, BTreeSet::len))
+        .sum::<usize>();
+    t.unknown += want.iter().filter(|c| c.bare.is_none()).count();
     if got.as_ref() != Some(&want) {
         t.differ(n, format!("{place}: verdicts counted"));
     }
@@ -1110,7 +1204,7 @@ fn verdicts(
             view.decided(&w.ids[at], None),
             decided,
         );
-        let got = view.certified(&w.ids[at], None, None);
+        let got = view.counted(&w.ids[at], None, None);
         counted(t, n, w, &place, got, &answer["certified"][p]);
     }
     for (commons, chain) in answer["chains"].as_object().unwrap() {
@@ -1172,6 +1266,9 @@ fn verdicts(
             let actor = w.grant(&act[0]);
             if view.permits(&w.ids[at], &actor) != act[1].as_bool().unwrap() {
                 t.differ(n, format!("query {q}: act on {at} by {}", act[0]));
+            }
+            if view.permits_bare(&w.ids[at], &actor) != tri(&act[2]) {
+                t.differ(n, format!("query {q}: bare act on {at} by {}", act[0]));
             }
         }
     }

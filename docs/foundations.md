@@ -41,7 +41,7 @@ No constitution, grant or ruling can remove these.
 6. **A proposal is judged by the rules before it.** Including a proposal to change the rules. Nothing
    is retroactive.
 7. **Rulings are visible.** An outcome that authority changed says so in every proof, with what it would
-   have been.
+   have been, or that the record can't say.
 8. **Missing information fails closed.**
 9. **Correctness never depends on a claim, a lock or a machine's clock.** Order comes only from a
    commons' declared orderer.

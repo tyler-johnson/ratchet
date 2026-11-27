@@ -1,12 +1,14 @@
 """Worlds as JSON, and what the verdicts model says of them. Usage: dump.py <worlds> <seed> <worlds file> [answers file]
 The worlds are every model the hand-built scenarios of sim.py make, and the judging sim's scenarios run on this model,
 then <worlds> random worlds grown by sim.World with lies, attacks and things that aren't events, then <worlds> race
-worlds for what a pin sees, then <worlds> worlds for marks at a pin and in a block's marks (sim.marked), race and mark
-worlds alike sometimes also offered to a kernel that lacks a version. Each world gives genesis's list of
+worlds for what a pin sees, then <worlds> worlds for marks at a pin and in a block's marks (sim.marked), then <worlds> of
+the judging sim's worlds for rulings on the charter (charter_world), on this model, race, mark and charter worlds alike
+sometimes also offered to a kernel that lacks a version. Each world gives genesis's list of
 kernel versions and the versions its kernel implements. As in research/judging/dump.py, definitions are given once by
 the model's id, and blocks, bases and slices carry the entries their roots are of; a verdict naming a rule carries the
-entry its digest is of, so another implementation can make real digests."""
-import json, os, random, sys
+entry its digest is of, so another implementation can make real digests. A bare value the record can't say is
+"unknown"; where a proposal landed by one of several first reports, the answer is given for each choice (judging's dump)."""
+import itertools, json, os, random, sys
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
 import model, sim
 from model import B, D, G, Ev, bits, inr
@@ -87,39 +89,50 @@ def export(m):
 def judged(J_):
     return dict(states={i:[v[0],v[1],sorted(v[2])] for i,v in J_['states'].items()},open=J_['open'],bare=J_['bare'],mark=sorted(J_['mark']))
 def maker(m,j): return m.vo(m.seat_of(j))
-def candidates(m,p,R,c,stripped=False):
-    """Where a proposal landed, when the first reports naming it are several: the text takes the lowest real id, which
-    the model can't know, so each one's judgment, made with its own maker apart, is given."""
-    X=m.E[p].body['commons']
-    if X=='charter' or X not in c.pins: return None
-    for h,bid in enumerate(m.chain(R,X,c)[0][1:],1):
-        if m.status(R,X,bid,c)=='matched':
-            js=[j for j in m.reports(bid,h,R,X,c) if m.E[j].body['proposal']==p]
-            if len(js)>1:
-                out={}
-                for j in js:
-                    r=m.reach[j]&~(1<<j); out[str(j)]=judged(dict(m.judge(p,r,m.line(r),h,maker(m,j),stripped),open=False,bare=False,mark=set()))
-                return out
-            if js: return None
-    return None
+def unknown(o):
+    if o is model.UNK: return 'unknown'                                           # bare, what the record can't say
+    raise TypeError(repr(o))
+def choices(m,p,R,run):
+    """Where a proposal landed, with rulings or bare, by one of several first reports naming it: the answer for every
+    choice, as research/judging/dump.py gives it. None if no choice was made."""
+    if sum(j in m.valid and m.E[j].body['proposal']==p for j in bits(R))<2: return None
+    real=m.lowest; seen=[]; keep=(m.memo,m.bmemo,m.hmemo)
+    def rec(js):
+        k=tuple(sorted(js))
+        if len(k)>1 and k not in seen: seen.append(k)
+        return real(js)
+    m.memo,m.bmemo,m.hmemo={},{},{}; m.lowest=rec
+    try: run()
+    finally: m.lowest=real
+    out={}
+    for pick in itertools.product(*seen):
+        mp=dict(zip(seen,pick)); m.memo,m.bmemo,m.hmemo={},{},{}; m.lowest=lambda js,mp=mp: mp.get(tuple(sorted(js)),real(js))
+        try: out[','.join(map(str,pick))]=run()
+        finally: m.lowest=real
+    m.memo,m.bmemo,m.hmemo=keep
+    return dict(sets=[list(x) for x in seen],by=out) if seen else None
 def here(m,p,R,c,below=None,o=None,stripped=False):
     out=judged(m.judge(p,R,c,below,o,stripped))
     if below is None:
-        k=candidates(m,p,R,c,stripped)
+        k=choices(m,p,R,lambda: judged(m.judge(p,R,c,below,o,stripped)))
         if k: out['landed']=k
     return out
 def certs(m,p,R,c,below,o):
-    """For each certified term of the rule in force, in order, the verdicts counted with rulings and bare."""
+    """For each certified term of the rule in force, in order, the verdicts counted with rulings and bare; bare,
+    "unknown" where the bare line is, or some verdict's bare currency is."""
     rule=c.state.get('rule/'+m.E[p].body['commons'])
     if rule is None: return []
-    return [[sorted(m.judges(t,p,R,c,below,o,ruled)[2]) for ruled in (True,False)] for t in sim.terms(rule[1])]
+    def bare(t):
+        if m.twin(c) is model.UNKLINE: return 'unknown'
+        x=m.bare_call(m.judges,t,p,R,m.twin(c),below,o); return 'unknown' if x[3] else sorted(x[2])
+    return [[sorted(m.judges(t,p,R,c,below,o)[2]),bare(t)] for t in sim.terms(rule[1])]
 def actors(m,R,c):
     """Who might act: the live seats, and the shares in the set."""
     return [x for x in c.live.values()]+[j for j in bits(R) if m.E[j].kind=='share' and j in m.grants]
 def query(m,R,c):
     props=[p for p in bits(R) if m.E[p].kind=='proposal']
     q=dict(charter=[y.at for y in m.path(c)],chains={X:m.chain(R,X,c)[0] for X in c.pins},halted={X:m.chain(R,X,c)[1] for X in c.pins},
-        status={X:{b:m.status(R,X,b,c) for b in m.chain(R,X,c)[0][1:]} for X in c.pins},levels={str(i):m.level(i,R,c) for i in bits(R)},
+        status={X:{b:m.status(R,X,b,c) for b in m.chain(R,X,c)[0][1:]} for X in c.pins},bare={X:{b:m.bstatus(R,X,b,c) for b in m.chain(R,X,c)[0][1:]} for X in c.pins},levels={str(i):m.level(i,R,c) for i in bits(R)},
         judged={str(p):here(m,p,R,c) for p in props},decided={str(p):here(m,p,R,c,stripped=True) for p in props},
         certified={str(p):certs(m,p,R,c,None,None) for p in props},pins={},marks={},permits={})
     q['others']={}                                                # blocks reported here that aren't on the chain
@@ -135,14 +148,14 @@ def query(m,R,c):
     ac=actors(m,R,c)
     for p in props:
         if m.E[p].body['commons']!='charter' and m.E[p].body['commons'] in c.pins:
-            q['permits'][str(p)]=[[plain(u),m.permits(p,R,u)] for u in ac]
+            q['permits'][str(p)]=[[plain(u),m.permits(p,R,u),m.bare_permits(p,R,u)] for u in ac]   # and bare
     return q
 class Opens(model.Model):
     """A kernel with every version, for which one charter block's decision opens, whatever it is."""
     def __init__(s,genesis,evs,at,kernels):
-        s.at=at; s.opening=False; super().__init__(genesis,evs,None,kernels)
+        s.opens_at=at; s.opening=False; super().__init__(genesis,evs,None,kernels)   # not at: that is evidence's version
     def charter_block(s,n):
-        s.opening=n==s.at
+        s.opening=n==s.opens_at
         try: return super().charter_block(n)
         finally: s.opening=False
     def open(s,p,R,ch=None,below=None): return True if s.opening else super().open(p,R,ch,below)
@@ -272,6 +285,9 @@ if __name__=='__main__':
     for i in range(n):
         r=random.Random(seed*104729+i); b=sim.marked(model.Model,r)
         if b.m.fit: lacking(b.m,r)
+    for i in range(n):
+        r=random.Random(seed*7481+i); b=sim.JS0.charter_world(model.Model,r)
+        if b.m.fit: lacking(b.m,r)
     MODELS[scen:]=[m for m in MODELS[scen:] if m.offered]          # the fit checks of random worlds add nothing
     twins={}
     for i,m in enumerate(MODELS):                                 # a model with fewer versions is compared with one with all
@@ -285,7 +301,7 @@ if __name__=='__main__':
     obs={i:dict(D(d)) for i,d in DEFS.items()}
     with open(sys.argv[3],'w') as f: f.write('{"obligations":'+json.dumps(obs,separators=(',',':'))+',\n"worlds":[\n'+',\n'.join(json.dumps(w,separators=(',',':')) for w in W)+'\n]}\n')
     if len(sys.argv)>4:
-        with open(sys.argv[4],'w') as f: f.write('[\n'+',\n'.join(json.dumps(a,separators=(',',':')) for a in A)+'\n]\n')
+        with open(sys.argv[4],'w') as f: f.write('[\n'+',\n'.join(json.dumps(a,separators=(',',':'),default=unknown) for a in A)+'\n]\n')
     Jn=sum(len(q['answer']['judged']) for a in A for q in a['queries'] if q.get('answer'))+sum(len(a['landings'])+len(a['charters']) for a in A)
     pins=sum(len(v) for a in A for q in a['queries'] if q.get('answer') for X in q['answer']['pins'].values() for v in X.values())
     print(scen,'scenario worlds,',sum(v for _,v in sc),'of',len(sc),'scenarios and',sum(v for _,v in js),'of',len(js),'judging scenarios holding;',len(W),'worlds,',

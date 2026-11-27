@@ -8,6 +8,7 @@
 //! decision is open, what a verdict should say), so a kernel that judges differently also grows a
 //! different world.
 
+use crate::OneWay;
 use crate::make::fields;
 use crate::{Draft, Rng, Signer, cap};
 use kernel::cbor::{Value, encode};
@@ -1518,13 +1519,18 @@ impl Gen {
         let unmet: Vec<Ob> = judged
             .states
             .iter()
-            .filter(|(_, s)| s.state == kernel::State::Unmet)
+            .filter(|(_, s)| s.state.way() == Some(kernel::State::Unmet))
             .filter_map(|(id, _)| find(self, id))
             .collect();
         let refuted: Vec<Digest> = judged
             .states
             .iter()
-            .filter(|(_, s)| matches!(s.state, kernel::State::Refuted | kernel::State::Disputed))
+            .filter(|(_, s)| {
+                matches!(
+                    s.state.way(),
+                    Some(kernel::State::Refuted | kernel::State::Disputed)
+                )
+            })
             .map(|(id, _)| *id)
             .collect();
         if !refuted.is_empty() && self.chance(60) {
@@ -2704,7 +2710,7 @@ impl Gen {
             let alone: Vec<Digest> = judged
                 .states
                 .values()
-                .filter(|s| s.state == kernel::State::Met && s.current.len() == 1)
+                .filter(|s| s.state.way() == Some(kernel::State::Met) && s.current.len() == 1)
                 .flat_map(|s| s.current.iter().copied())
                 .filter(|e| self.passes.contains(e))
                 .collect();
@@ -2723,8 +2729,8 @@ impl Gen {
             // Closed there by what the landing left out: waivers it never saw open it.
             for (id, state) in &judged.states {
                 if !matches!(
-                    state.state,
-                    kernel::State::Unmet | kernel::State::Refuted | kernel::State::Disputed
+                    state.state.way(),
+                    Some(kernel::State::Unmet | kernel::State::Refuted | kernel::State::Disputed)
                 ) {
                     continue;
                 }
@@ -2850,12 +2856,17 @@ impl Gen {
                 .unwrap_or_default();
             let unmet: Vec<Digest> = states
                 .iter()
-                .filter(|(_, s)| !matches!(s.state, kernel::State::Met | kernel::State::Waived))
+                .filter(|(_, s)| {
+                    !matches!(
+                        s.state.way(),
+                        None | Some(kernel::State::Met | kernel::State::Waived)
+                    )
+                })
                 .map(|(id, _)| *id)
                 .collect();
             let alone: Vec<Digest> = states
                 .values()
-                .filter(|s| s.state == kernel::State::Met && s.current.len() == 1)
+                .filter(|s| s.state.way() == Some(kernel::State::Met) && s.current.len() == 1)
                 .flat_map(|s| s.current.iter().copied())
                 .filter(|e| self.passes.contains(e))
                 .collect();

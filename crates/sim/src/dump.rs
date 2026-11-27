@@ -4,6 +4,7 @@
 //! Everything is keyed by an id or a digest, never by when it arrived, so any two orders that should
 //! agree give the same text, and so do two kernels that behave alike.
 
+use crate::OneWay;
 use crate::Rng;
 use crate::world::World;
 use kernel::{Body, Digest, Event, Genesis, Judgment, Ledger, Refused, View};
@@ -169,25 +170,26 @@ fn judgment(j: Option<&Judgment>, f: &mut Features) -> String {
     let Some(j) = j else {
         return "none".into();
     };
-    let mut s = format!("open={} bare={} mark={}", j.open, j.bare, set(&j.mark));
+    let bare = crate::text(&j.bare);
+    let mut s = format!("open={} bare={bare} mark={}", j.open, set(&j.mark));
     if j.open {
         f.insert("judged: open".into());
     }
-    if j.open != j.bare {
+    if crate::text(&j.open) != bare {
         f.insert("judged: decision marked".into());
     }
     for (id, st) in &j.states {
         s.push_str(&format!(
             " {}:{}/{}",
             h(id),
-            st.state.name(),
-            st.bare.name()
+            st.state.label(),
+            st.bare.label()
         ));
         if !st.mark.is_empty() {
             s.push_str(&format!(" m{}", set(&st.mark)));
         }
         s.push_str(&format!(" c{}", set(&st.current)));
-        f.insert(format!("state: {}", st.state.name()));
+        f.insert(format!("state: {}", st.state.label()));
         if st.state != st.bare {
             f.insert("state: marked".into());
         }

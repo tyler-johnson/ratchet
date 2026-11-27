@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 4. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
+Status: draft 7. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
 [verdicts](verdicts.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a
 ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 
@@ -129,8 +129,7 @@ other. The ended id stays as a tombstone.
 
 ```
 cap   = [ action-from, action-to / null, commons / null, name-from, name-to / null ]
-share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [+ ending] }
-ending = [0, commons, height] / [1, time] / [2, max-events]
+share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [+ ending] }     ending: under Revocation
 ```
 
 Actions are names too. A capability is a rectangle: a range of actions over a range of names. A null end is open, and an empty range is
@@ -218,7 +217,8 @@ names of one commons: the one the evidence's version is of, for evidence and a s
 waiver. The obligation's region is checked when they are counted.
 
 A **region** is a commons and a range of its names. A charter block's id is its event's id. Any other block's
-id is `H(PAE(block-type, [commons, height, prev-block-id, root, outside-id / null]))`. Genesis is block 0 of
+id is `H(PAE(block-type, [commons, height, prev-block-id, root, outside-id / null]))`. An **outside id** is bytes the
+kernel only hashes into that id, such as a git commit's hash: it isn't an id, needn't be a digest, and refers to nothing. Genesis is block 0 of
 every commons, and its id is the ledger id.
 
 ## 7. Blocks
@@ -279,7 +279,9 @@ a proposal, `at` names a version that is a block, and 3, then required, says of 
 left out. Evidence is an event only if the proposal's change applies to the base, every `of` names the proposed
 version, the base's commons or one in 2, every range is non-empty, and every slice's root is that manifest's
 restricted to its range in that view: the trie of section 5, of the entries with `from <= name < to`, with `true` for
-each value in the `names` view.
+each value in the `names` view. Those roots are checked here, once. Bare, judging reads evidence as it was made, and
+compares only the entries in each slice's range at the charter block `at` names, with rulings and bare, to say whether it
+read what a ruling changed ([judging](judging.md) §4).
 
 **Lowest id.** Where [judging](judging.md) picks "the first report with the lowest id", ids are compared as byte
 strings, the digest's algorithm number first.
@@ -294,7 +296,10 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 - **The ledger id is genesis's digest,** and it appears in every event.
 - Its entries are the first charter's. Those the kernel reads must read, and none may be `ended/`. It must be one a
   charter block could adopt ([judging](judging.md) §7), or nothing is an event on it.
-- A seat's id is `H(PAE(seat-type, [block-id, name]))`. For genesis's seats, the block id is the ledger id.
+- A seat's id is `H(PAE(seat-type, [block-id, name]))`. For genesis's seats, the block id is the ledger id. On the wire a seat
+  is that one digest, like a share's event id, so a reader resolves it only from genesis and the charter blocks in the
+  event's own reach, never from others it happens to hold: what an event is can't depend on what else is held
+  ([proofs](proofs.md) §8).
 - The protocol is 1, and the nonce is at least 16 bytes.
 - The kernel versions are every version the ledger may name: at least one, rising, none twice, each above 0. The version
   in force is the charter's `kernel` entry, genesis's included, or without one the first ([verdicts](verdicts.md) §2).
@@ -309,8 +314,8 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | | Checks |
 | --- | --- |
 | `research/blocks/model.py` | The rules of [blocks](blocks.md) and sections 3 and 4, small enough to read. `sim.py` grows worlds and attacks them; `mutants.py` breaks it rule by rule |
-| `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, and `dump.py`, which writes its scenarios and random worlds, and its answers, as JSON |
-| `research/verdicts/model.py` | The rules of [verdicts](verdicts.md), on top of the judging model. The same four files; `dump.py` adds race worlds for what a pin sees, worlds for marks at a pin, and kernels that lack a version |
+| `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, `oracle.py`, which checks bare against the worlds with every ruling inert, and `dump.py`, which writes its scenarios, random worlds and worlds for rulings on the charter, and its answers, as JSON. A bare value the record can't say is `"unknown"` there |
+| `research/verdicts/model.py` | The rules of [verdicts](verdicts.md), on top of the judging model. The same four files; `dump.py` adds race worlds for what a pin sees, worlds for marks at a pin, worlds for rulings on the charter, and kernels that lack a version |
 | A second model | Written from the text alone by someone who never saw the first, four times over as the text changed |
 | `crates/kernel` | Must give the models' answers on their worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs` and `verdicts.rs` compare them; `judging_cases.rs` and `verdicts_cases.rs` cover what the models can't express |
 | `vectors/check.py` | Reads what the Rust writes with its own CBOR, hashing, curve arithmetic and tries: every kind, definitions and their ids, rules, and slice roots |

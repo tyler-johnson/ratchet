@@ -13,7 +13,7 @@ use kernel::genesis::seat_id;
 use kernel::id::{ENTRY, OBLIGATION};
 use kernel::ledger::Why;
 use kernel::{
-    Digest, Event, Genesis, Ledger, Level, Manifest, Obligation, Refused, Root, Rule, State,
+    Digest, Event, Genesis, Ledger, Level, Manifest, Obligation, Refused, Root, Rule, State, Tri,
 };
 use sim::make::fields;
 use sim::{Draft, Signer, cap};
@@ -205,7 +205,7 @@ impl Group {
 
     fn state(&self, p: &Digest, obligation: &Value) -> Option<State> {
         let judged = self.view().judge(p)?;
-        judged.states.get(&id_of(obligation)).map(|s| s.state)
+        judged.states.get(&id_of(obligation)).and_then(|s| s.state)
     }
 }
 
@@ -820,13 +820,13 @@ fn a_waiver_needs_the_obligations_whole_region_in_one_capability() {
     assert!(!g.view().is_open(&p));
     g.ruling(a, "waive", waive(&t), &[p]).unwrap();
     let judged = g.view().judge(&p).unwrap();
-    assert_eq!(judged.states[&id_of(&t)].state, State::Waived);
+    assert_eq!(judged.states[&id_of(&t)].state, Some(State::Waived));
     assert_eq!(
         judged.states[&id_of(&t)].mark.len(),
         1,
         "only the waiver that applies is marked"
     );
-    assert!(judged.open && !judged.bare);
+    assert!(judged.open && judged.bare == Tri::False);
 }
 
 #[test]
@@ -1133,7 +1133,10 @@ fn a_landed_proposal_keeps_the_judgment_of_its_lowest_first_report() {
             let v = g.ledger.before(r).unwrap();
             states(&v, v.judge_landing(&p, 1))
         };
-        assert_eq!((at(&seen), at(&unseen)), (State::Met, State::Unmet));
+        assert_eq!(
+            (at(&seen), at(&unseen)),
+            (Some(State::Met), Some(State::Unmet))
+        );
         orders[usize::from(seen < unseen)] = true;
         let lowest = seen.min(unseen);
         let judged = view.judge(&p).unwrap();
@@ -1274,7 +1277,7 @@ fn a_carried_out_decision_has_no_mark() {
         .unwrap();
     let pass = g.add(bb, "evidence", evidence(&t, 0, p, base, vec![]), &[]);
     let judged = g.view().judge(&p).unwrap();
-    assert!(judged.open && !judged.bare && judged.mark.contains(&aside));
+    assert!(judged.open && judged.bare == Tri::False && judged.mark.contains(&aside));
     let m = made(&[("x", 1)]);
     let report = fields([
         (0, b("main")),
@@ -1301,7 +1304,7 @@ fn a_carried_out_decision_has_no_mark() {
         .unwrap();
     assert!(at.open && at.mark.contains(&aside));
     let after = g.view().judge(&p).unwrap();
-    assert!(!after.open && !after.bare && after.mark.is_empty());
+    assert!(!after.open && after.bare == Tri::False && after.mark.is_empty());
     assert!(after.states[&id_of(&t)].mark.contains(&aside));
 }
 
@@ -1485,7 +1488,145 @@ fn a_block_binds_no_standing_obligation_at_its_own_height() {
     assert_eq!(view.status(&block), "matched");
     assert_eq!(
         view.judge(&q).unwrap().states[&id_of(&gate)].state,
-        State::Unmet,
+        Some(State::Unmet),
         "above the block, it binds"
+    );
+}
+
+/// Bare, the blocks below are read by their bare statuses (judging §4). Two blocks each carry out a proposal
+/// listing one standing obligation only through a waiver of it: each is matched, and unmatched bare. A later
+/// proposal in its region is bound by it only with rulings, and marked by the blocks below that carried it
+/// in: at a landing at the second block's height only by the first's waiver, and here by both.
+#[test]
+fn an_obligation_carried_in_by_a_waiver_binds_one_way_only() {
+    let gate = obligation("main", "", None, vec![(9, Value::Bool(true))]);
+    let mut g = Group::new(
+        &[
+            ("a", everything()),
+            ("b", everything()),
+            ("c", everything()),
+        ],
+        vec![("rule/main", encode(&list(vec![int(2)])))],
+    );
+    let (a, bb, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let genesis = g.ledger.genesis().id;
+    let row = |n: &str| list(vec![b(n), Value::Null, Digest::of(ENTRY, &[1]).value()]);
+    let report = |height: i64, prev: Digest, name: &str, after: &[(&str, u8)], naming: Digest| {
+        fields([
+            (0, b("main")),
+            (1, int(height)),
+            (2, prev.value()),
+            (3, list(vec![row(name)])),
+            (4, made(after).root(Root::Full).value()),
+            (5, Value::Null),
+            (6, naming.value()),
+        ])
+    };
+    let waive = |g: &mut Group, p: Digest| {
+        g.ruling(
+            bb,
+            "waive",
+            vec![int(2), p.value(), id_of(&gate).value()],
+            &[p],
+        )
+        .unwrap()
+    };
+    let p1 = g.propose(a, &[("x", 1)], vec![gate.clone()]);
+    let w1 = waive(&mut g, p1);
+    let r1 = g.add(c, "block", report(1, genesis, "x", &[("x", 1)], p1), &[w1]);
+    let (b1, ..) = g.ledger.report_of(&r1).unwrap();
+    let p2 = g.propose(a, &[("y", 1)], vec![gate.clone()]);
+    let w2 = waive(&mut g, p2);
+    let after = [("x", 1), ("y", 1)];
+    let r2 = g.add(c, "block", report(2, b1, "y", &after, p2), &[r1, w2]);
+    let (b2, ..) = g.ledger.report_of(&r2).unwrap();
+    let q = g.propose(bb, &[("z", 1)], vec![]);
+    let view = g.view();
+    assert_eq!(view.chain(b"main").unwrap().0, vec![genesis, b1, b2]);
+    // The second block's decision reads the first, which carried the obligation in, so it names that
+    // block's waiver too (A204).
+    for (block, marks) in [(b1, vec![w1]), (b2, vec![w1, w2])] {
+        assert_eq!(
+            (view.status(&block), view.bare_status(&block)),
+            ("matched", "unmatched")
+        );
+        assert_eq!(view.marks(&block), marks.into_iter().collect());
+    }
+    let at = view.judge_landing(&q, 2).unwrap();
+    let one = &at.states[&id_of(&gate)];
+    assert_eq!((one.state, one.bare), (Some(State::Unmet), None));
+    assert_eq!(one.mark, [w1].into(), "only the block below the landing");
+    assert_eq!(
+        (at.open, at.bare, at.mark.clone()),
+        (false, Tri::True, [w1].into())
+    );
+    let here = view.judge(&q).unwrap();
+    assert_eq!(here.states[&id_of(&gate)].mark, [w1, w2].into());
+    assert_eq!((here.open, here.bare), (false, Tri::known(true)));
+}
+
+/// An obligation that binds only with rulings, carried in by a block that landed through a waiver of it, is
+/// marked by that block; a set-aside of one of two passes on it, which leaves it met, changes nothing, so it
+/// isn't named (judging §4, A199).
+#[test]
+fn an_obligations_own_ruling_that_changes_nothing_is_not_its_mark() {
+    let gate = obligation("main", "", None, vec![(9, Value::Bool(true))]);
+    let mut g = Group::new(
+        &[
+            ("a", everything()),
+            ("b", everything()),
+            ("c", everything()),
+        ],
+        vec![("rule/main", encode(&list(vec![int(2)])))],
+    );
+    let (a, bb, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let genesis = g.ledger.genesis().id;
+    let p1 = g.propose(a, &[("x", 1)], vec![gate.clone()]);
+    let w1 = g
+        .ruling(
+            bb,
+            "waive",
+            vec![int(2), p1.value(), id_of(&gate).value()],
+            &[p1],
+        )
+        .unwrap();
+    let report = fields([
+        (0, b("main")),
+        (1, int(1)),
+        (2, genesis.value()),
+        (
+            3,
+            list(vec![list(vec![
+                b("x"),
+                Value::Null,
+                Digest::of(ENTRY, &[1]).value(),
+            ])]),
+        ),
+        (4, made(&[("x", 1)]).root(Root::Full).value()),
+        (5, Value::Null),
+        (6, p1.value()),
+    ]);
+    let r1 = g.add(c, "block", report, &[w1]);
+    let q = g.propose(bb, &[("z", 1)], vec![]);
+    let pass = |g: &mut Group, by| {
+        g.add(
+            by,
+            "evidence",
+            evidence(&gate, 0, q, genesis, vec![]),
+            &[q, r1],
+        )
+    };
+    let first = pass(&mut g, a);
+    pass(&mut g, c);
+    let aside = g
+        .ruling(bb, "set-aside", vec![int(3), first.value()], &[first])
+        .unwrap();
+    let judged = g.view().judge(&q).unwrap();
+    let one = &judged.states[&id_of(&gate)];
+    assert_eq!((one.state, one.bare), (Some(State::Met), None));
+    assert_eq!(
+        one.mark,
+        [w1].into(),
+        "not {aside:?}, which changed nothing"
     );
 }

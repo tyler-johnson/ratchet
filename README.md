@@ -29,7 +29,7 @@ Software is the first domain.
 | [docs/blocks.md](docs/blocks.md) | The charter, lines and forks, what an event is worth, other commons. Proposed as normative |
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
-| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 1 |
+| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 6 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
@@ -53,6 +53,7 @@ python3 research/blocks/sim.py 1000          # the model, attacked
 python3 research/blocks/mutants.py 150       # the model, broken rule by rule
 python3 research/judging/sim.py 1000         # judging, modeled on top of blocks, attacked
 python3 research/judging/mutants.py 200      # and broken rule by rule
+python3 research/judging/oracle.py 1200 1    # bare, against the worlds with every waiver and set-aside inert
 python3 research/verdicts/sim.py 400 1       # verdicts, modeled on top of judging, attacked and raced
 python3 research/verdicts/mutants.py 200     # and broken rule by rule
 python3 research/proofs/sim.py 100 1         # proofs, modeled on top of verdicts, attacked
@@ -62,7 +63,8 @@ scripts/equiv.sh <old-tree> <new-tree> 100 2000  # two kernels, compared on seed
 ```
 
 `vectors/judging.json` and its answers come from `research/judging/dump.py`: every hand-built scenario of
-`research/judging/sim.py`, then random worlds, by
+`research/judging/sim.py`, then random worlds, then as many worlds for rulings on the charter, whose bare line differs and
+whose bare values are sometimes `"unknown"`, by
 `python3 research/judging/dump.py 110 1 vectors/judging.json vectors/judging-answers.json`.
 `crates/sim/tests/judging.rs` builds them again with real keys, encodings, signatures, tries and ids, and compares
 every refusal, line, chain, status, level and judgment. The random worlds are grown from the blocks model's, so they
@@ -71,7 +73,8 @@ check everything blocks did as well.
 `vectors/verdicts.json` and its answers come from `research/verdicts/dump.py`: every model the hand-built scenarios
 of `research/verdicts/sim.py` make, the judging scenarios run on that model, then random worlds with certified rules,
 lying, stale and copying judges, attacks and things that aren't events, then race worlds for what a pin sees, then
-worlds for marks at a pin and in a block's marks, some of them offered as well to a kernel that lacks a version, by
+worlds for marks at a pin and in a block's marks, then judging's worlds for rulings on the charter, some of them offered
+as well to a kernel that lacks a version, by
 `python3 research/verdicts/dump.py 60 1 vectors/verdicts.json vectors/verdicts-answers.json`.
 `crates/sim/tests/verdicts.rs` builds them again the same way and compares everything judging does, and which bytes
 are events and which are held, every verdict's truth, every report's match, statuses with `held`, judged decisions,
