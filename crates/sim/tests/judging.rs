@@ -33,6 +33,16 @@ fn the_kernel_judges_where_unknown_evidence_bears_as_the_model_does() {
     compare(&here("bears.json"), &here("bears-answers.json"));
 }
 
+/// Two more such worlds: an obligation that binds bare only, since the block that carried it in is
+/// unmatched only through a set-aside, on a charter line that doesn't differ bare; the proposal's own
+/// waiver of it, put back on the bare line, changes its state, so it is named (judging §4, P136); and
+/// the same world without the waiver.
+#[test]
+fn the_kernel_puts_own_rulings_back_where_the_line_doesnt_differ_as_the_model_does() {
+    let here = |file: &str| format!("{}/tests/worlds/{file}", env!("CARGO_MANIFEST_DIR"));
+    compare(&here("one-way.json"), &here("one-way-answers.json"));
+}
+
 fn compare(worlds: &str, answers: &str) {
     let file: J = serde_json::from_slice(&std::fs::read(worlds).unwrap()).unwrap();
     let answers: Vec<J> = serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();

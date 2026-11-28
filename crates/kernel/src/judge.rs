@@ -1992,9 +1992,10 @@ impl<'a> View<'a> {
             return out;
         };
         let ruled = self.mode == Mode::Ruled;
-        // Bare, where the line differs, each obligation's own rulings are put back on the bare line, as
-        // they apply with rulings, to find its mark (judging §4, P132, P136).
-        let put_back = self.mode == Mode::Bare && self.differs();
+        // Bare, each obligation's own rulings are put back on the bare line, as they apply with rulings, to
+        // find its mark, whether or not the line differs: one that binds one way only through a block below
+        // can differ on a line that doesn't (judging §4, P132, P136).
+        let put_back = self.mode == Mode::Bare;
         let rulings = if ruled || put_back {
             self.rulings_on(p)
         } else {
