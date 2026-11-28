@@ -17,6 +17,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Not;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A version: the commons judged, the proposed manifest, and the current manifest of each commons.
 #[derive(Clone, Debug)]
@@ -271,9 +272,10 @@ pub struct Judgment {
     pub open: bool,
     /// Whether it would be, without waivers and set-asides: true, false or unknown.
     pub bare: Tri,
-    /// Where the two differ: the marks of every obligation whose states differ, every set-aside of a
-    /// ruling on it, and every own ruling of every state, changing it or not; and where it was carried
-    /// out one way only, the marks of the blocks below that make its change and are matched one way only.
+    /// Where the two differ: its closure, whole (P152): the marks of every obligation whose states
+    /// differ, every set-aside of a ruling on it, every own ruling of every state, changing it or not,
+    /// and the closure of everything it reads; and where it was carried out one way only, the marks of
+    /// the blocks below that make its change and are matched one way only.
     pub mark: BTreeSet<Digest>,
     /// Every own ruling of every state, either way, changing it or not: with rulings, each obligation's
     /// waivers and set-asides of evidence toward it that apply; bare, those put back for each obligation
@@ -281,7 +283,14 @@ pub struct Judgment {
     pub(crate) own: BTreeSet<Digest>,
     /// With rulings, the set-asides of rulings on its proposal that apply.
     pub(crate) on: BTreeSet<Digest>,
+    /// Where it was carried out by a block naming it, with rulings or bare: the event that did with
+    /// rulings, if one did, and where it landed bare. Its closure reads both sides (P152).
+    pub(crate) landed: Option<(Option<usize>, Landing)>,
 }
+
+/// A judgment's closure: every mark it gives whatever reads it, all its decision's mark would hold were
+/// it to differ (judging §4, P152). Computed once where the judgment is made, and shared.
+pub(crate) type Closure = Arc<BTreeSet<Digest>>;
 
 /// One obligation in one pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,6 +389,17 @@ impl Landing {
     }
 }
 
+/// Where the judgment at a landing or report is made: the proposal, the height it lands at, the line,
+/// the pass it is set beside there, and what its event stored when admitted, the judgment and its
+/// closures, set beside each pass.
+struct LandingAt<'a> {
+    p: usize,
+    below: Option<usize>,
+    line: usize,
+    kind: Kind,
+    stored: Option<(&'a Judgment, &'a [Closure; 2])>,
+}
+
 /// A judgment made at a landing: as it is stored, or made again.
 pub(crate) enum Landed<'a> {
     Stored(&'a Judgment),
@@ -397,9 +417,10 @@ impl std::ops::Deref for Landed<'_> {
     }
 }
 
-/// Every mark of a judgment, wherever it differs or not: its decision's, each state's, and every ruling
-/// that could cancel in it, its states' own rulings and the set-asides of rulings on its proposal (P145).
-pub(crate) fn every_mark(judged: &Judgment) -> BTreeSet<Digest> {
+/// A judgment's own part of its closure, wherever it differs or not: its decision's mark, each state's,
+/// and every ruling that could cancel in it, its states' own rulings and the set-asides of rulings on its
+/// proposal (P145).
+fn every_mark(judged: &Judgment) -> BTreeSet<Digest> {
     let states = judged.states.values().flat_map(|s| s.mark.iter());
     let cancel = judged.own.iter().chain(&judged.on);
     judged
@@ -409,6 +430,23 @@ pub(crate) fn every_mark(judged: &Judgment) -> BTreeSet<Digest> {
         .chain(cancel)
         .copied()
         .collect()
+}
+
+/// A judgment's own part joined with the closures it reads: one of them, shared, where it adds nothing.
+pub(crate) fn union(own: BTreeSet<Digest>, parts: impl IntoIterator<Item = Closure>) -> Closure {
+    let mut parts: Vec<Closure> = parts.into_iter().filter(|c| !c.is_empty()).collect();
+    parts.dedup_by(|a, b| Arc::ptr_eq(a, b));
+    if own.is_empty()
+        && parts.len() == 1
+        && let Some(only) = parts.pop()
+    {
+        return only;
+    }
+    let mut out = own;
+    for part in &parts {
+        out.extend(part.iter().copied());
+    }
+    Arc::new(out)
 }
 
 /// A slice that evidence is judged by, without its root.
@@ -800,7 +838,7 @@ impl<'a> View<'a> {
         let on_chain = |b: &Digest| self.place(&chain, b).is_some_and(|at| at >= 1 && at < end);
         for block in blocks {
             if on_chain(block) && self.status(block) != self.status_of(block, kind) {
-                out.extend(self.marks_of(block, kind, false));
+                out.extend(self.marks_of(block, kind));
             }
         }
         out
@@ -840,18 +878,29 @@ impl<'a> View<'a> {
         self.differing(commons, below, &self.naming_listing(id), kind)
     }
 
-    /// For a marked decision: every mark anywhere in the judgments of the blocks below that it reads, one
-    /// that makes its change or one whose first reports name a proposal with a standing obligation that
-    /// would bind it. Two rulings below can cancel in a block's status and each still decides it (A204).
+    /// The closure of the blocks below that a judgment reads, one that makes its change or one whose
+    /// first reports name a proposal with a standing obligation that would bind it: what binds and what
+    /// lands. Two rulings below can cancel in a block's status, bare and not, at any depth, and each
+    /// still decides it (A204, P152).
     fn read_marks(
         &self,
+        p: usize,
         proposal: &Proposal,
         below: Option<usize>,
         kind: Kind,
-    ) -> BTreeSet<Digest> {
+    ) -> Closure {
+        let key = (p, below, kind);
+        if let Some(found) = self.read.borrow().get(&key) {
+            return found.clone();
+        }
+        let found = self.find_read_marks(proposal, below, kind);
+        self.read.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn find_read_marks(&self, proposal: &Proposal, below: Option<usize>, kind: Kind) -> Closure {
         let l = self.ledger;
         let commons = proposal.commons.as_slice();
-        let mut out = BTreeSet::new();
         // A commons the charter doesn't pin, the charter's own included, has no block above genesis.
         let chain = self.chain_of(commons);
         let end = below.unwrap_or(chain.len()).min(chain.len());
@@ -890,10 +939,8 @@ impl<'a> View<'a> {
                 }
             }
         }
-        for block in &blocks {
-            out.extend(self.marks_of(block, kind, true));
-        }
-        out
+        let parts = blocks.iter().map(|block| self.block_closure(block, kind));
+        union(BTreeSet::new(), parts)
     }
 
     // ---- evidence
@@ -1568,22 +1615,66 @@ impl<'a> View<'a> {
             // A kernel lacking a version judges none (A240).
             (Landing::Held, _) | (_, Landing::Held) => Judgment::default(),
             (Landing::None, Landing::None) => self.combine(place, proposal, kind),
-            (with, without) => self.landed_judgment(place, proposal, with.at(), without, kind),
+            (with, without) => Judgment {
+                landed: Some((with.at(), without)),
+                ..self.landed_judgment(place, proposal, with.at(), without, kind)
+            },
         };
         if kind == Kind::Full && self.differs() {
-            return self.overlay(out, &self.judged_kind(place, Kind::Half));
+            return self.overlay(out, place);
         }
         out
+    }
+
+    /// A judgment's closure (judging §4, P152): its own part, and the closure of everything it reads,
+    /// the blocks below it reads, at any depth, the verdicts its rule reads, every charter block on its
+    /// line, in force bare or not, both sides' judgments where it landed, and where the line differs
+    /// bare, its judgment with the line as it is. Made once, from the closures stored where what it
+    /// reads was judged, so nothing below is found again.
+    pub(crate) fn closure(&self, place: Place, kind: Kind) -> Closure {
+        let kind = if self.differs() { kind } else { Kind::Full };
+        let key = (place, kind);
+        if let Some(found) = self.closures.borrow().get(&key) {
+            return found.clone();
+        }
+        let found = self.find_closure(place, kind);
+        self.closures.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn find_closure(&self, place: Place, kind: Kind) -> Closure {
+        let judged = self.judged_kind(place, kind);
+        let own = every_mark(&judged);
+        let (p, below, maker, decided, _) = place;
+        let Some(Body::Proposal(proposal)) = self.ledger.record(p).map(|r| &r.event.body) else {
+            return Arc::new(own);
+        };
+        let mut parts = Vec::new();
+        match judged.landed {
+            // The verdicts its rule reads come through the sides.
+            Some((with, without)) => {
+                parts.extend(self.sides((p, maker, decided), with, without, kind))
+            }
+            None => parts.push(self.verdict_marks(place, proposal, kind)),
+        }
+        parts.push(self.read_marks(p, proposal, below, kind));
+        if kind == Kind::Full {
+            parts.push(self.line_closure());
+            if self.differs() {
+                parts.push(self.closure(place, Kind::Half));
+            }
+        }
+        union(own, parts)
     }
 
     /// The judgment where neither side landed. An obligation's mark: its own waivers and set-asides where
     /// they change its state; for one that binds one way only, the blocks below that carried it in; and,
     /// where the line differs bare, the line's marks. The decision's: those, every set-aside of a ruling
-    /// on it, every own ruling of every state either way, changing it or not (P145), every mark in the
-    /// blocks below it reads, and the line's; and set beside the bare pass, the own rulings of the charter
-    /// blocks on the line in force bare (P142).
+    /// on it, every own ruling of every state either way, changing it or not (P145), the closure of the
+    /// blocks below it reads and of the verdicts its rule reads, and the line's marks; and set beside the
+    /// bare pass, the closure of every charter block on the line (P142, P152).
     fn combine(&self, place: Place, proposal: &Proposal, kind: Kind) -> Judgment {
-        let (_, below, ..) = place;
+        let (p, below, ..) = place;
         let ruled = self.pass(place);
         // Where the bare line is unknown, nothing read on it can be said.
         let other = if kind == Kind::Full && self.ledger.unknown(self.line) {
@@ -1645,28 +1736,28 @@ impl<'a> View<'a> {
             // Every own ruling of every state, changing it or not (P145).
             mark.extend(out.own.iter().copied());
             mark.extend(line.iter().copied());
-            // Every mark in the blocks below that it reads. Those that make its change are among them,
-            // so where it was carried out one way only, the marks of the blocks that did it are too.
-            mark.extend(self.read_marks(proposal, below, kind));
-            mark.extend(self.verdict_marks(place, proposal, kind));
+            // The closure of the blocks below that it reads. Those that make its change are among them, so
+            // where it was carried out one way only, the marks of the blocks that did it are too.
+            mark.extend(self.read_marks(p, proposal, below, kind).iter().copied());
+            mark.extend(self.verdict_marks(place, proposal, kind).iter().copied());
             if kind == Kind::Full {
-                mark.extend(self.line_rulings().iter().copied());
+                mark.extend(self.line_closure().iter().copied());
             }
             out.mark = mark;
         }
         out
     }
 
-    /// For a marked decision that isn't a judged decision: every mark of the judged decision in its own
-    /// reach, its states' included, of every verdict on it true but for its result, or false with
-    /// rulings by a block, rule or version the bare line doesn't refute, whether or not its currency
-    /// differs: of the same kind, and set beside the bare pass the half one's too. None where no rule,
-    /// with rulings or bare, has a `certified` term (verdicts §4, A268, P142).
-    fn verdict_marks(&self, place: Place, proposal: &Proposal, kind: Kind) -> BTreeSet<Digest> {
+    /// For a judgment that isn't a judged decision: the closure of the judged decision in its own reach
+    /// of every verdict on it true but for its result, or false with rulings by a block, rule or version
+    /// the bare line doesn't refute, whether or not its currency differs: of the same kind, and set
+    /// beside the bare pass the half one's too. None where no rule, with rulings or bare, has a
+    /// `certified` term (verdicts §4, A268, P142, P152).
+    fn verdict_marks(&self, place: Place, proposal: &Proposal, kind: Kind) -> Closure {
         let (p, _, _, decided, _) = place;
-        let mut out = BTreeSet::new();
+        let mut out = Vec::new();
         if decided {
-            return out;
+            return Closure::default();
         }
         let l = self.ledger;
         let certified = |view: &View| {
@@ -1675,7 +1766,7 @@ impl<'a> View<'a> {
         };
         let bare = kind == Kind::Full && (l.unknown(self.line) || certified(self.sibling(kind)));
         if !certified(self) && !bare {
-            return out;
+            return Closure::default();
         }
         for k in l.verdicts.get(&p).into_iter().flatten().copied() {
             let Some(truth) = l.truths.get(&k).filter(|_| self.set.has(k)) else {
@@ -1688,17 +1779,17 @@ impl<'a> View<'a> {
             }
             let [full, half] = &truth.marks;
             if kind == Kind::Full {
-                out.extend(full.iter().copied());
+                out.push(full.clone());
             }
-            out.extend(half.iter().copied());
+            out.push(half.clone());
         }
-        out
+        union(BTreeSet::new(), out)
     }
 
     /// Carried out by a block naming it, with rulings or bare: each side keeps the judgment of its own
     /// landing, and a side that didn't land is judged where it stands. A decision that differs names
-    /// every own ruling of every state of both sides' judgments (P145), and set beside the bare pass the
-    /// own rulings of the charter blocks on the line in force bare too.
+    /// every own ruling of every state of both sides' judgments (P145) and both sides' closures, and set
+    /// beside the bare pass the closure of every charter block on the line too (P152).
     fn landed_judgment(
         &self,
         place: Place,
@@ -1774,13 +1865,37 @@ impl<'a> View<'a> {
                 mark.extend(bare.mark.iter().copied());
             }
             mark.extend(out.own.iter().copied());
-            mark.extend(self.read_marks(proposal, None, kind));
+            mark.extend(self.read_marks(p, proposal, None, kind).iter().copied());
             if kind == Kind::Full {
-                mark.extend(self.line_rulings().iter().copied());
+                mark.extend(self.line_closure().iter().copied());
+            }
+            for side in self.sides((p, maker, decided), with, without, kind) {
+                mark.extend(side.iter().copied());
             }
             out.mark = mark;
         }
         out
+    }
+
+    /// Where it landed, each side's judgment's closure: its landing's, or the one where it stands; none
+    /// where whether it landed bare is unknown (P152). A judged decision reads the judged decision at
+    /// each, which reads no verdict.
+    fn sides(
+        &self,
+        (p, maker, decided): (usize, Option<Digest>, bool),
+        with: Option<usize>,
+        without: Landing,
+        kind: Kind,
+    ) -> Vec<Closure> {
+        let here = || Some(self.closure((p, None, maker, decided, true), kind));
+        let landed = |ev: usize| self.landing_closure(ev, kind, decided);
+        let ruled = with.map_or_else(here, landed);
+        let bare = match without {
+            Landing::At(ev) => landed(ev),
+            Landing::None => here(),
+            Landing::Unknown | Landing::Held => None,
+        };
+        ruled.into_iter().chain(bare).collect()
     }
 
     /// Where a proposal's landing differs bare: the marks of the blocks that make its change whose
@@ -1798,8 +1913,10 @@ impl<'a> View<'a> {
         out
     }
 
-    /// Where the line differs bare: the marks found against the line as it is join the published ones.
-    fn overlay(&self, mut out: Judgment, half: &Judgment) -> Judgment {
+    /// Where the line differs bare: the marks found against the line as it is join the published ones;
+    /// where the decision differs, that judgment's closure (P152).
+    fn overlay(&self, mut out: Judgment, place: Place) -> Judgment {
+        let half = self.judged_kind(place, Kind::Half);
         for (id, s) in out.states.iter_mut() {
             if s.state != s.bare
                 && let Some(h) = half.states.get(id)
@@ -1808,7 +1925,8 @@ impl<'a> View<'a> {
             }
         }
         if out.differs() {
-            out.mark.extend(half.mark.iter().copied());
+            out.mark
+                .extend(self.closure(place, Kind::Half).iter().copied());
             let states: Vec<Digest> = out
                 .states
                 .values()
@@ -1820,7 +1938,8 @@ impl<'a> View<'a> {
     }
 
     /// The charter line's marks, where it differs bare: of every charter block on it that isn't known
-    /// to be in force bare, the marks of its own judgment.
+    /// to be in force bare, the closure of its own judgment, everything that decides whether it is a
+    /// charter block (P152).
     fn line_marks(&self) -> &BTreeSet<Digest> {
         self.line_marks.get_or_init(|| {
             let l = self.ledger;
@@ -1828,44 +1947,81 @@ impl<'a> View<'a> {
             for c in self.path.iter().skip(1).copied() {
                 if let Some(charter) = l.charter(c)
                     && l.in_force(c) != Tri::True
-                    && let Some(judged) = &charter.judgment
                 {
-                    out.extend(judged.mark.iter().copied());
+                    let [closure, _] = &charter.closures;
+                    out.extend(closure.iter().copied());
                 }
             }
             out
         })
     }
 
-    /// The own rulings of the decision of every charter block on the line in force bare: that decision
-    /// is the same both ways, but two of them can cancel in it, and either alone decides whether the
-    /// block is one, so a decision that differs names them (judging §4, P142).
-    fn line_rulings(&self) -> &BTreeSet<Digest> {
-        self.line_rulings.get_or_init(|| {
-            let l = self.ledger;
-            let on_line = self.path.iter().skip(1).copied();
-            let in_force = on_line.filter(|c| l.in_force(*c) == Tri::True);
-            let charters = in_force.filter_map(|c| l.charter(c));
-            charters.flat_map(|c| c.rulings.iter().copied()).collect()
-        })
+    /// The closure of every charter block on the line, in force bare or not: each one's decision, judged
+    /// in its reach without itself, its maker apart, gives what it would name were it to differ. Two
+    /// rulings can cancel in such a decision, the same both ways, and either alone decides whether the
+    /// block is one, and so the charter after it (judging §4, P142, P152). Kept at each charter block,
+    /// with the one before it.
+    fn line_closure(&self) -> Closure {
+        let tip = self.ledger.charter(self.line);
+        tip.map(|c| c.line_closure.clone()).unwrap_or_default()
     }
 
     /// The judgment made at an event that carried a proposal out, or at a report of one: in its reach
     /// without itself, on the line it was made on, its maker apart, beside the pass of a kind.
     pub(crate) fn landing(&self, ev: usize, kind: Kind) -> Option<Landed<'a>> {
+        let at = self.landing_at(ev, kind)?;
+        if at.kind == Kind::Full
+            && let Some((stored, _)) = at.stored
+        {
+            return Some(Landed::Stored(stored));
+        }
+        let key = (ev, at.p, at.kind);
+        if let Some(found) = self.landings.borrow().get(&key) {
+            return Some(Landed::Made(found.clone()));
+        }
+        let (view, place) = self.landing_view(ev, &at);
+        let found = view.judged_kind(place, at.kind);
+        self.landings.borrow_mut().insert(key, found.clone());
+        Some(Landed::Made(found))
+    }
+
+    /// The closure of that judgment, or of the judged decision there: as its event stored it when
+    /// admitted, or found again (P152).
+    pub(crate) fn landing_closure(&self, ev: usize, kind: Kind, decided: bool) -> Option<Closure> {
+        let at = self.landing_at(ev, kind)?;
+        if !decided && let Some((_, [full, half])) = at.stored {
+            return Some(match at.kind {
+                Kind::Full => full.clone(),
+                Kind::Half => half.clone(),
+            });
+        }
+        let key = (ev, at.p, at.kind, decided);
+        if let Some(found) = self.landed_closures.borrow().get(&key) {
+            return Some(found.clone());
+        }
+        let (view, (p, below, maker, _, here)) = self.landing_view(ev, &at);
+        let found = view.closure((p, below, maker, decided, here), at.kind);
+        self.landed_closures.borrow_mut().insert(key, found.clone());
+        Some(found)
+    }
+
+    /// Where the judgment at a landing or report is made, and what its event stored of it.
+    fn landing_at(&self, ev: usize, kind: Kind) -> Option<LandingAt<'a>> {
         let l = self.ledger;
         let record = l.record(ev)?;
         let (p, below, line, stored) = match &record.event.body {
             Body::Block(report) => {
                 let p = report.proposal.and_then(|p| l.position(&p))?;
                 let height = usize::try_from(report.height).ok()?;
-                let stored = l.valid.get(&ev).and_then(|v| v.judgment.as_ref());
+                let valid = l.valid.get(&ev);
+                let stored = valid.and_then(|v| Some((v.judgment.as_ref()?, &v.closures)));
                 (p, Some(height), record.line, stored)
             }
             Body::Charter(block) => {
                 let p = block.proposal.and_then(|p| l.position(&p))?;
-                let charter = l.charter(l.charter_index(&record.event.id)?)?;
-                (p, None, charter.up?, charter.judgment.as_ref())
+                let c = l.charter(l.charter_index(&record.event.id)?)?;
+                let stored = c.judgment.as_ref().map(|j| (j, &c.closures));
+                (p, None, c.up?, stored)
             }
             _ => return None,
         };
@@ -1873,25 +2029,26 @@ impl<'a> View<'a> {
             return None;
         }
         let kind = if l.differs(line) { kind } else { Kind::Full };
-        if kind == Kind::Full
-            && let Some(stored) = stored
-        {
-            return Some(Landed::Stored(stored));
-        }
-        let key = (ev, p, kind);
-        if let Some(found) = self.landings.borrow().get(&key) {
-            return Some(Landed::Made(found.clone()));
-        }
+        Some(LandingAt {
+            p,
+            below,
+            line,
+            kind,
+            stored,
+        })
+    }
+
+    /// The view a landing's judgment is made in, and its place there.
+    fn landing_view(&self, ev: usize, at: &LandingAt) -> (View<'a>, Place) {
+        let l = self.ledger;
         let mut reach = l.closure([ev]);
         reach.remove(ev);
-        let view = View::new(l, reach, line);
+        let view = View::new(l, reach, at.line);
         let maker = view
             .grant_of(ev)
             .and_then(|g| g.path.first())
             .map(|s| view.voice(s));
-        let found = view.judged_kind((p, below, maker, false, false), kind);
-        self.landings.borrow_mut().insert(key, found.clone());
-        Some(Landed::Made(found))
+        (view, (at.p, at.below, maker, false, false))
     }
 
     /// The event that carried a proposal out by naming it: its charter block, in force in this pass; or,
@@ -2086,6 +2243,16 @@ impl<'a> View<'a> {
             if unsure.contains(&id) {
                 (state, unruled) = (State::Unknown, State::Unknown);
             }
+            // Its own rulings: its waivers, and the set-asides of evidence on it that could reach its state
+            // here (P154). Every set-aside still applies to the state.
+            let reaching = |aside: &BTreeMap<usize, Vec<usize>>| -> Vec<usize> {
+                let reach = aside
+                    .iter()
+                    .filter(|(t, _)| self.touches(**t, d, p, &version));
+                reach
+                    .flat_map(|(_, rulings)| rulings.iter().copied())
+                    .collect()
+            };
             // On the bare line, its own rulings put back as they apply with rulings, whoever made them:
             // every one, and whether they change its state as if it binds.
             let (back, put_back) = if put_back {
@@ -2096,14 +2263,13 @@ impl<'a> View<'a> {
                     let back = self.state(d, p, proposal, &version, &aside, waived).0;
                     back.unknowns_as_one() != binds
                 };
-                let own = aside.values().flatten();
-                let back = self.ids(waivers.iter().chain(own).copied());
-                let put_back = (!aside.is_empty() || waived) && changes();
+                let back = self.ids(waivers.iter().copied().chain(reaching(&aside)));
+                let put_back = !back.is_empty() && changes();
                 (back, put_back)
             } else {
                 (BTreeSet::new(), false)
             };
-            let own = self.ids(waivers.into_iter().chain(aside.into_values().flatten()));
+            let own = self.ids(waivers.into_iter().chain(reaching(&aside)));
             let current = self.ids(current);
             out.states.insert(
                 id,
@@ -2144,6 +2310,78 @@ impl<'a> View<'a> {
             ]),
         };
         out
+    }
+
+    /// Whether evidence toward an obligation could reach its state for a proposal on the version judged
+    /// in this pass, so that a set-aside of it is an own ruling of that state (judging §4, P154): it is on
+    /// the proposal; or it is made on the version or could carry to it; or it is a fail that could
+    /// contradict, either way round, a pass known here, not made on the version, that could carry to
+    /// it; bare, evidence unknown bare that could bear there or could silence such a pass. Evidence that
+    /// can't reach the proposal reaches it, if at all, only through a block the judgment reads, and is
+    /// named there (P152).
+    fn touches(&self, t: usize, d: &Obligation, p: usize, version: &Version) -> bool {
+        let l = self.ledger;
+        let Some(evidence) = self.evidence(t) else {
+            return false;
+        };
+        if evidence.at.proposal.is_some() && evidence.at.proposal == l.record(p).map(|r| r.event.id)
+        {
+            return true;
+        }
+        let bare = self.mode == Mode::Bare && self.differs();
+        // Section 3's carry, without currency: not unpinned, its slices present on the version it is
+        // read on, and their roots the same on the other.
+        let can = |at: usize, reads: &[Read], to: &Version| {
+            let present = |own: &Version| {
+                reads
+                    .iter()
+                    .all(|(of, ..)| own.get(of.as_deref()).is_some())
+            };
+            self.evidence(at).is_some_and(|e| !e.unpinned)
+                && self.read_on(at, present) == Some(true)
+                && self.holds_in(at, reads, to)
+        };
+        let made = |at: usize| self.read_on(at, |own| Self::made_on(own, version)) == Some(true);
+        let all = l
+            .evidence
+            .get(&d.id)
+            .map(|o| o.all.as_slice())
+            .unwrap_or_default();
+        let mut carried = Vec::new();
+        for k in all.iter().copied().filter(|k| *k != t && self.set.has(*k)) {
+            let Some(other) = self.evidence(k).filter(|e| e.outcome == Outcome::Pass) else {
+                continue;
+            };
+            let reads = self.judged_by(k, other, d);
+            let known =
+                !(bare && self.unknown_ev(k, other, &reads)) && self.read_on(k, |_| ()).is_some();
+            if known && !made(k) && can(k, &reads, version) {
+                carried.push(Counted {
+                    at: k,
+                    evidence: other,
+                    reads,
+                    made: false,
+                    carries: true,
+                });
+            }
+        }
+        let reads = self.judged_by(t, evidence, d);
+        if bare && self.unknown_ev(t, evidence, &reads) {
+            let carried: Vec<&Counted> = carried.iter().collect();
+            return self.bears(t, evidence, &reads, version)
+                || !self.silences(t, evidence, &reads, &carried).is_empty();
+        }
+        if self.read_on(t, |_| ()).is_none() {
+            return false;
+        }
+        if made(t) || can(t, &reads, version) {
+            return true;
+        }
+        evidence.outcome == Outcome::Fail
+            && carried.iter().any(|k| {
+                self.read_on(t, |own| can(k.at, &k.reads, own)) == Some(true)
+                    || self.read_on(k.at, |there| can(t, &reads, there)) == Some(true)
+            })
     }
 
     /// Whether a rule holds in this pass: with the rulings that apply, or with none.
@@ -2549,7 +2787,10 @@ impl<'a> View<'a> {
             },
             half: half.bare,
             on_bare_chain,
-            marks: [every_mark(&decided), every_mark(&half)],
+            marks: [
+                self.closure((p, below, None, true, false), Kind::Full),
+                self.closure((p, below, None, true, false), Kind::Half),
+            ],
         }
     }
 

@@ -121,13 +121,19 @@ def here(m,p,R,c,below=None,o=None,stripped=False):
         if k: out['landed']=k
     return out
 def certs(m,p,R,c,below,o):
-    """For each certified term of the rule in force, in order, the verdicts counted with rulings and bare; bare,
-    "unknown" where the bare line is, or some verdict's bare currency is, whatever its voice (P146)."""
-    rule=c.state.get('rule/'+m.E[p].body['commons'])
-    if rule is None: return []
-    def bare(t):
-        x=m.bare_certified(t,p,R,c,below,o); return 'unknown' if x is model.UNK else sorted(x)
-    return [[sorted(m.judges(t,p,R,c,below,o)[2]),bare(t)] for t in sim.terms(rule[1])]
+    """The verdicts each certified term counts, in pairs: the i-th, in order, holds the verdicts the i-th certified term
+    of the rule in force with rulings counts with rulings, and those the i-th certified term of the rule in force bare
+    counts bare (P153), [] where that rule has fewer terms. Bare, "unknown" where the bare line is, for each term of the
+    rule with rulings, or where some verdict of the term has unknown currency bare, whatever its voice (P146)."""
+    X=m.E[p].body['commons']; rule=c.state.get('rule/'+X); tw=m.twin(c)
+    rt=sim.terms(rule[1]) if rule is not None else []
+    ruled=lambda i: sorted(m.judges(rt[i],p,R,c,below,o)[2]) if i<len(rt) else []
+    if tw is model.UNKLINE: return [[ruled(i),'unknown'] for i in range(len(rt))]
+    br=tw.state.get('rule/'+X); bt=sim.terms(br[1]) if br is not None else []
+    def bare(i):
+        if i>=len(bt): return []
+        x=m.bare_certified(bt[i],p,R,c,below,o); return 'unknown' if x is model.UNK else sorted(x)
+    return [[ruled(i),bare(i)] for i in range(max(len(rt),len(bt)))]
 def actors(m,R,c):
     """Who might act: the live seats, and the shares in the set."""
     return [x for x in c.live.values()]+[j for j in bits(R) if m.E[j].kind=='share' and j in m.grants]

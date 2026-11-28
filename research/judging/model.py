@@ -183,7 +183,7 @@ class BareValid:
 class Model(B.Model):
     BARE=False; HALF=False; inert=False; muted=frozenset(); admitting=None      # inert, muted: for oracle.py, rulings that do nothing
     def __init__(s,genesis,evs):
-        s.ats={}; s.voices={}; s.fit=True; s.bmemo={}; s.hmemo={}; s.bvoices={}; s.twins={}; s.bats={}; s.bv=BareValid(s); s.hv=BareValid(s); s._ruled=None; s._rvalid=None
+        s.ats={}; s.voices={}; s.fit=True; s.bmemo={}; s.hmemo={}; s.bvoices={}; s.twins={}; s.bats={}; s.bv=BareValid(s); s.hv=BareValid(s); s._ruled=None; s._rvalid=None; s.clmemo={}
         super().__init__(genesis,[])
         s.fit=shape(s.gen,{}) and not any(n.startswith('ended/') for n in s.gen) and ('sealed' in s.gen or s.could_open(s.root,0))   # as a charter block with nothing before
         for e in evs: s.admit(e)
@@ -319,32 +319,28 @@ class Model(B.Model):
         """Whether a charter block is in force bare: True, False or UNK."""
         t=s.twin(c); return UNK if t is UNKLINE else t.inforce
     def line_marks(s,ch):
-        """The charter line's marks: those of every charter block on it that isn't known to be in force bare, its own
-        judgment's."""
+        """The charter line's marks: the closure of every charter block on it that isn't known to be in force bare, its own
+        judgment's: everything that decides whether it is a charter block (P152)."""
         if s.BARE or s.twin(ch) is ch: return set()
         key=('lm',ch.at)
         if key not in s.memo:
             out=set()
             for c in s.path(ch)[1:]:
                 p=s.E[c.at].body['proposal']
-                if p is not None and s.inforce(c) is not True: out|=set(s.judge_at(s.ctx_of(p,c.at),())['mark'])
+                if p is not None and s.inforce(c) is not True: out|=s.closure(s.judge_at(s.ctx_of(p,c.at),()))
             s.memo[key]=out
         return s.memo[key]
-    def line_rulings(s,ch):
-        """The own rulings of the decision of every charter block on the line that is in force bare: the waivers and
-        set-asides of evidence toward each of its obligations, and the set-asides of rulings on its proposal, that apply
-        with rulings. Two of them can cancel in that decision, which is the same both ways, and either alone decides
-        whether the block is one; a decision that differs names them (P142)."""
-        if s.BARE: return set()
-        key=('lr',ch.at)
-        if key not in s.memo:
-            out=set()
-            for c in s.path(ch)[1:]:
-                p=s.E[c.at].body['proposal']
-                if p is not None and s.inforce(c) is True:
-                    J=s.judge_at(s.ctx_of(p,c.at),()); out|=set().union(set(),*J['own'].values())|set(J['on'])
-            s.memo[key]=out
-        return s.memo[key]
+    def line_cl(s,ch):
+        """The closure of every charter block on the line, in force bare or not (P152): each one's decision, judged in its
+        reach without itself, its maker apart, gives what it would name were it to differ. Two rulings can cancel in such a
+        decision, the same both ways, and either alone decides whether the block is one, and so the charter after it."""
+        if s.BARE or ch is None or ch.up is None: return frozenset()
+        key=('lc',ch.at); M=s.clm()
+        if key not in M:
+            out=set(s.line_cl(ch.up)); p=s.E[ch.at].body['proposal']
+            if p is not None: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))
+            M[key]=frozenset(out)
+        return M[key]
     # ---- what is an event
     def covers(s,g,e):
         if e.kind in('share','unshare'): return super().covers(g,e)
@@ -658,30 +654,61 @@ class Model(B.Model):
         return set().union(set(),*Jr['own'].values())|set().union(set(),*Jb.get('ball',{}).values())
     @staticmethod
     def every_mark(J):
-        """Every mark a judgment holds, wherever it differs or not: its decision's, its states', and every ruling that
-        could cancel in it, its states' own rulings and the set-asides of rulings on its proposal (P145)."""
+        """A judgment's own part of its closure: its decision's mark, its states' marks, its states' own rulings either way
+        and the set-asides of rulings on its proposal (P145)."""
         return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))
+    def fresh(s): return False                                                  # verdicts: in a pin's re-judgment, its own memory
+    def clm(s): return s.memo if s.fresh() else s.clmemo
+    def closure(s,J):
+        """The marks a judgment gives whatever reads it (P152): everything its decision's mark would hold were it to
+        differ. Its own part (every_mark), and the closure of everything it reads: the blocks below that it reads, at any
+        depth, the verdicts its rule reads, every charter block on its line, in force bare or not, both sides' judgments
+        where it landed, and where the line differs bare, its judgment with the line as it is. Each judgment's is computed
+        once and reused, so the cost stays near the judgments computed."""
+        if 'clf' in J: return J['clf']()
+        c=J.get('ctx')
+        if c is None or s.BARE: return frozenset(s.every_mark(J))
+        p,R,ch,below,here,x,kind=c; key=('cl',p,R,ch.at,below,here,x,kind); M=s.clm()
+        if key not in M: M[key]=frozenset(s.every_mark(J)|s.read_cl(p,R,ch,below,here,x,kind,J))
+        return M[key]
+    def read_cl(s,p,R,ch,below,here,x,kind,J):
+        """The closure of everything a judgment reads: what its decision's mark names, wherever it differs, beyond its
+        own part."""
+        out=set(); L=J.get('landed')
+        if L is not None:                                                        # each side's judgment, a landing's or where it stands
+            for side in L[:2]:
+                if side is None: out|=s.closure(s.jd(p,R,ch,None,True,x,kind))
+                elif side is not UNK and side!='held': out|=s.closure(s.judge_at(s.ctx_of(p,side),x,kind))
+            below=None
+        else: out|=s.verdict_marks(p,R,ch,below,x,kind)
+        out|=s.read_marks(p,R,ch,below,kind)
+        if kind=='full':
+            out|=s.line_cl(ch)
+            if s.twin(ch) is not ch: out|=s.closure(s.jd(p,R,ch,below,here,x,'half'))
+        return out
+    def verdict_marks(s,p,R,ch,below,x,kind='full'): return set()               # verdicts: the verdicts its rule reads
     def full_marks(s,R,X,b,ch,kind='full'):
-        """Every mark in a block's first reports' judgments, of their decisions and of their states, and every ruling that
-        could cancel in them (every_mark)."""
+        """The closure of a block's first reports' judgments: every mark they give whatever reads them."""
         ch=ch or s.line(R); h=len(s.back(b))-1; out=set()
         for j in s.reports(b,h,R,X,ch):
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal': continue
-            r=s.reach[j]&~(1<<j); out|=s.every_mark(s.rjudge(p,r,s.line(r),h,j,kind))
+            r=s.reach[j]&~(1<<j); out|=s.closure(s.rjudge(p,r,s.line(r),h,j,kind))
         return out
     def read_marks(s,p,R,ch,below,kind='full'):
-        """For a marked decision: the marks anywhere in the judgments of the blocks below that it reads, one making its
-        change or one whose first reports' proposals have a standing obligation that would bind it. Two rulings below can
-        cancel in a block's status, bare and not, and each still decides it."""
+        """The closure of the blocks below that a judgment reads, one making its change or one whose first reports'
+        proposals have a standing obligation that would bind it: what binds and what lands. Two rulings below can cancel in
+        a block's status, bare and not, at any depth, and each still decides it."""
         X=s.E[p].body['commons']; q=s.E[p].body['change']; names=[n for n,_,_ in q]
         if X=='charter' or X not in ch.pins: return set()
+        key=('rm',p,R,ch.at,below,kind); M=s.clm()
+        if key in M: return M[key]
         binds=lambda d: D(d)['standing'] and D(d)['commons']==X and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)
         out=set()
         for h,x in enumerate(s.chain(R,X,ch)[0][1:below],1):
             if s.body[x]['change']==q or any(s.E[j].body['proposal'] is not None and s.E[s.E[j].body['proposal']].kind=='proposal' and any(binds(d) for d in s.E[s.E[j].body['proposal']].body.get('obliges',())) for j in s.reports(x,h,R,X,ch)):
                 out|=s.full_marks(R,X,x,ch,kind)
-        return out
+        M[key]=frozenset(out); return M[key]
     def brought(s,i,p,R,ch,below,kind='full'):
         """For an obligation that binds only one way: the marks of the blocks below that carried it in only one way."""
         X=s.E[p].body['commons']
@@ -822,6 +849,27 @@ class Model(B.Model):
         anything but what its change fixes."""
         dt=s.doubt(u); A=s.ats[u]; sl=s.eff(u,d); F=s.fixed(u,dt)
         return {k for k in carried if s.carry(u,sl,A,s.at(k),dt,(),F) or s.carry(k,s.eff(k,d),s.at(k),A,(),dt,{},F)}
+    def touches(s,t,d,p,R,V):
+        """Whether evidence toward an obligation could reach its state for p on V, so that a set-aside of it is an own
+        ruling of that state (P154): it is on p, or it is made on V or could carry to it, or it is a fail that could
+        contradict a pass that could carry to V; bare, evidence unknown bare that could bear there or could silence such a
+        pass. Evidence that can't reach the proposal reaches it, if at all, only through a block the judgment reads, and is
+        named there (P152)."""
+        b=s.E[t].body
+        if b['p']==p: return True
+        if V is None: return False
+        i=oid(d)
+        def can(j,W):
+            Aj=s.at(j); sl=s.eff(j,d)
+            return W is not None and Aj is not None and not s.E[j].body.get('unpinned') and all(s.get(Aj,of) is not None for of,_,_,_ in sl) and s.match(j,sl,W)
+        others=[k for k in bits(R) if k!=t and s.E[k].kind=='evidence' and s.E[k].body['ob']==i]
+        known=lambda k: not s.unknown_ev(k,d) and s.at(k) is not None
+        carried=[k for k in others if s.E[k].body['result']=='pass' and known(k) and not s.made(k,V) and can(k,V)]
+        if s.unknown_ev(t,d): return s.bears(t,d,V) or bool(s.silences(t,d,carried))
+        A=s.at(t)
+        if A is None: return False
+        if s.made(t,V) or can(t,V): return True
+        return b['result']=='fail' and any(can(k,A) or can(t,s.at(k)) for k in carried)
     def asides(s,R,ch):
         """Set-asides that apply, by target: full ones, and closing ones of a pass, which can only close. Bare, none."""
         if s.BARE or s.inert: return {}
@@ -838,12 +886,13 @@ class Model(B.Model):
     def waivers(s,p,i,R,ch):
         """The waivers that apply to obligation i for proposal p: full ones, levels read in this mode."""
         return [j for j in bits(R) if s.E[j].kind=='ruling' and s.E[j].body['say']=='waive' and s.E[j].body['target']==p and s.E[j].body['ob']==i and s.level(j,R,ch)==2 and j not in s.muted]
-    def own_rulings(s,p,i,R,ch):
+    def own_rulings(s,p,i,R,ch,d,V):
         """Bare, an obligation's own waivers and set-asides as they apply with rulings, whoever made them: those the mark
-        names (P132, P136). Gives (the evidence they set aside, the waivers, all of them). ch is the bare line's block; with
-        rulings it is the block it stands for."""
+        names (P132, P136), the set-asides only of evidence that could reach its state on V (touches, P154). Gives (the
+        evidence they set aside, every one, the waivers, those named). ch is the bare line's block; with rulings it is the
+        block it stands for."""
         rc=getattr(ch,'real',ch); A=s.ruled_call(s.asides,R,rc); w=s.ruled_call(s.waivers,p,i,R,rc)
-        xs={r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs}
+        xs={r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}
         return {t for t in A if s.E[t].kind=='evidence' and s.E[t].body['ob']==i},w,xs|set(w)
     # ---- decisions
     def judge(s,p,R,ch=None,below=None,here=False): return s.jd(p,R,ch,below,here,())
@@ -865,12 +914,14 @@ class Model(B.Model):
         if 'held' in (Lr,Lb): out=dict(states={},own={},on=set(),ownall=set(),open=False,bare=False,mark=set(),done=False,V=None,below=below,x=x)   # judges none
         else: out=s.combine(p,R,ch,below,here,x,kind) if Lr is None and Lb is None else s.landed_judgment(p,R,ch,Lr,Lb,x,kind)
         if kind=='full' and not same: out=s.overlay(out,s.jd(p,R,ch,below,here,x,'half'))
+        out['ctx']=(p,R,ch,below,here,x,kind)                                     # where it was judged: its closure is found there
         s.memo[key]=out; return out
     def overlay(s,J,H):
-        """Where the line differs bare: the marks found against the line as it is, H's, join the full judgment's."""
+        """Where the line differs bare: the marks found against the line as it is, H's, join the full judgment's; where the
+        decision differs, H's closure."""
         out=dict(J,states={},mark=set(J['mark']))
         for i,(st,bare,mk,cur) in J['states'].items(): out['states'][i]=(st,bare,set(mk)|(set(H['states'][i][2]) if st!=bare and i in H['states'] else set()),cur)
-        if out['open']!=out['bare']: out['mark']|=set(H['mark']).union(set(),*(m for _,_,m,_ in out['states'].values()))
+        if out['open']!=out['bare']: out['mark']|=s.closure(H).union(set(),*(m for _,_,m,_ in out['states'].values()))
         return out
     def can_judge(s,ch): return True
     def rule_of(s,r,x): return r
@@ -895,9 +946,9 @@ class Model(B.Model):
             binds=UNK if st is UNKNM else st                                         # its state as if it binds
             if st is UNKNM: st=bare=UNK; out['nm'].add(i)                           # unknown, but a known fail is current: not met
             if i in U: st=bare=UNK; out['nm'].discard(i)                           # whether it binds is UNK
-            out['states'][i]=(st,bare,cur); out['own'][i]=set(w)|{r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs}
+            out['states'][i]=(st,bare,cur); out['own'][i]=set(w)|{r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}   # P154
             if s.BARE and not s.HALF and not s.inert:                               # on the bare line: its own rulings put back
-                ta,wb,ob_=s.own_rulings(p,i,R,ch)                                    # as they apply with rulings (P136)
+                ta,wb,ob_=s.own_rulings(p,i,R,ch,d,V)                                    # as they apply with rulings (P136)
                 if ob_:
                     out['ball'][i]=ob_                                                   # each one, changing it or not: a differing decision names them (P145)
                     sb=s.state(d,p,R,ch,V,ta,bool(wb))[0]                              # both as if it binds, where that is unsure
@@ -928,7 +979,7 @@ class Model(B.Model):
                 mk|=lm                                                                    # the charter line differs bare
             out['states'][i]=(st,bare,mk,a[2] if a else b[2])
         if out['open']!=out['bare']:
-            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)|(s.line_rulings(ch) if kind=='full' else set())
+            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)|(s.line_cl(ch) if kind=='full' else set())
             if Jr['done']!=Jb['done']: out['mark']|=s.differing(R,s.E[p].body['commons'],ch,below,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)
         return out
     def landed_judgment(s,p,R,ch,Lr,Lb,x,kind='full'):
@@ -944,7 +995,7 @@ class Model(B.Model):
         for i in sorted(set(Jr['states'])|set(Jb['states'])):
             a=Jr['states'].get(i); b=Jb['states'].get(i); st=a[0] if a else None; bare=b[1] if b else None
             out['states'][i]=(st,bare,(set(a[2]) if a else set())|(set(b[2]) if b else set())|D if st!=bare else set(),a[3] if a else b[3])
-        if out['open']!=out['bare']: out['mark']=D|(Jr['mark'] if Lr is None else set())|(Jb['mark'] if Lb is None or Lb is UNK else set())|out['ownall']|s.read_marks(p,R,ch,None,kind)|(s.line_rulings(ch) if kind=='full' else set())
+        if out['open']!=out['bare']: out['mark']=D|(Jr['mark'] if Lr is None else set())|(Jb['mark'] if Lb is None or Lb is UNK else set())|out['ownall']|s.read_marks(p,R,ch,None,kind)|(s.line_cl(ch) if kind=='full' else set())|s.closure(Jr)|s.closure(Jb)
         return out
     def landing_marks(s,p,R,ch,kind='full'):
         """Where a proposal's landing differs bare: the marks of the blocks that make its change whose status and bare

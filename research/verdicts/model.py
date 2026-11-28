@@ -77,6 +77,7 @@ class Model(J.Model):
         keep=s.ord; s.ord=s.vo(s.seat_of(n))
         try: return s.open(s.E[n].body['proposal'],r,up)
         finally: s.ord=keep
+    def fresh(s): return bool(s.forced)                                           # a pin's re-judgment keeps its closures in its own memory
     def chain(s,R,X,ch=None):
         f=s.forced.get((R,X)) if s.forced else None
         return f if f is not None else super().chain(R,X,ch)
@@ -179,18 +180,28 @@ class Model(J.Model):
                 forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)                             # below the report, the chain the pin settles
             J_=lambda: s.judge(p,Rs,ch_,h,s.vo(s.seat_of(j))) if kind=='full' else s.jd(p,Rs,ch_,h,False,(s.vo(s.seat_of(j)),False),kind)
             if not forced: out.append((j,J_())); continue
-            keep=(s.memo,s.forced,s.bmemo,s.hmemo,s._ruled)                                # nested in another, restored after
+            out.append((j,s.forced_call(forced,J_)))
+        return out
+    def forced_call(s,forced,J_):
+        """A re-judgment over chains the pin settles, in its own memory, nested in another and restored after; its closure is
+        found the same way, when it is asked for."""
+        def call(f):
+            keep=(s.memo,s.forced,s.bmemo,s.hmemo,s._ruled)
             s.memo,s.forced,s.bmemo,s.hmemo={},forced,{},{}
             if s.BARE: s._ruled={}
-            try: out.append((j,J_()))
+            try: return f()
             finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep
-        return out
+        J=call(J_); got=[]
+        def clf():
+            if not got: got.append(call(lambda: s.closure(J_())))
+            return got[0]
+        return dict(J,clf=clf)
     def block_marks(s,R,X,b,ch=None,kind='full',every=False):
         """A block's marks: over its first reports, the union of each one's own judgment's marks and, where the pin judged it
-        again, that judgment's marks, matched or not. every: its states' marks too, and every ruling that could cancel in
-        it (judging's every_mark)."""
+        again, that judgment's marks, matched or not. every: their closures instead, every mark they give whatever reads
+        them (judging's closure, P152)."""
         ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch); out=set()
-        marks=lambda J: s.every_mark(J) if every else set(J['mark'])
+        marks=lambda J: s.closure(J) if every else set(J['mark'])
         for j in evs:
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal': continue
@@ -371,9 +382,8 @@ class Model(J.Model):
         """Where the two decisions differ: every verdict on p in R true but for its result, or false with rulings only by a
         block, rule or version the bare line doesn't refute (kind full), whether or not its currency differs. Gives the union
         of every mark of their judged decisions in their own reach, of the same kind and, for kind full, with the line as it
-        is too, their states' marks included (P142), and every ruling that could cancel in them: every own ruling of each
-        of their states, and the set-asides of rulings on the proposal (P145); none where no rule, with rulings or bare, has
-        a certified term. A verdict signs the outcome, so a ruling in its own reach that closed it there makes it count
+        is too: their closures, every mark they give whatever reads them, their states' marks, their own rulings and what
+        they read included (P142, P145, P152); none where no rule, with rulings or bare, has a certified term. A verdict signs the outcome, so a ruling in its own reach that closed it there makes it count
         bare only, and nowhere else shows; and two rulings there can cancel in its judged decision, or in one of its states,
         each alone changing what it signs."""
         if len(x)>1 and x[1]: return set()                                           # a judged decision has no certified term
@@ -386,7 +396,7 @@ class Model(J.Model):
             c=s.ownctx.get(j)
             if c is None: continue
             for J_ in ([s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [])+[s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')]:
-                out|=s.every_mark(J_)
+                out|=s.closure(J_)
         return out
     # ---- adoption: the best case, with some orderer apart
     def could_open(s,c,r):

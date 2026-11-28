@@ -587,6 +587,43 @@ def scenarios(P=model):
     lie=restate(st,r_[:4]+((old(r_[4][0]),),())+r_[6:])
     ok('A292 a landing on a commons only a waiver added: the status proof says matched, unmatched bare, marked by the waiver, the report open, closed bare; draft 11\'s answer, open bare and unmarked, is refused',
        None not in (cb,l,z) and acc(b.check(st)) and r_[:2]==(0,1) and r_[5]==(m.ids[w],) and r_[4][0][2][:3]==(True,False,(m.ids[w],)) and b.check(lie)==('refused','differs'))
+    def cl(b,u,q):
+        ch=b.ch(); change=b.m.E[q].body['change']; new=P.V.J.apply(ch.state,change)
+        return b.put(u,'block',dict(commons='charter',prev=ch.at,change=change,root=P.V.J.root_of(new),proposal=q,pins={Y:b.m.chain(b.R(),Y,ch)[0][-1] for Y in ch.pins}))
+    # A302: judging A302 as a decision proof. Two set-asides cancel in the decision of a charter block not in force bare,
+    # its maker a seat only a waiver set: p's decision names both through the line's closure; draft 12's answer, marked by
+    # the waiver alone, is refused
+    b=Bk(genesis(NR,{'charter':RC,'main':('by','s0','approve')},[RV])); m=b.m
+    q0=b.propose(s0,[('seat/s5',None,('seat','ks5',EVERY+('narrow/review',)))],X='charter'); b.say(s1,q0,'approve'); w0=b.say(s2,q0,'waive',ob=oid(RV)); cw=cl(b,s0,q0); s5=('seat',cw,'s5')
+    ch=[('rule/main',b.ch().state['rule/main'],('rule',('met',)))]
+    q=b.propose(s2,ch,X='charter'); b.say(s1,q,'approve'); q2=b.propose(s3,ch+[('n1',None,('note',1))],X='charter'); r2=b.propose(s1,ch+[('n2',None,('note',2))],X='charter')
+    k1=b.evidence(s1,RV,'pass',q,[(None,'rule/main','rule/main\0','full')]); x=b.say(s0,k1,'set-aside')
+    c=b.evidence(s3,RV,'pass',q2,[(None,'rule/main','rule/main\0','full')]); f=b.evidence(s0,RV,'fail',r2,[(None,'n2','n2\0','full')]); y=b.say(s2,f,'set-aside')
+    cb=cl(b,s5,q); p=b.propose(s1,[('b',None,1)]); z=b.say(s3,p,'note'); dec=b.prove([z],('decision',p)); d=result(dec)
+    side=lambda S: S[:3]+((S[3][0],S[3][1],(m.ids[w0],))+S[3][3:],) if S[0]=='judged' else S
+    lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
+    ok('A302 two set-asides that cancel in the decision of a charter block not in force bare: the decision proof names both beside the waiver; draft 12\'s answer, the waiver alone, is refused',
+       None not in (cw,x,y,cb,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][:3]==(True,False,tuple(sorted((m.ids[w0],m.ids[x],m.ids[y])))) and b.check(lie)==('refused','differs'))
+    lv=b.prove([z],('level',z))
+    ok('A302 and a level proof on that line: its line\'s marks, the closure of each charter block not in force bare, name both set-asides beside the waiver (A210)',
+       acc(b.check(lv)) and lv[5][4]==tuple(sorted((m.ids[w0],m.ids[x],m.ids[y]))))
+    # A306: verdicts A306 as decision proofs: the bare certificate is over the bare rule's certified terms (P153). A waiver
+    # lands certified(1, met) over bare met: the bare certificate empty, known; or lands met over certified(1, met): the
+    # bare certificate the verdict, though with rulings no term counts it. Each certificate read off the other rule's
+    # terms is refused
+    C6=cert(1,('met',))
+    for case in ('landed','lifted'):
+        b=Bk(genesis(J4,{'charter':RC,'main':('met',) if case=='landed' else C6},[RV,T_])); m=b.m
+        def viaw6(change):
+            q6=b.propose(s0,change,X='charter'); b.say(s1,q6,'approve'); w6=b.say(s2,q6,'waive',ob=oid(RV)); return cl(b,s0,q6),w6
+        if case=='landed': cw,w=viaw6([('rule/main',b.ch().state['rule/main'],('rule',C6))]); p=b.propose(s1,[('a',None,1)]); b.evidence(s0,T_,'pass',p,[]); v=b.verdict(s1,p)
+        else: p=b.propose(s1,[('a',None,1)]); b.evidence(s0,T_,'pass',p,[]); v=b.verdict(s1,p); cw,w=viaw6([('rule/main',b.ch().state['rule/main'],('rule',('met',)))])
+        z=b.say(s3,p,'note'); dec=b.prove([z],('decision',p)); d=result(dec)
+        want=((m.ids[v],),()) if case=='landed' else ((),(m.ids[v],))
+        side=lambda S: S[:3]+(S[3][:5]+((None if case=='landed' else ()),),) if S[0]=='judged' else S
+        lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
+        ok('A306 the bare certificate over the bare rule\'s certified terms, %s; read off the rule with rulings, it is refused'%('a waiver having landed certified(1, met): empty, known' if case=='landed' else 'a waiver having landed met: the verdict, which with rulings no term counts'),
+           None not in (cw,w,v,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][4:6]==want and b.check(lie)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

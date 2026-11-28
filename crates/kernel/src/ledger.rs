@@ -8,7 +8,7 @@ use crate::event::{self, Body, CharterBlock, Event, Evidence, Report, Share, Tar
 use crate::flow::Graph;
 use crate::genesis::{Genesis, seat_id};
 use crate::id::{Digest, EVENT};
-use crate::judge::{Judgment, Offered, Tri, Version};
+use crate::judge::{Closure, Judgment, Offered, Tri, Version, union};
 use crate::key::PublicKey;
 use crate::manifest::Manifest;
 use crate::rule::{Rule, SET_ASIDE, WAIVE};
@@ -156,10 +156,12 @@ pub(crate) struct Charter {
     pub(crate) sponsors: BTreeMap<Digest, BTreeSet<Digest>>,
     /// The judgment its proposal was carried out with.
     pub(crate) judgment: Option<Judgment>,
-    /// The own rulings of that decision, with rulings: the waivers and set-asides of evidence toward
-    /// each of its obligations, and the set-asides of rulings on its proposal, that apply. Two can
-    /// cancel in that decision, and either alone decides whether the block is one (judging §4, P142).
-    pub(crate) rulings: BTreeSet<Digest>,
+    /// That judgment's closure, set beside the bare pass and the half one: everything that decides
+    /// whether it is a charter block (judging §4, P152).
+    pub(crate) closures: [Closure; 2],
+    /// The closure of every charter block on the line up to it, in force bare or not: the one before
+    /// it's and its own (P142, P152).
+    pub(crate) line_closure: Closure,
     /// The graph in its own reach, itself left out, under the charter before it.
     pub(crate) before: Graph,
     /// Each seat it set where one was live, and the voice it continues.
@@ -196,6 +198,8 @@ pub(crate) struct Valid {
     /// For a report naming a proposal, the judgment it made of it, its maker apart: for one with
     /// exactly its change, what it landed it with.
     pub(crate) judgment: Option<Judgment>,
+    /// That judgment's closure, set beside the bare pass and the half one (judging §4, P152).
+    pub(crate) closures: [Closure; 2],
     /// It names a proposal, and the version in force in its reach is one this kernel lacks.
     pub(crate) held: bool,
 }
@@ -228,8 +232,10 @@ pub(crate) enum Rejudged {
     /// Under a version this kernel lacks.
     Held,
     /// As if its maker had synced with the charter line up to the pin; and, where that line differs
-    /// bare, judged so again against the line as it is with rulings inert, for marks.
-    Judged(Box<Judgment>, Option<Box<Judgment>>),
+    /// bare, judged so again against the line as it is with rulings inert, for marks. With the closure
+    /// of each, made in the pin's own view of the chains it settles (P152); the half one's is the
+    /// first's where there is none.
+    Judged(Box<Judgment>, Option<Box<Judgment>>, [Closure; 2]),
 }
 
 /// What is done with each first report a pin judges again: the view it is judged in and its place there,
@@ -261,11 +267,11 @@ pub(crate) struct Truth {
     /// For a proposal on another commons than the charter, whether the block it names is on the bare
     /// chain in its own reach: genesis always is (verdicts §4).
     pub(crate) on_bare_chain: bool,
-    /// Every mark of its judged decision in its own reach, its states' marks included: that judgment's,
-    /// set beside the bare pass, and the half one's. A decision that differs takes those of the same
-    /// kind, and set beside the bare pass the half one's too (verdicts §4, A268, P142). Empty where it
-    /// names no block judged there.
-    pub(crate) marks: [BTreeSet<Digest>; 2],
+    /// The closure of its judged decision in its own reach, every mark it gives whatever reads it: that
+    /// judgment's, set beside the bare pass, and the half one's. A judgment takes those of the same
+    /// kind, and set beside the bare pass the half one's too (verdicts §4, A268, P142, P152). Empty
+    /// where it names no block judged there.
+    pub(crate) marks: [Closure; 2],
 }
 
 /// Every event held, and nothing that isn't one. Events are admitted only after all they refer to, so any
@@ -416,7 +422,8 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
-            rulings: BTreeSet::new(),
+            closures: Default::default(),
+            line_closure: Closure::default(),
             before: Graph::default(),
             rotations: BTreeMap::new(),
             in_force: true,
@@ -1163,7 +1170,7 @@ impl Ledger {
         // The maker's voice is apart from every `certified` term (verdicts §5).
         let maker = grant.path.first().map(|seat| view.voice(seat));
         let lacks = !self.judges_under(line);
-        let (mut judgment, mut rulings) = (None, BTreeSet::new());
+        let (mut judgment, mut closures) = (None, <[Closure; 2]>::default());
         let mut proposed = None;
         let (change, contents) = match block.proposal {
             None => (Vec::new(), Vec::new()),
@@ -1183,9 +1190,8 @@ impl Ledger {
                         return None;
                     }
                     judgment = Some((*judged).clone());
-                    let pass = view.pass((p, None, maker, false, false));
-                    let own = pass.states.values().flat_map(|s| s.own.iter());
-                    rulings = own.chain(&pass.on).copied().collect();
+                    let place = (p, None, maker, false, false);
+                    closures = [Kind::Full, Kind::Half].map(|kind| view.closure(place, kind));
                 }
                 proposed = Some(p);
                 (proposal.change.clone(), proposal.contents.clone())
@@ -1322,7 +1328,11 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment,
-            rulings,
+            line_closure: union(
+                BTreeSet::new(),
+                [before.line_closure.clone(), closures[0].clone()],
+            ),
+            closures,
             before: Graph::default(),
             rotations,
             in_force: true,
@@ -1584,7 +1594,8 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
-            rulings: BTreeSet::new(),
+            closures: Default::default(),
+            line_closure: Closure::default(),
             before: Graph::default(),
             rotations: BTreeMap::new(),
             in_force,
@@ -1708,7 +1719,8 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment: None,
-            rulings: BTreeSet::new(),
+            closures: Default::default(),
+            line_closure: Closure::default(),
             before: Graph::default(),
             rotations,
             in_force: true,
@@ -1827,7 +1839,8 @@ impl Ledger {
                     let half = view
                         .differs()
                         .then(|| Box::new((*view.judged_kind(place, Kind::Half)).clone()));
-                    Rejudged::Judged(full, half)
+                    let closures = [Kind::Full, Kind::Half].map(|kind| view.closure(place, kind));
+                    Rejudged::Judged(full, half, closures)
                 }
             };
             out.push((j, judged));
@@ -2025,6 +2038,7 @@ impl Ledger {
                     bare_matched: Tri::False,
                     named,
                     judgment: None,
+                    closures: Default::default(),
                     held: named && !self.judges_under(line),
                 };
                 if let Some((p, same)) = naming {
@@ -2035,6 +2049,7 @@ impl Ledger {
                     valid.half_matched = same && half == Tri::True;
                     valid.bare_matched = if same { judged.bare } else { Tri::False };
                     valid.judgment = Some(judged);
+                    valid.closures = [Kind::Full, Kind::Half].map(|kind| view.closure(place, kind));
                 }
                 Some(valid)
             })

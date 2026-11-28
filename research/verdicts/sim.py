@@ -986,8 +986,8 @@ def scenarios(M=Model):
     z2=b.say(kk,q,'waive',ob=oid(O4)); v1=b.verdict(s1,q,lie='flip'); v=b.verdict(s3,q,rule=r0); revoke(b,kk); b.evidence(s3,SO,'pass',q,[]); l=b.land(s0,q)
     p=b.propose(s1,[('b',None,1)],obliges=(O3,)); b.say(s1,p,'approve'); w3=b.say(s2,p,'waive',ob=oid(O3)); v3=b.verdict(s0,p); m=b.m; J=m.judge(p,b.R(),None,None,None)
     r=m.reach[l]&~(1<<l); Jq=m.judge(q,r,m.line(r),1,m.vo(m.seat_of(l))); Hq=m.jd(q,r,m.line(r),1,False,(m.vo(m.seat_of(l)),False),'half')
-    ok('A298 a block below whose report is closed every way, with the line as it is too, beside a verdict false with rulings by its rule and one false only by its result: neither counts where marks are found, so the share\'s waiver in the second\'s own reach is named nowhere: open, closed bare',
-       None not in (cb,z3,z2,v1,v,l,w3,v3) and m.true(v) is False and m.true(v1) is False and m.tbr[v1] and (Jq['open'],Jq['bare'],Hq['open'],Hq['bare'])==(False,False,False,False) and J['open'] and J['bare'] is False and J['mark']=={w,z3,w3} and clean(b))
+    ok('A298 a block below whose report is closed every way, with the line as it is too, beside a verdict false with rulings by its rule and one false only by its result: neither counts where marks are found, but the report\'s closure holds the verdicts its rule reads, so the share\'s waiver in the second\'s own reach is named through it: open, closed bare (P152)',
+       None not in (cb,z3,z2,v1,v,l,w3,v3) and m.true(v) is False and m.true(v1) is False and m.tbr[v1] and (Jq['open'],Jq['bare'],Hq['open'],Hq['bare'])==(False,False,False,False) and not Jq['mark'] and z2 in m.closure(Jq) and J['open'] and J['bare'] is False and J['mark']=={w,z3,w3,z2} and clean(b))
     for n17 in (True,False):
         R0=INNER if n17 else ('any',cert(1,INNER),INNER); R1=cert(1,INNER) if n17 else INNER
         b=Book(JS0.genesis(J4,{'charter':RC,'main':R0},[RV]),JS0.recorded(M)); r0=model.rdig(b.ch(),'main'); kk=share(b)
@@ -996,8 +996,11 @@ def scenarios(M=Model):
         z2=b.say(kk,q,'waive',ob=oid(SO)); v=b.verdict(s3,q,rule=r0) if n17 else b.verdict(s3,q,lie='flip'); revoke(b,kk); v1=b.verdict(s1,q); l=b.land(s0,q)
         p=b.propose(s1,[('b',None,1)],obliges=(O3,)); b.say(s1,p,'approve'); b.evidence(s3,SO,'pass',p,[]); w3=b.say(s2,p,'waive',ob=oid(O3)); v3=b.verdict(s0,p); m=b.m; J=m.judge(p,b.R(),None,None,None)
         r=m.reach[l]&~(1<<l); Jq=m.judge(q,r,m.line(r),1,m.vo(m.seat_of(l))); Hq=m.jd(q,r,m.line(r),1,False,(m.vo(m.seat_of(l)),False),'half')
-        ok('A299 a block below whose report is open with rulings and bare, closed with the line as it is, beside a verdict %s: where marks are found it brings nothing, so the share\'s waiver in its own reach is named nowhere: open, closed bare'%('false with rulings by its rule, the bare one' if n17 else 'true but for its result, under a rule whose certified term is the bare one\'s only'),
-           None not in (cb,z1,z2,v,v1,l,w3,v3) and m.true(v) is False and bool(m.tbr[v])!=n17 and (Jq['open'],Jq['bare'],Hq['open'],Hq['bare'])==(True,True,True,False) and J['open'] and J['bare'] is False and J['mark']=={w,z1,w3} and clean(b))
+        ok('A299 a block below whose report is open with rulings and bare, closed with the line as it is, beside a verdict %s: where marks are found it brings nothing, but the report\'s closure with rulings and bare holds it, so the share\'s waiver in its own reach is named: open, closed bare (P152)'%('false with rulings by its rule, the bare one' if n17 else 'true but for its result, under a rule whose certified term is the bare one\'s only'),
+           None not in (cb,z1,z2,v,v1,l,w3,v3) and m.true(v) is False and bool(m.tbr[v])!=n17 and (Jq['open'],Jq['bare'],Hq['open'],Hq['bare'])==(True,True,True,False) and z2 in m.closure(Jq) and J['open'] and J['bare'] is False and J['mark']=={w,z1,w3,z2} and clean(b))
+        p2=b.propose(s1,[('b5',None,1)]); b.say(s1,p2,'approve'); kp=b.evidence(s3,SO,'pass',p2,[]); zz=b.say(s0,kp,'set-aside'); m=b.m; J2=m.judge(p2,b.R(),None,None,None); st2=J2['states'].get(oid(SO))
+        ok('A299 and a later proposal bound by that block, its pass set aside: its state of the standing obligation differs, and takes the block\'s marks with the line as it is, which hold %s'%('no verdict false with rulings by its rule' if n17 else 'no verdict gated only by the bare rule'),
+           None not in (p2,kp,zz) and st2 is not None and st2[:2]==('unmet','met') and zz in st2[2] and z2 not in st2[2] and clean(b))
     # A300: A281's own reach with its rulings made by a share, revoked later: a set-aside of a fail, which changes the
     # state there, and a set-aside of one of two fails on another obligation, which changes nothing; neither applies in
     # R, so only the verdict names them, through its judged decision's states and their own rulings
@@ -1024,6 +1027,125 @@ def scenarios(M=Model):
     ok('A301 a verdict whose judged decision in its own reach differs only where marks are found, reading a block below that brings a share\'s waiver there: in R, closed, open bare, the same both ways where marks are found, and the waiver named through that judged decision alone',
        None not in (cb,z1,z2,vq,v1,l,y,v3) and m.true(v3) and (Jf['open'],Jf['bare'],Jh['open'],Jh['bare'])==(True,True,True,False) and (H['open'],H['bare'])==(False,False)
        and not J['open'] and J['bare'] is True and J['mark']=={w,z1,z2,y} and clean(b))
+    # ---- draft 22: a judgment's closure (P152), the bare certificate over the bare rule (P153), own rulings only of
+    # evidence that reaches the proposal (P154), and the port's survivors' worlds (P155)
+    # A304: f4's two set-asides that cancel in the own reach of a verdict on q, below p: the main rule any[certified(1,
+    # met), all[by(s0, approve), met]]; q obliges a standing SO; on q's T a pass set aside by x, a pass on q2 carrying by
+    # slice a, a fail on r silencing it, set aside by y, made by a share; vq signs open, true; the share revoked (or not); a
+    # fresh pass on q; s0 lands q, matched both ways. p is bound by SO, its pass set aside. y alone inert closes vq's own
+    # reach, so vq signs closed and doesn't count, q's report closes, its block is unmatched, and p opens
+    T4=ob('main','',None,kinds=('test',)); SO4=ob('main','b','c',kinds=('review',),standing=True); R4=('any',cert(1,('met',)),('all',('by','s0','approve'),('met',)))
+    for rv in (True,False):
+        b=Book(JS0.genesis(J4,{'charter':RC,'main':R4},[RV,T4]),JS0.recorded(M)); kk=share(b)
+        q=b.propose(s2,[('a',None,1)],obliges=(SO4,)); q2=b.propose(s3,[('a',None,1),('b9',None,1)]); r_=b.propose(s1,[('a',None,1),('c9',None,1)]); b.evidence(s3,SO4,'pass',q,[])
+        k1=b.evidence(s1,T4,'pass',q,[(None,'a','a\0','full')]); x=b.say(s0,k1,'set-aside')
+        c=b.evidence(s3,T4,'pass',q2,[(None,'a','a\0','full')]); f=b.evidence(s0,T4,'fail',r_,[(None,'c9','c9\0','full')]); y=b.say(kk,f,'set-aside'); vq=b.verdict(s3,q)
+        if rv: revoke(b,kk)
+        b.evidence(s1,T4,'pass',q,[]); l=b.land(s0,q)
+        p=b.propose(s1,[('b',None,1)]); b.say(s0,p,'approve'); b.evidence(s1,T4,'pass',p,[]); kp=b.evidence(s3,SO4,'pass',p,[]); z=b.say(s2,kp,'set-aside')
+        m=b.m; J=m.judge(p,b.R(),None,None,None); r=m.reach[l]&~(1<<l); Jq=m.judge(q,r,m.line(r),1,m.vo(m.seat_of(l)))
+        ok('A304 two set-asides that cancel in the own reach of a verdict on a proposal below, one by a share%s: q\'s report the same both ways and unmarked, its closure holding the verdict\'s own reach; p, closed, open bare, names both beside its own set-aside (P152)'%(' revoked since' if rv else ''),
+           None not in (x,y,vq,l,z) and m.true(vq) and (Jq['open'],Jq['bare'])==(True,True) and not Jq['mark'] and {x,y}<=m.closure(Jq) and not J['open'] and J['bare'] is True and J['mark']=={x,y,z} and clean(b))
+    # A305: the same in the own reach of a charter verdict whose block is in force bare: the charter rule all[certified(1,
+    # count(approve, 1)), met]; q sets rule/main from by(s0, approve) to met, the two set-asides on its review; vq signs
+    # open; the share revoked (or not); a fresh pass; s0 lands q, in force bare, its decision the same both ways. p on main
+    # differs by its own waiver. y alone inert: vq signs closed, q's block is no charter block, and p is closed
+    O5=ob('main','',None,kinds=('test',),q='o3')
+    for rv in (True,False):
+        b=Book(JS0.genesis(NR,{'charter':('all',cert(1,C1),('met',)),'main':('by','s0','approve')},[RV]),JS0.recorded(M)); kk=share(b)
+        ch5=[('rule/main',b.ch().state['rule/main'],('rule',('met',)))]
+        q=b.propose(s2,ch5,X='charter'); b.say(s1,q,'approve'); q2=b.propose(s3,ch5+[('n1',None,('note',1))],X='charter'); r_=b.propose(s1,ch5+[('n2',None,('note',2))],X='charter')
+        k1=b.evidence(s1,RV,'pass',q,[(None,'rule/main','rule/main\0','full')]); x=b.say(s0,k1,'set-aside')
+        c=b.evidence(s3,RV,'pass',q2,[(None,'rule/main','rule/main\0','full')]); f=b.evidence(s0,RV,'fail',r_,[(None,'n2','n2\0','full')]); y=b.say(kk,f,'set-aside'); vq=b.verdict(s3,q)
+        if rv: revoke(b,kk)
+        b.evidence(s1,RV,'pass',q,[]); cb5=b.land(s0,q,X='charter')
+        p=b.propose(s1,[('b',None,1)],obliges=(O5,)); w3=b.say(s2,p,'waive',ob=oid(O5)); m=b.m; J=m.judge(p,b.R(),None,None,None)
+        Jc=m.judge(q,m.reach[cb5]&~(1<<cb5),m.blocks[cb5].up,None,m.vo(m.seat_of(cb5))) if cb5 in m.blocks else None
+        ok('A305 two set-asides that cancel in the own reach of a charter verdict whose block is in force bare, one by a share%s: the block\'s decision the same both ways; p, open, closed bare, names both through the line\'s closure beside its waiver (P152)'%(' revoked since' if rv else ''),
+           None not in (x,y,vq,cb5,w3,Jc) and m.true(vq) and m.inforce(m.blocks[cb5]) is True and (Jc['open'],Jc['bare'])==(True,True) and not Jc['mark'] and J['open'] and J['bare'] is False and J['mark']=={x,y,w3} and clean(b))
+    # A306: the bare certificate is over the bare rule's certified terms (P153). A waiver lands rule/main certified(1,
+    # met) over bare met, and s1 signs open on p; or genesis has certified(1, met) and a waiver lands met, s1 signing before
+    C6=cert(1,('met',))
+    for case in ('landed','lifted'):
+        b=Book(JS0.genesis(J4,{'charter':RC,'main':('met',) if case=='landed' else C6},[RV,TT]),JS0.recorded(M))
+        if case=='landed': cw,w=viaw(b,[('rule/main',b.ch().state['rule/main'],('rule',C6))]); p=b.propose(s1,[('a',None,1)]); b.evidence(s0,TT,'pass',p,[]); v=b.verdict(s1,p)
+        else: p=b.propose(s1,[('a',None,1)]); b.evidence(s0,TT,'pass',p,[]); v=b.verdict(s1,p); cw,w=viaw(b,[('rule/main',b.ch().state['rule/main'],('rule',('met',)))])
+        b.say(s3,p,'note'); m=b.m; R=b.R(); c=b.ch(); t_=m.twin(c); br=t_.state['rule/main'][1]; rr=c.state['rule/main'][1]
+        bare=[m.bare_certified(t,p,R,c,None,None) for t in model.cterms(br)]; ruled=[sorted(m.judges(t,p,R,c,None,None)[2]) for t in model.cterms(rr)]
+        ok('A306 the bare certificate over the bare rule\'s certified terms, %s: %s'%('a waiver landed certified(1, met) over bare met, so bare there is no term, and the certificate is empty, known, though the verdict\'s currency bare is unknown' if case=='landed' else 'a waiver landed met over certified(1, met), so bare the one term counts the verdict, though with rulings no term does',
+                                                                                     'with rulings the term counts the verdict' if case=='landed' else 'the decision open both ways'),
+           None not in (cw,w,v) and m.true(v) and (bare==[] and ruled==[[v]] if case=='landed' else bare==[{v}] and ruled==[]) and clean(b))
+    # A308 (the port's M10): a waiver lands seat s5; a charter proposal q, approved and reviewed; a share's set-aside of a
+    # fail on q of a kind its review doesn't count, which changes nothing; s5 lands q, not in force bare; the share
+    # revoked (or not). q at R is carried out with rulings and judged where it stands bare: it differs, and the set-aside
+    # is an own ruling only of the side with rulings, its landing's judgment
+    for rv in (True,False):
+        b=Book(JS0.genesis(NR,{'charter':RC,'main':('met',)},[RV]),JS0.recorded(M)); kk=share(b)
+        cw,w0=viaw(b,[('seat/s5',None,('seat','ks5',EVERY+('narrow/review',)))]); s5=('seat',cw,'s5')
+        q=b.propose(s2,[('y',None,('note',1))],X='charter'); b.say(s1,q,'approve'); b.evidence(s3,RV,'pass',q,[(None,'y','y\0','full')])
+        f=b.evidence(s0,RV,'fail',q,[(None,'y','y\0','full')],kind='test'); x=b.say(kk,f,'set-aside'); c8=cland(b,s5,q)
+        if rv: revoke(b,kk)
+        m=b.m; J=m.judge(q,b.R(),None,None,None); Jl=m.judge(q,m.reach[c8]&~(1<<c8),m.blocks[c8].up,None,m.vo(m.seat_of(c8))) if c8 in m.blocks else None
+        ok('A308 a charter proposal carried out with rulings by a block not in force bare and judged where it stands bare, a share\'s set-aside of a fail on it that counts for nothing%s: closed, open bare, marked by the waiver and by the set-aside, an own ruling of its landing\'s judgment alone'%(', the share revoked' if rv else ''),
+           None not in (cw,w0,x,c8,Jl) and m.inforce(m.blocks[c8]) is False and (Jl['open'],Jl['bare'])==(True,True) and x in Jl['ownall'] and not J['open'] and J['bare'] is True and J['mark']=={w0,x} and clean(b))
+        if rv:                                                              # Q108: a verdict on it after the share's revocation
+            v8=b.verdict(s3,q); m=b.m; m.true(v8); c_=m.ownctx.get(v8); Jv=m.ruled_call(m.judge,c_[0],c_[1],c_[2],c_[3],None,True) if c_ else None
+            ok('A308 and a verdict on it after the share is revoked: its judged decision is landed with rulings and judged where it stands bare, and names the set-aside, an own ruling of the landing read in the landing\'s reach, though in the verdict\'s own reach it applies to nothing (Q108)',
+               None not in (v8,Jv) and m.level(x,c_[1],c_[2])<2 and not Jv['open'] and Jv['bare'] is True and Jv['mark']=={w0,x} and clean(b))
+    # A309 (the port's M13): q adds note y, landed through a waiver (not in force bare); an honest change removes y and sets
+    # a certified charter rule (not in force bare: its change doesn't apply bare); a share's set-aside of q's approval; a
+    # verdict on q, true; the share revoked; a pass on q at genesis. In the verdict's own reach q where it stands is closed
+    # both ways, the set-aside among its set-asides of rulings on q; at R it is open bare
+    NEW9=('all',cert(1,C1),('met',))
+    b=Book(JS0.genesis(NR,{'charter':RC,'main':('met',)},[RV]),JS0.recorded(M)); kk=share(b)
+    q=b.propose(s2,[('y',None,('note',1))],X='charter'); a=b.say(s1,q,'approve'); w1=b.say(s2,q,'waive',ob=oid(RV)); c1=cland(b,s0,q)
+    q3=b.propose(s1,[('y',('note',1),None),('rule/charter',b.ch().state['rule/charter'],('rule',NEW9))],X='charter'); b.say(s1,q3,'approve'); b.evidence(s3,RV,'pass',q3,[(None,'rule/charter','rule/charter\0','full'),(None,'y','y\0','full')]); c2=cland(b,s0,q3)
+    sv=b.say(kk,a,'set-aside'); v=b.verdict(s3,q); revoke(b,kk); b.evidence(s3,RV,'pass',q,[],base=G); m=b.m; J=m.judge(q,b.R(),None,None,None)
+    ok('A309 a charter proposal landed through a waiver, its change removed by an honest block, a share\'s set-aside of its approval and a verdict on it after: closed, open bare where it stands, marked by the waiver and the set-aside of a ruling on it where it stands',
+       None not in (w1,c1,c2,sv,v) and m.true(v) and m.inforce(m.blocks[c1]) is False and not J['open'] and J['bare'] is True and J['mark']=={w1,sv} and clean(b))
+    # A310 (the port's M25): A299's shape under a pin. Main rule any[certified(1, met), met]; q obliges a standing SO; z2
+    # waives O, defined by an obligation event on another proposal; a share's set-aside of a fail elsewhere; v signs open;
+    # the share revoked. A waiver lands rule/main any[certified(2, met), met] and oblige/O; s3 reports q not seeing it; an
+    # honest block pins the report, whose re-judgment differs only with the line as it is, its mark there z2. p is bound by
+    # SO, its pass set aside (or its own O3 waived): p's state of SO, which differs, takes the block's marks with the line
+    # as it is, those of the pin's re-judgment with the line as it is
+    T10=ob('main','',None,kinds=('test',)); O10=ob('main','a','b',kinds=('test',),q='o'); O13=ob('main','',None,kinds=('test',),q='o3')
+    R10=('any',cert(1,('met',)),('met',)); Rc10=('any',cert(2,('met',)),('met',))
+    for own in (False,True):
+        b=Book(JS0.genesis(NR,{'charter':RC,'main':R10},[RV,T10]),JS0.recorded(M)); kk=share(b)
+        p9=b.propose(s1,[('zz9',None,1)]); b.put(s1,'obligation',{'target':p9,'def':O10})
+        q=b.propose(s2,[('a',None,1)],obliges=(SO,)); b.evidence(s1,T10,'pass',q,[]); b.evidence(s3,SO,'pass',q,[])
+        q9=b.propose(s1,[('x9',None,1)]); f=b.evidence(s1,T10,'fail',q9,[]); y=b.say(kk,f,'set-aside')
+        z2=b.say(s2,q,'waive',ob=oid(O10)); v=b.verdict(s1,q); revoke(b,kk); before=b.all()
+        cw,w=viaw(b,[('rule/main',b.ch().state['rule/main'],('rule',Rc10)),('oblige/'+oid(O10),None,('oblige',O10))])
+        j=b.land(s3,q,seen=before)
+        qn=b.propose(s1,[('n1',None,('note',1))],X='charter'); b.say(s1,qn,'approve'); b.evidence(s3,RV,'pass',qn,[(None,'n1','n1\0','full')]); cp=cland(b,s0,qn)
+        p=b.propose(s1,[('b',None,1)],obliges=(O13,) if own else ()); b.evidence(s1,T10,'pass',p,[]); kp=b.evidence(s3,SO,'pass',p,[])
+        z=b.say(s2,p,'waive',ob=oid(O13)) if own else b.say(s0,kp,'set-aside')
+        m=b.m; R=b.R(); c=b.ch(); J=m.judge(p,R,None,None,None); bid=m.valid[j][0] if j in m.valid else None
+        ok('A310 a block whose pin\'s re-judgment differs only with the line as it is, %s: %s'%('p\'s own O3 waived' if own else 'p\'s pass on the standing obligation set aside',
+             'open, closed bare, marked by the waivers' if own else 'closed, open bare, its state of SO taking the block\'s marks with the line as it is, which name z2'),
+           None not in (y,z2,v,cw,j,cp,bid,z) and m.status(R,'main',bid,c)=='matched' and m.bstatus(R,'main',bid,c)=='matched' and m.bstatus(R,'main',bid,c,'half')=='unmatched' and m.block_marks(R,'main',bid,c,'half')=={z2}
+           and (J['open'] and J['bare'] is False and J['mark']=={z2,w,z} if own else not J['open'] and J['bare'] is True and J['mark']=={z2,w,z} and J['states'][oid(SO)][:3]==('unmet','met',{z2,w,z})) and clean(b))
+    # A310's third world: A140's rival below, with a verdict on p2 and a share's set-aside of an uncounted fail on p2
+    # made after p2's block is reported, and the share revoked, before the unrelated charter change that pins below; so
+    # only p2's re-judgment on the chains the pin settles reads that verdict, and p3, bound by p2's standing obligation,
+    # its pass set aside, names the set-aside through that re-judgment's closure
+    SO3=ob('main','c','d',kinds=('review',),standing=True)
+    b=Book(genesis(J4,{'charter':C1,'main':cert(1,('all',C1,('met',)))}),JS0.recorded(M)); kk=b.put(s1,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p1=b.propose(s1,[('a',None,1)]); b.say(s1,p1,'approve'); b.verdict(s2,p1); keep1=b.all()
+    b1=b.land(s0,p1,seen=keep1); rv=b.land(s1,None,change=[('z',None,1)],seen=keep1)
+    base=keep1+[b1]; p2=b.propose(s3,[('b',None,1)],obliges=(SO3,),seen=base); a2=b.put(s3,'ruling',dict(target=p2,say='approve'),seen=base+[p2])
+    k2=b.evidence(s2,SO3,'pass',p2,[],base=b1,seen=base+[p2,a2]); base=base+[k2]
+    v2=b.verdict(s2,p2,seen=base+[p2,a2]); b2=b.land(s0,p2,seen=base+[p2,a2,v2]); sn=blind(b,[b2])
+    f=b.evidence(s1,SO3,'fail',p2,[],kind='test',base=b1,seen=sn+[p2]); y=b.put(kk,'ruling',dict(target=f,say='set-aside'),seen=sn+[p2,f])
+    v3=b.verdict(s1,p2,seen=sn+[p2,a2,f,y]); sn=blind(b,[b2]); b.put(s1,'unshare',dict(of=kk,honor={}),seen=sn); sn=blind(b,[b2])
+    q=b.propose(s3,[('note',None,('note',1))],X='charter',seen=sn); ap=b.put(s3,'ruling',dict(target=q,say='approve'),seen=sn+[q]); c=b.land(s3,q,X='charter',seen=sn+[q,ap])
+    ch=b.ch(); pin=b.put(s2,'block',dict(commons='charter',prev=ch.at,change=(),root=root_of(ch.state),proposal=None,pins={'main':b.m.valid[b2][0]}))
+    p3=b.propose(s1,[('c',None,1)]); b.say(s1,p3,'approve'); kp=b.evidence(s3,SO3,'pass',p3,[]); z=b.say(s0,kp,'set-aside'); b.verdict(s2,p3)
+    m=b.m; R=b.R(); J=m.judge(p3,R,None,None,None)
+    ok('A310 a block whose re-judgment on the chains its pin settles reads a verdict its report didn\'t, whose own reach holds a share\'s set-aside revoked since: closed, open bare, the set-aside named through that re-judgment\'s closure beside p3\'s own',
+       None not in (b2,f,y,v3,c,pin,z) and b.status(b2)=='matched' and not (m.reach[b2]>>v3)&1 and m.level(y,R,b.ch())<2 and not J['open'] and J['bare'] is True and J['mark']=={y,z} and clean(b))
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):
@@ -1033,37 +1155,63 @@ def strip2(r):
 _acts2=JS.acts2
 JS.acts2=lambda r: JS.acts2(r[4]) if r[0]=='certified' else _acts2(r)
 class Plain(JS.Plain):
-    def __init__(s,m): super().__init__(m); s.ctx=[]; s.tr={}; s.tb={}; s.ownbare={}; s.own={}; s.jm={}; s.jsm={}; s.jo={}; s.jc={}; s.only=None; s.lr={}
+    def __init__(s,m): super().__init__(m); s.ctx=[]; s.tr={}; s.tb={}; s.ownbare={}; s.own={}; s.jm={}; s.jsm={}; s.jo={}; s.jc={}; s.only=None; s.lr={}; s.jon={}; s.lnd={}; s.cl={}
     def kv(s,ch): return ch.state['kernel'][1] if 'kernel' in ch.state else s.m.kernels[0]
     def rd(s,ch,X): return digest('rule',ch.state['rule/'+X]) if 'rule/'+X in ch.state else None
-    def smarks(s,p,R,ch,st,below=None,own=None):
-        """The marks of the states that differ."""
+    def smarks(s,p,R,ch,st,below=None,own=None,allown=None):
+        """The marks of the states that differ: own rulings only of evidence that reaches p (P154)."""
         m=s.m; A=s.asides(R,ch); out=set(); X=m.E[p].body['commons']
         for i,(a,b) in st.items():
             if a!=b and None in (a,b):                                       # binds one way: the blocks below that brought it
                 out|=s.below_marks(R,X,ch,below,lambda h,x: any(m.E[k].body['proposal'] is not None and m.E[m.E[k].body['proposal']].kind=='proposal' and i in {oid(d) for d in m.E[m.E[k].body['proposal']].body.get('obliges',())} for k in m.reports(x,h,R,X,ch)))
                 out|=(own or {}).get(i,set())                                 # and its own rulings, where they change it
-            elif a!=b:
-                out|={j for j in bits(R) if m.E[j].kind=='ruling' and m.E[j].body['say']=='waive' and m.E[j].body['target']==p and m.E[j].body['ob']==i and m.level(j,R,ch)==2}
-                out|={x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob']==i for x in xs}
+            elif a!=b: out|=(allown or {}).get(i,set())
         return out
     def line_rulings(s,ch):
-        """Every charter block on the line, each in force here: its decision's waivers and set-asides of evidence toward
-        its obligations, and set-asides of rulings on its proposal, that apply in its reach."""
+        """Every charter block on the line, each in force here: what its decision would name were it to differ, read
+        again off the text (P152)."""
         m=s.m
         if ch.at not in s.lr:
             out=set()
             for c in m.path(ch)[1:]:
                 q=m.E[c.at].body['proposal']
-                if q is None: continue
-                r=c.reach&~(1<<c.at); A=s.asides(r,c.up); obs=s.obligations(q,r,c.up)
-                out|={k for k in bits(r) if m.E[k].kind=='ruling' and m.E[k].body['say']=='waive' and m.E[k].body['target']==q and m.E[k].body['ob'] in obs and m.level(k,r,c.up)==2}
-                out|={x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob'] in obs for x in xs}
-                if m.level(q,r,c.up)==2: out|={x for t,xs in A.items() if m.E[t].kind=='ruling' and m.E[t].body['target']==q for x in xs}
+                if q is not None: out|=s.closure(q,c.reach&~(1<<c.at),c.up,None,c.at,False,False)
             s.lr[ch.at]=out
         return s.lr[ch.at]
-    def marks(s,p,R,ch,st,below=None,dd=False,own=None):
-        m=s.m; A=s.asides(R,ch); X=m.E[p].body['commons']; out=s.smarks(p,R,ch,st,below,own)|s.line_rulings(ch)
+    def closure(s,p,R,ch,below,j,strip,here):
+        """Everything a judgment's decision would name were it to differ (P152): its own marks, its states' marks and own
+        rulings, the set-asides of rulings on it, and the closure of what it reads: each landing it keeps and where it
+        stands, the blocks below it reads, every charter block on its line, and the verdicts its rule reads."""
+        key=(p,R,ch.at,below,j,strip,here)
+        if key not in s.cl:
+            keep=s.only; s.only=None
+            try:
+                mk=s.judge(p,R,ch,below,j,strip,here)[2]; k2=(p,R,ch.at,below,j,strip,None,here)
+                out=set(mk)|s.jsm.get(k2,set())|s.jo.get(k2,set())|s.jon.get(k2,set())
+                L=s.lnd.get(k2)
+                if L is not None:
+                    out|=s.closure(*L,strip,False)
+                    if not s.done(p,s.m.E[p].body['commons'],R,ch,None,True): out|=s.closure(p,R,ch,None,j,strip,True)
+                    out|=s.reads(p,R,ch,None)
+                else:
+                    out|=s.reads(p,R,ch,below)
+                    rule=ch.state.get('rule/'+s.m.E[p].body['commons'])
+                    if not strip and rule is not None: out|=s.vmarks(p,R,ch,below,j,rule[1])
+            finally: s.only=keep
+            s.cl[key]=out
+        return s.cl[key]
+    def reads(s,p,R,ch,below):
+        """The closure of the blocks below a judgment reads and of the charter line."""
+        m=s.m; X=m.E[p].body['commons']; out=set(s.line_rulings(ch))
+        names=[n for n,_,_ in m.E[p].body['change']]
+        binds=lambda d: D(d)['standing'] and D(d)['commons']==X and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)
+        if X!='charter' and X in ch.pins:
+            for h,x in enumerate(m.chain(R,X,ch)[0][1:below],1):
+                if m.body[x]['change']==m.E[p].body['change'] or any(m.E[k].body['proposal'] is not None and m.E[m.E[k].body['proposal']].kind=='proposal' and any(binds(d) for d in m.E[m.E[k].body['proposal']].body.get('obliges',())) for k in m.reports(x,h,R,X,ch)):
+                    out|=m.full_marks(R,X,x,ch)
+        return out
+    def marks(s,p,R,ch,st,below=None,dd=False,own=None,allown=None):
+        m=s.m; A=s.asides(R,ch); X=m.E[p].body['commons']; out=s.smarks(p,R,ch,st,below,own,allown)|s.line_rulings(ch)
         if dd: out|=s.below_marks(R,X,ch,below,lambda h,x: m.body[x]['change']==m.E[p].body['change'])
         names=[n for n,_,_ in m.E[p].body['change']]
         binds=lambda d: D(d)['standing'] and D(d)['commons']==X and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)
@@ -1115,23 +1263,28 @@ class Plain(JS.Plain):
             if X=='charter': mine=[c for c in m.path(ch)[1:] if m.E[c.at].body['proposal']==p]
             else: mine=[k for h,x in enumerate(m.chain(R,X,ch)[0][1:],1) if m.status(R,X,x,ch)=='matched' for k in m.reports(x,h,R,X,ch) if m.E[k].body['proposal']==p] if X in ch.pins else []
             if mine:
-                if not s.done(p,X,R,ch,None,True): o,b,mk=s.judge(p,R,ch,None,j,strip,True); none=(False,b,mk if b else set())
+                k=mine[0]; L=(p,k.reach&~(1<<k.at),k.up,None,k.at) if X=='charter' else (p,m.reach[k]&~(1<<k),m.line(m.reach[k]&~(1<<k)),m.E[k].body['height'],k)
+                s.lnd[key]=L                                                     # the landing it keeps: its closure is read
+                if not s.done(p,X,R,ch,None,True):
+                    o,b,mk=s.judge(p,R,ch,None,j,strip,True)
+                    none=(False,b,(mk|s.closure(*L,strip,False)|s.closure(p,R,ch,None,j,strip,True)) if b else set())
                 s.jm[key]=none; return none
         rule=ch.state.get('rule/'+X); V=s.version(p,R,ch,below)
         if V is None: s.jm[key]=none; return none
-        A=s.asides(R,ch); st={}; own={}; obs=s.obligations(p,R,ch,below); obb=s.obligations(p,R,ch,below,True)
+        A=s.asides(R,ch); st={}; own={}; allown={}; obs=s.obligations(p,R,ch,below); obb=s.obligations(p,R,ch,below,True)
         for i in set(obs)|set(obb):
             d=obs.get(i,obb.get(i))
             ws={k for k in bits(R) if m.E[k].kind=='ruling' and m.E[k].body['say']=='waive' and m.E[k].body['target']==p and m.E[k].body['ob']==i and m.level(k,R,ch)==2}; w=bool(ws)
             st[i]=(s.state(d,p,R,ch,V,set(A),w)[0] if i in obs else None,s.state(d,p,R,ch,V,set(),False)[0] if i in obb else None)
-            if i in obs and i not in obb and st[i][0]!=s.state(d,p,R,ch,V,set(),False)[0]: own[i]=ws|{x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob']==i for x in xs}
-            s.jo[key]=s.jo.get(key,set())|ws|{x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob']==i for x in xs}   # every own ruling, either way (P145)
+            allown[i]=ws|{x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob']==i and s.reaches(t,d,p,R,V) for x in xs}   # P154
+            if i in obs and i not in obb and st[i][0]!=s.state(d,p,R,ch,V,set(),False)[0]: own[i]=allown[i]
+            s.jo[key]=s.jo.get(key,set())|allown[i]                              # every own ruling, either way (P145)
         if rule is None or m.level(p,R,ch)<2: s.jm[key]=none; return none
         dr,db=s.done(p,X,R,ch,below,False),s.done(p,X,R,ch,below,True)
         r=strip2(rule[1]) if strip else rule[1]
         s.ctx.append((below,j)); o=not dr and s.holds(r,p,R,ch,st,True); b=not db and s.holds(r,p,R,ch,st,False); s.ctx.pop()
-        s.jsm[key]=s.smarks(p,R,ch,st,below,own)
-        out=(o,b,s.marks(p,R,ch,st,below,dr!=db,own)|s.jo.get(key,set())|(set() if strip else s.vmarks(p,R,ch,below,j,rule[1])) if o!=b else set()); s.jm[key]=out; return out
+        s.jsm[key]=s.smarks(p,R,ch,st,below,own,allown); s.jon[key]={x for t,xs in A.items() if m.E[t].kind=='ruling' and m.E[t].body['target']==p for x in xs}
+        out=(o,b,s.marks(p,R,ch,st,below,dr!=db,own,allown)|s.jo.get(key,set())|(set() if strip else s.vmarks(p,R,ch,below,j,rule[1])) if o!=b else set()); s.jm[key]=out; return out
     def vmarks(s,p,R,ch,below,j,r):
         """A123's mark, read off the text: every mark of the judged decision, in its own reach, its states' included, and
         every own ruling of its states (P145), of every verdict on the proposal true but for its result, where the rule has
@@ -1142,7 +1295,7 @@ class Plain(JS.Plain):
             if m.E[k].kind!='verdict' or m.E[k].body['p']!=p: continue
             s.true(k)
             if not s.tb.get(k): continue
-            pk,rk,ck,bk=s.own[k]; keep=s.only; s.only=None; kk=(pk,rk,ck.at,bk,None,True,None,False); out|=s.judge(pk,rk,ck,bk,None,True)[2]|s.jsm.get(kk,set())|s.jo.get(kk,set()); s.only=keep
+            pk,rk,ck,bk=s.own[k]; out|=s.closure(pk,rk,ck,bk,None,True,False)
         return out
     def holds(s,r,p,R,ch,st,ruled):
         if r[0]!='certified': return super().holds(r,p,R,ch,st,ruled)

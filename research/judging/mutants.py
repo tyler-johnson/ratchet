@@ -141,7 +141,6 @@ M=[
 ("            if name.startswith('seat/') and name[5:] in t.live: t.ends[t.live.pop(name[5:])]=None","            if False: t.ends[t.live.pop(name[5:])]=None","bare, a seat a block in force bare removes stays live"),
 ("Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)   #",'Lb=Lr   #','the bare landing is the landing with rulings'),
 ("                mk|=lm                                                                    # the charter line differs bare","                pass","a state the charter line changes is unmarked"),
-("|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|out['ownall']|s.read_marks(p,R,ch,below,kind)","a decision the charter line changes names only its own rulings"),
 ("|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|out['ownall']|lm","rulings below that cancel go unnamed"),
 ("                if a is not None and a[0]!=a[1]: mk|=Jr['own'][i]","                if a is not None and b is not None and a[0]!=a[1]: mk|=Jr['own'][i]","a one-way obligation's own rulings go unnamed"),
 ("        if kind=='full' and not same: out=s.overlay(out,s.jd(p,R,ch,below,here,x,'half'))","        pass","marks found only against the bare line"),
@@ -179,7 +178,6 @@ M=[
 ("        elif either: ok=b['result'] in('pass','fail') and (ps() or fl())\n","        elif either: ok=b['result']=='pass' and ps() or b['result']=='fail' and fl()\n",'bare, unknown evidence counts only as it said'),
 ("        if not s.HALF and s.ruled_call(s.line","        if s.ruled_call(s.line",'half mode reads the bare line'),
 ("t.pins=c.pins; t.reach=c.reach","t.pins=c.pins; t.reach=0","bare, a charter block read as a checkpoint reaches nothing"),
-("|(Jb['mark'] if Lb is None or Lb is UNK else set())|","|(Jb['mark'] if Lb is not None and Lb is not UNK else set())|",'a side judged where it stands bare names none of its marks'),
 ('        t=s.twin(ch); return UNK if t is UNKLINE else s.bare_call(s.level,i,R,t)','        t=s.twin(ch); return s.half_call(s.level,i,R,ch) if t is UNKLINE else s.bare_call(s.level,i,R,t)','bare, a level on an unknown line is read on the line as it is'),
 # draft 12: unknown evidence that only contradicts, and which blocks are one bare
 ("or quiet and known([j for j in P if j not in quiet])!=known(P):","or bool(quiet):",'bare, unknown evidence bears wherever it could silence a pass'),
@@ -211,18 +209,32 @@ M=[
 ("        if waived: return 'waived',cur                                                   # whatever the evidence, unknown or not\n        if U:                                                                            # bare: what it rests on can't be said\n            carried=[j for j in P if not s.made(j,V)]                                    # current only by carrying: a fail can silence them\n            quiet=set().union(set(),*[s.silences(u,d,carried) for u in U if s.countable(u,d,R,ch,gone,'fail')])\n            if any(s.bears(u,d,V) for u in U if s.countable(u,d,R,ch,gone,'either')) or quiet and known([j for j in P if j not in quiet])!=known(P): return (UNKNM if F else UNK),cur\n        return known(P),cur","        if U:                                                                            # bare: what it rests on can't be said\n            carried=[j for j in P if not s.made(j,V)]                                    # current only by carrying: a fail can silence them\n            quiet=set().union(set(),*[s.silences(u,d,carried) for u in U if s.countable(u,d,R,ch,gone,'fail')])\n            if any(s.bears(u,d,V) for u in U if s.countable(u,d,R,ch,gone,'either')) or quiet and known([j for j in P if j not in quiet])!=known(P): return (UNKNM if F else UNK),cur\n        return ('waived' if waived else known(P)),cur","bare, a waiver put back after the unknown evidence is weighed"),
 ("                    if (UNK if sb is UNKNM else sb)!=binds: out['bown'][i]=ob_","                    if sb!=binds: out['bown'][i]=ob_","bare, put back, unknown and known not met differ from unknown"),
 ("            if s.BARE and not s.HALF and not s.inert:                               # on the bare line","            if s.BARE and not s.HALF and not s.inert and hasattr(ch,'real'):       # on the bare line","bare, an obligation's own rulings put back only where the line differs bare"),
-("|lm|s.read_marks(p,R,ch,below,kind)|(s.line_rulings(ch) if kind=='full' else set())","|lm|s.read_marks(p,R,ch,below,kind)","a decision names no own ruling of a charter block in force bare"),
-("|s.read_marks(p,R,ch,None,kind)|(s.line_rulings(ch) if kind=='full' else set())","|s.read_marks(p,R,ch,None,kind)","a landed decision names no own ruling of a charter block in force bare"),
-("out|=set().union(set(),*J['own'].values())|set(J['on'])","out|=set().union(set(),*J['own'].values())","a charter block's own rulings without set-asides of rulings on its proposal"),
+("|lm|s.read_marks(p,R,ch,below,kind)|(s.line_cl(ch) if kind=='full' else set())","|lm|s.read_marks(p,R,ch,below,kind)","a decision names no own ruling of a charter block in force bare"),
+("|s.read_marks(p,R,ch,None,kind)|(s.line_cl(ch) if kind=='full' else set())|s.closure(Jr)","|s.read_marks(p,R,ch,None,kind)|s.closure(Jr)","a landed decision names no own ruling of a charter block in force bare"),
 # draft 16: every own ruling of every state of a differing decision, and of what it reads below (P145); no version at a
 # landing on a commons the bare charter lacks (P147)
 ("|Jr['on']|out['ownall']|lm|","|Jr['on']|lm|","a differing decision names only the own rulings that change a state"),
-("|out['ownall']|s.read_marks(p,R,ch,None,kind)","|s.read_marks(p,R,ch,None,kind)","a differing landed decision names only the own rulings that change a state"),
+("|out['ownall']|s.read_marks(p,R,ch,None,kind)|(s.line_cl(ch) if kind=='full' else set())|s.closure(Jr)|s.closure(Jb)","|s.read_marks(p,R,ch,None,kind)|(s.line_cl(ch) if kind=='full' else set())","a differing landed decision names only the own rulings that change a state"),
 ("        return set().union(set(),*Jr['own'].values())|set().union(set(),*Jb.get('ball',{}).values())","        return set().union(set(),*Jr['own'].values())","bare, own rulings put back that change nothing go unnamed"),
 ("        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))","        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('on',()))","the blocks below without their own rulings that change nothing"),
 ("        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))","        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))","the blocks below without the set-asides of rulings on their proposals"),
 ("            c=s.chain(R,X,ch)[0] if X in ch.pins else []","            c=s.chain(R,X,ch)[0]","bare, a landing on a commons the bare charter lacks has a version"),
+# draft 17: a judgment's closure (P152), and own rulings only of evidence that reaches the proposal (P154)
+("        if key not in M: M[key]=frozenset(s.every_mark(J)|s.read_cl(p,R,ch,below,here,x,kind,J))","        if key not in M: M[key]=frozenset(s.every_mark(J))","a judgment's closure is its own part alone"),
+("            r=s.reach[j]&~(1<<j); out|=s.closure(s.rjudge(p,r,s.line(r),h,j,kind))","            r=s.reach[j]&~(1<<j); out|=s.every_mark(s.rjudge(p,r,s.line(r),h,j,kind))","the blocks below read for their own part alone, one deep"),
+("                if p is not None and s.inforce(c) is not True: out|=s.closure(s.judge_at(s.ctx_of(p,c.at),()))","                if p is not None and s.inforce(c) is not True: out|=set(s.judge_at(s.ctx_of(p,c.at),())['mark'])","the line's marks of each charter block's decision mark alone"),
+("        else: out|=s.verdict_marks(p,R,ch,below,x,kind)\n        out|=s.read_marks(p,R,ch,below,kind)","        else: out|=s.verdict_marks(p,R,ch,below,x,kind)","a closure without the blocks below it reads"),
+("            if p is not None: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))","            if p is not None and s.inforce(ch) is not True: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))","the line's closure without charter blocks in force bare"),
+("        b=s.E[t].body\n        if b['p']==p: return True\n","        b=s.E[t].body\n        return True\n","own rulings of evidence anywhere, reaching the proposal or not"),
+("        b=s.E[t].body\n        if b['p']==p: return True\n","        b=s.E[t].body\n","own rulings not of evidence on the proposal that reaches it nowhere"),
+("        return b['result']=='fail' and any(can(k,A) or can(t,s.at(k)) for k in carried)","        return False","own rulings not of a fail that silences a pass carried there"),
+("        if s.unknown_ev(t,d): return s.bears(t,d,V) or bool(s.silences(t,d,carried))","        if s.unknown_ev(t,d): return s.bears(t,d,V)","bare, own rulings not of unknown evidence that only silences"),
+("s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}\n        return","s.E[t].body['ob']==i for r in rs}\n        return","bare, own rulings put back of evidence anywhere"),
+("s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}   # P154","s.E[t].body['ob']==i for r in rs}   # P154","with rulings, own rulings of evidence anywhere"),
 ]
+# Deleted for draft 17: draft 15's "a charter block's own rulings without set-asides of rulings on its proposal", whose
+# code went with line_rulings: a charter block's closure takes its own part from every_mark, whose "on" the mutant "the
+# blocks below without the set-asides of rulings on their proposals" removes, caught by A282 and A204's veto set-aside.
 # Deleted for draft 10 as equivalent, argued: a charter block whose bare decision is unknown taken as in force, or as a
 # checkpoint, where the line before it is as it is (_twin's first branch). There every charter block before it is its own
 # twin, so no charter block any evidence or verdict in its reach names differs bare, no block of another commons is a block
@@ -234,6 +246,17 @@ M=[
 # bare status reads: that is the status in bare mode, and the blocks model's mutants cover its rules); a charter change
 # applying bare whatever it started from (its decision's own version applies the same change first, and fails the same);
 # and bare, a landing keeping no judgment (where one landed bare, the judgment goes to landed_judgment, never this branch).
+# Deleted for draft 17 as equivalent, each argued in docs/judging.md section 11. A decision the charter line changes
+# naming only its own rulings (its lm): the line closure names a superset of the line's marks. A side judged where it
+# stands bare naming none of its marks: that side's closure, which a differing landed decision names, holds its mark.
+# The line closure without charter blocks not in force bare: every differing decision names the line's marks, their
+# closures, too. A closure without the charter line: a judgment is read only by one whose line extends its own, a
+# verdict's own reach, a pin's and a landing's lines being prefixes, and every differing decision names its whole
+# line's closure. A closure without its judgment with the line as it is, and a differing decision naming only that
+# judgment's mark: each alone is covered by the other, the half judgment's own part being a part of the full one's, its
+# verdict marks a part of the full kind's, and the half closures of the blocks below parts of their full closures. A
+# landed judgment's closure without its sides': no judgment the judging model reads is landed; on the verdicts model a
+# charter verdict's own reach can be, and its mutant is there.
 if __name__=='__main__':
     import os
     if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))

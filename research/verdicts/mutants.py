@@ -2,6 +2,12 @@
 import os, sys, types
 import model, sim
 SRC=open(__file__.replace('mutants.py','model.py')).read()
+JSRC=open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','judging','model.py')).read()
+LOADJ="exec(compile(open(_p).read(),_p,'exec'),J.__dict__)"
+def jm(a,b,name):
+    """A mutant of the judging model's code, as this model loads it."""
+    assert JSRC.count(a)==1,(JSRC.count(a),name)
+    return (LOADJ,"exec(compile(open(_p).read().replace(%r,%r),_p,'exec'),J.__dict__)"%(a,b),name)
 M=[
 # what a verdict is, and when it is true
 ("            if X=='charter': ok=b['at']==last_change(ch)\n","            if X=='charter': ok=True\n","a charter verdict may name any block"),
@@ -126,8 +132,7 @@ M=[
 ("            if not s.tbr.get(j) and (kind!='full' or s.bare_call(s.bare_tbr,j) is False): continue","            if not s.tbr.get(j): continue","no verdict false with rulings only by what a ruling changed brings its marks"),
 ("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        if not cert(ch): return set()","verdict marks only where the rule with rulings has a certified term"),
 ("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        pass","verdict marks wherever a verdict is on the proposal"),
-("                out|=s.every_mark(J_)","                out|=set(J_['mark'])","verdict marks without their judged decision's states"),
-("            for J_ in ([s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [])+[","            for J_ in [s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [","verdict marks without the judged decision where marks are found"),
+("                out|=s.closure(J_)","                out|=set(J_['mark'])","verdict marks without their judged decision's states"),
 ("                        if s.HALF or s.bare_tbr(j) is False: continue","                        continue","bare, a verdict false with rulings by its block, rule or version is known not to count"),
 ("                        if s.HALF or s.bare_tbr(j) is False: continue","                        if s.HALF: continue","bare, a verdict false with rulings by its block, rule or version is unknown, false both ways or not"),
 ("        if (b['rule'],b['kernel'])!=(rdig(t,X),s.kv(t)): return False","        if b['kernel']!=s.kv(t): return False","bare, a false verdict's rule isn't compared on the bare line"),
@@ -137,8 +142,8 @@ M=[
 ("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue","                    if not t and own[j] is True and s.ownruled[j] is True: continue","where marks are found, a verdict false only by its result is unknown"),
 # draft 21: every own ruling in a verdict's own reach (P145), the certificate per verdict (P146), and the port's survivors
 # (P150): their model mirrors, each caught by its world, A294 to A299 (the porter's N10, N12, N14, N23, N04, N17, N24)
-("                out|=s.every_mark(J_)","                out|=set(J_['mark']).union(set(),*(m for _,_,m,_ in J_['states'].values()))","verdict marks without own rulings that change nothing in their own reach"),
-("        marks=lambda J: s.every_mark(J) if every else set(J['mark'])","        marks=lambda J: set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values())) if every else set(J['mark'])","a block's every mark without the own rulings of its judgments"),
+("                out|=s.closure(J_)","                out|=set(J_['mark']).union(set(),*(m for _,_,m,_ in J_['states'].values()))","verdict marks without own rulings that change nothing in their own reach"),
+("        marks=lambda J: s.closure(J) if every else set(J['mark'])","        marks=lambda J: set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values())) if every else set(J['mark'])","a block's every mark without the own rulings of its judgments"),
 ("        return UNK if x[4] else set(x[2])","        return UNK if x[3] else set(x[2])","bare, a certificate unknown only where a voice has no verdict that counts"),
 ("        return X in t.pins and b['at'] in s.bare_call(s.chain,r,X,t)[0]","        return b['at']==G or X in t.pins and b['at'] in s.bare_call(s.chain,r,X,t)[0]","bare, genesis on every bare chain, pinned or not"),
 ("        if t is UNKLINE: return UNK\n        if (b['rule'],b['kernel'])","        if t is UNKLINE: return False\n        if (b['rule'],b['kernel'])","bare, an unknown line in a verdict's own reach read as a known mismatch"),
@@ -147,6 +152,13 @@ M=[
 ("            if not s.tbr.get(j) and (kind!='full' or s.bare_call(s.bare_tbr,j) is False): continue","            if not s.tbr.get(j) and s.bare_call(s.bare_tbr,j) is False: continue","where marks are found, verdict marks of verdicts false by their block, rule or version"),
 ("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        if not cert(ch) and (kind!='full' or not (s.twin(ch) is not UNKLINE and cert(s.twin(ch)))): return set()","verdict marks gated without the unknown bare line"),
 ("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        if not cert(ch) and not cert(s.twin(ch)): return set()","where marks are found, verdict marks gated by the bare rule too"),
+# draft 22: a judgment's closure (P152): the verdicts its rule reads, at any depth, in judging's code and in this model's
+("                out|=s.closure(J_)","                out|=s.every_mark(J_)","verdict marks of their judged decisions' own part alone, one deep"),
+("        marks=lambda J: s.closure(J) if every else set(J['mark'])","        marks=lambda J: s.every_mark(J) if every else set(J['mark'])","a block's every mark of its judgments' own part alone, one deep"),
+("            if not got: got.append(call(lambda: s.closure(J_())))","            if not got: got.append(s.every_mark(J))","a pin's re-judgment's closure its own part alone"),
+jm("        else: out|=s.verdict_marks(p,R,ch,below,x,kind)\n","        else: pass\n","a closure without the verdicts its rule reads"),
+jm("            for side in L[:2]:","            for side in ():","a landed judgment's closure without its sides' judgments"),
+jm("            if p is not None: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))","            if p is not None: out|=s.every_mark(s.judge_at(s.ctx_of(p,ch.at),()))","the line's closure of each charter block's own part alone, one deep"),
 ]
 # Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. Draft 20 makes every
 # verdict true but for its result add it, its states' marks included (P142).
@@ -157,6 +169,9 @@ M=[
 # decision reads no verdicts); counting only where the judged decision holds (the decision implies it); certified's own
 # depth check (its rule is checked deeper still); verdicts as sponsors (no ruling has that action).
 # Later drafts: bare matching on ruled marks, and the kernel entry's shape (the list checks it again).
+# Deleted for draft 22 as equivalent: verdict marks without the judged decision where marks are found (the half kind
+# beside the full one): the full judged decision's closure holds the half one's wherever the line in its own reach
+# differs bare, and is it where it doesn't (judging section 4, P152).
 if __name__=='__main__':
     if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))
     n=int(sys.argv[1]) if len(sys.argv)>1 else 100; alive=[]; by={}

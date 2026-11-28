@@ -243,7 +243,7 @@ class Model(V.Model):
     def pin_judgments(s,evs,X,h,ch,kind='full'): return super().pin_judgments([j for j in evs if not s.cross(j)],X,h,ch,kind)
     def block_marks(s,R,X,b,ch=None,kind='full',every=False):
         ch=ch or s.line(R); h=len(s.back(b))-1; evs=[j for j in s.reports(b,h,R,X,ch) if not s.cross(j)]; out=set()
-        marks=lambda J: s.every_mark(J) if every else set(J['mark'])
+        marks=lambda J: s.closure(J) if every else set(J['mark'])
         for j in evs:
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal': continue

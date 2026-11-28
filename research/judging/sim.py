@@ -499,7 +499,7 @@ def scenarios(M=Model):
     p1=b.propose(s1,[('a',None,1)],obliges=(SO,)); q=b.propose(s2,[('a',None,1)])
     b.say(s1,p1,'approve'); b.evidence(s3,T,'pass',p1,[]); w=b.say(s0,p1,'waive',ob=oid(SO)); b.say(s1,q,'approve'); b.evidence(s3,T,'pass',q,[]); keep=[j for j in b.all()]
     l1=b.land(s0,p1,seen=keep); J=b.judge(q)
-    ok('A182 a proposal carried out only by a block a waiver matched: closed, open bare, marked by the waiver, and by the set-aside of a pass toward its T, an own ruling of its state (P145)',b.status(l1)=='matched' and not J['open'] and J['bare'] and J['mark']=={w,x0})
+    ok('A182 a proposal carried out only by a block a waiver matched: closed, open bare, marked by the waiver alone; the set-aside of a pass on another proposal, which can\'t reach its T, is no own ruling of it (P154)',b.status(l1)=='matched' and not J['open'] and J['bare'] and J['mark']=={w} and x0 is not None)
     O0=ob('main','',None,kinds=('review',),q='p0')
     b=Book(genesis(four,{'charter':C1,'main':MET},[T])); p0=b.propose(s2,[('x',None,1)],obliges=(O0,)); b.say(s1,p0,'approve'); b.evidence(s3,T,'pass',p0,[]); t0=b.evidence(s3,O0,'pass',p0,[]); x0=b.say(s0,t0,'set-aside'); l0=b.land(s0,p0)
     p1=b.propose(s1,[('a',None,1)],obliges=(SO,)); q=b.propose(s2,[('a',None,1)])
@@ -688,7 +688,7 @@ def scenarios(M=Model):
     # the rule is named in every decision under it
     w5=b.say(s2,q5,'waive',ob=oid(RVF)); c5=b.land(s0,q5,X='charter'); J5=b.m.judge(q5,b.m.reach[c5]&~(1<<c5),b.m.blocks[c5].up); p,J=main_p(b)
     ok('A233 a change landed only through a waiver, its review resting on a pass that read what an earlier waiver let in: unknown in force bare, and every decision under the rule it lowered is marked by its waiver',
-       c5 is not None and inf(b,c5) is UNK and J5['states'][oid(RVF)][:2]==('waived',UNK) and w5 in J5['mark'] and J['open'] and J['bare'] is UNK and w5 in J['mark'] and inert_ok(b))
+       c5 is not None and inf(b,c5) is UNK and J5['states'][oid(RVF)][:2]==('waived',UNK) and w5 in J5['mark'] and J['open'] and J['bare'] is UNK and w5 in J['mark'] and w5 in b.m.line_marks(b.ch()) and inert_ok(b))
     # A234: unknown below: a landing whose evidence read the charter after a waiver has an unknown bare status, so its
     # standing obligation binds a later proposal unknown bare, and its own decision's bare side is unknown
     OC=ob('main','',None,kinds=('test',),reads=('charter',)); SOb=ob('main','b','c',kinds=('review',),standing=True,q='b')
@@ -903,8 +903,11 @@ def scenarios(M=Model):
     b=BookR(genesis(NR,{'charter':('all',C1,('met',)),'main':('met',)},[RV])); q9=b.propose(s0,[('seat/s9',None,('seat','ks9',EVERY))],X='charter'); b.say(s1,q9,'approve'); w9=b.say(s2,q9,'waive',ob=oid(RV)); c9=b.land(s0,q9,X='charter')
     p1=b.propose(s1,[('z',None,1)],obliges=(OC,SOb)); b.evidence(s3,OC,'pass',p1,[],heads=(('charter',c9),)); b.evidence(s3,SOb,'pass',p1,[]); l1=b.land(s0,p1)
     p=b.propose(s1,[('a',None,1)]); k=b.evidence(s1,SOb,'pass',p,[]); q=b.propose(s3,[('a',None,1),('f',None,1)]); f=b.evidence(s3,SOb,'fail',q,[(None,'f','f\0','full')]); x=b.say(s0,f,'set-aside'); J=b.judge(p)
-    ok('A272 the same obligation with a set-aside that changes its state nowhere, a pass made on p meeting it: open, unknown bare, the state marked by the waiver alone, since put back it changes nothing as if it binds; the decision differs, so it names the set-aside too, an own ruling of that state (P145)',
-       None not in (l1,k,f,x) and J['states'][oid(SOb)][:3]==('met',UNK,{w9}) and J['open'] and J['bare'] is UNK and J['mark']=={w9,x} and inert_ok(b))
+    ok('A272 the same obligation with a set-aside of a fail on another proposal that can\'t reach p, a pass made on p meeting it: open, unknown bare, the state and the decision marked by the waiver alone; the set-aside is no own ruling of that state (P154)',
+       None not in (l1,k,f,x) and J['states'][oid(SOb)][:3]==('met',UNK,{w9}) and J['open'] and J['bare'] is UNK and J['mark']=={w9} and inert_ok(b))
+    f3=b.evidence(s3,SOb,'fail',p,[],kind='review'); x3=b.say(s0,f3,'set-aside'); J=b.judge(p)
+    ok('A272 and a set-aside of a fail on p of a kind the obligation doesn\'t count: an own ruling of that state, though put back it changes nothing as if it binds, so the state is marked by the waiver alone and the decision names the set-aside too (P145, P154)',
+       None not in (f3,x3) and J['states'][oid(SOb)][:3]==('met',UNK,{w9}) and J['open'] and J['bare'] is UNK and J['mark']=={w9,x3} and inert_ok(b))
     # A273: put back as it applies with rulings, whoever made it: A267 with the pass's set-aside x1 made by s9, a seat only
     # the waiver set, which bare can't rule; and a set-aside of evidence unknown bare, put back, makes nothing unknown
     b=BookR(genesis(NR,{'charter':('all',C1,('met',)),'main':('met',)},[RV,T])); q9=b.propose(s0,[('seat/s9',None,('seat','ks9',EVERY))],X='charter'); b.say(s1,q9,'approve'); w9=b.say(s2,q9,'waive',ob=oid(RV)); c9=b.land(s0,q9,X='charter'); s9=('seat',c9,'s9')
@@ -1058,6 +1061,54 @@ def scenarios(M=Model):
     ok('A292 a landing on a commons only a waiver added: bare it has no version, so its judgment is open, closed bare, marked by the waiver; the block matched, unmatched bare, its marks the waiver',
        None not in (cb,p,l) and m.bare_call(m.version,p,r,m.twin(m.line(r)),1) is None and Jl['open'] and Jl['bare'] is False and Jl['mark']=={w} and Jl['states']=={}
        and b.status(l)=='matched' and m.bstatus(R,'side',bid,b.ch())=='unmatched' and m.block_marks(R,'side',bid,b.ch())=={w} and inert_ok(b))
+    # ---- draft 17: a judgment's closure (P152), and own rulings only of evidence that reaches the proposal (P154)
+    # A302: f4's two set-asides that cancel, on the review of a charter proposal q that sets rule/main from by(s0, approve)
+    # to met; q's block c, made by a seat only a waiver set, is open both ways and not in force bare; p on main differs by
+    # the line. Either set-aside alone inert closes c's decision, so c is no charter block, and p is closed
+    b=BookR(genesis(NR,{'charter':('all',C1,('met',)),'main':('by','s0','approve')},[RV]))
+    q0=b.propose(s0,[('seat/s5',None,('seat','ks5',EVERY+('narrow/review',)))],X='charter'); b.say(s1,q0,'approve'); w0=b.say(s2,q0,'waive',ob=oid(RV)); cw=b.land(s0,q0,X='charter'); s5=('seat',cw,'s5')
+    ch=[('rule/main',b.ch().state['rule/main'],('rule',('met',)))]
+    q=b.propose(s2,ch,X='charter'); b.say(s1,q,'approve'); q2=b.propose(s3,ch+[('n1',None,('note',1))],X='charter'); r_=b.propose(s1,ch+[('n2',None,('note',2))],X='charter')
+    k1=b.evidence(s1,RV,'pass',q,[(None,'rule/main','rule/main\0','full')]); x=b.say(s0,k1,'set-aside')
+    c=b.evidence(s3,RV,'pass',q2,[(None,'rule/main','rule/main\0','full')]); f=b.evidence(s0,RV,'fail',r_,[(None,'n2','n2\0','full')]); y=b.say(s2,f,'set-aside')
+    cb=b.land(s5,q,X='charter'); p=b.propose(s1,[('b',None,1)]); m=b.m; J=b.judge(p); Jc=m.judge(q,m.reach[cb]&~(1<<cb),m.blocks[cb].up) if cb in m.blocks else None
+    ok('A302 two set-asides that cancel in the decision of a charter block not in force bare, its maker a seat only a waiver set: the decision the same both ways and unmarked, and p, open, closed bare, names both through the line\'s closure beside the waiver, and the line\'s marks name them too',
+       None not in (cw,x,y,cb,Jc) and m.inforce(m.blocks[cb]) is False and Jc['open'] and Jc['bare'] and not Jc['mark'] and J['open'] and J['bare'] is False and J['mark']=={w0,x,y} and m.line_marks(b.ch())=={w0,x,y} and inert_ok(b))
+    # A303: the same two set-asides two blocks below: on q1's own O1, so its block B1 is unmatched both ways; q2 on B1
+    # obliges SO2, and its block B2 is matched; p is bound by SO2, its pass set aside. y alone inert matches B1, whose
+    # standing SO1 binds q2 unmet, so B2 is unmatched and p open
+    O1=ob('main','',None,kinds=('test',),q='o1'); SO1=ob('main','d','e',kinds=('test',),standing=True); SO2=ob('main','b','c',kinds=('test',),standing=True)
+    b=BookR(genesis(four,{'charter':('all',C1,('met',)),'main':('met',)},[RV]))
+    q1=b.propose(s1,[('a',None,1)],obliges=(O1,SO1)); b.evidence(s3,SO1,'pass',q1,[]); qc=b.propose(s2,[('a',None,1),('g',None,1)]); r_=b.propose(s3,[('a',None,1),('h',None,1)])
+    c=b.evidence(s2,O1,'pass',qc,[(None,'a','a\0','full')]); f=b.evidence(s0,O1,'fail',r_,[(None,'h','h\0','full')]); y=b.say(s1,c,'set-aside'); x=b.say(s2,f,'set-aside'); l1=b.land(s0,q1)
+    q2=b.propose(s2,[('d',None,1)],obliges=(SO2,)); b.evidence(s3,SO2,'pass',q2,[]); l2=b.land(s0,q2)
+    p=b.propose(s1,[('b',None,1)]); kp=b.evidence(s3,SO2,'pass',p,[]); z=b.say(s2,kp,'set-aside'); m=b.m; J=b.judge(p); r2=m.reach[l2]&~(1<<l2); J2=m.judge(q2,r2,m.line(r2),2)
+    ok('A303 two set-asides that cancel two blocks below: B1 unmatched both ways, B2 matched both ways, its report\'s judgment unmarked; p, closed, open bare, names both through B2\'s closure, which holds B1\'s, beside its own set-aside',
+       None not in (y,x,l1,l2,z) and b.status(l1)=='unmatched' and b.status(l2)=='matched' and J2['open'] and J2['bare'] and not J2['mark'] and {x,y}<=m.closure(J2) and not J['open'] and J['bare'] and J['mark']=={x,y,z} and inert_ok(b))
+    # A307: a set-aside of a fail on q, which makes q's block matched; p doesn't read that block, and the fail can't reach
+    # p's state, so the set-aside is no own ruling of p (P154)
+    O=ob('main','',None,kinds=('review',))
+    b=BookR(genesis(four,{'charter':('all',C1,('met',)),'main':('met',)},[RV,T]))
+    q=b.propose(s1,[('a',None,1)]); b.evidence(s1,T,'pass',q,[]); f=b.evidence(s2,T,'fail',q,[]); x=b.say(s0,f,'set-aside'); l=b.land(s0,q)
+    p=b.propose(s2,[('b',None,1)],obliges=(O,)); b.evidence(s3,T,'pass',p,[]); w=b.say(s3,p,'waive',ob=oid(O)); J=b.judge(p)
+    ok('A307 a set-aside of evidence on another proposal that can\'t reach p\'s state, in a block p doesn\'t read: no own ruling of p, so p, open, closed bare, is marked by its waiver alone',
+       None not in (x,l,w) and b.status(l)=='matched' and J['open'] and J['bare'] is False and J['states'][oid(T)][:3]==('met','met',set()) and J['mark']=={w} and inert_ok(b))
+    f2=b.evidence(s2,T,'fail',p,[],base=G); x2=b.say(s0,f2,'set-aside'); J=b.judge(p); m=b.m
+    ok('A307 and a set-aside of a fail on p made on genesis, which neither is made on p\'s version nor carries there: evidence on the proposal, so an own ruling of its state though it changes nothing, and named beside the waiver',
+       None not in (f2,x2) and not m.made(f2,J['V']) and J['open'] and J['bare'] is False and J['states'][oid(T)][:3]==('met','met',set()) and J['mark']=={w,x2} and inert_ok(b))
+    # A307's third world: bare, an own ruling of evidence unknown bare that could only silence a pass carried here, and
+    # only through its proposed version in doubt: a fail on r, narrowed to g, on a block a seat only a waiver set
+    # reported; a pass on q, narrowed to h, carries to p, both on genesis. As made the fail contradicts nothing here, so
+    # with rulings its set-aside is no own ruling; bare it could silence the pass, so put back it is one, and names it
+    O7=ob('main','',None,kinds=('review',),q='own')
+    b=BookR(genesis(NR,{'charter':('all',C1,('met',)),'main':('met',)},[RV,T]))
+    q9=b.propose(s0,[('seat/s9',None,('seat','ks9',EVERY))],X='charter'); b.say(s1,q9,'approve'); w9=b.say(s2,q9,'waive',ob=oid(RV)); c9=b.land(s0,q9,X='charter'); s9=('seat',c9,'s9')
+    B9=b.land(s9,None,change=[('x9',None,1)]); g0=root_of({})
+    p=b.propose(s1,[('h',None,1)],obliges=(O7,),base=g0); q=b.propose(s2,[('a',None,1),('h',None,1)],base=g0); r_=b.propose(s3,[('g',None,1)])
+    k=b.evidence(s1,T,'pass',q,[(None,'h','h\0','full')],base=G); u=b.evidence(s3,T,'fail',r_,[(None,'g','g\0','full')],base=B9)
+    x=b.say(s0,u,'set-aside'); w=b.say(s3,p,'waive',ob=oid(O7)); m=b.m; J=b.judge(p)
+    ok('A307 bare, a set-aside of evidence unknown bare that could silence a pass carried here only through its version in doubt: no own ruling with rulings, one put back, so the state, met and unknown bare, names it beside the waiver',
+       None not in (B9,k,u,x,w) and m.bare_call(m.unknown_ev,u,T) and not m.bare_call(m.unknown_ev,k,T) and not m.touches(u,T,p,b.R(),J['V']) and J['states'][oid(T)][:3]==('met',UNK,{w9,x}) and J['open'] and J['bare'] is False and J['mark']=={w9,x,w} and inert_ok(b))
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):
@@ -1182,6 +1233,22 @@ class Plain:
         if P and F: return 'disputed',cur
         if F: return 'refuted',cur
         return ('met' if s.count(E,roots,{s.seat(j) for j in P},gone)>=x['t'] else 'unmet'),cur
+    def reaches(s,t,d,p,R,V):
+        """Whether a set-aside of evidence t is an own ruling of obligation d's state for p on V (section 4, P154): t is on
+        p, or made on V or carrying there, or a fail contradicting a pass that carries there."""
+        m=s.m; b=m.E[t].body; x=D(d)
+        if b['p']==p: return True
+        if V is None: return False
+        get=lambda W,of: W[1] if of is None else W[2].get(of)
+        cut=lambda M,lo,hi,v: {n:(y if v=='full' else 1) for n,y in M.items() if inr(n,lo,hi)}
+        def sl(j):
+            e=m.E[j]; bj=e.body
+            return [q[:4] for q in bj['slices']] if 'narrow/'+bj['kind'] in m.grants[e.under]['acts'] and bj['slices'] else [(None,'',None,'full')]+[(Y,'',None,'full') for Y in x['reads']]
+        carry=lambda j,W: not m.E[j].body.get('unpinned') and all(get(m.ats[j],of) is not None for of,_,_,_ in sl(j)) and all(get(W,of) is not None and cut(get(m.ats[j],of),lo,hi,v)==cut(get(W,of),lo,hi,v) for of,lo,hi,v in sl(j))
+        on=lambda j,W: m.ats[j][0]==W[0] and m.ats[j][1]==W[1] and all(W[2].get(Y)==M for Y,M in m.ats[j][2].items())
+        if on(t,V) or carry(t,V): return True
+        passes=[k for k in bits(R) if k!=t and m.E[k].kind=='evidence' and m.E[k].body['ob']==b['ob'] and m.E[k].body['result']=='pass' and not on(k,V) and carry(k,V)]
+        return b['result']=='fail' and any(carry(k,m.ats[t]) or carry(t,m.ats[k]) for k in passes)
     def asides(s,R,ch):
         m=s.m; out={}
         for j in bits(R):

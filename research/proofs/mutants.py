@@ -4,6 +4,8 @@ import model, sim
 SRC=open(__file__.replace('mutants.py','model.py')).read()
 M=[
 # draft 12: the bare certificate per verdict (P146)
+# draft 13: the bare certificate over the bare rule's certified terms (P153), caught by A306
+("            rb=None if t_ is UNKLINE else t_.state.get('rule/'+s.E[p].body['commons'])","            rb=None if t_ is UNKLINE else rule","bare, the certificate over the certified terms of the rule with rulings"),
 ("                    x=s.bare_certified(t,p,R,ch,below,orderer)\n","                    x=s.bare_call(s.judges,t,p,R,t_,below,orderer); x=UNK if x[3] else set(x[2])\n","bare, a certificate unknown only where a voice has no verdict that counts"),
 # the checking algorithm, step by step
 ("        if lid!=s.lid: raise Refused('other-ledger')\n","","genesis need not be the ledger's"),

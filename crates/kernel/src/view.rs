@@ -5,7 +5,7 @@ use crate::charter::CHARTER;
 use crate::event::{Body, Report};
 use crate::flow::Graph;
 use crate::id::Digest;
-use crate::judge::{Judgment, Pass, State, Tri, Version};
+use crate::judge::{Closure, Judgment, Pass, State, Tri, Version, union};
 use crate::ledger::{Ledger, Rejudged};
 use crate::manifest::Root;
 use crate::scope::Range;
@@ -154,6 +154,9 @@ pub(crate) struct Facts {
 /// The version each proposal is judged on, by the proposal and the height it lands at.
 pub(crate) type Versions = BTreeMap<(usize, Option<usize>), Option<Rc<Version>>>;
 
+/// The closures of the blocks below judgments read, by the proposal, the height it lands at and the pass.
+pub(crate) type ReadClosures = BTreeMap<(usize, Option<usize>, Kind), Closure>;
+
 /// Obligations' states with nothing waived or set aside, and the evidence current there.
 pub(crate) type PlainStates = BTreeMap<(Digest, usize, Option<usize>), (State, Vec<usize>)>;
 
@@ -186,9 +189,15 @@ pub struct View<'a> {
     ruled_facts: Option<Rc<Facts>>,
     /// Judgments made at an event that carried a proposal out, by the event and pass.
     pub(crate) landings: RefCell<BTreeMap<(usize, usize, Kind), Rc<Judgment>>>,
+    /// The closures of those its event didn't store, and of judged decisions there, the same way and
+    /// by whether it is one.
+    pub(crate) landed_closures: RefCell<BTreeMap<(usize, usize, Kind, bool), Closure>>,
+    /// Judgments' closures, by their place and the pass set beside them (judging §4, P152).
+    pub(crate) closures: RefCell<BTreeMap<(Place, Kind), Closure>>,
+    /// The closure of the blocks below a judgment reads, by its proposal, the height it lands at, and
+    /// the pass.
+    pub(crate) read: RefCell<ReadClosures>,
     pub(crate) line_marks: OnceCell<BTreeSet<Digest>>,
-    /// The own rulings of every charter block on the line in force bare (judging §4, P142).
-    pub(crate) line_rulings: OnceCell<BTreeSet<Digest>>,
 }
 
 impl<'a> View<'a> {
@@ -246,8 +255,10 @@ impl<'a> View<'a> {
             ruled_view: OnceCell::new(),
             ruled_facts: None,
             landings: RefCell::default(),
+            landed_closures: RefCell::default(),
+            closures: RefCell::default(),
+            read: RefCell::default(),
             line_marks: OnceCell::new(),
-            line_rulings: OnceCell::new(),
         }
     }
 
@@ -516,7 +527,7 @@ impl<'a> View<'a> {
         let again = self.ledger.charter(pin).and_then(|c| c.rejudged.get(block));
         let open = |r: &Rejudged| match r {
             Rejudged::Held => None,
-            Rejudged::Judged(full, half) => Some(match self.mode {
+            Rejudged::Judged(full, half, _) => Some(match self.mode {
                 Mode::Ruled => Tri::known(full.open),
                 Mode::Half => half.as_ref().unwrap_or(full).bare,
                 Mode::Bare => full.bare,
@@ -594,8 +605,11 @@ impl<'a> View<'a> {
         Some(counted.into_iter().map(pair).collect())
     }
 
-    /// The same, bare none where the bare line is unknown, or some verdict's bare currency is, whatever
-    /// its voice (verdicts §5, P146).
+    /// The same, in pairs by position: the i-th holds what the i-th `certified` term of the rule in force
+    /// with rulings counts with rulings, and what the i-th of the rule in force bare counts bare, none
+    /// past a rule's last term (verdicts §5, P153). Bare none where the bare line is unknown, for each
+    /// term of the rule with rulings, or where some verdict of the term has unknown currency bare,
+    /// whatever its voice (P146).
     pub fn counted(
         &self,
         id: &Digest,
@@ -606,9 +620,6 @@ impl<'a> View<'a> {
         let Some(Body::Proposal(proposal)) = self.ledger.record(at).map(|r| &r.event.body) else {
             return None;
         };
-        let Some(rule) = self.tip().and_then(|c| c.text.rules.get(&proposal.commons)) else {
-            return Some(Vec::new());
-        };
         let place = crate::judge::At {
             below: height,
             maker: by.and_then(|by| self.maker(by)),
@@ -618,25 +629,44 @@ impl<'a> View<'a> {
                 .filter_map(|k| self.ledger.record(k).map(|r| r.event.id))
                 .collect()
         };
-        let mut out = Vec::new();
-        for term in rule.certified_terms() {
-            let crate::Rule::Certified { seats, apart, .. } = term else {
-                continue;
+        let terms = |view: &View<'a>| -> Vec<crate::judge::Term<'a>> {
+            let rule = view.tip().and_then(|c| c.text.rules.get(&proposal.commons));
+            let terms = rule.map(|r| r.certified_terms()).unwrap_or_default();
+            let term = |t: &'a crate::Rule| match t {
+                crate::Rule::Certified { seats, apart, .. } => Some(crate::judge::Term {
+                    seats,
+                    apart: *apart,
+                }),
+                _ => None,
             };
-            let term = crate::judge::Term {
-                seats,
-                apart: *apart,
+            terms.into_iter().filter_map(term).collect()
+        };
+        let ruled = terms(self);
+        let counts = |term: Option<&crate::judge::Term>| {
+            let used = term.map(|t| self.judges(*t, at, proposal, place).used);
+            ids(used.unwrap_or_default())
+        };
+        if self.ledger.unknown(self.line) {
+            let unknown = |t| Counted {
+                ruled: counts(Some(t)),
+                bare: None,
             };
-            let bare = (!self.ledger.unknown(self.line))
-                .then(|| self.sibling(Kind::Full).judges(term, at, proposal, place))
-                .filter(|judges| judges.unsure.is_empty())
-                .map(|judges| ids(judges.used));
-            out.push(Counted {
-                ruled: ids(self.judges(term, at, proposal, place).used),
-                bare,
-            });
+            return Some(ruled.iter().map(unknown).collect());
         }
-        Some(out)
+        let sibling = self.sibling(Kind::Full);
+        let bare = terms(sibling);
+        let counts_bare = |term: Option<&crate::judge::Term>| match term {
+            None => Some(BTreeSet::new()),
+            Some(t) => {
+                let judges = sibling.judges(*t, at, proposal, place);
+                judges.unsure.is_empty().then(|| ids(judges.used))
+            }
+        };
+        let pairs = (0..ruled.len().max(bare.len())).map(|i| Counted {
+            ruled: counts(ruled.get(i)),
+            bare: counts_bare(bare.get(i)),
+        });
+        Some(pairs.collect())
     }
 
     /// The first reports a block's first pin on this line judged again, each with its judgment, or none
@@ -648,7 +678,7 @@ impl<'a> View<'a> {
             .filter_map(|(at, r)| {
                 let judged = match r {
                     Rejudged::Held => None,
-                    Rejudged::Judged(j, _) => Some((**j).clone()),
+                    Rejudged::Judged(j, ..) => Some((**j).clone()),
                 };
                 Some((id(*at)?, judged))
             })
@@ -658,34 +688,46 @@ impl<'a> View<'a> {
     /// A block's marks: over its first reports naming a proposal, the marks of each one's own judgment
     /// and, where its first pin judged it again, of that judgment (verdicts §6).
     pub fn marks(&self, block: &Digest) -> BTreeSet<Digest> {
-        self.marks_of(block, Kind::Full, false)
+        self.marks_of(block, Kind::Full)
     }
 
-    /// A block's marks against a pass, and with every: its judgments' every mark, their states' and every
-    /// ruling that could cancel in them too (judging §4, P145).
-    pub(crate) fn marks_of(&self, block: &Digest, kind: Kind, every: bool) -> BTreeSet<Digest> {
+    /// A block's marks against a pass.
+    pub(crate) fn marks_of(&self, block: &Digest, kind: Kind) -> BTreeSet<Digest> {
         let mut out = BTreeSet::new();
-        let mut add = |j: &Judgment| {
-            if every {
-                out.extend(crate::judge::every_mark(j));
-            } else {
-                out.extend(j.mark.iter().copied());
-            }
-        };
         for at in self.reports_of(block) {
             if let Some(judged) = self.landing(at, kind) {
-                add(&judged);
+                out.extend(judged.mark.iter().copied());
             }
         }
         for (_, again) in self.rejudged_of(block) {
-            if let Rejudged::Judged(full, half) = again {
-                match (kind, half) {
-                    (Kind::Half, Some(half)) => add(half),
-                    _ => add(full),
-                }
+            if let Rejudged::Judged(full, half, _) = again {
+                let judged = match (kind, half) {
+                    (Kind::Half, Some(half)) => half,
+                    _ => full,
+                };
+                out.extend(judged.mark.iter().copied());
             }
         }
         out
+    }
+
+    /// A block's closure against a pass: of each of its first reports' judgments and, where its first
+    /// pin judged one again, of that judgment, every mark they give whatever reads them (judging §4,
+    /// P152).
+    pub(crate) fn block_closure(&self, block: &Digest, kind: Kind) -> Closure {
+        let mut parts = Vec::new();
+        for at in self.reports_of(block) {
+            parts.extend(self.landing_closure(at, kind, false));
+        }
+        for (_, again) in self.rejudged_of(block) {
+            if let Rejudged::Judged(.., [full, half]) = again {
+                parts.push(match kind {
+                    Kind::Full => full.clone(),
+                    Kind::Half => half.clone(),
+                });
+            }
+        }
+        union(BTreeSet::new(), parts)
     }
 
     /// Whether a certificate here permits an act (verdicts §6): the actor's next event, a report of the
