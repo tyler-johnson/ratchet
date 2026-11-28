@@ -271,10 +271,16 @@ pub struct Judgment {
     pub open: bool,
     /// Whether it would be, without waivers and set-asides: true, false or unknown.
     pub bare: Tri,
-    /// Where the two differ: the marks of every obligation whose states differ, and every set-aside of a
-    /// ruling on it; and where it was carried out one way only, the marks of the blocks below that make
-    /// its change and are matched one way only.
+    /// Where the two differ: the marks of every obligation whose states differ, every set-aside of a
+    /// ruling on it, and every own ruling of every state, changing it or not; and where it was carried
+    /// out one way only, the marks of the blocks below that make its change and are matched one way only.
     pub mark: BTreeSet<Digest>,
+    /// Every own ruling of every state, either way, changing it or not: with rulings, each obligation's
+    /// waivers and set-asides of evidence toward it that apply; bare, those put back for each obligation
+    /// that binds bare. Two can cancel inside one state, and either alone changes it (judging §4, P145).
+    pub(crate) own: BTreeSet<Digest>,
+    /// With rulings, the set-asides of rulings on its proposal that apply.
+    pub(crate) on: BTreeSet<Digest>,
 }
 
 /// One obligation in one pass.
@@ -286,10 +292,12 @@ pub(crate) struct OnePass {
     pub(crate) current: BTreeSet<Digest>,
     /// Its own waivers, and the set-asides of evidence on it, that apply.
     pub(crate) own: BTreeSet<Digest>,
-    /// Bare, where the line differs: its own waivers and the set-asides of evidence on it, as they apply
-    /// with rulings, where putting them back on the bare line changes its state as if it binds; `None`
-    /// where it has none or they change nothing (judging §4, P132, P136).
-    pub(crate) put_back: Option<BTreeSet<Digest>>,
+    /// Bare: its own waivers and the set-asides of evidence on it, as they apply with rulings, every one,
+    /// changing it or not; a decision that differs names them all (judging §4, P136, P145).
+    pub(crate) back: BTreeSet<Digest>,
+    /// Whether putting those back on the bare line changes its state as if it binds: then its mark
+    /// names them (P132, P136).
+    pub(crate) put_back: bool,
 }
 
 /// A proposal judged once: with rulings, or, bare or half, with none (judging §4).
@@ -323,7 +331,7 @@ impl Judgment {
                 .collect(),
             open: false,
             bare: Tri::Unknown,
-            mark: BTreeSet::new(),
+            ..Judgment::default()
         }
     }
 }
@@ -336,7 +344,8 @@ impl Pass {
             unruled: State::Unknown,
             current: s.current.clone(),
             own: BTreeSet::new(),
-            put_back: None,
+            back: BTreeSet::new(),
+            put_back: false,
         };
         Pass {
             states: self
@@ -388,10 +397,18 @@ impl std::ops::Deref for Landed<'_> {
     }
 }
 
-/// Every mark of a judgment: its decision's and each state's.
-fn every_mark(judged: &Judgment) -> BTreeSet<Digest> {
+/// Every mark of a judgment, wherever it differs or not: its decision's, each state's, and every ruling
+/// that could cancel in it, its states' own rulings and the set-asides of rulings on its proposal (P145).
+pub(crate) fn every_mark(judged: &Judgment) -> BTreeSet<Digest> {
     let states = judged.states.values().flat_map(|s| s.mark.iter());
-    judged.mark.iter().chain(states).copied().collect()
+    let cancel = judged.own.iter().chain(&judged.on);
+    judged
+        .mark
+        .iter()
+        .chain(states)
+        .chain(cancel)
+        .copied()
+        .collect()
 }
 
 /// A slice that evidence is judged by, without its root.
@@ -415,6 +432,9 @@ pub(crate) struct Judges {
     pub(crate) used: BTreeSet<usize>,
     /// Bare, the voices of verdicts whose currency is unknown, but for those with a current one.
     pub(crate) unknown: BTreeSet<Digest>,
+    /// Bare, every verdict whose currency is unknown, whatever its voice: the bare certificate can't be
+    /// said where there is one (verdicts §5, P146).
+    pub(crate) unsure: BTreeSet<usize>,
 }
 
 /// A `certified` term's seats and apart.
@@ -1559,8 +1579,9 @@ impl<'a> View<'a> {
     /// The judgment where neither side landed. An obligation's mark: its own waivers and set-asides where
     /// they change its state; for one that binds one way only, the blocks below that carried it in; and,
     /// where the line differs bare, the line's marks. The decision's: those, every set-aside of a ruling
-    /// on it, every mark in the blocks below it reads, and the line's; and set beside the bare pass, the
-    /// own rulings of the charter blocks on the line in force bare (P142).
+    /// on it, every own ruling of every state either way, changing it or not (P145), every mark in the
+    /// blocks below it reads, and the line's; and set beside the bare pass, the own rulings of the charter
+    /// blocks on the line in force bare (P142).
     fn combine(&self, place: Place, proposal: &Proposal, kind: Kind) -> Judgment {
         let (_, below, ..) = place;
         let ruled = self.pass(place);
@@ -1574,9 +1595,14 @@ impl<'a> View<'a> {
             Kind::Full => self.line_marks().clone(),
             Kind::Half => BTreeSet::new(),
         };
+        // Every own ruling of every state, either way: on an unknown line, those with rulings alone.
+        let ruled_own = ruled.states.values().flat_map(|s| s.own.iter());
+        let bare_own = other.states.values().flat_map(|s| s.back.iter());
         let mut out = Judgment {
             open: ruled.open == Tri::True,
             bare: other.open,
+            own: ruled_own.chain(bare_own).copied().collect(),
+            on: ruled.on.clone(),
             ..Judgment::default()
         };
         let ids: BTreeSet<&Digest> = ruled.states.keys().chain(other.states.keys()).collect();
@@ -1589,8 +1615,8 @@ impl<'a> View<'a> {
                     mark.extend(a.own.iter().copied());
                 }
                 // Or where, put back on the bare line, they change its bare state (P132, P136).
-                if let Some(own) = b.and_then(|b| b.put_back.as_ref()) {
-                    mark.extend(own.iter().copied());
+                if let Some(b) = b.filter(|b| b.put_back) {
+                    mark.extend(b.back.iter().copied());
                 }
                 // Bound one way only.
                 if a.is_none() || b.is_none() {
@@ -1616,6 +1642,8 @@ impl<'a> View<'a> {
                 .flat_map(|s| s.mark.iter().copied())
                 .collect();
             mark.extend(ruled.on.iter().copied());
+            // Every own ruling of every state, changing it or not (P145).
+            mark.extend(out.own.iter().copied());
             mark.extend(line.iter().copied());
             // Every mark in the blocks below that it reads. Those that make its change are among them,
             // so where it was carried out one way only, the marks of the blocks that did it are too.
@@ -1668,8 +1696,9 @@ impl<'a> View<'a> {
     }
 
     /// Carried out by a block naming it, with rulings or bare: each side keeps the judgment of its own
-    /// landing, and a side that didn't land is judged where it stands. Set beside the bare pass, a
-    /// decision that differs names the own rulings of the charter blocks on the line in force bare too.
+    /// landing, and a side that didn't land is judged where it stands. A decision that differs names
+    /// every own ruling of every state of both sides' judgments (P145), and set beside the bare pass the
+    /// own rulings of the charter blocks on the line in force bare too.
     fn landed_judgment(
         &self,
         place: Place,
@@ -1684,9 +1713,13 @@ impl<'a> View<'a> {
             self.landing(ev, kind).unwrap_or_else(made)
         };
         if with.is_some() && with == without.at() {
-            let states = with.and_then(|ev| self.landing(ev, kind));
+            let Some(landed) = with.and_then(|ev| self.landing(ev, kind)) else {
+                return Judgment::default();
+            };
             return Judgment {
-                states: states.map(|j| j.states.clone()).unwrap_or_default(),
+                states: landed.states.clone(),
+                own: landed.own.clone(),
+                on: landed.on.clone(),
                 ..Judgment::default()
             };
         }
@@ -1705,6 +1738,9 @@ impl<'a> View<'a> {
                 Landing::At(_) => Tri::False,
                 _ => bare.bare,
             },
+            // Each side's judgment's own rulings: where it landed unknown bare, that side has none.
+            own: ruled.own.union(&bare.own).copied().collect(),
+            on: ruled.on.clone(),
             ..Judgment::default()
         };
         let ids: BTreeSet<&Digest> = ruled.states.keys().chain(bare.states.keys()).collect();
@@ -1737,6 +1773,7 @@ impl<'a> View<'a> {
             if !matches!(without, Landing::At(_)) {
                 mark.extend(bare.mark.iter().copied());
             }
+            mark.extend(out.own.iter().copied());
             mark.extend(self.read_marks(proposal, None, kind));
             if kind == Kind::Full {
                 mark.extend(self.line_rulings().iter().copied());
@@ -2050,8 +2087,8 @@ impl<'a> View<'a> {
                 (state, unruled) = (State::Unknown, State::Unknown);
             }
             // On the bare line, its own rulings put back as they apply with rulings, whoever made them:
-            // those rulings, where they change its state as if it binds.
-            let put_back = if put_back {
+            // every one, and whether they change its state as if it binds.
+            let (back, put_back) = if put_back {
                 let with = self.ruled();
                 let (aside, waivers) = (with.asides_of(d), waivers_of(with));
                 let waived = !waivers.is_empty();
@@ -2059,12 +2096,12 @@ impl<'a> View<'a> {
                     let back = self.state(d, p, proposal, &version, &aside, waived).0;
                     back.unknowns_as_one() != binds
                 };
-                ((!aside.is_empty() || waived) && changes()).then(|| {
-                    let own = aside.values().flatten();
-                    self.ids(waivers.iter().chain(own).copied())
-                })
+                let own = aside.values().flatten();
+                let back = self.ids(waivers.iter().chain(own).copied());
+                let put_back = (!aside.is_empty() || waived) && changes();
+                (back, put_back)
             } else {
-                None
+                (BTreeSet::new(), false)
             };
             let own = self.ids(waivers.into_iter().chain(aside.into_values().flatten()));
             let current = self.ids(current);
@@ -2075,6 +2112,7 @@ impl<'a> View<'a> {
                     unruled,
                     current,
                     own,
+                    back,
                     put_back,
                 },
             );
@@ -2281,8 +2319,12 @@ impl<'a> View<'a> {
         let bare = self.mode == Mode::Bare;
         let mut gone = self.apart(term.apart, p, proposal);
         gone.extend(at.maker);
-        let (mut voices, mut used, mut unknown) =
-            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let (mut voices, mut used, mut unknown, mut unsure) = (
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
         let open = if ruled {
             Tri::known(self.judgment_as(p, at.below, None, true).open)
         } else {
@@ -2339,6 +2381,7 @@ impl<'a> View<'a> {
             if !truth.but_result {
                 if bare && truth.bare_but_result != Tri::False {
                     unknown.insert(voice);
+                    unsure.insert(k);
                 }
                 continue;
             }
@@ -2363,6 +2406,7 @@ impl<'a> View<'a> {
                     continue;
                 }
                 unknown.insert(voice);
+                unsure.insert(k);
                 continue;
             }
             // Bare, one judged by what a charter ruling changed, or whose judged decision bare in its own
@@ -2373,6 +2417,7 @@ impl<'a> View<'a> {
                     || bare && self.vunknown(k, verdict, &proposal.commons))
             {
                 unknown.insert(voice);
+                unsure.insert(k);
                 continue;
             }
             if Some(verdict.at) != onto {
@@ -2396,6 +2441,7 @@ impl<'a> View<'a> {
             gone,
             used,
             unknown,
+            unsure,
         }
     }
 

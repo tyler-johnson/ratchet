@@ -1,4 +1,4 @@
-"""The rules of docs/judging.md, draft 15: obligations, evidence, rulings, counting and the rule language. Built on
+"""The rules of docs/judging.md, draft 16: obligations, evidence, rulings, counting and the rule language. Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -649,13 +649,26 @@ class Model(B.Model):
         for h,x in enumerate(s.chain(R,X,ch)[0][1:below],1):
             if hit(h,x) and s.status(R,X,x,ch)!=s.bstatus(R,X,x,ch,kind): out|=s.block_marks(R,X,x,ch,kind)
         return out
+    @staticmethod
+    def own_all(Jr,Jb):
+        """Every own ruling of every state of a judgment, either way: with rulings, each obligation's waivers and
+        set-asides of evidence toward it that apply; bare, those put back (P136), as they apply with rulings, for each
+        obligation that binds bare. Two of them can cancel inside one state, which is then the same both ways, and either
+        alone changes it; a decision that differs names them all (P145)."""
+        return set().union(set(),*Jr['own'].values())|set().union(set(),*Jb.get('ball',{}).values())
+    @staticmethod
+    def every_mark(J):
+        """Every mark a judgment holds, wherever it differs or not: its decision's, its states', and every ruling that
+        could cancel in it, its states' own rulings and the set-asides of rulings on its proposal (P145)."""
+        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))
     def full_marks(s,R,X,b,ch,kind='full'):
-        """Every mark in a block's first reports' judgments, of their decisions and of their states."""
+        """Every mark in a block's first reports' judgments, of their decisions and of their states, and every ruling that
+        could cancel in them (every_mark)."""
         ch=ch or s.line(R); h=len(s.back(b))-1; out=set()
         for j in s.reports(b,h,R,X,ch):
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal': continue
-            r=s.reach[j]&~(1<<j); J=s.rjudge(p,r,s.line(r),h,j,kind); out|=set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))
+            r=s.reach[j]&~(1<<j); out|=s.every_mark(s.rjudge(p,r,s.line(r),h,j,kind))
         return out
     def read_marks(s,p,R,ch,below,kind='full'):
         """For a marked decision: the marks anywhere in the judgments of the blocks below that it reads, one making its
@@ -707,11 +720,12 @@ class Model(B.Model):
         s.obligations(p,R,ch,below); return s.memo.get(('unsure',p,R,ch.at,below),set())
     # ---- evidence
     def version(s,p,R,ch,below=None):
-        """What a proposal is judged on: at landing the block before, otherwise its own base."""
+        """What a proposal is judged on: at landing the block before, otherwise its own base. None where the commons isn't
+        pinned, at a landing too: bare, a commons only a ruling added has no chain (A227, A292, P147)."""
         b=s.E[p].body; X=b['commons']
         if X=='charter': M=ch.state
-        elif below is not None:
-            c=s.chain(R,X,ch)[0]                                               # bare, the chain can be shorter: no version
+        elif below is not None:                                              # bare, the commons unpinned (A227) or the chain shorter: no version
+            c=s.chain(R,X,ch)[0] if X in ch.pins else []
             M=s.manifest(c[below-1]) if len(c)>=below else None
         else: M=next((s.manifest(x) for x in s.chain(R,X,ch)[0][::-1] if s.manifest(x) is not None and root_of(s.manifest(x))==b['base']),None) if X in ch.pins else None
         prop=None if M is None else apply(M,b['change'])
@@ -848,7 +862,7 @@ class Model(B.Model):
         if key in s.memo: return s.memo[key]
         Lr=Lb=None
         if below is None and not here: Lr=s.landed_at(p,R,ch); Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)   # Lb UNK: whether it landed bare is unknown
-        if 'held' in (Lr,Lb): out=dict(states={},own={},on=set(),open=False,bare=False,mark=set(),done=False,V=None,below=below,x=x)   # judges none
+        if 'held' in (Lr,Lb): out=dict(states={},own={},on=set(),ownall=set(),open=False,bare=False,mark=set(),done=False,V=None,below=below,x=x)   # judges none
         else: out=s.combine(p,R,ch,below,here,x,kind) if Lr is None and Lb is None else s.landed_judgment(p,R,ch,Lr,Lb,x,kind)
         if kind=='full' and not same: out=s.overlay(out,s.jd(p,R,ch,below,here,x,'half'))
         s.memo[key]=out; return out
@@ -865,7 +879,7 @@ class Model(B.Model):
         rulings, current evidence)."""
         key=('judge1',p,R,ch.at,below,here,x)
         if key in s.memo: return s.memo[key]
-        X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X); out=dict(states={},own={},bown={},on=set(),open=False,done=False,V=None,below=below,x=x,nm=set())
+        X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X); out=dict(states={},own={},bown={},ball={},on=set(),open=False,done=False,V=None,below=below,x=x,nm=set())
         if not s.can_judge(ch): s.memo[key]=out; return out
         if below is None and not here:                                           # carried out by its own block: as it landed
             ev=s.landed_at(p,R,ch)
@@ -885,6 +899,7 @@ class Model(B.Model):
             if s.BARE and not s.HALF and not s.inert:                               # on the bare line: its own rulings put back
                 ta,wb,ob_=s.own_rulings(p,i,R,ch)                                    # as they apply with rulings (P136)
                 if ob_:
+                    out['ball'][i]=ob_                                                   # each one, changing it or not: a differing decision names them (P145)
                     sb=s.state(d,p,R,ch,V,ta,bool(wb))[0]                              # both as if it binds, where that is unsure
                     if (UNK if sb is UNKNM else sb)!=binds: out['bown'][i]=ob_
         if rule is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out
@@ -896,13 +911,14 @@ class Model(B.Model):
         """A bare judgment on a line that is unknown: nothing in it can be said."""
         return dict(Jr,states={i:(UNK,UNK)+tuple(v[2:]) for i,v in Jr['states'].items()},open=UNK,done=UNK,own={},on=set())
     def combine(s,p,R,ch,below,here,x,kind='full'):
-        """A judgment with rulings and bare, where neither landed. The mark: an obligation's own waivers and set-asides
-        where they change its state, with rulings against all of them left out, or on the bare line against all of them
-        put back (bown, P132); for one that binds one way only, the blocks below that carried it in; where the charter
-        line differs bare, the line's marks."""
+        """A judgment with rulings and bare, where neither landed. A state's mark: an obligation's own waivers and
+        set-asides where they change its state, with rulings against all of them left out, or on the bare line against all
+        of them put back (bown, P132); for one that binds one way only, the blocks below that carried it in; where the
+        charter line differs bare, the line's marks. Where the decision differs, its mark has every state's, and every own
+        ruling of every state either way, changing it or not (ownall, P145), with the rest section 4 lists."""
         Jr=s.judge1(p,R,ch,below,here,x); Jb=s.mode_call(kind,s.judge1,p,R,ch,below,here,x); lm=s.line_marks(ch) if kind=='full' else set()
         if Jb is UNK: Jb=s.unknown_judgment(Jr)
-        out=dict(Jr,states={},bare=Jb['open'],mark=set())
+        out=dict(Jr,states={},bare=Jb['open'],mark=set(),ownall=s.own_all(Jr,Jb))
         for i in sorted(set(Jr['states'])|set(Jb['states'])):
             a=Jr['states'].get(i); b=Jb['states'].get(i); st=a[0] if a else None; bare=b[0] if b else None; mk=set()
             if st!=bare:
@@ -912,22 +928,23 @@ class Model(B.Model):
                 mk|=lm                                                                    # the charter line differs bare
             out['states'][i]=(st,bare,mk,a[2] if a else b[2])
         if out['open']!=out['bare']:
-            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)|(s.line_rulings(ch) if kind=='full' else set())
+            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)|(s.line_rulings(ch) if kind=='full' else set())
             if Jr['done']!=Jb['done']: out['mark']|=s.differing(R,s.E[p].body['commons'],ch,below,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)
         return out
     def landed_judgment(s,p,R,ch,Lr,Lb,x,kind='full'):
         """Carried out by a block naming it, with rulings or bare: each side keeps the judgment of its own landing, the bare
-        one found by bare statuses, and a side that didn't land is judged where it stands."""
+        one found by bare statuses, and a side that didn't land is judged where it stands. Where they differ, the mark
+        names every own ruling of every state of both sides' judgments (P145)."""
         if Lr==Lb: return dict(s.judge_at(s.ctx_of(p,Lr),x,kind),open=False,bare=False,mark=set(),landed=(Lr,Lb))
         here=lambda: s.jd(p,R,ch,None,True,x,kind)
         Jr=s.judge_at(s.ctx_of(p,Lr),x,kind) if Lr is not None else here()
         Jb=dict(states={i:(UNK,UNK,set(),v[3]) for i,v in Jr['states'].items()},bare=UNK,mark=set()) if Lb is UNK else s.judge_at(s.ctx_of(p,Lb),x,kind) if Lb is not None else here()
         D=s.landing_marks(p,R,ch,kind)
-        out=dict(Jr,states={},open=Jr['open'] if Lr is None else False,bare=Jb['bare'] if Lb is None or Lb is UNK else False,mark=set(),landed=(Lr,Lb))
+        out=dict(Jr,states={},open=Jr['open'] if Lr is None else False,bare=Jb['bare'] if Lb is None or Lb is UNK else False,mark=set(),landed=(Lr,Lb),ownall=set(Jr.get('ownall',()))|set(Jb.get('ownall',())))
         for i in sorted(set(Jr['states'])|set(Jb['states'])):
             a=Jr['states'].get(i); b=Jb['states'].get(i); st=a[0] if a else None; bare=b[1] if b else None
             out['states'][i]=(st,bare,(set(a[2]) if a else set())|(set(b[2]) if b else set())|D if st!=bare else set(),a[3] if a else b[3])
-        if out['open']!=out['bare']: out['mark']=D|(Jr['mark'] if Lr is None else set())|(Jb['mark'] if Lb is None or Lb is UNK else set())|s.read_marks(p,R,ch,None,kind)|(s.line_rulings(ch) if kind=='full' else set())
+        if out['open']!=out['bare']: out['mark']=D|(Jr['mark'] if Lr is None else set())|(Jb['mark'] if Lb is None or Lb is UNK else set())|out['ownall']|s.read_marks(p,R,ch,None,kind)|(s.line_rulings(ch) if kind=='full' else set())
         return out
     def landing_marks(s,p,R,ch,kind='full'):
         """Where a proposal's landing differs bare: the marks of the blocks that make its change whose status and bare

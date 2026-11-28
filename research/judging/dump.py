@@ -180,8 +180,8 @@ if __name__=='__main__':
     W=[dict(export(m,ev,g),scenario=i<len(books)) for i,(m,ev,g,_) in enumerate(worlds)]
     A=[answers(m,r) for m,_,_,r in worlds]
     obs={i:dict(D(d)) for i,d in DEFS.items()}
-    with open(sys.argv[3],'w') as f: f.write('{"obligations":'+json.dumps(obs,separators=(',',':'))+',\n"worlds":[\n'+',\n'.join(json.dumps(w,separators=(',',':')) for w in W)+'\n]}\n')
+    with open(sys.argv[3],'w',newline='\n') as f: f.write('{"obligations":'+json.dumps(obs,separators=(',',':'))+',\n"worlds":[\n'+',\n'.join(json.dumps(w,separators=(',',':')) for w in W)+'\n]}\n')
     if len(sys.argv)>4:
-        with open(sys.argv[4],'w') as f: f.write('[\n'+',\n'.join(json.dumps(a,separators=(',',':'),default=unknown) for a in A)+'\n]\n')
+        with open(sys.argv[4],'w',newline='\n') as f: f.write('[\n'+',\n'.join(json.dumps(a,separators=(',',':'),default=unknown) for a in A)+'\n]\n')
     J=sum(len(q['answer']['judged']) for a in A for q in a['queries'] if q.get('answer'))+sum(len(a['landings'])+len(a['charters']) for a in A)
     print(len(books),'scenario worlds,',sum(v for _,v in held),'of',len(held),'scenarios holding;',len(W),'worlds,',sum(len(w['events']) for w in W),'events,',sum(len(a['refused']) for a in A),'refused,',J,'judgments')

@@ -141,8 +141,8 @@ M=[
 ("            if name.startswith('seat/') and name[5:] in t.live: t.ends[t.live.pop(name[5:])]=None","            if False: t.ends[t.live.pop(name[5:])]=None","bare, a seat a block in force bare removes stays live"),
 ("Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)   #",'Lb=Lr   #','the bare landing is the landing with rulings'),
 ("                mk|=lm                                                                    # the charter line differs bare","                pass","a state the charter line changes is unmarked"),
-("|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|s.read_marks(p,R,ch,below,kind)","a decision the charter line changes names only its own rulings"),
-("|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|lm","rulings below that cancel go unnamed"),
+("|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|out['ownall']|s.read_marks(p,R,ch,below,kind)","a decision the charter line changes names only its own rulings"),
+("|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)","|Jr['on']|out['ownall']|lm","rulings below that cancel go unnamed"),
 ("                if a is not None and a[0]!=a[1]: mk|=Jr['own'][i]","                if a is not None and b is not None and a[0]!=a[1]: mk|=Jr['own'][i]","a one-way obligation's own rulings go unnamed"),
 ("        if kind=='full' and not same: out=s.overlay(out,s.jd(p,R,ch,below,here,x,'half'))","        pass","marks found only against the bare line"),
 ('                if p is not None and s.inforce(c) is not True: out|=','                if False: out|=','the charter line has no marks'),
@@ -214,6 +214,14 @@ M=[
 ("|lm|s.read_marks(p,R,ch,below,kind)|(s.line_rulings(ch) if kind=='full' else set())","|lm|s.read_marks(p,R,ch,below,kind)","a decision names no own ruling of a charter block in force bare"),
 ("|s.read_marks(p,R,ch,None,kind)|(s.line_rulings(ch) if kind=='full' else set())","|s.read_marks(p,R,ch,None,kind)","a landed decision names no own ruling of a charter block in force bare"),
 ("out|=set().union(set(),*J['own'].values())|set(J['on'])","out|=set().union(set(),*J['own'].values())","a charter block's own rulings without set-asides of rulings on its proposal"),
+# draft 16: every own ruling of every state of a differing decision, and of what it reads below (P145); no version at a
+# landing on a commons the bare charter lacks (P147)
+("|Jr['on']|out['ownall']|lm|","|Jr['on']|lm|","a differing decision names only the own rulings that change a state"),
+("|out['ownall']|s.read_marks(p,R,ch,None,kind)","|s.read_marks(p,R,ch,None,kind)","a differing landed decision names only the own rulings that change a state"),
+("        return set().union(set(),*Jr['own'].values())|set().union(set(),*Jb.get('ball',{}).values())","        return set().union(set(),*Jr['own'].values())","bare, own rulings put back that change nothing go unnamed"),
+("        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))","        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('on',()))","the blocks below without their own rulings that change nothing"),
+("        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))","        return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))","the blocks below without the set-asides of rulings on their proposals"),
+("            c=s.chain(R,X,ch)[0] if X in ch.pins else []","            c=s.chain(R,X,ch)[0]","bare, a landing on a commons the bare charter lacks has a version"),
 ]
 # Deleted for draft 10 as equivalent, argued: a charter block whose bare decision is unknown taken as in force, or as a
 # checkpoint, where the line before it is as it is (_twin's first branch). There every charter block before it is its own

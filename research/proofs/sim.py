@@ -564,6 +564,29 @@ def scenarios(P=model):
     ok('A287 a judge who signed the rule the bare charter has, after a waiver landed another: the decision proof gives it open, null bare, marked by the waiver; landed, the status proof says matched, its bare status null, and claiming it known unmatched bare is refused',
        None not in (cb,v,z,l,z2) and m.true(v) is False and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][:2]==(True,None) and m.ids[w] in d[0][3][2]
        and acc(b.check(st)) and r_[0]==0 and r_[1] is None and b.check(lie)==('refused','differs'))
+    # ---- draft 12
+    # A291: verdicts A291 as proofs. Under certified(1, met) a pass, set aside; s2 signs closed truthfully, then open,
+    # false with rulings only by its result, of unknown currency bare. The decision proof's bare certificate is null; the
+    # list of the one verdict that counts bare, as draft 11 gave it, is refused
+    b=Bk(genesis(J4,{'charter':RC,'main':cert(1,('met',))},[RV,T_])); m=b.m
+    p=b.propose(s1,[('a',None,1)]); k=b.evidence(s0,T_,'pass',p,[]); x=b.say(s2,k,'set-aside'); v1=b.verdict(s2,p); v2=b.verdict(s2,p,lie='flip')
+    z=b.say(s3,p,'note'); dec=b.prove([z],('decision',p)); d=result(dec)
+    side=lambda S: S[:3]+(S[3][:5]+((m.ids[v1],),),) if S[0]=='judged' else S
+    lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
+    ok('A291 a voice with a verdict that counts bare and another of unknown currency: the decision proof gives it closed, open bare, its bare certificate null; claiming the one verdict known is refused',
+       None not in (k,x,v1,v2,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][:2]==(False,True) and d[0][3][5] is None and b.check(lie)==('refused','differs'))
+    # A292: judging A292 as proofs. A waiver lands commons/side, which genesis lacks; p on side lands at height 1. Bare
+    # the landing has no version: the status proof says matched, unmatched bare, its marks the waiver, and the report's
+    # judgment open, closed bare, marked by it. Draft 11's answer, open bare and unmarked, is refused
+    b=Bk(genesis(J4,{'charter':RC,'main':('met',),'side':('met',)},[RV])); m=b.m
+    q=b.propose(s0,[('commons/side',None,('commons',))],X='charter'); b.say(s1,q,'approve'); w=b.say(s2,q,'waive',ob=oid(RV))
+    ch=b.ch(); new=P.V.J.apply(ch.state,[('commons/side',None,('commons',))])
+    cb=b.put(s0,'block',dict(commons='charter',prev=ch.at,change=(('commons/side',None,('commons',)),),root=P.V.J.root_of(new),proposal=q,pins={'main':G,'side':G}))
+    p=b.propose(s1,[('a',None,1)],X='side'); l=b.land(s0,p,X='side'); z=b.say(s3,p,'note'); st=b.st(l,[z]); r_=result(st)
+    old=lambda F: (F[0],F[1],(F[2][0],True,())+F[2][3:],F[3])
+    lie=restate(st,r_[:4]+((old(r_[4][0]),),())+r_[6:])
+    ok('A292 a landing on a commons only a waiver added: the status proof says matched, unmatched bare, marked by the waiver, the report open, closed bare; draft 11\'s answer, open bare and unmarked, is refused',
+       None not in (cb,l,z) and acc(b.check(st)) and r_[:2]==(0,1) and r_[5]==(m.ids[w],) and r_[4][0][2][:3]==(True,False,(m.ids[w],)) and b.check(lie)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

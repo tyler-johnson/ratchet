@@ -122,12 +122,11 @@ def here(m,p,R,c,below=None,o=None,stripped=False):
     return out
 def certs(m,p,R,c,below,o):
     """For each certified term of the rule in force, in order, the verdicts counted with rulings and bare; bare,
-    "unknown" where the bare line is, or some verdict's bare currency is."""
+    "unknown" where the bare line is, or some verdict's bare currency is, whatever its voice (P146)."""
     rule=c.state.get('rule/'+m.E[p].body['commons'])
     if rule is None: return []
     def bare(t):
-        if m.twin(c) is model.UNKLINE: return 'unknown'
-        x=m.bare_call(m.judges,t,p,R,m.twin(c),below,o); return 'unknown' if x[3] else sorted(x[2])
+        x=m.bare_certified(t,p,R,c,below,o); return 'unknown' if x is model.UNK else sorted(x)
     return [[sorted(m.judges(t,p,R,c,below,o)[2]),bare(t)] for t in sim.terms(rule[1])]
 def actors(m,R,c):
     """Who might act: the live seats, and the shares in the set."""
@@ -302,9 +301,9 @@ if __name__=='__main__':
     W=[dict(export(m),scenario=i<scen) for i,m in enumerate(ms)]
     A=[answers(m,random.Random(i),twins.get(i)) for i,m in enumerate(ms)]
     obs={i:dict(D(d)) for i,d in DEFS.items()}
-    with open(sys.argv[3],'w') as f: f.write('{"obligations":'+json.dumps(obs,separators=(',',':'))+',\n"worlds":[\n'+',\n'.join(json.dumps(w,separators=(',',':')) for w in W)+'\n]}\n')
+    with open(sys.argv[3],'w',newline='\n') as f: f.write('{"obligations":'+json.dumps(obs,separators=(',',':'))+',\n"worlds":[\n'+',\n'.join(json.dumps(w,separators=(',',':')) for w in W)+'\n]}\n')
     if len(sys.argv)>4:
-        with open(sys.argv[4],'w') as f: f.write('[\n'+',\n'.join(json.dumps(a,separators=(',',':'),default=unknown) for a in A)+'\n]\n')
+        with open(sys.argv[4],'w',newline='\n') as f: f.write('[\n'+',\n'.join(json.dumps(a,separators=(',',':'),default=unknown) for a in A)+'\n]\n')
     Jn=sum(len(q['answer']['judged']) for a in A for q in a['queries'] if q.get('answer'))+sum(len(a['landings'])+len(a['charters']) for a in A)
     pins=sum(len(v) for a in A for q in a['queries'] if q.get('answer') for X in q['answer']['pins'].values() for v in X.values())
     print(scen,'scenario worlds,',sum(v for _,v in sc),'of',len(sc),'scenarios and',sum(v for _,v in js),'of',len(js),'judging scenarios holding;',len(W),'worlds,',

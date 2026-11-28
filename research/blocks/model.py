@@ -3,6 +3,7 @@ name); other grants are the index of a share event. Contents stand for their dig
 import hashlib
 G='genesis'
 ACTS=('order','propose','rule')
+MAX_SEEN=64                                  # formats section 3: an event names at most 64 others it has seen
 def digest(*x): return hashlib.sha256(repr(x).encode()).hexdigest()[:16]
 def root_of(m): return digest('root',tuple(sorted(m.items())))
 def block_id(b): return digest('block',b['commons'],b['height'],b['prev'],b['root'],b['outside'])
@@ -59,6 +60,7 @@ class Model:
     def admit(s,e):
         n=len(s.E); s.E.append(None); s.reach.append(0)
         if any(not(isinstance(x,int) and 0<=x<n and s.E[x] is not None) for x in s.refs(e)) or e.under not in s.grants: return None
+        if len(set(e.seen)-{e.prev})>MAX_SEEN: return None                  # more than formats lets an event list
         if e.prev is None:
             if e.seq!=0: return None
         elif s.E[e.prev].under!=e.under or s.E[e.prev].seq+1!=e.seq: return None

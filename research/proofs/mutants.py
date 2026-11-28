@@ -3,6 +3,8 @@ import os, sys, types
 import model, sim
 SRC=open(__file__.replace('mutants.py','model.py')).read()
 M=[
+# draft 12: the bare certificate per verdict (P146)
+("                    x=s.bare_certified(t,p,R,ch,below,orderer)\n","                    x=s.bare_call(s.judges,t,p,R,t_,below,orderer); x=UNK if x[3] else set(x[2])\n","bare, a certificate unknown only where a voice has no verdict that counts"),
 # the checking algorithm, step by step
 ("        if lid!=s.lid: raise Refused('other-ledger')\n","","genesis need not be the ledger's"),
 ("        if any(w[0][0]!=lid for w in evs): raise Refused('other-ledger')","        pass","events of another ledger"),

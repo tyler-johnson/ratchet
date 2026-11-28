@@ -4,6 +4,7 @@ import sim
 from model import G, Model, bits, root_of
 SRC=open(__file__.replace('mutants.py','model.py')).read()
 M=[
+("if len(set(e.seen)-{e.prev})>MAX_SEEN: return None","pass","an event lists any number of events it has seen"),
 ("if c.up is not top: top=None; break","pass","two lines may meet"),
 ("if s.line(m) is None: return None ","if False: return None ","an event may stand on two lines"),
 ("if at!=G and not (m>>at)&1: return None ","pass ","a seat acts without its block in reach"),

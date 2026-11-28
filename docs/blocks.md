@@ -255,6 +255,7 @@ Voting machinery this size is a consensus protocol, and a partial one.
 **Checked.** A second implementation, written from each draft's text by someone who never saw the model,
 agreed with it on refusals, lines, chains, halts, levels and open decisions, except where the text was unclear;
 each of those is now settled in the text. The Rust kernel agreed with the model on 3,000 worlds and 632,618
-levels, under the decisions above; it is now checked against the judging model, whose worlds grow from this one's. The model's tests catch 84 of 86 deliberately broken rules, 14 of them only with hand-built scenarios, and the
-other two change nothing, each argued in `research/blocks/mutants.py`. Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
+levels, under the decisions above; it is now checked against the judging model, whose worlds grow from this one's. The model's tests catch 85 of 87 deliberately broken rules, 15 of them only with hand-built scenarios, and the
+other two change nothing, each argued in `research/blocks/mutants.py`. The model refuses an event that lists more than
+64 events it has seen, as [formats](formats.md) §3 does ([decisions](decisions.md) P151). Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
 and each now runs as intended or is a stated limit.

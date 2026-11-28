@@ -29,12 +29,12 @@ Software is the first domain.
 | [docs/blocks.md](docs/blocks.md) | The charter, lines and forks, what an event is worth, other commons. Proposed as normative |
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
-| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 11 |
+| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 12 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
 | [docs/any-project.md](docs/any-project.md) | Work beyond engineering: what holds up, what breaks |
-| [docs/person-signing.md](docs/person-signing.md) | One way to hold a key: a phone |
+| [docs/person-signing.md](docs/person-signing.md) | How strongly a key stands for a person: identity, key and sight grades, levels 0 to 5, and a phone signer |
 | [docs/scenarios.md](docs/scenarios.md) | The settings and attacks the design must handle; the simulator's specification |
 | [docs/decisions.md](docs/decisions.md) | What's decided, what's proposed, what's open |
 | [docs/prior-art.md](docs/prior-art.md) | What others do, with what we checked and what we haven't |

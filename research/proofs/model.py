@@ -1,4 +1,4 @@
-"""The rules of docs/proofs.md, draft 11: complete proofs, their bytes, and their checker. Built on
+"""The rules of docs/proofs.md, draft 12: complete proofs, their bytes, and their checker. Built on
 research/verdicts/model.py, loaded as it is into a private copy (which loads the judging and blocks models the same way),
 so nothing there changes. Some of its rules are taught here, in this copy only, as the bytes have them: a report naming
 another commons' proposal is judged nowhere (proofs section 13 proposes it for verdicts section 6); a vouch's seat is no
@@ -141,7 +141,7 @@ def reads_wire(pool,x):
     if not isinstance(led,str) or kind not in NEEDS or not isinstance(b,dict): return False
     if not isinstance(u,str): return False
     if not isinstance(seq,int) or isinstance(seq,bool) or seq<0 or prev is not None and not isinstance(prev,str): return False
-    if not isinstance(seen,tuple) or not all(isinstance(y,str) for y in seen) or list(seen)!=sorted(set(seen)): return False   # rising, none twice
+    if not isinstance(seen,tuple) or not all(isinstance(y,str) for y in seen) or list(seen)!=sorted(set(seen)) or len(seen)>64: return False   # rising, none twice, at most 64 (formats section 3)
     need=NEEDS[kind]|(({'pins'} if b.get('commons')=='charter' else {'height','outside'}) if kind=='block' else set())
     if not need<=set(b)<=need|MAY.get(kind,set()): return False
     if kind in('proposal','block') and not rises(b['change']): return False         # formats section 5: names rising
@@ -243,7 +243,7 @@ class Model(V.Model):
     def pin_judgments(s,evs,X,h,ch,kind='full'): return super().pin_judgments([j for j in evs if not s.cross(j)],X,h,ch,kind)
     def block_marks(s,R,X,b,ch=None,kind='full',every=False):
         ch=ch or s.line(R); h=len(s.back(b))-1; evs=[j for j in s.reports(b,h,R,X,ch) if not s.cross(j)]; out=set()
-        marks=lambda J: set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values())) if every else set(J['mark'])
+        marks=lambda J: s.every_mark(J) if every else set(J['mark'])
         for j in evs:
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal': continue
@@ -263,8 +263,9 @@ class Model(V.Model):
             rb=None if t_ is UNKLINE else t_.state.get('rule/'+s.E[p].body['commons'])   # bare, the rule of the bare line
             if rb is not None and s.can_judge(t_):
                 for t in cterms(rb[1]):
-                    x=s.bare_call(s.judges,t,p,R,t_,below,orderer); b|=x[2]
-                    if x[3]: b=None; break                                              # a verdict whose currency bare is UNK
+                    x=s.bare_certified(t,p,R,ch,below,orderer)
+                    if x is UNK: b=None; break                                          # any verdict whose currency bare is UNK (P146)
+                    b|=x
             if t_ is UNKLINE: b=None
             s.memo[key]=dict(out,cert=a,certb=b)
         return s.memo[key]

@@ -24,7 +24,10 @@ whatever it signed; its block, rule and version must still be that world's. So a
 closed it there is one whose removal alone changes a result (A268). One false with rulings is as made, judged in that
 world; where it was false only by its result and that world's judged decision in its own reach isn't the one with rulings,
 or false with rulings by its block, rule or version and those are that world's in its own reach, nobody knows what it
-would have signed, so the worlds are built again with each such verdict's result turned over (A275, A279).
+would have signed, so the worlds are built again with each such verdict's result turned over (A275, A279). On the verdicts
+model it compares, besides, every proposal's bare certificate for each certified term of the bare rule, each act's bare
+answer for every live seat and share, and each first report's and charter block's judgment with its maker apart, as
+blocks are judged (P150). A block valid only bare, on an unknown bare line, is a status the model holds as unknown.
 
     python3 oracle.py 1200 1           # worlds for rulings below and worlds for rulings on the charter, in turn
     python3 oracle.py 1200 1 verdicts  # worlds with verdicts among rulings, and worlds for marks at a pin"""
@@ -201,6 +204,31 @@ def worlds(m0,M,inert=False,muted=()):
 def known(vals):
     """What the worlds give: their value where all agree, else UNK."""
     return vals[0] if all(v==vals[0] for v in vals[1:]) else UNK
+def verdicts_extra(m,R,c,Ws,cs,cmp,S):
+    """On the verdicts model, what the judgments above don't hold: for every proposal in R, its bare certificate, the
+    verdicts counted bare for each certified term of the bare rule, null (unknown) where the bare line is unknown or any
+    verdict of that term has unknown currency (proofs section 3, P146); each act's bare answer, for every live seat and
+    share; and the judgment of each first report and charter block in R with its maker apart, as blocks are judged."""
+    def terms(r):
+        if r[0] in('all','any'): return [y for x in r[1:] for y in terms(x)]
+        if r[0]=='changes': return terms(r[3])
+        return [r]+terms(r[4]) if r[0]=='certified' else []
+    t=m.twin(c); props=[p for p in bits(R) if m.E[p].kind=='proposal']
+    for p in props:
+        X=m.E[p].body['commons']; br=None if t is UNKLINE else t.state.get('rule/'+X)
+        if br is not None:
+            wr=[cw.state.get('rule/'+X) for cw in cs]
+            if any(r_!=br for r_ in wr): cmp('rule',br,wr); continue                  # the bare charter is each world's
+            for i,term in enumerate(terms(br[1])):
+                x=m.bare_certified(term,p,R,c,None,None)
+                cmp('certificate',UNK if x is UNK else sorted(x),[sorted(W.judges(term,p,R,cw,None,None)[2]) for W,cw in zip(Ws,cs)])
+        if X!='charter' and X in c.pins:
+            for u in [x for x in c.live.values()]+[j for j in bits(R) if m.E[j].kind=='share' and j in m.grants]:
+                cmp('permit',m.bare_permits(p,R,u),[False if u in W.ghost or u not in W.grants else W.permits(p,R,u) for W in Ws])
+    ctx=[(m.E[j].body['proposal'],m.reach[j]&~(1<<j),m.E[j].body['height'],j) for j in sorted(m.valid) if (R>>j)&1 and m.E[j].body['proposal'] is not None and m.E[m.E[j].body['proposal']].kind=='proposal']
+    ctx+=[(m.E[n].body['proposal'],cb.reach&~(1<<n),None,n) for n,cb in sorted(m.blocks.items()) if (R>>n)&1 and m.E[n].body['proposal'] is not None]
+    for p,r,h,j in ctx:
+        o=m.vo(m.seat_of(j)); cmp('judgment with its maker apart',m.judge(p,r,m.line(r),h,o)['bare'],[W.judge(p,r,W.line(r),h,o)['open'] for W in Ws])
 def compare(m,R,c,contexts,M,stats,bad,w,removals=True):
     S=lambda k,v=True: stats.__setitem__(k,stats.get(k,0)+bool(v)); N=lambda k,n: stats.__setitem__(k,stats.get(k,0)+n)
     S('worlds with verdicts',any(e is not None and e.kind=='verdict' for e in m.E))
@@ -220,8 +248,8 @@ def compare(m,R,c,contexts,M,stats,bad,w,removals=True):
     cs=[x.line(R) for x in Ws]
     for X in c.pins:
         mc=m.bare_chain(R,X,c); cmp('chain',mc,[x.chain(R,X,c2) for x,c2 in zip(Ws,cs)])
-        for bid in (Ws[0].chain(R,X,cs[0])[0][1:] if mc is UNK else mc[0][1:]):
-            cmp('status',m.bstatus(R,X,bid,c),[x.status(R,X,bid,c2) for x,c2 in zip(Ws,cs)])
+        for bid in (Ws[0].chain(R,X,cs[0])[0][1:] if mc is UNK else mc[0][1:]):     # a block valid only bare, on an unknown line: the model holds no body
+            cmp('status',m.bstatus(R,X,bid,c) if bid in m.body else UNK,[x.status(R,X,bid,c2) if bid in x.body else 'no block' for x,c2 in zip(Ws,cs)])
     for i in bits(R):
         bl=m.bare_level(i,R,c); cmp('level',bl,[x.level(i,R,c2) for x,c2 in zip(Ws,cs)])
         S('levels that differ bare',bl is not UNK and bl!=m.level(i,R,c))
@@ -238,6 +266,7 @@ def compare(m,R,c,contexts,M,stats,bad,w,removals=True):
         if m.twin(ch) is UNKLINE: cmp('state',UNK,[0]); continue
         for i in sorted(set(J['states'])|{i for x in J2 for i in x['states']}):
             v=J['states'].get(i); cmp('state',None if v is None else v[1],[x['states'][i][0] if i in x['states'] else None for x in J2])
+    if hasattr(m,'judges'): verdicts_extra(m,R,c,Ws,cs,cmp,S)
     if not removals: return
     for k in rul:                                                                  # a ruling whose removal alone flips a result is named
         W3=worlds(m,M,muted={k})

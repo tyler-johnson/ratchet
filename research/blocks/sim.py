@@ -263,6 +263,9 @@ def scenarios(M=Model):
     for x,y in ((1,2),(2,1)): p=b.pass_(s0,up(x,y)); b.charter(s0,up(x,y),p)
     p=b.pass_(s0,up(1,2))
     ok('a change undone can be made again',b.m.line(b.R()).height==2 and b.m.open(p,b.R()) and b.charter(s0,up(1,2),p) in b.m.blocks)
+    # an event lists at most 64 others it has seen (formats section 3): 65 is no event, 64 is one
+    b=book(); xs=[b.propose(s1,(('n%d'%i,None,1),),'main') for i in range(65)]
+    ok('an event that lists 65 events it has seen is none',b.put(s0,'proposal',dict(commons='main',change=(('a',None,1),)),seen=xs) is None and b.put(s0,'proposal',dict(commons='main',change=(('a',None,1),)),seen=xs[1:]) is not None)
     return out
 def check(M,worlds,seed,stats=None,stop=True,only=None):
     fails={}

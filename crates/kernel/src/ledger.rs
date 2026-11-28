@@ -229,7 +229,7 @@ pub(crate) enum Rejudged {
     Held,
     /// As if its maker had synced with the charter line up to the pin; and, where that line differs
     /// bare, judged so again against the line as it is with rulings inert, for marks.
-    Judged(Judgment, Option<Judgment>),
+    Judged(Box<Judgment>, Option<Box<Judgment>>),
 }
 
 /// What is done with each first report a pin judges again: the view it is judged in and its place there,
@@ -1823,10 +1823,10 @@ impl Ledger {
             let judged = match again {
                 None => Rejudged::Held,
                 Some((view, place)) => {
-                    let full = (*view.judged_kind(place, Kind::Full)).clone();
+                    let full = Box::new((*view.judged_kind(place, Kind::Full)).clone());
                     let half = view
                         .differs()
-                        .then(|| (*view.judged_kind(place, Kind::Half)).clone());
+                        .then(|| Box::new((*view.judged_kind(place, Kind::Half)).clone()));
                     Rejudged::Judged(full, half)
                 }
             };

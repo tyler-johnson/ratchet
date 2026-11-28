@@ -1,4 +1,4 @@
-"""The rules of docs/verdicts.md, draft 20: verdicts, certificates and the `certified` term. Built on
+"""The rules of docs/verdicts.md, draft 21: verdicts, certificates and the `certified` term. Built on
 research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
 there changes. Five of its plain functions learn the new term and kind in that copy only.
 
@@ -187,9 +187,10 @@ class Model(J.Model):
         return out
     def block_marks(s,R,X,b,ch=None,kind='full',every=False):
         """A block's marks: over its first reports, the union of each one's own judgment's marks and, where the pin judged it
-        again, that judgment's marks, matched or not. every: its states' marks too."""
+        again, that judgment's marks, matched or not. every: its states' marks too, and every ruling that could cancel in
+        it (judging's every_mark)."""
         ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch); out=set()
-        marks=lambda J: set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values())) if every else set(J['mark'])
+        marks=lambda J: s.every_mark(J) if every else set(J['mark'])
         for j in evs:
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal': continue
@@ -350,6 +351,14 @@ class Model(J.Model):
                 if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span
                 V.add(v); used.add(j)
         s.memo[key]=(V,gone,used,Vu-V,uu); return s.memo[key]
+    def bare_certified(s,t,p,R,ch,below,orderer):
+        """Bare, the verdicts a certified term counts toward the certificate: unknown where the bare line is, or where any
+        verdict of the term has unknown currency bare, whatever its voice, so also where that voice has another verdict
+        that counts (proofs section 3, P146)."""
+        tw=s.twin(ch)
+        if tw is UNKLINE: return UNK
+        x=s.bare_call(s.judges,t,p,R,tw,below,orderer)
+        return UNK if x[4] else set(x[2])
     def combine(s,p,R,ch,below,here,x,kind='full'):
         """Judging's, and where the two decisions differ, the marks of each verdict's judged decision in its own reach,
         for every verdict on the proposal true but for its result (A268, P142)."""
@@ -362,9 +371,11 @@ class Model(J.Model):
         """Where the two decisions differ: every verdict on p in R true but for its result, or false with rulings only by a
         block, rule or version the bare line doesn't refute (kind full), whether or not its currency differs. Gives the union
         of every mark of their judged decisions in their own reach, of the same kind and, for kind full, with the line as it
-        is too, their states' marks included (P142); none where no rule, with rulings or bare, has a certified term. A
-        verdict signs the outcome, so a ruling in its own reach that closed it there makes it count bare only, and nowhere
-        else shows; and two rulings there can cancel in its judged decision, each alone changing what it signs."""
+        is too, their states' marks included (P142), and every ruling that could cancel in them: every own ruling of each
+        of their states, and the set-asides of rulings on the proposal (P145); none where no rule, with rulings or bare, has
+        a certified term. A verdict signs the outcome, so a ruling in its own reach that closed it there makes it count
+        bare only, and nowhere else shows; and two rulings there can cancel in its judged decision, or in one of its states,
+        each alone changing what it signs."""
         if len(x)>1 and x[1]: return set()                                           # a judged decision has no certified term
         X=s.E[p].body['commons']; cert=lambda c: c is UNKLINE or c.state.get('rule/'+X) is not None and has_cert(c.state['rule/'+X][1])
         if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()   # no certified term with rulings, nor bare: no verdict counts
@@ -375,7 +386,7 @@ class Model(J.Model):
             c=s.ownctx.get(j)
             if c is None: continue
             for J_ in ([s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [])+[s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')]:
-                out|=set(J_['mark']).union(set(),*(m for _,_,m,_ in J_['states'].values()))
+                out|=s.every_mark(J_)
         return out
     # ---- adoption: the best case, with some orderer apart
     def could_open(s,c,r):

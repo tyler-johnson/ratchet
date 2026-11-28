@@ -594,7 +594,8 @@ impl<'a> View<'a> {
         Some(counted.into_iter().map(pair).collect())
     }
 
-    /// The same, bare none where the bare line is unknown, or some verdict's bare currency is.
+    /// The same, bare none where the bare line is unknown, or some verdict's bare currency is, whatever
+    /// its voice (verdicts §5, P146).
     pub fn counted(
         &self,
         id: &Digest,
@@ -628,7 +629,7 @@ impl<'a> View<'a> {
             };
             let bare = (!self.ledger.unknown(self.line))
                 .then(|| self.sibling(Kind::Full).judges(term, at, proposal, place))
-                .filter(|judges| judges.unknown.is_empty())
+                .filter(|judges| judges.unsure.is_empty())
                 .map(|judges| ids(judges.used));
             out.push(Counted {
                 ruled: ids(self.judges(term, at, proposal, place).used),
@@ -647,7 +648,7 @@ impl<'a> View<'a> {
             .filter_map(|(at, r)| {
                 let judged = match r {
                     Rejudged::Held => None,
-                    Rejudged::Judged(j, _) => Some(j.clone()),
+                    Rejudged::Judged(j, _) => Some((**j).clone()),
                 };
                 Some((id(*at)?, judged))
             })
@@ -660,13 +661,15 @@ impl<'a> View<'a> {
         self.marks_of(block, Kind::Full, false)
     }
 
-    /// A block's marks against a pass, and with every: its judgments' states' marks too.
+    /// A block's marks against a pass, and with every: its judgments' every mark, their states' and every
+    /// ruling that could cancel in them too (judging §4, P145).
     pub(crate) fn marks_of(&self, block: &Digest, kind: Kind, every: bool) -> BTreeSet<Digest> {
         let mut out = BTreeSet::new();
         let mut add = |j: &Judgment| {
-            out.extend(j.mark.iter().copied());
             if every {
-                out.extend(j.states.values().flat_map(|s| s.mark.iter().copied()));
+                out.extend(crate::judge::every_mark(j));
+            } else {
+                out.extend(j.mark.iter().copied());
             }
         };
         for at in self.reports_of(block) {
