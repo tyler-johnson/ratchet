@@ -1,4 +1,4 @@
-"""The rules of docs/judging.md, draft 14: obligations, evidence, rulings, counting and the rule language. Built on
+"""The rules of docs/judging.md, draft 15: obligations, evidence, rulings, counting and the rule language. Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -328,6 +328,21 @@ class Model(B.Model):
             for c in s.path(ch)[1:]:
                 p=s.E[c.at].body['proposal']
                 if p is not None and s.inforce(c) is not True: out|=set(s.judge_at(s.ctx_of(p,c.at),())['mark'])
+            s.memo[key]=out
+        return s.memo[key]
+    def line_rulings(s,ch):
+        """The own rulings of the decision of every charter block on the line that is in force bare: the waivers and
+        set-asides of evidence toward each of its obligations, and the set-asides of rulings on its proposal, that apply
+        with rulings. Two of them can cancel in that decision, which is the same both ways, and either alone decides
+        whether the block is one; a decision that differs names them (P142)."""
+        if s.BARE: return set()
+        key=('lr',ch.at)
+        if key not in s.memo:
+            out=set()
+            for c in s.path(ch)[1:]:
+                p=s.E[c.at].body['proposal']
+                if p is not None and s.inforce(c) is True:
+                    J=s.judge_at(s.ctx_of(p,c.at),()); out|=set().union(set(),*J['own'].values())|set(J['on'])
             s.memo[key]=out
         return s.memo[key]
     # ---- what is an event
@@ -897,7 +912,7 @@ class Model(B.Model):
                 mk|=lm                                                                    # the charter line differs bare
             out['states'][i]=(st,bare,mk,a[2] if a else b[2])
         if out['open']!=out['bare']:
-            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)
+            out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|lm|s.read_marks(p,R,ch,below,kind)|(s.line_rulings(ch) if kind=='full' else set())
             if Jr['done']!=Jb['done']: out['mark']|=s.differing(R,s.E[p].body['commons'],ch,below,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)
         return out
     def landed_judgment(s,p,R,ch,Lr,Lb,x,kind='full'):
@@ -912,7 +927,7 @@ class Model(B.Model):
         for i in sorted(set(Jr['states'])|set(Jb['states'])):
             a=Jr['states'].get(i); b=Jb['states'].get(i); st=a[0] if a else None; bare=b[1] if b else None
             out['states'][i]=(st,bare,(set(a[2]) if a else set())|(set(b[2]) if b else set())|D if st!=bare else set(),a[3] if a else b[3])
-        if out['open']!=out['bare']: out['mark']=D|(Jr['mark'] if Lr is None else set())|(Jb['mark'] if Lb is None or Lb is UNK else set())|s.read_marks(p,R,ch,None,kind)
+        if out['open']!=out['bare']: out['mark']=D|(Jr['mark'] if Lr is None else set())|(Jb['mark'] if Lb is None or Lb is UNK else set())|s.read_marks(p,R,ch,None,kind)|(s.line_rulings(ch) if kind=='full' else set())
         return out
     def landing_marks(s,p,R,ch,kind='full'):
         """Where a proposal's landing differs bare: the marks of the blocks that make its change whose status and bare

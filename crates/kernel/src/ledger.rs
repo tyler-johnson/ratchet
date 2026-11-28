@@ -156,6 +156,10 @@ pub(crate) struct Charter {
     pub(crate) sponsors: BTreeMap<Digest, BTreeSet<Digest>>,
     /// The judgment its proposal was carried out with.
     pub(crate) judgment: Option<Judgment>,
+    /// The own rulings of that decision, with rulings: the waivers and set-asides of evidence toward
+    /// each of its obligations, and the set-asides of rulings on its proposal, that apply. Two can
+    /// cancel in that decision, and either alone decides whether the block is one (judging §4, P142).
+    pub(crate) rulings: BTreeSet<Digest>,
     /// The graph in its own reach, itself left out, under the charter before it.
     pub(crate) before: Graph,
     /// Each seat it set where one was live, and the voice it continues.
@@ -240,6 +244,11 @@ pub(crate) struct Truth {
     /// Whether it is true but for its result: its block, rule and version those of its own reach, so
     /// that only what it signed of the outcome can make it false (verdicts §4, P137).
     pub(crate) but_result: bool,
+    /// The same on the bare line in its own reach: its rule and version those of the bare charter
+    /// there, and its block the bare line's last change there, or on the bare chain there; unknown
+    /// where the bare line there is. One false with rulings by its block, rule or version is known not
+    /// to count bare only where this is false too (verdicts §4, P141).
+    pub(crate) bare_but_result: Tri,
     /// Whether its judged decision was open with rulings in its own reach, where it names a block
     /// judged there.
     pub(crate) open: bool,
@@ -252,9 +261,10 @@ pub(crate) struct Truth {
     /// For a proposal on another commons than the charter, whether the block it names is on the bare
     /// chain in its own reach: genesis always is (verdicts §4).
     pub(crate) on_bare_chain: bool,
-    /// The marks of its judged decision in its own reach: that judgment's, set beside the bare pass, and
-    /// the half one's. A judgment for which its currency differs takes those of the same kind (verdicts
-    /// §4, A268). Empty where it names no block judged there.
+    /// Every mark of its judged decision in its own reach, its states' marks included: that judgment's,
+    /// set beside the bare pass, and the half one's. A decision that differs takes those of the same
+    /// kind, and set beside the bare pass the half one's too (verdicts §4, A268, P142). Empty where it
+    /// names no block judged there.
     pub(crate) marks: [BTreeSet<Digest>; 2],
 }
 
@@ -406,6 +416,7 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
+            rulings: BTreeSet::new(),
             before: Graph::default(),
             rotations: BTreeMap::new(),
             in_force: true,
@@ -1152,7 +1163,7 @@ impl Ledger {
         // The maker's voice is apart from every `certified` term (verdicts §5).
         let maker = grant.path.first().map(|seat| view.voice(seat));
         let lacks = !self.judges_under(line);
-        let mut judgment = None;
+        let (mut judgment, mut rulings) = (None, BTreeSet::new());
         let mut proposed = None;
         let (change, contents) = match block.proposal {
             None => (Vec::new(), Vec::new()),
@@ -1172,6 +1183,9 @@ impl Ledger {
                         return None;
                     }
                     judgment = Some((*judged).clone());
+                    let pass = view.pass((p, None, maker, false, false));
+                    let own = pass.states.values().flat_map(|s| s.own.iter());
+                    rulings = own.chain(&pass.on).copied().collect();
                 }
                 proposed = Some(p);
                 (proposal.change.clone(), proposal.contents.clone())
@@ -1308,6 +1322,7 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment,
+            rulings,
             before: Graph::default(),
             rotations,
             in_force: true,
@@ -1569,6 +1584,7 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
+            rulings: BTreeSet::new(),
             before: Graph::default(),
             rotations: BTreeMap::new(),
             in_force,
@@ -1692,6 +1708,7 @@ impl Ledger {
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment: None,
+            rulings: BTreeSet::new(),
             before: Graph::default(),
             rotations,
             in_force: true,

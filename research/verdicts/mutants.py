@@ -44,7 +44,7 @@ M=[
 ("return s.judge(p,R,ch,len(s.chain(R,X,ch)[0]),s.vo(s.grants[actor]['path'][0]))['open']","return s.judge(p,R,ch,None,s.vo(s.grants[actor]['path'][0]))['open']","an act is permitted on the base"),
 # draft 3
 ("                if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span\n","","rule and version compared only where signed and counted"),
-("                    if t is None or not s.tbr.get(j) or own[j] is False: continue","                    if not t or b['result']!='open': continue",'bare counts by the signed result'),
+('                    if t is None: continue\n                    if not s.tbr.get(j):',"                    if not t or b['result']!='open': continue\n                    if not s.tbr.get(j):",'bare counts by the signed result'),
 ("            if name=='kernel' and to is not None and not(kernel_ok(to) and to[1] in s.kernels): return None      # a version the ledger doesn't list",'            pass','any version may be named'),
 ("        if s.badk: s.E.append(None); s.reach.append(0); return None","        pass","a genesis may name an unlisted version"),
 ("J.EXACT=J.EXACT+('kernel',)","J.EXACT=J.EXACT","kernel is a free name"),
@@ -112,18 +112,32 @@ M=[
 ("                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue","                if v in gone or not inside(v) or s.level(j,R,ch)!=2 or (ruled or not(s.vunknown(j) or own.get(j) is UNK or jd['open'] is UNK)) and v not in L: continue",'bare, an unknown verdict from a voice not live where the proposal was made counts as unknown'),
 # draft 18: a verdict's own reach in the mark (A268)
 ("        if out['open']!=out['bare']:\n            vm=s.verdict_marks","        if False:\n            vm=s.verdict_marks","a differing decision names no verdict's own reach"),
-("        for j in sorted((a^b)|u):","        for j in sorted(a^b):","a verdict of unknown currency bare adds nothing to the mark"),
-("if kind=='full' else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')","if kind=='full' and j not in u else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')","a verdict of unknown currency bare adds only its own reach's mark with the line as it is"),
-("        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j) is not None and s.tbr.get(j)}","        if t_ is UNKLINE: u=set()","on an unknown line no verdict adds its own reach's mark"),
+("        X=s.E[p].body['commons']; cert=lambda c:","        if s.twin(ch) is UNKLINE and kind=='full': return set()\n        X=s.E[p].body['commons']; cert=lambda c:","on an unknown line no verdict adds its own reach's mark"),
+("            for J_ in ([s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [])+[",'            for J_ in []+[','verdict marks only of the judged decision where marks are found'),
 # draft 19: a verdict false only by its result (A275)
 ("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue","                    if not t: continue","bare, a verdict false only by its result never counts"),
 ("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue    # it signed closed onto a decision open both ways\n                    if not t or s.vunknown(j)","                    if not t and s.HALF: continue\n                    if s.vunknown(j)","bare, a verdict's truth reads its block, rule and version only"),
 ("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue","                    if not t and s.HALF: continue\n                    if not t: Vu.add(v); uu.add(j); continue","bare, a verdict false only by its result is unknown though its judged decision is the same both ways"),
-("and s.true(j) is not None and s.tbr.get(j)}   # true but for its result","and s.true(j)}   # true but for its result","on an unknown line only true verdicts add their own reach's mark"),
-("        for j in sorted((a^b)|u):","        for j in sorted((b-a)|u):","a verdict counted with rulings and not bare adds nothing to the mark"),
+# draft 20: a verdict false with rulings only by what a ruling changed (A279, A280), and every verdict's own reach in the
+# mark (A281, A286). Draft 19's two mutants of the verdict marks went with the code they changed: only true verdicts on an
+# unknown line is now the first below, only true verdicts anywhere
+("            if not s.tbr.get(j) and (kind!='full' or s.bare_call(s.bare_tbr,j) is False): continue","            if not s.true(j): continue","the verdict marks of true verdicts only"),
+("            if not s.tbr.get(j) and (kind!='full' or s.bare_call(s.bare_tbr,j) is False): continue","            if False: continue","the verdict marks of every verdict, true but for its result or not"),
+("            if not s.tbr.get(j) and (kind!='full' or s.bare_call(s.bare_tbr,j) is False): continue","            if not s.tbr.get(j): continue","no verdict false with rulings only by what a ruling changed brings its marks"),
+("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        if not cert(ch): return set()","verdict marks only where the rule with rulings has a certified term"),
+("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        pass","verdict marks wherever a verdict is on the proposal"),
+("                out|=set(J_['mark']).union(set(),*(m for _,_,m,_ in J_['states'].values()))","                out|=set(J_['mark'])","verdict marks without their judged decision's states"),
+("            for J_ in ([s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [])+[","            for J_ in [s.ruled_call(s.judge,c[0],c[1],c[2],c[3],None,True)] if kind=='full' else [","verdict marks without the judged decision where marks are found"),
+("                        if s.HALF or s.bare_tbr(j) is False: continue","                        continue","bare, a verdict false with rulings by its block, rule or version is known not to count"),
+("                        if s.HALF or s.bare_tbr(j) is False: continue","                        if s.HALF: continue","bare, a verdict false with rulings by its block, rule or version is unknown, false both ways or not"),
+("        if (b['rule'],b['kernel'])!=(rdig(t,X),s.kv(t)): return False","        if b['kernel']!=s.kv(t): return False","bare, a false verdict's rule isn't compared on the bare line"),
+("        if (b['rule'],b['kernel'])!=(rdig(t,X),s.kv(t)): return False","        if b['rule']!=rdig(t,X): return False","bare, a false verdict's version isn't compared on the bare line"),
+("        return X in t.pins and b['at'] in s.bare_call(s.chain,r,X,t)[0]","        return True","bare, a false verdict's block isn't compared on the bare line"),
+("        if X=='charter': return b['at']==last_change(t)","        if X=='charter': return True","bare, a false charter verdict's block isn't compared on the bare line"),
+("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue","                    if not t and own[j] is True and s.ownruled[j] is True: continue","where marks are found, a verdict false only by its result is unknown"),
 ]
-# Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. One counted both ways
-# signed open and its judged decision in its own reach is open bare too, so that judgment's mark is empty.
+# Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. Draft 20 makes every
+# verdict true but for its result add it, its states' marks included (P142).
 # Deleted for draft 13: a bare status reading the pin's re-judgments with rulings (the bare status is now the status in
 # bare mode, and no longer reads left_out's bare flag), and a charter block's maker among its judges on the bare line (no
 # world we could build tells it apart: a charter block valid with rulings has a certificate without its maker).

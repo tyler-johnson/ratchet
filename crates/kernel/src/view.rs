@@ -187,6 +187,8 @@ pub struct View<'a> {
     /// Judgments made at an event that carried a proposal out, by the event and pass.
     pub(crate) landings: RefCell<BTreeMap<(usize, usize, Kind), Rc<Judgment>>>,
     pub(crate) line_marks: OnceCell<BTreeSet<Digest>>,
+    /// The own rulings of every charter block on the line in force bare (judging §4, P142).
+    pub(crate) line_rulings: OnceCell<BTreeSet<Digest>>,
 }
 
 impl<'a> View<'a> {
@@ -245,6 +247,7 @@ impl<'a> View<'a> {
             ruled_facts: None,
             landings: RefCell::default(),
             line_marks: OnceCell::new(),
+            line_rulings: OnceCell::new(),
         }
     }
 

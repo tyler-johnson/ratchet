@@ -1,9 +1,9 @@
 # Proofs
 
-Status: draft 10. Proposed as normative. Not built: the model is `research/proofs/model.py`, on top of the verdicts
+Status: draft 11. Proposed as normative. Not built: the model is `research/proofs/model.py`, on top of the verdicts
 model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
-The bytes are in the style of [formats](formats.md). Drafts 1 to 9 each went to an attacker, and to a second implementer
+The bytes are in the style of [formats](formats.md). Drafts 1 to 10 each went to an attacker, and to a second implementer
 who wrote a checker from the text alone. Against draft 4 the two agreed on 194,564 of 196,142 items, and every
 difference had a cause; against draft 5, every difference was the second implementation's. Draft 5's worst break was
 again judging's: bare moved every later event onto the bare line, and so said what nobody had said. Judging §4 (draft
@@ -21,7 +21,13 @@ first known bare value that the text can't support: a judge who signed `open` on
 reach closed was false with rulings, and so never counted bare, though bare that decision was open and nobody can say
 what the judge would have signed. Verdicts §4 (draft 19) now makes its currency unknown there, and the oracle builds
 both. Two more marks were left out, an obligation's own rulings put back only as they apply bare and only where it
-surely binds: judging §4 (draft 14) puts back each as it applies with rulings, as if it binds. Section 14 lists what
+surely binds: judging §4 (draft 14) puts back each as it applies with rulings, as if it binds. Against draft 10 the
+attacker found one more known bare value of that kind: a judge who signed the rule, version or block the bare charter
+has, against a change a waiver landed, was false with rulings by it and so known not to count bare, though in the world
+without the waiver it was true; the decision and status proofs said so, and the checker accepted them. Verdicts §4
+(draft 20) makes its currency unknown there unless the mismatch holds bare too. And rulings that cancel in a verdict's
+own reach, or in the decision of a charter block in force bare, went unnamed where a decision differed for another
+reason, against section 12's last promise: judging §4 (draft 15) and verdicts §4 name them. Section 14 lists what
 broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
@@ -533,11 +539,13 @@ who never signed; O16 — hard cases say "unknown".
 - **Unknown is coarse, so that it is exact** (judging §9). A finer rule would leave each checker a judgment to make, and
   two that made it differently would refuse each other's honest proofs.
 - **Rulings that cancel go unmarked** (judging §4). An answer the same with rulings and bare names nothing, though one of
-  two rulings alone would have changed it.
+  two rulings alone would have changed it. A marked decision names those that cancel in what it reads.
 - **Marks over-approximate** (judging §9). On a line that differs bare, every marked answer names the line's marks,
   whether or not that charter change made its difference; a marked decision names every mark in the blocks below it
-  reads; and a verdict whose currency differs brings the marks of its own judged decision, whatever made them (verdicts
-  §4). No ruling that changes a result alone is left out.
+  reads, every mark in the own reach of every verdict on it true but for its result, its states' included, whatever
+  made them, and every own ruling of every charter block on the line in force bare (judging §4, verdicts §4, P142). No
+  ruling that changes a marked result alone is left out: in the models' worlds, removing each waiver and set-aside
+  alone, every one that changed a result was in its mark.
 - **A checker holding no line accepts any line,** and learns it from the answer. Holding one is the checker's business.
 - **No proof of non-existence,** past the reach.
 - **Holding a line to a block says nothing past it.** A checker whose line ends at T accepts proofs from any line that
@@ -595,6 +603,28 @@ a bare answer, and every event is read as made, unknown bare where it read what 
 Newest first. Each draft goes to an attacker's scripts and to a second implementation written from the text alone; each
 row is now a scenario or a check in `research/proofs/sim.py` that fails if the rule comes back. "Later" marks a fix that
 a later draft replaced.
+
+**Draft 10.** Attacker, with the oracle, and the second implementation. The kernel gave the models' answers on every
+world the attacker built and on 9,321 more from the dumps, and the oracle found nothing in 4,800 of its worlds; the
+comparison found no fault in the models, in 359,884 items. The attacker found one known bare value the text can't
+support, and rulings left out of marks where two cancel; both were the models' and the kernel's alike, and the oracle
+caught both:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Verdicts' "it isn't true but for its result", a known test | A waiver landed `rule/main` = `met` over `certified(1, met)`, and a judge signed `open` with genesis's rule. With rulings it is false by its rule, so it was known not to count bare: open, closed bare, though in the world without the waiver its rule is genesis's and it is true there, and the decision open. The same for a version a waiver landed, and on the charter for a verdict naming genesis, the bare line's last change; landed, a block known unmatched bare that is matched; and the checker accepted the decision and status proofs that said so. The text tested "true but for its result" with rulings and also said the rule and version must be the bare charter's. In the attacker's 1,500 worlds with judges who sign the bare rule or version, 5 | A mismatch is a known test only where it holds on the bare line too; otherwise the currency is unknown bare, marked by the waiver, and the oracle turns such a verdict over (verdicts A279, A280, P141; A287 here) |
+| Section 12's "no ruling that changes a result alone is left out" | Two set-asides cancelled in a verdict's own reach, its judged decision the same both ways there, beside a decision that differed through the line: neither was named, though either alone changed what the judge would sign, and so the result. The same for a set-aside of a veto and one of a review pass on a charter proposal in force bare, beside a main decision that differed by its own waiver. The rule "those that cancel included" reached only the blocks below | Once a decision differs it names every mark in the own reach of every verdict on it true but for its result, its states' included, and every own ruling of every charter block in force bare (verdicts A281, judging A282, P142) |
+| In the comparison, 1,089 differing | 28 were judging §4's "a decision is unknown bare where whether the proposal was carried out is", read alone, where no version can be made: unknown in the second implementation, closed in the model and in every inert world | The sentence says "unless it is closed some other way", by section 7's tests combined by Kleene's rules (P143) |
+
+The rest were the second implementation's own: A234's binding, A38's approximations, A16's standing, an empty bare
+certificate shown as null, A245, A207's pin, P139's codes, and the harnesses' lowest ids. As a third opinion, the
+oracle again found the official model never known where its worlds are unknown, nor known and different. Its
+questions, Q91 to Q96, are settled in judging §4 and verdicts §4: each of an obligation's own rulings is put back at
+its level with rulings (Q91), a waiver of one that binds bare only waives it put back (Q92), "as if it binds" changes
+that binding alone (Q93), a differing state takes the line's marks (Q94, A273), true but for its result is a test with
+rulings (Q95), and a false verdict that signed `closed` onto a judged decision unknown bare is of unknown currency (Q96).
+A port's hand-applied mutants showed seven rules no vector reached; the vectors now hold a world for each (judging
+A283 to A285, verdicts A279, A280, A286, P144).
 
 **Draft 9.** Attacker, with the oracle, and the second implementation. The kernel gave the models' answers on every
 world the attacker built, 4,350 of its own and 6,255 from the dumps, and the oracle found nothing in 4,800 of its
@@ -894,21 +924,25 @@ by a checker on this one. Then each proof is mutated twice at random, and must b
 same event in another order of admission, or say exactly what the ledger says for its anchors and question. Every figure
 is from `python3 research/proofs/sim.py 300 1`, the same with seed 2, and `python3 research/proofs/mutants.py 100`.
 Draft 10 changed none of the random worlds' figures: its rules change marks, and bare values only where a verdict false
-with rulings only by its result meets a ruling in its own reach, and every count below came out as draft 9's.
+with rulings only by its result meets a ruling in its own reach, and every count below came out as draft 9's. Draft 11's
+figures are from a run on another machine, whose Python grows somewhat different random worlds from the same seeds (the
+blocks model's own figures, which no draft here touches, moved as much): its rules change marks, and bare values only
+where a verdict is false with rulings by a block, rule or version a waiver changed, which these worlds' judges never
+sign, and the figures moved by under one percent, the bare line's not at all.
 
 | Test | Result |
 | --- | --- |
-| Scenarios: A145 to A179, A186 to A197, A208 to A214, A218, A219, A221, A223, A225, A241 to A244, A258, A266, A271, A275, A276 | 97 of 97 |
-| Honest proofs, two seeds of 300 worlds, each with a world for rulings below and one for rulings on the charter: 1,784 ledgers | 38,812, every one accepted with its answer: 9,280 statuses, 3,759 decisions, 1,764 truths, 898 acts, 8,940 levels, 7,019 grants, 7,152 reaches. 534 answers hold an obligation that binds one way only. A proof held 71% of the events on its line, taken over every proof |
+| Scenarios: A145 to A179, A186 to A197, A208 to A214, A218, A219, A221, A223, A225, A241 to A244, A258, A266, A271, A275, A276, A287 | 98 of 98 |
+| Honest proofs, two seeds of 300 worlds, each with a world for rulings below and one for rulings on the charter: 1,784 ledgers | 38,843, every one accepted with its answer: 9,294 statuses, 3,767 decisions, 1,775 truths, 895 acts, 8,940 levels, 7,020 grants, 7,152 reaches. 534 answers hold an obligation that binds one way only. A proof held 71% of the events on its line, taken over every proof |
 | The bare line in answers | 5,214 answers name the line's marks. 693 answers are on a line unknown bare, their version bare null, and 229 hold a judgment unknown bare; 98 decisions have a bare side unknown, where draft 8 gave 811, 317 and 119: a proposed version in doubt now holds its change (judging A269). Each names the line's marks, and each judgment unknown bare names a ruling. 250 decisions landed one way and not the other, or by two events. Draft 5 gave 323 versions and 61 levels that differ bare, which now are mostly null |
-| Honest proofs admitted again in a random order | 19,347, every one accepted with the same answer |
-| Final statuses and landings against the whole line | 2,734 statuses and 667 landings, 0 different, the bare side's final landings too, also where the line is unknown bare later (A243). Of all 9,280 statuses, 325 were judged again at their pin, 859 had marks, and in 876 a ruling changed the status or left its bare status unknown |
-| Provisional statuses and landings against the whole line | 6,546 statuses: 3,399 with another answer there, 167 with another status. 266 landings: 128 with another answer |
-| A checker lacking a version | 678 proofs: 390 held, 288 accepted with the same answer, 0 refused |
-| Deltas | 783, each accepted, and refused without its base. 7,621 events, against 17,809 in their full proofs |
+| Honest proofs admitted again in a random order | 19,390, every one accepted with the same answer |
+| Final statuses and landings against the whole line | 2,740 statuses and 667 landings, 0 different, the bare side's final landings too, also where the line is unknown bare later (A243). Of all 9,294 statuses, 325 were judged again at their pin, 859 had marks, and in 876 a ruling changed the status or left its bare status unknown |
+| Provisional statuses and landings against the whole line | 6,554 statuses: 3,404 with another answer there, 170 with another status. 264 landings: 127 with another answer |
+| A checker lacking a version | 679 proofs: 389 held, 290 accepted with the same answer, 0 refused |
+| Deltas | 783, each accepted, and refused without its base. 7,644 events, against 17,809 in their full proofs |
 | Proofs from another line | 16, each refused by a checker on this line and accepted by one with none |
-| Mutated proofs, by 15 kinds of change | 74,884, each also admitted in another order, with the same outcome and the same event named. 69,703 refused: 20,525 missing, 10,287 not canonical, 10,181 not an event, 7,115 differing, 5,811 extra, 5,262 no base, 5,171 another ledger, 4,118 no subject, 1,233 no anchor. 5,181 accepted, each stating exactly what the ledger says for its anchors and question; 3,660 of those differ from the honest proof, by a moved anchor, another question or a smaller reach |
-| Deliberately broken checkers caught | 87 of 87, two by random worlds alone. Draft 10 added one, a disputed state answered as refuted, caught by A154 before A276. Draft 8 added one, caught by its scenario: a truth's judged decision read bare onto a block the bare chain doesn't hold (A266). Draft 7 added one, caught by its scenario: a bare certificate on an unknown line given as empty (A258). Draft 6 added seven, each caught by its scenario: an unknown bare result shown closed (A211), an unknown bare state shown as not binding and the version bare on an unknown line read as the line's (A241), an unknown bare status shown unmatched and a bare side whose landing is unknown judged where it stands (A244), and a standing or an act on an unknown line shown false bare (A242); three of those survived a first run, and A241 and A242 gained the checks that catch them. Nine of draft 5's were rewritten for null. Draft 5 added six: a decision that walks only the chain with rulings for its versions, which survived a first run and now has a scenario (A218), a status that needs only the first reports with rulings (A218), an act the same bare (A219), a side where it stands whose half with rulings sees the landing (A221), and a seat resolved from what the checker holds (A225); a sixth, a judgment's bare half needing no version, was deleted as equivalent, argued in `mutants.py`. Draft 4 added eight: an answer that doesn't show the line bare, a decision showing only its landing with rulings or naming no marks where its landings differ, a level shown the same bare, a grant never a reference, the root read from the body admission rewrote, and two that were then deleted. A first run left six alive: a seat read as genesis's (what was "a seat's block must be in the reach", retargeted since seats are digests) and a level shown the same bare now have scenarios (A174, A210); four were deleted as equivalent, argued in `mutants.py`: another commons' proposal judged again at the pin, or marking the block (judged at this commons' height it has no version, so it opens and marks nothing), a grant that names nothing read as a value (step 6 refuses it first), and a bare version a checker lacks not held (section 6). Of the earlier drafts', four changed nothing and were deleted, each argued in `mutants.py`, and eight that survived a first run have scenarios. Judging's and verdicts' mutants of the bare line are theirs (judging §11, verdicts §12), and draft 9 added none here: its changes are theirs, and so are their mutants |
+| Mutated proofs, by 15 kinds of change | 74,942, each also admitted in another order, with the same outcome and the same event named. 69,777 refused: 20,508 missing, 10,254 not canonical, 10,227 not an event, 7,133 differing, 5,824 extra, 5,266 no base, 5,203 another ledger, 4,136 no subject, 1,226 no anchor. 5,165 accepted, each stating exactly what the ledger says for its anchors and question; 3,659 of those differ from the honest proof, by a moved anchor, another question or a smaller reach |
+| Deliberately broken checkers caught | 87 of 87, two by random worlds alone. Draft 11 added none: its changes are judging's and verdicts', and so are their mutants. Draft 10 added one, a disputed state answered as refuted, caught by A154 before A276. Draft 8 added one, caught by its scenario: a truth's judged decision read bare onto a block the bare chain doesn't hold (A266). Draft 7 added one, caught by its scenario: a bare certificate on an unknown line given as empty (A258). Draft 6 added seven, each caught by its scenario: an unknown bare result shown closed (A211), an unknown bare state shown as not binding and the version bare on an unknown line read as the line's (A241), an unknown bare status shown unmatched and a bare side whose landing is unknown judged where it stands (A244), and a standing or an act on an unknown line shown false bare (A242); three of those survived a first run, and A241 and A242 gained the checks that catch them. Nine of draft 5's were rewritten for null. Draft 5 added six: a decision that walks only the chain with rulings for its versions, which survived a first run and now has a scenario (A218), a status that needs only the first reports with rulings (A218), an act the same bare (A219), a side where it stands whose half with rulings sees the landing (A221), and a seat resolved from what the checker holds (A225); a sixth, a judgment's bare half needing no version, was deleted as equivalent, argued in `mutants.py`. Draft 4 added eight: an answer that doesn't show the line bare, a decision showing only its landing with rulings or naming no marks where its landings differ, a level shown the same bare, a grant never a reference, the root read from the body admission rewrote, and two that were then deleted. A first run left six alive: a seat read as genesis's (what was "a seat's block must be in the reach", retargeted since seats are digests) and a level shown the same bare now have scenarios (A174, A210); four were deleted as equivalent, argued in `mutants.py`: another commons' proposal judged again at the pin, or marking the block (judged at this commons' height it has no version, so it opens and marks nothing), a grant that names nothing read as a value (step 6 refuses it first), and a bare version a checker lacks not held (section 6). Of the earlier drafts', four changed nothing and were deleted, each argued in `mutants.py`, and eight that survived a first run have scenarios. Judging's and verdicts' mutants of the bare line are theirs (judging §11, verdicts §12), and draft 9 added none here: its changes are theirs, and so are their mutants |
 
 **What the model simplifies,** so a kernel's own tests must cover it:
 

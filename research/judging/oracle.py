@@ -23,7 +23,8 @@ computes in its own reach, open or closed, as verdicts section 4 counts it bare 
 whatever it signed; its block, rule and version must still be that world's. So a ruling in a verdict's own reach that
 closed it there is one whose removal alone changes a result (A268). One false with rulings is as made, judged in that
 world; where it was false only by its result and that world's judged decision in its own reach isn't the one with rulings,
-nobody knows what it would have signed, so the worlds are built again with each such verdict's result turned over (A275).
+or false with rulings by its block, rule or version and those are that world's in its own reach, nobody knows what it
+would have signed, so the worlds are built again with each such verdict's result turned over (A275, A279).
 
     python3 oracle.py 1200 1           # worlds for rulings below and worlds for rulings on the charter, in turn
     python3 oracle.py 1200 1 verdicts  # worlds with verdicts among rulings, and worlds for marks at a pin"""
@@ -52,8 +53,9 @@ def world_of(M):
             signed either result, and here signs what this world computes in its own reach (verdicts section 4). Its block,
             rule and version must still be this world's there. One false with rulings is as it was made, judged here; but
             where it was false only by its result and this world's judged decision in its own reach is not the one with
-            rulings, nobody knows what it would have signed: then the worlds are built twice, it as made and turned over
-            (P137). One unknown with rulings, held, stays so."""
+            rulings, or false with rulings by its block, rule or version and those are this world's there, nobody knows
+            what it would have signed: then the worlds are built twice, it as made and turned over (P137, P141). One
+            unknown with rulings, held, stays so."""
             if s.BARE: return s.ruled_call(s.true,j)
             if j in s.truth: return s.truth[j]
             t0=s.m0.true(j)
@@ -61,7 +63,7 @@ def world_of(M):
             b=s.E[j].body; keep=b['result']
             if t0 is False:
                 t=M.true(s,j)
-                if s.m0.tbr.get(j) and j in s.ownruled and s.ownruled[j]!=s.m0.ownruled[j]:
+                if s.tbr.get(j) and (not s.m0.tbr.get(j) or s.ownruled[j]!=s.m0.ownruled[j]):      # P137, P141
                     s.either.add(j)
                     if s.vway=='over': b['result']={'open':'closed','closed':'open'}[keep]; s.truth.pop(j,None); t=M.true(s,j)
                 return t
@@ -185,8 +187,8 @@ def rebuild(m0,M,inert=False,muted=(),way='out',vway='made'):
     return m
 def worlds(m0,M,inert=False,muted=()):
     """The worlds bare can be: one, where every event can be held as made; else one for each way. Where some verdict false
-    with rulings only by its result has another judged decision in its own reach in one of them, each again with every
-    such verdict's result turned over."""
+    with rulings only by its result has another judged decision in its own reach in one of them, or one false with rulings
+    by its block, rule or version has them there, each again with every such verdict's result turned over."""
     out=[]
     for vway in ('made','over'):
         for way in WAYS:

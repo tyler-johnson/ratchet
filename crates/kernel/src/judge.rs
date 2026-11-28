@@ -388,6 +388,12 @@ impl std::ops::Deref for Landed<'_> {
     }
 }
 
+/// Every mark of a judgment: its decision's and each state's.
+fn every_mark(judged: &Judgment) -> BTreeSet<Digest> {
+    let states = judged.states.values().flat_map(|s| s.mark.iter());
+    judged.mark.iter().chain(states).copied().collect()
+}
+
 /// A slice that evidence is judged by, without its root.
 type Read = (Option<Vec<u8>>, Range, Root);
 
@@ -409,8 +415,6 @@ pub(crate) struct Judges {
     pub(crate) used: BTreeSet<usize>,
     /// Bare, the voices of verdicts whose currency is unknown, but for those with a current one.
     pub(crate) unknown: BTreeSet<Digest>,
-    /// Bare, the verdicts whose currency is unknown.
-    pub(crate) unsure: BTreeSet<usize>,
 }
 
 /// A `certified` term's seats and apart.
@@ -1555,7 +1559,8 @@ impl<'a> View<'a> {
     /// The judgment where neither side landed. An obligation's mark: its own waivers and set-asides where
     /// they change its state; for one that binds one way only, the blocks below that carried it in; and,
     /// where the line differs bare, the line's marks. The decision's: those, every set-aside of a ruling
-    /// on it, every mark in the blocks below it reads, and the line's.
+    /// on it, every mark in the blocks below it reads, and the line's; and set beside the bare pass, the
+    /// own rulings of the charter blocks on the line in force bare (P142).
     fn combine(&self, place: Place, proposal: &Proposal, kind: Kind) -> Judgment {
         let (_, below, ..) = place;
         let ruled = self.pass(place);
@@ -1616,75 +1621,55 @@ impl<'a> View<'a> {
             // so where it was carried out one way only, the marks of the blocks that did it are too.
             mark.extend(self.read_marks(proposal, below, kind));
             mark.extend(self.verdict_marks(place, proposal, kind));
+            if kind == Kind::Full {
+                mark.extend(self.line_rulings().iter().copied());
+            }
             out.mark = mark;
         }
         out
     }
 
-    /// For a marked decision that isn't a judged decision: the marks of the judged decision in its own
-    /// reach of every verdict on it whose currency differs, against the pass of a kind (verdicts §4,
-    /// A268). Those counted with rulings and not in the other pass, or the other way round, and those
-    /// whose currency is unknown there; where the bare line is unknown, every verdict on it true but for
-    /// its result (P137).
+    /// For a marked decision that isn't a judged decision: every mark of the judged decision in its own
+    /// reach, its states' included, of every verdict on it true but for its result, or false with
+    /// rulings by a block, rule or version the bare line doesn't refute, whether or not its currency
+    /// differs: of the same kind, and set beside the bare pass the half one's too. None where no rule,
+    /// with rulings or bare, has a `certified` term (verdicts §4, A268, P142).
     fn verdict_marks(&self, place: Place, proposal: &Proposal, kind: Kind) -> BTreeSet<Digest> {
-        let (p, below, maker, decided, _) = place;
+        let (p, _, _, decided, _) = place;
         let mut out = BTreeSet::new();
         if decided {
             return out;
         }
         let l = self.ledger;
-        let at = At { below, maker };
-        // The verdicts counted in a view's pass, over the certified terms of the rule in force there,
-        // and those whose currency is unknown.
-        let counted = |view: &View| {
-            let mut found = (BTreeSet::new(), BTreeSet::new());
+        let certified = |view: &View| {
             let rule = view.tip().and_then(|c| c.text.rules.get(&proposal.commons));
-            let Some(rule) = rule.filter(|_| l.judges_under_as(view.line, view.mode == Mode::Bare))
-            else {
-                return found;
+            rule.is_some_and(|r| !r.certified_terms().is_empty())
+        };
+        let bare = kind == Kind::Full && (l.unknown(self.line) || certified(self.sibling(kind)));
+        if !certified(self) && !bare {
+            return out;
+        }
+        for k in l.verdicts.get(&p).into_iter().flatten().copied() {
+            let Some(truth) = l.truths.get(&k).filter(|_| self.set.has(k)) else {
+                continue;
             };
-            for term in rule.certified_terms() {
-                let Rule::Certified { seats, apart, .. } = term else {
-                    continue;
-                };
-                let term = Term {
-                    seats,
-                    apart: *apart,
-                };
-                let judges = view.judges(term, p, proposal, at);
-                found.0.extend(judges.used);
-                found.1.extend(judges.unsure);
+            if truth.truth.is_none()
+                || !truth.but_result && (kind == Kind::Half || truth.bare_but_result == Tri::False)
+            {
+                continue;
             }
-            found
-        };
-        let (ruled, _) = counted(self);
-        let (other, unsure) = if kind == Kind::Full && l.unknown(self.line) {
-            let all = l.verdicts.get(&p).into_iter().flatten().copied();
-            // True but for its result.
-            let is_true = |k: &usize| {
-                l.truths
-                    .get(k)
-                    .is_some_and(|t| t.truth.is_some() && t.but_result)
-            };
-            let all = all.filter(|k| self.set.has(*k) && is_true(k));
-            (BTreeSet::new(), all.collect())
-        } else {
-            counted(self.sibling(kind))
-        };
-        let index = match kind {
-            Kind::Full => 0,
-            Kind::Half => 1,
-        };
-        for k in ruled.symmetric_difference(&other).chain(&unsure) {
-            if let Some(marks) = l.truths.get(k).and_then(|t| t.marks.get(index)) {
-                out.extend(marks.iter().copied());
+            let [full, half] = &truth.marks;
+            if kind == Kind::Full {
+                out.extend(full.iter().copied());
             }
+            out.extend(half.iter().copied());
         }
         out
     }
 
     /// Carried out by a block naming it, with rulings or bare: each side keeps the judgment of its own
-    /// landing, and a side that didn't land is judged where it stands.
+    /// landing, and a side that didn't land is judged where it stands. Set beside the bare pass, a
+    /// decision that differs names the own rulings of the charter blocks on the line in force bare too.
     fn landed_judgment(
         &self,
         place: Place,
@@ -1753,6 +1738,9 @@ impl<'a> View<'a> {
                 mark.extend(bare.mark.iter().copied());
             }
             mark.extend(self.read_marks(proposal, None, kind));
+            if kind == Kind::Full {
+                mark.extend(self.line_rulings().iter().copied());
+            }
             out.mark = mark;
         }
         out
@@ -1809,6 +1797,19 @@ impl<'a> View<'a> {
                 }
             }
             out
+        })
+    }
+
+    /// The own rulings of the decision of every charter block on the line in force bare: that decision
+    /// is the same both ways, but two of them can cancel in it, and either alone decides whether the
+    /// block is one, so a decision that differs names them (judging §4, P142).
+    fn line_rulings(&self) -> &BTreeSet<Digest> {
+        self.line_rulings.get_or_init(|| {
+            let l = self.ledger;
+            let on_line = self.path.iter().skip(1).copied();
+            let in_force = on_line.filter(|c| l.in_force(*c) == Tri::True);
+            let charters = in_force.filter_map(|c| l.charter(c));
+            charters.flat_map(|c| c.rulings.iter().copied()).collect()
         })
     }
 
@@ -2269,9 +2270,10 @@ impl<'a> View<'a> {
     /// seats, not set apart and not the maker's; true; naming the block judged here; with the rule and
     /// version it signed in force at every charter block from its own to this one; and, with rulings,
     /// signing `open`, or, bare, the judged decision open bare in its own reach. Here the judged
-    /// decision must be open, with rulings or bare (verdicts §4). Bare, also the verdicts whose currency
-    /// is unknown, among them one false only by the result it signed where its judged decision in its
-    /// own reach differs bare (P137).
+    /// decision must be open, with rulings or bare (verdicts §4). Bare, also the voices of verdicts whose
+    /// currency is unknown, among them one false only by the result it signed where its judged decision
+    /// in its own reach differs bare (P137), and one false with rulings by its block, rule or version
+    /// where the bare line in its own reach doesn't make it so (P141).
     pub(crate) fn judges(&self, term: Term, p: usize, proposal: &Proposal, at: At) -> Judges {
         let l = self.ledger;
         // Bare is the mode: on the bare line, the block judged, the rule and the version are its own.
@@ -2279,12 +2281,8 @@ impl<'a> View<'a> {
         let bare = self.mode == Mode::Bare;
         let mut gone = self.apart(term.apart, p, proposal);
         gone.extend(at.maker);
-        let (mut voices, mut used, mut unknown, mut unsure) = (
-            BTreeSet::new(),
-            BTreeSet::new(),
-            BTreeSet::new(),
-            BTreeSet::new(),
-        );
+        let (mut voices, mut used, mut unknown) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let open = if ruled {
             Tri::known(self.judgment_as(p, at.below, None, true).open)
         } else {
@@ -2331,10 +2329,20 @@ impl<'a> View<'a> {
             if self.level_at(k) != Level::Full {
                 continue;
             }
-            // With rulings, a true one; bare and half, also one false only by its result.
-            let Some(true_) = truth.truth.filter(|_| truth.but_result) else {
+            // Under a version this kernel lacks, held.
+            let Some(true_) = truth.truth else {
                 continue;
             };
+            // False with rulings by its block, rule or version: bare, known not to count only where
+            // that holds on the bare line too; otherwise what a charter ruling made it, and nobody can
+            // say what it would have signed. Read no further (P141).
+            if !truth.but_result {
+                if bare && truth.bare_but_result != Tri::False {
+                    unknown.insert(voice);
+                }
+                continue;
+            }
+            // With rulings, a true one; bare and half, also one false only by its result.
             if ruled && !true_ {
                 continue;
             }
@@ -2355,7 +2363,6 @@ impl<'a> View<'a> {
                     continue;
                 }
                 unknown.insert(voice);
-                unsure.insert(k);
                 continue;
             }
             // Bare, one judged by what a charter ruling changed, or whose judged decision bare in its own
@@ -2366,7 +2373,6 @@ impl<'a> View<'a> {
                     || bare && self.vunknown(k, verdict, &proposal.commons))
             {
                 unknown.insert(voice);
-                unsure.insert(k);
                 continue;
             }
             if Some(verdict.at) != onto {
@@ -2390,7 +2396,6 @@ impl<'a> View<'a> {
             gone,
             used,
             unknown,
-            unsure,
         }
     }
 
@@ -2437,22 +2442,25 @@ impl<'a> View<'a> {
     /// Also whether the judged decision is open bare here, which nobody signs.
     pub(crate) fn truth_of(&self, verdict: &Verdict) -> Truth {
         let l = self.ledger;
-        let falsely = || Truth {
+        let falsely = |bare_but_result| Truth {
             truth: Some(false),
+            bare_but_result,
             ..Truth::default()
         };
         if !l.judges_under(self.line) {
             return Truth::default();
         }
         let Some(p) = l.position(&verdict.proposal) else {
-            return falsely();
+            return falsely(Tri::False);
         };
         let Some(Body::Proposal(proposal)) = l.record(p).map(|r| &r.event.body) else {
-            return falsely();
+            return falsely(Tri::False);
         };
+        // False by its block, rule or version, whether it is so bare too.
+        let bare_but_result = self.bare_but_result(verdict, proposal);
         let below = if proposal.commons == CHARTER {
             if verdict.at != l.charter_id(l.last_change(self.line)) {
-                return falsely();
+                return falsely(bare_but_result);
             }
             None
         } else {
@@ -2460,12 +2468,12 @@ impl<'a> View<'a> {
                 .tip()
                 .is_none_or(|c| !c.pins.contains_key(&proposal.commons))
             {
-                return falsely();
+                return falsely(bare_but_result);
             }
             let chain = self.chain_of(&proposal.commons);
             match chain.iter().position(|b| *b == verdict.at) {
                 Some(at) => Some(at.saturating_add(1)),
-                None => return falsely(),
+                None => return falsely(bare_but_result),
             }
         };
         let decided = self.judgment_as(p, below, None, true);
@@ -2486,6 +2494,7 @@ impl<'a> View<'a> {
         Truth {
             truth: Some(says == is),
             but_result: (says.0, says.1) == (is.0, is.1),
+            bare_but_result,
             open: decided.open,
             bare: if charter || on_bare_chain {
                 decided.bare
@@ -2494,8 +2503,33 @@ impl<'a> View<'a> {
             },
             half: half.bare,
             on_bare_chain,
-            marks: [decided.mark.clone(), half.mark.clone()],
+            marks: [every_mark(&decided), every_mark(&half)],
         }
+    }
+
+    /// Bare, whether a verdict's block, rule and version are those of its own reach, which is this view,
+    /// on the bare line: the bare charter's rule entry and version there, and for the charter the bare
+    /// line's last change, otherwise a block on the bare chain there, the commons pinned bare; unknown
+    /// where the bare line there is (verdicts §4, P141).
+    fn bare_but_result(&self, verdict: &Verdict, proposal: &Proposal) -> Tri {
+        let l = self.ledger;
+        if l.unknown(self.line) {
+            return Tri::Unknown;
+        }
+        let bare = self.sibling(Kind::Full);
+        let commons = &proposal.commons;
+        let is = (
+            bare.rule_digest(self.line, commons),
+            l.version_as(self.line, true),
+        );
+        if (verdict.rule, verdict.kernel) != is {
+            return Tri::False;
+        }
+        if *commons == CHARTER {
+            return Tri::known(verdict.at == l.charter_id(l.last_change_as(self.line, true)));
+        }
+        let pinned = bare.tip().is_some_and(|c| c.pins.contains_key(commons));
+        Tri::known(pinned && bare.chain_of(commons).iter().any(|b| *b == verdict.at))
     }
 
     // ---- citing
