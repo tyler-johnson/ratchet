@@ -176,12 +176,14 @@ pub struct View<'a> {
     /// Single passes, by their place.
     pub(crate) passes: RefCell<BTreeMap<Place, Rc<Pass>>>,
     pub(crate) asides: RefCell<Option<Asides>>,
-    /// Bare, the set-asides that would apply here, their levels read bare: for an obligation's own
-    /// rulings put back on the bare line (judging §4).
-    pub(crate) forced_asides: RefCell<Option<Asides>>,
     /// The same set and line judged bare, and half.
     bare_view: OnceCell<Box<View<'a>>>,
     half_view: OnceCell<Box<View<'a>>>,
+    /// Bare, the same set and line judged with rulings: for an obligation's own rulings put back on the
+    /// bare line as they apply with rulings (judging §4, P136). It shares the facts of the view with
+    /// rulings this one is set beside, if any.
+    ruled_view: OnceCell<Box<View<'a>>>,
+    ruled_facts: Option<Rc<Facts>>,
     /// Judgments made at an event that carried a proposal out, by the event and pass.
     pub(crate) landings: RefCell<BTreeMap<(usize, usize, Kind), Rc<Judgment>>>,
     pub(crate) line_marks: OnceCell<BTreeSet<Digest>>,
@@ -237,9 +239,10 @@ impl<'a> View<'a> {
             judged: RefCell::default(),
             passes: RefCell::default(),
             asides: RefCell::default(),
-            forced_asides: RefCell::default(),
             bare_view: OnceCell::new(),
             half_view: OnceCell::new(),
+            ruled_view: OnceCell::new(),
+            ruled_facts: None,
             landings: RefCell::default(),
             line_marks: OnceCell::new(),
         }
@@ -267,7 +270,31 @@ impl<'a> View<'a> {
         };
         slot.get_or_init(|| {
             let (set, forced) = (self.set.clone(), self.forced.clone());
-            Box::new(Self::make(self.ledger, set, self.line, forced, mode, facts))
+            let mut view = Self::make(self.ledger, set, self.line, forced, mode, facts);
+            if self.mode == Mode::Ruled {
+                view.ruled_facts = Some(self.facts.clone());
+            }
+            Box::new(view)
+        })
+    }
+
+    /// The same set and line judged with rulings: this view, or, bare or half, one like it with
+    /// rulings, whose levels are those with rulings (judging §4, P136).
+    pub(crate) fn ruled(&self) -> &View<'a> {
+        if self.mode == Mode::Ruled {
+            return self;
+        }
+        self.ruled_view.get_or_init(|| {
+            let (set, forced) = (self.set.clone(), self.forced.clone());
+            let facts = self.ruled_facts.clone().unwrap_or_default();
+            Box::new(Self::make(
+                self.ledger,
+                set,
+                self.line,
+                forced,
+                Mode::Ruled,
+                facts,
+            ))
         })
     }
 

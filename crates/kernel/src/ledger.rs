@@ -237,6 +237,12 @@ type Again<'f> = dyn FnMut(usize, Option<(&View, crate::view::Place)>) + 'f;
 pub(crate) struct Truth {
     /// Whether it is true; `None` under a version this kernel lacks.
     pub(crate) truth: Option<bool>,
+    /// Whether it is true but for its result: its block, rule and version those of its own reach, so
+    /// that only what it signed of the outcome can make it false (verdicts §4, P137).
+    pub(crate) but_result: bool,
+    /// Whether its judged decision was open with rulings in its own reach, where it names a block
+    /// judged there.
+    pub(crate) open: bool,
     /// Whether the judged decision was open bare in its own reach, which nobody signs: unknown onto a
     /// block that isn't on the bare chain there.
     pub(crate) bare: Tri,

@@ -762,6 +762,40 @@ def scenarios(M=Model):
     J=b.m.judge(p,b.R(),None,None,None); H=b.m.jd(p,b.R(),b.ch(),None,False,(None,False),'half')
     ok('A268 the same, then a change reviewed by everything after the waiver: the bare line is unknown, so every verdict\'s currency is, and the set-aside its own judged decision names is named, though the judgment with the line as it is names nothing',
        None not in (x,v,c2) and b.m.twin(b.ch()) is UNKLINE and not J['open'] and J['bare'] is UNK and not H['mark'] and {w,x,z}<=J['mark'])
+    # ---- draft 19: a verdict false only by its result
+    # A275: A268 with the judge signing open, which a set-aside in its own reach made false: bare, with the set-aside left
+    # out, that decision is open, and nobody can say what the judge would have signed there, so its currency is unknown
+    def a275(lie='flip',later=True,line=False):
+        b=Book(JS0.genesis(J4,{'charter':('all',C1,('met',)),'main':cert(1,('met',))},[TT]+([RV] if line else [])),JS0.recorded(M)); w=None
+        if line: q=b.propose(s0,[('y',None,('note',1))],X='charter'); b.say(s1,q,'approve'); w=b.say(s2,q,'waive',ob=oid(RV)); b.land(s0,q,X='charter')
+        p=b.propose(s1,[('a',None,1)]); k1=b.evidence(s1,TT,'pass',p,[]); x=b.say(s2,k1,'set-aside'); v=b.verdict(s3,p,lie=lie)
+        if later: b.evidence(s2,TT,'pass',p,[])
+        if line: q2=b.propose(s1,[('note2',None,('note',2))],X='charter'); b.say(s1,q2,'approve'); b.evidence(s3,RV,'pass',q2,[]); b.land(s0,q2,X='charter')
+        return b,p,x,v,w
+    def worlds_open(b,p,muted=()):
+        Ws=JS0.ORACLE.worlds(b.m,M,inert=not muted,muted=muted); R_=b.R(); return [x.judge(p,R_,x.line(R_))['open'] for x in Ws]
+    b,p,x,v,w=a275(later=False); J=b.m.judge(p,b.R(),None,None,None); st={}; bad=[]; JS0.ORACLE.compare(b.m,b.R(),b.ch(),JS0.contexts,M,st,bad,0)
+    ok('A275 a verdict that signed open onto a decision a set-aside in its own reach closed: false with rulings only by its result, and open bare in its own reach, so its currency is unknown bare: closed, unknown bare, marked by the set-aside; the inert worlds, it signing as made and turned over, disagree',
+       None not in (x,v) and b.m.E[v].body['result']=='open' and b.m.true(v) is False and b.m.tbr[v] and b.m.ownbare[v] is True and not J['open'] and J['bare'] is UNK and x in J['mark']
+       and set(worlds_open(b,p))=={True,False} and not bad)
+    b,p,x,v,w=a275(); J=b.m.judge(p,b.R(),None,None,None); l=b.land(s0,p); R_=b.R(); bid=b.m.valid[l][0]; st={}; bad=[]; JS0.ORACLE.compare(b.m,R_,b.ch(),JS0.contexts,M,st,bad,0)
+    ok('A275 the same with a later pass meeting the obligation both ways: closed, unknown bare, marked by the set-aside through the verdict\'s own judged decision alone; landed, its block is unmatched, of unknown bare status, its marks the set-aside',
+       None not in (x,v,l) and J['states'][oid(TT)][:2]==('met','met') and not J['open'] and J['bare'] is UNK and J['mark']=={x}
+       and b.status(l)=='unmatched' and b.m.bstatus(R_,'main',bid,b.ch()) is UNK and b.m.block_marks(R_,'main',bid,b.ch())=={x} and not bad)
+    b,p,x,v,w=a275(line=True); J=b.m.judge(p,b.R(),None,None,None)
+    ok('A275 the same, then a change reviewed by everything after a waiver: the bare line is unknown, and the set-aside is named through the verdict false only by its result, beside the waiver',
+       None not in (x,v,w) and b.m.twin(b.ch()) is UNKLINE and b.m.true(v) is False and not J['open'] and J['bare'] is UNK and {w,x}<=J['mark'])
+    b=Book(JS0.genesis(J4,{'charter':('all',C1,('met',)),'main':cert(1,('met',))},[TT]),JS0.recorded(M)); p=b.propose(s1,[('a',None,1)]); b.evidence(s1,TT,'pass',p,[]); v=b.verdict(s3,p,lie='flip')
+    J=b.m.judge(p,b.R(),None,None,None); st={}; bad=[]; JS0.ORACLE.compare(b.m,b.R(),b.ch(),JS0.contexts,M,st,bad,0)
+    ok('A275 a verdict that signed closed onto a decision open both ways in its own reach: false both ways, so known not to count bare, never counted by its judged decision bare: closed both ways, unmarked',
+       v is not None and b.m.E[v].body['result']=='closed' and b.m.true(v) is False and b.m.tbr[v] and b.m.ownbare[v] is True and b.m.ownruled[v] is True and not J['open'] and J['bare'] is False and not J['mark'] and not bad)
+    # A278: a verdict counted with rulings and not bare. Under certified(1, any[by(s0, approve), met]), a pass and a fail,
+    # the fail set aside, a judge signs open, truthfully; bare its own reach is disputed and closed. A later fail and s0's
+    # approval make the inner term hold both ways: open, closed bare, and only that verdict's own reach names the set-aside
+    b=Book(JS0.genesis(J4,{'charter':C1,'main':cert(1,('any',('by','s0','approve'),('met',)))},[TT]),JS0.recorded(M)); p=b.propose(s1,[('a',None,1)]); b.evidence(s1,TT,'pass',p,[]); f=b.evidence(s2,TT,'fail',p,[]); x=b.say(s3,f,'set-aside')
+    v=b.verdict(s3,p); b.evidence(s2,TT,'fail',p,[]); b.say(s0,p,'approve'); J=b.m.judge(p,b.R(),None,None,None); st={}; bad=[]; JS0.ORACLE.compare(b.m,b.R(),b.ch(),JS0.contexts,M,st,bad,0)
+    ok('A278 a verdict true and current with rulings whose own reach a set-aside opened, closed bare there: open, closed bare, the state disputed both ways, so the set-aside is named only through the verdict, counted with rulings and not bare',
+       None not in (x,v) and b.m.true(v) and b.m.ownbare[v] is False and J['states'][oid(TT)][:2]==('disputed','disputed') and J['open'] and J['bare'] is False and J['mark']=={x} and not bad)
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):

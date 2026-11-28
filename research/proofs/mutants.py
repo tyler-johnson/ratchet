@@ -105,6 +105,8 @@ M=[
 ("            if t_ is UNKLINE: b=None\n","",'a bare certificate on an unknown line is empty'),
 # draft 8
 ("    if X!='charter' and not m.on_bare_chain(v): return","    if False: return","a truth's judged decision read bare onto a block the bare chain doesn't hold"),
+# draft 10
+("    code=lambda x: None if x is None else 5 if x is UNK else STATE.index(x)","    code=lambda x: None if x is None else 5 if x is UNK else STATE.index('refuted' if x=='disputed' else x)","a disputed state answered as refuted"),
 ]
 # Deleted for draft 5, argued: a judgment's bare half needing no version of its own (a version in force bare is one the
 # line was under with rulings until a change of version not in force bare, judged under it, so wherever the bare half's

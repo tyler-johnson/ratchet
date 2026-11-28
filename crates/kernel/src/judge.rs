@@ -143,22 +143,6 @@ fn fits(
         })
 }
 
-/// Whether two proposed versions in doubt agree, in a range and a view, on every name both fix.
-fn fixed_agree(
-    a: &BTreeMap<Vec<u8>, Option<Digest>>,
-    b: &BTreeMap<Vec<u8>, Option<Digest>>,
-    names: &Range,
-    view: Root,
-) -> bool {
-    a.iter()
-        .filter(|(name, _)| names.contains(name))
-        .all(|(name, to)| match (b.get(name), view) {
-            (None, _) => true,
-            (Some(other), Root::Full) => other == to,
-            (Some(other), Root::Names) => other.is_some() == to.is_some(),
-        })
-}
-
 /// An obligation's state on the version judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -302,10 +286,10 @@ pub(crate) struct OnePass {
     pub(crate) current: BTreeSet<Digest>,
     /// Its own waivers, and the set-asides of evidence on it, that apply.
     pub(crate) own: BTreeSet<Digest>,
-    /// Bare, where the line differs: its state on the bare line with its own waivers and the set-asides
-    /// of evidence on it put back, each as it applies there, and those rulings; `None` where it has none
-    /// (judging §4, P132).
-    pub(crate) put_back: Option<(State, BTreeSet<Digest>)>,
+    /// Bare, where the line differs: its own waivers and the set-asides of evidence on it, as they apply
+    /// with rulings, where putting them back on the bare line changes its state as if it binds; `None`
+    /// where it has none or they change nothing (judging §4, P132, P136).
+    pub(crate) put_back: Option<BTreeSet<Digest>>,
 }
 
 /// A proposal judged once: with rulings, or, bare or half, with none (judging §4).
@@ -1078,23 +1062,12 @@ impl<'a> View<'a> {
     /// Set-asides that apply here by their level, by what they target: full ones, and closing ones of a
     /// pass, which can only close. Without rulings, none.
     fn asides(&self) -> Rc<BTreeMap<usize, Vec<usize>>> {
-        self.asides_as(false)
-    }
-
-    /// The same, or, with force, those that would apply here, their levels read in this mode: on the
-    /// bare line, for an obligation's own rulings put back (judging §4, P132).
-    fn asides_as(&self, force: bool) -> Rc<BTreeMap<usize, Vec<usize>>> {
-        let cell = if force {
-            &self.forced_asides
-        } else {
-            &self.asides
-        };
-        if let Some(found) = cell.borrow().as_ref() {
+        if let Some(found) = self.asides.borrow().as_ref() {
             return found.clone();
         }
         let l = self.ledger;
         let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        let ruled = force || self.mode == Mode::Ruled;
+        let ruled = self.mode == Mode::Ruled;
         for at in l.asides.iter().filter(|at| ruled && self.set.has(**at)) {
             let Some(Body::Ruling {
                 target: Target::Aside(target),
@@ -1113,14 +1086,14 @@ impl<'a> View<'a> {
             }
         }
         let out = Rc::new(out);
-        *cell.borrow_mut() = Some(out.clone());
+        *self.asides.borrow_mut() = Some(out.clone());
         out
     }
 
-    /// The set-asides of evidence on an obligation that apply, or with force would apply: their grants
-    /// hold `rule/set-aside` on its region, checked when counted.
-    fn asides_of(&self, d: &Obligation, force: bool) -> BTreeMap<usize, Vec<usize>> {
-        let all = self.asides_as(force);
+    /// The set-asides of evidence on an obligation that apply: their grants hold `rule/set-aside` on its
+    /// region, checked when counted.
+    fn asides_of(&self, d: &Obligation) -> BTreeMap<usize, Vec<usize>> {
+        let all = self.asides();
         let mut out = BTreeMap::new();
         for (target, rulings) in all.iter() {
             if self.evidence(*target).is_none_or(|e| e.obligation != d.id) {
@@ -1301,8 +1274,9 @@ impl<'a> View<'a> {
     }
 
     /// Whether every slice evidence is judged by has the same root in two versions, the parts in doubt
-    /// on either side matching anything they could hold, there or not: a commons or the charter anything,
-    /// and a proposed version whatever agrees with what its change fixes (A269).
+    /// on one side matching anything they could hold, there or not: a commons or the charter anything,
+    /// and a proposed version whatever agrees with what its change fixes (A269). Only one side is ever
+    /// in doubt: evidence unknown bare, set beside a version judged or a pass's version (P140).
     fn carries_loosely(
         &self,
         reads: &[Read],
@@ -1321,8 +1295,10 @@ impl<'a> View<'a> {
                     _ => false,
                 },
                 _ if of.is_some() => true,
-                (true, true) => fixed_agree(&from_doubt.fixed, &to_doubt.fixed, names, *view),
-                (true, false) => fits(&to.proposed, &from_doubt.fixed, names, *view),
+                (true, to_proposed) => {
+                    debug_assert!(!to_proposed, "both sides in doubt");
+                    fits(&to.proposed, &from_doubt.fixed, names, *view)
+                }
                 (false, true) => fits(&from.proposed, &to_doubt.fixed, names, *view),
             }
         })
@@ -1473,6 +1449,10 @@ impl<'a> View<'a> {
             }
         };
         let at: Vec<usize> = current.iter().map(|c| c.at).collect();
+        // A waiver waives whatever the evidence, unknown or not (judging §4).
+        if waived {
+            return (State::Waived, at);
+        }
         // Bare, what it rests on can't be said where evidence unknown bare that would count bears on it,
         // or where leaving out every pass it could silence, all at once, changes the state.
         if !unknown.is_empty() {
@@ -1504,12 +1484,7 @@ impl<'a> View<'a> {
                 return (state, at);
             }
         }
-        let state = if waived {
-            State::Waived
-        } else {
-            known(&BTreeSet::new())
-        };
-        (state, at)
+        (known(&BTreeSet::new()), at)
     }
 
     // ---- decisions
@@ -1608,11 +1583,8 @@ impl<'a> View<'a> {
                 if let Some(a) = a.filter(|a| a.state != a.unruled) {
                     mark.extend(a.own.iter().copied());
                 }
-                // Or where, put back on the bare line, they change its bare state (P132).
-                if let Some(b) = b
-                    && let Some((put_back, own)) = &b.put_back
-                    && *put_back != b.state.unknowns_as_one()
-                {
+                // Or where, put back on the bare line, they change its bare state (P132, P136).
+                if let Some(own) = b.and_then(|b| b.put_back.as_ref()) {
                     mark.extend(own.iter().copied());
                 }
                 // Bound one way only.
@@ -1652,7 +1624,8 @@ impl<'a> View<'a> {
     /// For a marked decision that isn't a judged decision: the marks of the judged decision in its own
     /// reach of every verdict on it whose currency differs, against the pass of a kind (verdicts §4,
     /// A268). Those counted with rulings and not in the other pass, or the other way round, and those
-    /// whose currency is unknown there; where the bare line is unknown, every true verdict on it.
+    /// whose currency is unknown there; where the bare line is unknown, every verdict on it true but for
+    /// its result (P137).
     fn verdict_marks(&self, place: Place, proposal: &Proposal, kind: Kind) -> BTreeSet<Digest> {
         let (p, below, maker, decided, _) = place;
         let mut out = BTreeSet::new();
@@ -1687,7 +1660,12 @@ impl<'a> View<'a> {
         let (ruled, _) = counted(self);
         let (other, unsure) = if kind == Kind::Full && l.unknown(self.line) {
             let all = l.verdicts.get(&p).into_iter().flatten().copied();
-            let is_true = |k: &usize| l.truths.get(k).is_some_and(|t| t.truth == Some(true));
+            // True but for its result.
+            let is_true = |k: &usize| {
+                l.truths
+                    .get(k)
+                    .is_some_and(|t| t.truth.is_some() && t.but_result)
+            };
             let all = all.filter(|k| self.set.has(*k) && is_true(k));
             (BTreeSet::new(), all.collect())
         } else {
@@ -2014,8 +1992,8 @@ impl<'a> View<'a> {
             return out;
         };
         let ruled = self.mode == Mode::Ruled;
-        // Bare, where the line differs, each obligation's own rulings are put back on the bare line to
-        // find its mark (judging §4, P132).
+        // Bare, where the line differs, each obligation's own rulings are put back on the bare line, as
+        // they apply with rulings, to find its mark (judging §4, P132, P136).
         let put_back = self.mode == Mode::Bare && self.differs();
         let rulings = if ruled || put_back {
             self.rulings_on(p)
@@ -2024,12 +2002,13 @@ impl<'a> View<'a> {
         };
         let (obligations, unsure) = self.obligations(p, proposal, below);
         for (id, d) in obligations {
-            let waivers_of = || -> Vec<usize> {
+            // Its waivers that apply, their levels read in a view.
+            let waivers_of = |view: &View| -> Vec<usize> {
                 rulings
                     .iter()
                     .filter(|(w, _, target)| {
                         matches!(target, Target::Waive(_, o) if *o == id)
-                            && self.level_at(*w) == Level::Full
+                            && view.level_at(*w) == Level::Full
                             && self
                                 .grant_of(*w)
                                 .is_some_and(|g| g.may(&named("rule/", WAIVE), &d.region))
@@ -2037,9 +2016,9 @@ impl<'a> View<'a> {
                     .map(|(w, ..)| *w)
                     .collect()
             };
-            let waivers = if ruled { waivers_of() } else { Vec::new() };
+            let waivers = if ruled { waivers_of(self) } else { Vec::new() };
             let aside = if ruled {
-                self.asides_of(d, false)
+                self.asides_of(d)
             } else {
                 BTreeMap::new()
             };
@@ -2062,19 +2041,25 @@ impl<'a> View<'a> {
             // Its state with its own rulings left out.
             let mut unruled = if ruled_here { plain().0 } else { state };
             let mut state = state;
+            // Its state as if it binds, where that is unsure.
+            let binds = state.unknowns_as_one();
             // Bare, whether it binds rests on a block below whose bare status is unknown.
-            let unsure = unsure.contains(&id);
-            if unsure {
+            if unsure.contains(&id) {
                 (state, unruled) = (State::Unknown, State::Unknown);
             }
-            // On the bare line, its own rulings put back, each as it applies there.
-            let put_back = if put_back && !unsure {
-                let (aside, waivers) = (self.asides_of(d, true), waivers_of());
-                (!aside.is_empty() || !waivers.is_empty()).then(|| {
-                    let waived = !waivers.is_empty();
-                    let state = self.state(d, p, proposal, &version, &aside, waived).0;
-                    let rulings = waivers.into_iter().chain(aside.into_values().flatten());
-                    (state.unknowns_as_one(), self.ids(rulings))
+            // On the bare line, its own rulings put back as they apply with rulings, whoever made them:
+            // those rulings, where they change its state as if it binds.
+            let put_back = if put_back {
+                let with = self.ruled();
+                let (aside, waivers) = (with.asides_of(d), waivers_of(with));
+                let waived = !waivers.is_empty();
+                let changes = || {
+                    let back = self.state(d, p, proposal, &version, &aside, waived).0;
+                    back.unknowns_as_one() != binds
+                };
+                ((!aside.is_empty() || waived) && changes()).then(|| {
+                    let own = aside.values().flatten();
+                    self.ids(waivers.iter().chain(own).copied())
                 })
             } else {
                 None
@@ -2284,7 +2269,8 @@ impl<'a> View<'a> {
     /// version it signed in force at every charter block from its own to this one; and, with rulings,
     /// signing `open`, or, bare, the judged decision open bare in its own reach. Here the judged
     /// decision must be open, with rulings or bare (verdicts §4). Bare, also the verdicts whose currency
-    /// is unknown.
+    /// is unknown, among them one false only by the result it signed where its judged decision in its
+    /// own reach differs bare (P137).
     pub(crate) fn judges(&self, term: Term, p: usize, proposal: &Proposal, at: At) -> Judges {
         let l = self.ledger;
         // Bare is the mode: on the bare line, the block judged, the rule and the version are its own.
@@ -2341,7 +2327,14 @@ impl<'a> View<'a> {
             if gone.contains(&voice) || !live.contains(&voice) || !inside(&voice) {
                 continue;
             }
-            if self.level_at(k) != Level::Full || truth.truth != Some(true) {
+            if self.level_at(k) != Level::Full {
+                continue;
+            }
+            // With rulings, a true one; bare and half, also one false only by its result.
+            let Some(true_) = truth.truth.filter(|_| truth.but_result) else {
+                continue;
+            };
+            if ruled && !true_ {
                 continue;
             }
             // Half, with the line as it is: its judged decision so in its own reach (verdicts §4).
@@ -2351,6 +2344,17 @@ impl<'a> View<'a> {
                 Mode::Half => truth.half,
             };
             if signed == Tri::False {
+                continue;
+            }
+            // False only by the result it signed: bare, it may count or not where its judged decision
+            // in its own reach differs bare, since nobody can say what it would have signed; where it
+            // signed `closed` onto a decision open both ways, it doesn't count, nor ever half (P137).
+            if !true_ {
+                if self.mode == Mode::Half || signed == Tri::True && truth.open {
+                    continue;
+                }
+                unknown.insert(voice);
+                unsure.insert(k);
                 continue;
             }
             // Bare, one judged by what a charter ruling changed, or whose judged decision bare in its own
@@ -2480,6 +2484,8 @@ impl<'a> View<'a> {
         let charter = proposal.commons == CHARTER;
         Truth {
             truth: Some(says == is),
+            but_result: (says.0, says.1) == (is.0, is.1),
+            open: decided.open,
             bare: if charter || on_bare_chain {
                 decided.bare
             } else {

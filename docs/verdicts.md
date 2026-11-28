@@ -1,6 +1,6 @@
 # Verdicts
 
-Status: draft 18. Proposed as normative, and built in `crates/kernel`, drafts 12 to 18 included: a block's bare status,
+Status: draft 19. Proposed as normative, and built in `crates/kernel`, drafts 12 to 18 included: a block's bare status,
 which judging §4 reads below every bare result; the bare charter line: the version, the rule, the block judged and the
 re-judgment at a pin, bare (sections 2, 4 and 6); an act's bare answer (section 6); a verdict judged by what a charter
 ruling changed is unknown bare, and so is what rests on it (section 4, judging §4), exactly: a verdict onto a block the
@@ -9,12 +9,15 @@ a kernel lacking a version judges no decision whose landing a held block may be 
 judgment against which marks are found, a verdict's judged decision in its own reach with the line as it
 is, and lists liveness where the proposal was made among the known tests of section 4 (P130); and a decision whose
 sides differ names the marks of the judged decision, in its own reach, of each verdict whose currency differs, so a
-ruling that closed a verdict's own reach shows (section 4, P133). Verdicts, certificates,
+ruling that closed a verdict's own reach shows (section 4, P133). Draft 19 is modeled and built: a verdict false
+with rulings only by the result it signed has unknown currency bare where a ruling in its own reach changed its judged
+decision, and is known not to count where none did (section 4, P137). Verdicts, certificates,
 the `certified` term, acts and `uncertified`: how
 several judges stand between an orderer and a landing. It answers [blocks](blocks.md) §8, "what a charter block reaches
 is its maker's choice", and settles the first item of [judging](judging.md) §8. The model is
 `research/verdicts/model.py`, on top of the judging model, which it doesn't change. The bytes are in
-[formats](formats.md). It is built in `crates/kernel`, which agrees with the model on every world section 12 lists.
+[formats](formats.md). It is built in `crates/kernel`, which agrees with draft 18's model on every world section 12
+lists, and with draft 19's on its vectors.
 Drafts 1 to 10 each went to an attacker, who never broke the bound in section 5. From draft 2 on, a second implementer
 wrote each draft from the text alone, and its answers were compared with the model's; against draft 11 they agreed in
 29,480 worlds. Section 11 lists what broke, and this text settles each place where the second implementer had to guess.
@@ -152,15 +155,29 @@ rule = ... / certified(by, at-least, rule, apart)    rule holds, and the voices 
 - **Current is a test of R alone.** A verdict that stopped counting while a fail or a veto closed the decision counts
   again once a ruling or fresh evidence reopens it, on the same block, under the same rule and version. Only the
   rule and the version are tested across the span.
-- **Current, bare:** the same, true included, except that it may have signed either result: instead the judged decision
-  was open bare **in its own reach**, which the kernel computes and nobody signs, and is open bare in R. So a verdict
-  signed after a set-aside that closed the decision counts bare for what the decision would be without it, and the
-  set-aside is marked (A123), as is one made after the verdicts. It is marked through the verdict: where a decision's
-  two sides differ, its mark has the marks of the judged decision in its own reach of each verdict whose currency
-  differs, in one of the decision's two certificates (section 5) and not the other, or of unknown currency bare, and,
-  where the bare line is unknown in R, of every true verdict on the proposal (A268, P133). Its signer signed `closed`,
-  truthfully, so nothing else in R names the set-aside; and one counted both ways signed `open` onto a decision open
-  bare in its own reach, whose mark is empty. Who can change whether a verdict counts bare changes only the block's
+- **Current, bare:** the same, but for the result it signed. Its block, rule and version are tested as for being true:
+  those of its own reach, so it is **true but for its result**. In place of having signed `open`, the judged decision was
+  open bare **in its own reach**, which the kernel computes and nobody signs, and is open bare in R. Which result it
+  signed then decides only this:
+  - **True with rulings,** it signed what the kernel computed in the world where the rulings happened, so it may have
+    signed either result: bare it counts by the judged decision bare in its own reach. So a verdict signed after a
+    set-aside that closed the decision counts bare for what the decision would be without it, and the set-aside is
+    marked (A123), as is one made after the verdicts.
+  - **False with rulings only by its result,** it signed the other result than its judged decision in its own reach.
+    Where that decision is the same both ways, it signed against it both ways, and is known not to count bare. Where a
+    ruling in its own reach changed it, the decision bare there differing from the one with rulings or unknown, nobody
+    can say what its signer would have signed without the ruling: its currency is unknown bare (A275, P137). So a judge
+    who signed `open` after a set-aside closed the decision, which bare is open, may count bare, and the decision is
+    unknown bare, marked by the set-aside through the verdict. A verdict is never counted bare by its judged decision
+    alone, whatever it signed: one that signed `closed` onto a decision open both ways would then count bare only, and
+    no ruling would be named.
+
+  It is marked through the verdict: where a decision's two sides differ, its mark has the marks of the judged decision
+  in its own reach of each verdict whose currency differs, in one of the decision's two certificates (section 5) and
+  not the other, or of unknown currency bare, and, where the bare line is unknown in R, of every verdict on the
+  proposal true but for its result (A268, A275, P133, P137). Its signer signed `closed`, truthfully, so nothing else in R
+  names the set-aside; and one counted both ways signed `open` onto a decision open bare in its own reach, whose mark is
+  empty. Who can change whether a verdict counts bare changes only the block's
   mark, never whether it lands. Bare, the rest is read on the bare line ([judging](judging.md) §4): the
   block judged is the bare one, for the charter the bare line's last change, and the rule entry and kernel version it
   signed must be the bare charter's at every block of the span. A verdict says what it said, as any event does bare,
@@ -174,10 +191,12 @@ rule = ... / certified(by, at-least, rule, apart)    rule holds, and the voices 
 
   Its judged decision bare in its own reach is put onto the block its `at` names, and is read only where that block is
   on the bare chain there, or for the charter; elsewhere it is unknown. A verdict's currency bare is unknown where the
-  verdict is unknown bare, or its judged decision is unknown bare in its own reach or in R, unless one of these known
-  tests, and only these, says it doesn't count: it isn't full in R, its voice wasn't live where the proposal was made or
-  isn't live in R, it is out of the term's scope, set apart or the maker's, it is false, or its judged decision is
-  closed bare in its own reach. A verdict
+  verdict is unknown bare, or its judged decision is unknown bare in its own reach or in R, or it is false with rulings
+  only by its result and its judged decision in its own reach differs bare, unless one of these known tests, and only
+  these, says it doesn't count: it isn't full in R, its voice wasn't live where the proposal was made or isn't live in
+  R, it is out of the term's scope, set apart or the maker's, it isn't true but for its result, it signed the other
+  result than its judged decision in its own reach both with rulings and bare, or its judged decision is closed bare in
+  its own reach. A verdict
   whose currency is unknown is read no further: its `at`, its rule and its version across the span aren't compared
   (Q73). Liveness, where the proposal was made and in R, is read bare on the bare line, both times (Q84). As in
   judging §4, unknown is exact: these tests decide it, and no others. So a verdict onto a block that bare is on no
@@ -192,8 +211,9 @@ rule = ... / certified(by, at-least, rule, apart)    rule holds, and the voices 
   not to count however it was judged (A265). The bare chain is the one judging §4 reads for evidence: a block a charter
   block in force bare pins is on it, with or without a report of it valid bare (judging A262).
 - **Where marks are found** (judging §4), with every waiver and set-aside left out and the charter line as it is, a
-  verdict is read the same way, its judged decision in its own reach made there too, never on the bare line, and no
-  verdict is unknown there; one whose currency differs there adds that judged decision's marks found the same way. So a
+  verdict is read the same way, its judged decision in its own reach made there too, never on the bare line, no
+  verdict is unknown there, and one false with rulings counts for nothing there; one whose currency differs there adds
+  that judged decision's marks found the same way. So a
   verdict onto a block the bare chain doesn't hold counts there as it does with rulings, and a set-aside that changes no
   decision there adds nothing to that judgment's mark (A264); where that verdict's own judged decision names it, it is
   named through the verdict (A268).
@@ -465,6 +485,12 @@ without `certified` needs none. A `kernel` entry must name a version in genesis'
 - **The maker strands those it alone sponsored.** With the maker out of the graph, judges who reach roots only through
   it count for nothing at its blocks. Confirm judges as roots, or have others vouch.
 - **False verdicts are shown, not punished.** What follows is the group's.
+- **A false verdict beside a ruling is unknown bare.** A judge who signed the other result than its judged decision in
+  its own reach, where a ruling there changed that decision, may have signed what the decision is without the ruling;
+  nobody can say, so its currency is unknown bare, and so is any decision it could decide (A275). Any judge can do it,
+  but only after a ruling in its own reach changed the decision, and that ruling is named through the verdict. Counting
+  it by its judged decision alone instead would let a judge who signed `closed` onto a decision open both ways make it
+  open bare, with no ruling to name.
 - **Kernels must follow the charter's version,** and a version genesis didn't list takes a fork. A version that is
   listed but that no kernel implements yet stops judging until one does: it fails closed and harms nobody, but waits.
 
@@ -473,6 +499,13 @@ without `certified` needs none. A `kernel` entry must name a version in genesis'
 Newest first. Each draft went to an attacker's scripts and, from draft 2 on, to a second implementation written from
 the text alone and compared with the model; each row is now a scenario in `research/verdicts/sim.py` that fails if the
 rule comes back. "Later" marks a fix that a later draft replaced.
+
+**Draft 18,** from the ninth attack on [proofs](proofs.md), which found the first known bare value the text can't
+support:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| "Current, bare: the same, true included, except that it may have signed either result" | Under `certified(1, met)`, a pass met the obligation and a set-aside closed it; a judge then signed `open`, false with rulings. Bare, with the set-aside left out, the judged decision in its own reach is open, so the verdict said what bare computes, but "true included" kept it out: closed both ways, unmarked, though the set-aside alone decided it. The sentence also read two ways: as here, or with the verdict's truth reading only its block, rule and version, which gives open bare. The oracle couldn't see it, since in every world it built a verdict false with rulings stayed false, which the text never said; on an unknown line the truth filter of P133 dropped it too. In the attacker's 1,600 worlds, 7 decisions known bare that no honest reading supports | A verdict false with rulings only by its result has unknown currency bare where its judged decision in its own reach differs bare, and doesn't count where it is the same both ways; on an unknown line every verdict true but for its result brings its marks. Reading truth by block, rule and version alone was refused: a judge who signed `closed` onto a decision open both ways would count bare only, unmarked. The oracle keeps such a verdict as made in each world and, where that world's judged decision in its own reach isn't the one with rulings, builds the worlds again with it turned over (A275, P137) |
 
 **Draft 17,** from the eighth attack on [proofs](proofs.md), which again found no known bare value that was false:
 
@@ -722,14 +755,14 @@ status against a second computation from this text, which reads verdicts, their 
 the pin's re-judgment its own way, counts by brute force, and shares only levels, lines, chains and first reports with
 the model. Every figure below is from
 `python3 research/verdicts/sim.py 400 1`, the same with seed 2, and `python3 research/verdicts/mutants.py 200`,
-for draft 18, the kernel's too, which are from `cargo test` and from larger sets made by `research/verdicts/dump.py`
-with other seeds. The vectors are draft 18's: 801 worlds, 489 of them from
+for draft 19, except the kernel's, which are from `cargo test` and from larger sets made by `research/verdicts/dump.py`
+with other seeds, for draft 18, which the kernel implements. The vectors are draft 19's: 824 worlds, 512 of them from
 the scenarios, none a world `oracle.py` rebuilt (P126).
 
 | Test | Result |
 | --- | --- |
-| Scenarios: A15, A16, A31, A33, A46, A106 to A140, A142 to A144, A185, A205 to A207, A216, A219, A226, A237 to A240, A245, A246, A254 to A257, A264, A265, A268, judging's A180 to A184 on this model, a re-judgment nested in another, Q24, Q28, Q31, Q32 and Q36, every attack on drafts 1 to 17 and the comparisons' model faults | 125 of 125 |
-| The judging sim on this model: its 154 scenarios, A141, A180 to A184, A198 to A204, A215 to A236, A247 to A253, A259 to A263, A267, A269 and A270 included, and its worlds, those for rulings below and on the charter included, bare against the worlds with every ruling inert | 154 of 154; 0 failures in two seeds of 200 worlds |
+| Scenarios: A15, A16, A31, A33, A46, A106 to A140, A142 to A144, A185, A205 to A207, A216, A219, A226, A237 to A240, A245, A246, A254 to A257, A264, A265, A268, A275, A278, judging's A180 to A184 on this model, a re-judgment nested in another, Q24, Q28, Q31, Q32 and Q36, every attack on drafts 1 to 18 and the comparisons' model faults | 130 of 130 |
+| The judging sim on this model: its 163 scenarios, A141, A180 to A184, A198 to A204, A215 to A236, A247 to A253, A259 to A263, A267, A269, A270, A272 to A274 and A277 included, and its worlds, those for rulings below and on the charter included, bare against the worlds with every ruling inert | 163 of 163; 0 failures in two seeds of 200 worlds |
 | Decisions, judged decisions, marks, truth and every report's match against the second computation, two seeds of 400 worlds | 0 differences in 7,145 judgments and 8,645 verdicts, 1,025 of them counted, and in every block's status and bare status. None of these worlds' lines differs bare; where one does, the second computation checks only the result with rulings, and the inert worlds check bare. A verdict read on a bare line that differs, unknown bare or not, is checked by scenarios (A205 to A207, A216, A226, A237 to A239, A245, A246, A268) and by `research/judging/oracle.py ... verdicts`, whose inert worlds let each verdict true with rulings sign what that world computes in its own reach (judging §11) |
 | A lone orderer lands past a veto or fail that every other judge saw, with 0, 1 or 2 colluding judges | 312 attacks. With no other colluder, 149 tried and none landed. With one, 35 of 140 landed, with two, 11 of 23, each needing only the colluders' verdicts |
 | Every ended or revoked key signing true verdicts from any reach | 162 worlds, no decision changed |
@@ -737,9 +770,10 @@ the scenarios, none a world `oracle.py` rebuilt (P126).
 | Race worlds: a charter change races a certified landing; several reports of one block from different reaches, a change holding one report and pinning below, dead reports through revoked shares, trailing checkpoints; then pins | 800 worlds, 278 reports judged again at a pin, 191 of those blocks unmatched, 0 differences. Chains the pin settles (A140, A143, Q31) are reached only by scenarios |
 | Mark worlds: two proposals with the same change, each with its own veto and set-aside, one named by a co-report of the block (A134, A138); a veto or fail the landing left out, set aside after it by a key that never saw it (A135); an obligation a left-out block added, waived the same way; the ruling held by a later left-out block or only by the pin | 800 worlds, 668 reports judged again at a pin, 327 of those blocks unmatched, 302 blocks with marks, 222 whose bare status differs from their status, 0 differences, in bare statuses too |
 | The kernel against the model, draft 18, its `vectors/verdicts.json`: 801 worlds, 489 from scenarios and 82 on a kernel lacking a version. The dump no longer records the worlds `oracle.py` rebuilds, so the comparison skips none | 0 differences in 14,059 events, 1,666 verdicts, 14,980 judgments, 1,987 verdicts counted, 200 re-judgments at a pin with 28 marks, 208 block marks, 1,600 bare statuses and 13,281 acts; 399 queries read a line that differs bare, and 1,563 bare values are unknown |
+| The kernel against draft 19's `vectors/verdicts.json`: 824 worlds, 512 from scenarios | 0 differences. The draft 18 kernel differed on 93 values, A275's and A278's, and the judging scenarios and random worlds this model runs where judging §11's differ |
 | The same, 9,445 worlds: two seeds of 300 random, race, mark and charter worlds, two of 500 of judging's worlds for rulings below on this model, and two of 1,500 of its worlds for rulings on the charter alone; 6,496 of their queries read a line that differs bare: every refusal and hold, line, chain, status, bare status, level, judgment, judged decision, truth, counted verdict, re-judgment at a pin, block's marks and act, bare too | 0 differences in 239,942 events, 524,056 levels, 14,310 verdicts, 245,769 judgments, 13,662 verdicts counted, 34,060 bare statuses and 219,030 acts; 33,196 bare values unknown |
 | Mutated kernel, draft 18: the eight of [judging](judging.md) §11's 23 hand-applied mutants that change verdict marks | 4 caught: marks from only those counted with rulings and not bare, from no verdict of unknown currency, or from none on an unknown line, and full and half marks swapped. Marks on a judged decision recurse until the tests abort. 3 survive: the union `a \| b \| u`, equivalent as `mutants.py` argues; and two no world reaches, dropping those counted with rulings and not bare, and every verdict on an unknown line however its truth |
-| Deliberately broken models caught | 97 of 97. Draft 18 added four, each caught by its scenario: a differing decision naming no verdict's own reach (A264, A268), a verdict of unknown currency bare adding nothing, or only its own judged decision's mark found with the line as it is, and none added on an unknown line (A268's third and fourth worlds); it deleted a fifth as equivalent, every verdict counted either way adding its own reach's mark, argued in `mutants.py`: one counted both ways signed `open` onto a decision open bare in its own reach, whose mark is empty; and it rewrote one whose code moved. Draft 17 added two, each caught by its scenario: the judgment with the line as it is reading a verdict's judged decision on the bare line (A264), and an unknown verdict from a voice not live where the proposal was made counted as unknown (A265). Draft 16 added four, each caught by its scenario: a verdict's judged decision read onto a block the bare chain doesn't hold (A254), a charter verdict known where its block is in force bare whatever charter it holds there (A255), a kernel lacking a version passing over a block held only bare (A256), and a block's marks with the line as it is taking its pin's re-judgment bare (A257), which survived a first run while A257's set-aside was also an own ruling of the later proposal's obligation, and was caught once it no longer was. Draft 15 added eight, each caught by its scenario: a verdict judged by what a ruling changed counting as signed, or known (A205, A216), every verdict unknown (A123's scenario, which reads its result), one whose currency is unknown counting for nothing, or leaving a count unknown though all would fall short (A205, A238), a re-judgment at a pin whose result is unknown unmatching (A245), and a kernel lacking a version passing over a held block that names the proposal (A240); it retired draft 14's mutant reading a charter verdict's `at` as named, which is the rule again, rewrote nine of the term's and the pin's for three values, and deleted, before its run, one reading a verdict's own bare result in the half mode on the bare line, since the model now reads one bare result there. Draft 14 added two: a charter verdict's `at` read bare as it is named, and an act permitted bare to a seat only a ruling set, each caught by its scenario (A216, A219). Draft 13 retired five that judging's model now holds and runs with its own mutants, and added five of the bare line: verdicts current on the rule and version with rulings, a charter verdict naming the last change with rulings, a left-out change in force only with rulings judged again, the version with rulings, and a charter block's maker among its judges. Two of those survived a first run and now have scenarios (A205, A207); the last, and draft 12's bare status reading the pin's re-judgments with rulings, which the bare mode no longer reads, were deleted, argued in `mutants.py`. Two of draft 12's survived a first run, reading the blocks below by their ruled statuses and leaving a one-way obligation unmarked, because only the judging sim's scenarios reached them; they now run on this model too, and are among those retired to judging. Acts, kernels that lack a version, decoding and parts of the pin's rule, a re-judgment nested in another among them, are caught only by scenarios. Mutants of rules later drafts removed were retired with them. Six more changed nothing and were deleted: a cut that includes the verdict (the judged decision reads no verdicts), counting only where the judged decision holds (the decision implies it), `certified`'s own depth check (its rule is checked deeper), verdicts as sponsors (no ruling has that action), bare matching on the ruled marks (bare reads only the bare result), and the shape check of a `kernel` entry (the list checks it again) |
+| Deliberately broken models caught | 102 of 102. Draft 19 added five, each caught by its scenario: a verdict false with rulings only by its result never counting bare, its truth read by block, rule and version alone, and its currency unknown though its judged decision is the same both ways (A275's first and fourth worlds), only true verdicts bringing their marks on an unknown line (A275's third), and a verdict counted with rulings and not bare adding nothing (A278); it rewrote six whose code moved. Draft 18 added four, each caught by its scenario: a differing decision naming no verdict's own reach (A264, A268), a verdict of unknown currency bare adding nothing, or only its own judged decision's mark found with the line as it is, and none added on an unknown line (A268's third and fourth worlds); it deleted a fifth as equivalent, every verdict counted either way adding its own reach's mark, argued in `mutants.py`: one counted both ways signed `open` onto a decision open bare in its own reach, whose mark is empty; and it rewrote one whose code moved. Draft 17 added two, each caught by its scenario: the judgment with the line as it is reading a verdict's judged decision on the bare line (A264), and an unknown verdict from a voice not live where the proposal was made counted as unknown (A265). Draft 16 added four, each caught by its scenario: a verdict's judged decision read onto a block the bare chain doesn't hold (A254), a charter verdict known where its block is in force bare whatever charter it holds there (A255), a kernel lacking a version passing over a block held only bare (A256), and a block's marks with the line as it is taking its pin's re-judgment bare (A257), which survived a first run while A257's set-aside was also an own ruling of the later proposal's obligation, and was caught once it no longer was. Draft 15 added eight, each caught by its scenario: a verdict judged by what a ruling changed counting as signed, or known (A205, A216), every verdict unknown (A123's scenario, which reads its result), one whose currency is unknown counting for nothing, or leaving a count unknown though all would fall short (A205, A238), a re-judgment at a pin whose result is unknown unmatching (A245), and a kernel lacking a version passing over a held block that names the proposal (A240); it retired draft 14's mutant reading a charter verdict's `at` as named, which is the rule again, rewrote nine of the term's and the pin's for three values, and deleted, before its run, one reading a verdict's own bare result in the half mode on the bare line, since the model now reads one bare result there. Draft 14 added two: a charter verdict's `at` read bare as it is named, and an act permitted bare to a seat only a ruling set, each caught by its scenario (A216, A219). Draft 13 retired five that judging's model now holds and runs with its own mutants, and added five of the bare line: verdicts current on the rule and version with rulings, a charter verdict naming the last change with rulings, a left-out change in force only with rulings judged again, the version with rulings, and a charter block's maker among its judges. Two of those survived a first run and now have scenarios (A205, A207); the last, and draft 12's bare status reading the pin's re-judgments with rulings, which the bare mode no longer reads, were deleted, argued in `mutants.py`. Two of draft 12's survived a first run, reading the blocks below by their ruled statuses and leaving a one-way obligation unmarked, because only the judging sim's scenarios reached them; they now run on this model too, and are among those retired to judging. Acts, kernels that lack a version, decoding and parts of the pin's rule, a re-judgment nested in another among them, are caught only by scenarios. Mutants of rules later drafts removed were retired with them. Six more changed nothing and were deleted: a cut that includes the verdict (the judged decision reads no verdicts), counting only where the judged decision holds (the decision implies it), `certified`'s own depth check (its rule is checked deeper), verdicts as sponsors (no ruling has that action), bare matching on the ruled marks (bare reads only the bare result), and the shape check of a `kernel` entry (the list checks it again) |
 | Cost: the busy world of `cargo run --release -p sim --bin cost`, Ed25519, one core | 20,000 events: 3.5 seconds to admit, 0.02 to judge every proposal, 255 MB at most. 80,000: 15.7 and 0.09. Both grow about in proportion to the events ([formats](formats.md) §10) |
 
 `research/judging/sim.py` and `research/blocks/sim.py` still pass unchanged: this model loads the judging model into a

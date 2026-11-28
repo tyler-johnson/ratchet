@@ -1,4 +1,4 @@
-"""The rules of docs/verdicts.md, draft 18: verdicts, certificates and the `certified` term. Built on
+"""The rules of docs/verdicts.md, draft 19: verdicts, certificates and the `certified` term. Built on
 research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
 there changes. Five of its plain functions learn the new term and kind in that copy only.
 
@@ -59,7 +59,7 @@ def last_change(c):
     return c.at
 class Model(J.Model):
     def __init__(s,genesis,evs,impl=None,kernels=(1,2,3)):
-        s.forced={}; s.truth={}; s.ownbare={}; s.ownhalf={}; s.ownctx={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set(); s.bunknown=set(); s.hunknown=set(); s._runknown=None
+        s.forced={}; s.truth={}; s.tbr={}; s.ownruled={}; s.ownbare={}; s.ownhalf={}; s.ownctx={}; s.ord=None; s.bo=None; s.impl=impl; s.kernels=tuple(kernels); s.unknown=set(); s.bunknown=set(); s.hunknown=set(); s._runknown=None
         ks=s.kernels; listed=bool(ks) and all(isinstance(v,int) and v>=1 for v in ks) and all(a<b for a,b in zip(ks,ks[1:]))   # rising, none twice
         s.badk=not listed or 'kernel' in genesis and not(kernel_ok(genesis['kernel']) and genesis['kernel'][1] in ks)
         super().__init__(genesis,evs); s.fit=s.fit and not s.badk
@@ -276,7 +276,9 @@ class Model(J.Model):
     def true(s,j):
         """Whether a verdict says what the kernel computes in its own reach: the judged decision with the change put
         onto the block it names, and the rule and kernel version in force there. Fixed once it is an event. Also keeps
-        whether the judged decision was open bare there, which is computed and never signed."""
+        whether the judged decision was open bare there, which is computed and never signed; whether it was open with
+        rulings (ownruled); and whether the verdict is true but for its result (tbr): its block, rule and version those of
+        its own reach, so that only what it signed of the outcome can make it false."""
         if j not in s.truth and s.BARE: return s.ruled_call(s.true,j)                  # a fact, with rulings
         if j not in s.truth:
             b=s.E[j].body; p=b['p']; r=s.reach[j]&~(1<<j); ch=s.line(r); X=s.E[p].body['commons']; below=None
@@ -285,10 +287,11 @@ class Model(J.Model):
             else:
                 c=s.chain(r,X,ch)[0] if X in ch.pins else []
                 ok=b['at'] in c; below=c.index(b['at'])+1 if ok else None
+            s.tbr[j]=False
             if ok:
-                s.ownctx[j]=(p,r,ch,below); jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK   # onto a block bare isn't on its chain: unknown
+                s.ownctx[j]=(p,r,ch,below); jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownruled[j]=jd['open']; s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK   # onto a block bare isn't on its chain: unknown
                 s.ownhalf[j]=s.ruled_call(s.jd,p,r,ch,below,False,(None,True),'half')['bare']   # with the line as it is: what marks are found against
-                ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')
+                s.tbr[j]=(b['rule'],b['kernel'])==(rdig(ch,X),s.kv(ch)); ok=s.tbr[j] and b['result']==('open' if jd['open'] else 'closed')
             s.truth[j]=ok
         return s.truth[j]
     def judges(s,r,p,R,ch,below,orderer):
@@ -298,9 +301,11 @@ class Model(J.Model):
         charter block from its own to this one, and, ruled, signing open; bare, the judged decision open bare in its own
         reach. Here it must be open, ruled or bare. Bare is the mode: on the bare line, the block judged, the rule and the
         version are the bare line's; a verdict judged by what a charter ruling changed (vunknown), or whose judged decision
-        bare in its own reach or here is UNK, is UNK, unless something known stops it counting. In half mode, where marks
-        are found, its judged decision in its own reach is read the same way, rulings inert and the line as it is, and
-        none is UNK."""
+        bare in its own reach or here is UNK, is UNK, unless something known stops it counting. A verdict false with rulings
+        only by the result it signed is UNK bare where its judged decision in its own reach differs bare: nobody can say what
+        it would have signed (P137); where that decision is the same both ways, it signed against it both ways, and doesn't
+        count. In half mode, where marks are found, its judged decision in its own reach is read the same way, rulings inert
+        and the line as it is, none is UNK, and a false verdict counts for nothing."""
         ruled=not s.BARE; key=('judges',r,p,R,ch.at,below,orderer,ruled)
         if key in s.memo: return s.memo[key]
         _,sc,t,ap,_=r; E,_=s.graph(R,ch); gone=s.apart(ap,p,ch,E)|(frozenset([orderer]) if orderer is not None else frozenset())
@@ -316,8 +321,13 @@ class Model(J.Model):
                 if e.kind!='verdict' or e.body['p']!=p: continue
                 v=s.vo(s.seat_of(j)); b=e.body
                 if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue
-                if ruled and b['result']!='open' or not s.true(j) or not ruled and own[j] is False: continue
-                if not ruled and (s.vunknown(j) or own[j] is UNK or jd['open'] is UNK): Vu.add(v); uu.add(j); continue
+                t=s.true(j)
+                if ruled:
+                    if b['result']!='open' or not t: continue
+                else:
+                    if t is None or not s.tbr.get(j) or own[j] is False: continue                 # false in its block, rule or version; closed bare in its own reach
+                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue    # it signed closed onto a decision open both ways
+                    if not t or s.vunknown(j) or own[j] is UNK or jd['open'] is UNK: Vu.add(v); uu.add(j); continue   # false only by its result, which a ruling in its own reach decided
                 if s.named_at(b['at'],X)!=at: continue
                 cv=s.line(s.reach[j]&~(1<<j))
                 if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span
@@ -333,15 +343,15 @@ class Model(J.Model):
         return out
     def verdict_marks(s,p,R,ch,below,x,kind='full'):
         """The verdicts on p whose currency differs with rulings and bare (kind half: with the line as it is): in one of the
-        two certificates and not the other, or of unknown currency bare, every true verdict on p where the bare line is
-        unknown. Gives the union of the marks of their judged decisions in their own reach, of the same kind. A verdict signs
+        two certificates and not the other, or of unknown currency bare, and where the bare line is unknown every verdict on p
+        true but for its result. Gives the union of the marks of their judged decisions in their own reach, of the same kind. A verdict signs
         the outcome, so a ruling in its own reach that closed it there makes it count bare only, and nowhere else shows."""
         if len(x)>1 and x[1]: return set()                                           # a judged decision has no certified term
         X=s.E[p].body['commons']; o=x[0] if x else None; rule=ch.state.get('rule/'+X); a=set(); b=set(); u=set()
         if rule is not None and s.can_judge(ch):
             for t in cterms(rule[1]): a|=s.judges(t,p,R,ch,below,o)[2]
         t_=s.twin(ch) if kind=='full' else ch; call=s.bare_call if kind=='full' else s.half_call
-        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j)}
+        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j) is not None and s.tbr.get(j)}   # true but for its result
         else:
             rb=t_.state.get('rule/'+X)
             if rb is not None and s.can_judge(t_):

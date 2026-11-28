@@ -1,4 +1,4 @@
-"""The rules of docs/judging.md, draft 13: obligations, evidence, rulings, counting and the rule language. Built on
+"""The rules of docs/judging.md, draft 14: obligations, evidence, rulings, counting and the rule language. Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -111,7 +111,10 @@ def fits(M,F,lo='',hi=None,view='full'):
     return all((M.get(n)==t if view=='full' else (n in M)==(t is not None)) for n,t in F.items() if inr(n,lo,hi))
 def agrees(of,lo,hi,view,A,dA,FA,V,dV,FV,get,rr):
     """Whether a slice is the same on two versions, each side's parts in doubt (dA, dV) matching anything but, for a
-    proposed version in doubt, what its change fixes (FA, FV)."""
+    proposed version in doubt, what its change fixes (FA, FV). The model only ever puts one side in doubt: it compares
+    evidence unknown bare with a version judged, or with a pass's version, and neither of those is in doubt (bears,
+    silences). Both sides in doubt (the a and b branch) is reached only by oracle.py, whose worlds can hold two pieces of
+    evidence made on loose versions; a kernel needs no such branch (P139)."""
     a=of in dA; b=of in dV
     if not a and not b:
         MA,MV=get(A,of),get(V,of); return MA is not None and MV is not None and rr(MA,lo,hi,view)==rr(MV,lo,hi,view)
@@ -753,11 +756,11 @@ class Model(B.Model):
             if P and F: return 'disputed'
             if F: return 'refuted'
             return 'met' if s.count(E,roots,{s.vo(s.seat_of(j)) for j in P},gone)>=x['t'] else 'unmet'
+        if waived: return 'waived',cur                                                   # whatever the evidence, unknown or not
         if U:                                                                            # bare: what it rests on can't be said
             carried=[j for j in P if not s.made(j,V)]                                    # current only by carrying: a fail can silence them
             quiet=set().union(set(),*[s.silences(u,d,carried) for u in U if s.countable(u,d,R,ch,gone,'fail')])
             if any(s.bears(u,d,V) for u in U if s.countable(u,d,R,ch,gone,'either')) or quiet and known([j for j in P if j not in quiet])!=known(P): return (UNKNM if F else UNK),cur
-        if waived: return 'waived',cur
         return known(P),cur
     def doubt(s,j):
         """Bare, the parts of evidence unknown bare that the record can't hold as made: the charter always, every commons
@@ -776,7 +779,7 @@ class Model(B.Model):
         return {n:to for n,_,to in s.E[p].body['change']} if None in dt and p is not None else {}
     def carry(s,j,sl,src,dst,dsrc,ddst,fsrc={},fdst={}):
         """Whether evidence j's slices sl have the same roots on src and dst, the parts in doubt on either side matching
-        anything but what a proposed version in doubt fixes."""
+        anything but what a proposed version in doubt fixes. One of dsrc and ddst is always empty here."""
         return not s.E[j].body.get('unpinned') and all(agrees(of,lo,hi,v,src,dsrc,fsrc,dst,ddst,fdst,s.get,s.rr) for of,lo,hi,v in sl)
     def bears(s,u,d,V):
         """Whether evidence unknown bare could bear on a state on V, its parts in doubt matching anything but what its
@@ -790,10 +793,9 @@ class Model(B.Model):
         anything but what its change fixes."""
         dt=s.doubt(u); A=s.ats[u]; sl=s.eff(u,d); F=s.fixed(u,dt)
         return {k for k in carried if s.carry(u,sl,A,s.at(k),dt,(),F) or s.carry(k,s.eff(k,d),s.at(k),A,(),dt,{},F)}
-    def asides(s,R,ch,force=False):
-        """Set-asides that apply, by target: full ones, and closing ones of a pass, which can only close. Bare, none; force:
-        those that would apply here, levels read in this mode, for an obligation's own rulings bare (P132)."""
-        if s.BARE and not force or s.inert: return {}
+    def asides(s,R,ch):
+        """Set-asides that apply, by target: full ones, and closing ones of a pass, which can only close. Bare, none."""
+        if s.BARE or s.inert: return {}
         key=('aside',R,ch.at)
         if key not in s.memo:
             out={}
@@ -807,6 +809,13 @@ class Model(B.Model):
     def waivers(s,p,i,R,ch):
         """The waivers that apply to obligation i for proposal p: full ones, levels read in this mode."""
         return [j for j in bits(R) if s.E[j].kind=='ruling' and s.E[j].body['say']=='waive' and s.E[j].body['target']==p and s.E[j].body['ob']==i and s.level(j,R,ch)==2 and j not in s.muted]
+    def own_rulings(s,p,i,R,ch):
+        """Bare, an obligation's own waivers and set-asides as they apply with rulings, whoever made them: those the mark
+        names (P132, P136). Gives (the evidence they set aside, the waivers, all of them). ch is the bare line's block; with
+        rulings it is the block it stands for."""
+        rc=getattr(ch,'real',ch); A=s.ruled_call(s.asides,R,rc); w=s.ruled_call(s.waivers,p,i,R,rc)
+        xs={r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs}
+        return {t for t in A if s.E[t].kind=='evidence' and s.E[t].body['ob']==i},w,xs|set(w)
     # ---- decisions
     def judge(s,p,R,ch=None,below=None,here=False): return s.jd(p,R,ch,below,here,())
     def judge_at(s,L,x,kind='full'): return s.jd(L[0],L[1],L[2],L[3],False,x,kind)
@@ -854,14 +863,15 @@ class Model(B.Model):
         for i,d in sorted(obs.items()):
             w=[] if quiet else s.waivers(p,i,R,ch)
             st,cur=s.state(d,p,R,ch,V,set(A),bool(w)); bare=st if quiet else s.state(d,p,R,ch,V,set(),False)[0]
+            binds=UNK if st is UNKNM else st                                         # its state as if it binds
             if st is UNKNM: st=bare=UNK; out['nm'].add(i)                           # unknown, but a known fail is current: not met
             if i in U: st=bare=UNK; out['nm'].discard(i)                           # whether it binds is UNK
             out['states'][i]=(st,bare,cur); out['own'][i]=set(w)|{r for t,rs in A.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs}
-            if s.BARE and not s.HALF and not s.inert and i not in U:                 # on the bare line: its own rulings put back
-                Ab=s.asides(R,ch,True); wb=s.waivers(p,i,R,ch)
-                ob_={r for t,rs in Ab.items() if s.E[t].kind=='evidence' and s.E[t].body['ob']==i for r in rs}|set(wb)
+            if s.BARE and not s.HALF and not s.inert:                               # on the bare line: its own rulings put back
+                ta,wb,ob_=s.own_rulings(p,i,R,ch)                                    # as they apply with rulings (P136)
                 if ob_:
-                    sb=s.state(d,p,R,ch,V,set(Ab),bool(wb))[0]; out['bown'][i]=(UNK if sb is UNKNM else sb,ob_)
+                    sb=s.state(d,p,R,ch,V,ta,bool(wb))[0]                              # both as if it binds, where that is unsure
+                    if (UNK if sb is UNKNM else sb)!=binds: out['bown'][i]=ob_
         if rule is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out
         out['done']=s.done(p,X,R,ch,below); out['on']={r for t,rs in A.items() if s.E[t].kind=='ruling' and s.E[t].body['target']==p for r in rs}
         out['open']=False if out['done'] is True else AND([NOT(out['done']),s.holds(s.rule_of(rule[1],x),p,R,ch,out,True)])
@@ -882,7 +892,7 @@ class Model(B.Model):
             a=Jr['states'].get(i); b=Jb['states'].get(i); st=a[0] if a else None; bare=b[0] if b else None; mk=set()
             if st!=bare:
                 if a is not None and a[0]!=a[1]: mk|=Jr['own'][i]                       # its own rulings, where they change it
-                if b is not None and i in Jb.get('bown',{}) and Jb['bown'][i][0]!=b[0]: mk|=Jb['bown'][i][1]   # or change it on the bare line (P132)
+                if b is not None and i in Jb.get('bown',{}): mk|=Jb['bown'][i]           # or change it on the bare line (P132, P136)
                 if a is None or b is None: mk|=s.brought(i,p,R,ch,below,kind)             # binds one way only
                 mk|=lm                                                                    # the charter line differs bare
             out['states'][i]=(st,bare,mk,a[2] if a else b[2])

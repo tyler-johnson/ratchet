@@ -6,16 +6,16 @@ M=[
 # what a verdict is, and when it is true
 ("            if X=='charter': ok=b['at']==last_change(ch)\n","            if X=='charter': ok=True\n","a charter verdict may name any block"),
 ("                ok=b['at'] in c; below=c.index(b['at'])+1 if ok else None","                ok=True; below=None","a verdict is judged on the base, whatever block it names"),
-("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),'open' if jd['open'] else 'closed')",'ok=True','every verdict is true'),
-("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),","ok=(b['rule'],0,b['result'])==(rdig(ch,X),0,",'truth ignores the kernel version'),
-("ok=(b['rule'],b['kernel'],b['result'])==(rdig(ch,X),s.kv(ch),","ok=(None,b['kernel'],b['result'])==(None,s.kv(ch),",'truth ignores the rule'),
-("; jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownbare[j]=jd['bare']","; jd=s.ruled_call(s.judge,p,r,ch,below,None,False); s.ownbare[j]=jd['bare']",'verdicts judge the rule with its certified terms'),
+("s.tbr[j]=(b['rule'],b['kernel'])==(rdig(ch,X),s.kv(ch)); ok=s.tbr[j] and b['result']==('open' if jd['open'] else 'closed')","s.tbr[j]=True; ok=True",'every verdict is true'),
+("s.tbr[j]=(b['rule'],b['kernel'])==(rdig(ch,X),s.kv(ch));","s.tbr[j]=(b['rule'],0)==(rdig(ch,X),0);",'truth ignores the kernel version'),
+("s.tbr[j]=(b['rule'],b['kernel'])==(rdig(ch,X),s.kv(ch));","s.tbr[j]=(None,b['kernel'])==(None,s.kv(ch));",'truth ignores the rule'),
+("; jd=s.ruled_call(s.judge,p,r,ch,below,None,True); s.ownruled[j]=jd['open']; s.ownbare[j]=jd['bare']","; jd=s.ruled_call(s.judge,p,r,ch,below,None,False); s.ownruled[j]=jd['open']; s.ownbare[j]=jd['bare']",'verdicts judge the rule with its certified terms'),
 ("b['result'] in('open','closed') and","True and","any result reads"),
 # which verdicts are current where counted
 ("    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,s.ord)['open']","    def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,None)['open']","the orderer judges its own block"),
 ("        keep=s.ord; s.ord=s.vo(s.seat_of(n))\n        try: c=super().charter_block(n)","        keep=s.ord; s.ord=None\n        try: c=super().charter_block(n)","the charter's orderer judges its own block"),
 ('    def ctx_of(s,p,ev): return super().ctx_of(p,ev)+(s.vo(s.seat_of(ev)),)','    def ctx_of(s,p,ev): return super().ctx_of(p,ev)+(None,)','a landed judgment forgets the orderer'),
-(' or not s.true(j) or not ruled and own[j] is False: continue',' or not ruled and own.get(j) is False: continue','false verdicts count'),
+("                t=s.true(j)\n                if ruled:","                t=s.true(j) is not None\n                if ruled:",'false verdicts count'),
 ('            at=s.onto(p,R,ch,below); path=s.path(ch)','            at=s.onto(p,R,ch,below); path=s.path(ch); at=None','verdicts on any block count'),
 ("        if jd['open'] is not False:\n","        if s.ruled_call(s.judge,p,R,getattr(ch,'real',ch),below,None,True)['open']:\n",'bare counts only where ruled is open'),
 ("        if X=='charter': return last_change(ch)\n        if X not in ch.pins: return None\n        c=s.chain(R,X,ch)[0]\n        if below is not None: return c[below-1]","        if X=='charter': return last_change(ch)\n        if X not in ch.pins: return None\n        c=s.chain(R,X,ch)[0]\n        if below is not None: return c[-1]","a landing counts verdicts on the head"),
@@ -44,7 +44,7 @@ M=[
 ("return s.judge(p,R,ch,len(s.chain(R,X,ch)[0]),s.vo(s.grants[actor]['path'][0]))['open']","return s.judge(p,R,ch,None,s.vo(s.grants[actor]['path'][0]))['open']","an act is permitted on the base"),
 # draft 3
 ("                if any(rdig(c,X)!=b['rule'] or s.kv(c)!=b['kernel'] for c in path[path.index(cv):]): continue    # the whole span\n","","rule and version compared only where signed and counted"),
-(' or not s.true(j) or not ruled and own[j] is False: continue'," or not s.true(j) or not ruled and b['result']!='open': continue",'bare counts by the signed result'),
+("                    if t is None or not s.tbr.get(j) or own[j] is False: continue","                    if not t or b['result']!='open': continue",'bare counts by the signed result'),
 ("            if name=='kernel' and to is not None and not(kernel_ok(to) and to[1] in s.kernels): return None      # a version the ledger doesn't list",'            pass','any version may be named'),
 ("        if s.badk: s.E.append(None); s.reach.append(0); return None","        pass","a genesis may name an unlisted version"),
 ("J.EXACT=J.EXACT+('kernel',)","J.EXACT=J.EXACT","kernel is a free name"),
@@ -114,7 +114,13 @@ M=[
 ("        if out['open']!=out['bare']:\n            vm=s.verdict_marks","        if False:\n            vm=s.verdict_marks","a differing decision names no verdict's own reach"),
 ("        for j in sorted((a^b)|u):","        for j in sorted(a^b):","a verdict of unknown currency bare adds nothing to the mark"),
 ("if kind=='full' else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')","if kind=='full' and j not in u else s.ruled_call(s.jd,c[0],c[1],c[2],c[3],False,(None,True),'half')","a verdict of unknown currency bare adds only its own reach's mark with the line as it is"),
-("        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j)}","        if t_ is UNKLINE: u=set()","on an unknown line no verdict adds its own reach's mark"),
+("        if t_ is UNKLINE: u={j for j in bits(R) if s.E[j].kind=='verdict' and s.E[j].body['p']==p and s.true(j) is not None and s.tbr.get(j)}","        if t_ is UNKLINE: u=set()","on an unknown line no verdict adds its own reach's mark"),
+# draft 19: a verdict false only by its result (A275)
+("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue","                    if not t: continue","bare, a verdict false only by its result never counts"),
+("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue    # it signed closed onto a decision open both ways\n                    if not t or s.vunknown(j)","                    if not t and s.HALF: continue\n                    if s.vunknown(j)","bare, a verdict's truth reads its block, rule and version only"),
+("                    if not t and (s.HALF or own[j] is True and s.ownruled[j] is True): continue","                    if not t and s.HALF: continue\n                    if not t: Vu.add(v); uu.add(j); continue","bare, a verdict false only by its result is unknown though its judged decision is the same both ways"),
+("and s.true(j) is not None and s.tbr.get(j)}   # true but for its result","and s.true(j)}   # true but for its result","on an unknown line only true verdicts add their own reach's mark"),
+("        for j in sorted((a^b)|u):","        for j in sorted((b-a)|u):","a verdict counted with rulings and not bare adds nothing to the mark"),
 ]
 # Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. One counted both ways
 # signed open and its judged decision in its own reach is open bare too, so that judgment's mark is empty.

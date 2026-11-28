@@ -27,7 +27,7 @@ M=[
 ("if (l==2 or l==1 and t.kind=='evidence' and t.body['result']=='pass') and j not in s.muted:","if l>=1 and j not in s.muted:","a closing set-aside of a fail applies"),
 ("if (l==2 or l==1 and t.kind=='evidence' and t.body['result']=='pass') and j not in s.muted:","if l==2 and j not in s.muted:","a closing set-aside of a pass doesn't"),
 ("                if a is not None and a[0]!=a[1]: mk|=Jr['own'][i]","                if False: mk|=Jr['own'][i]","no marks"),
-("        if s.BARE and not force or s.inert: return {}\n        key=('aside',R,ch.at)","        if s.inert: return {}\n        key=('aside',R,ch.at)","bare state sets aside"),
+("        if s.BARE or s.inert: return {}\n        key=('aside',R,ch.at)","        if s.inert: return {}\n        key=('aside',R,ch.at)","bare state sets aside"),
 ("            w=[] if quiet else s.waivers(p,i,R,ch)","            w=[] if s.inert else s.waivers(p,i,R,ch)","bare state waives"),
 ("s.E[j].body['ob']==i and s.level(j,R,ch)==2 and j not in s.muted]","s.E[j].body['ob']==i and s.level(j,R,ch)>=1 and j not in s.muted]","a closing waiver applies"),
 ("s.E[j].body['target']==p and s.E[j].body['ob']==i and","s.E[j].body['target']==p and","a waiver waives everything"),
@@ -190,14 +190,26 @@ M=[
 ("                on=t is not None and t is not UNKLINE and bid in s.chain(R,Y,t)[0]","                on=False",'bare, a block the bare line pins with no report valid bare is no block'),
 ("        if X in out: out.add(None)\n        return out","        if X in out and X!='charter': out.add(None)\n        return out","bare, a charter proposal's proposed version is read as made"),
 # draft 13: an obligation's own rulings on the bare line, what a proposed version in doubt holds, and own reach
-("                if b is not None and i in Jb.get('bown',{}) and Jb['bown'][i][0]!=b[0]: mk|=Jb['bown'][i][1]","                pass","an obligation's own rulings named only where they change it with the line as it is"),
+("                if b is not None and i in Jb.get('bown',{}): mk|=Jb['bown'][i]","                pass","an obligation's own rulings named only where they change it with the line as it is"),
 ("                if ob_:\n","                if False:\n","bare, an obligation's own rulings never put back"),
 ("        return {n:to for n,_,to in s.E[p].body['change']} if None in dt and p is not None else {}","        return {}","bare, a proposed version in doubt matches anything"),
 ("{k for k in carried if s.carry(u,sl,A,s.at(k),dt,(),F) or s.carry(k,s.eff(k,d),s.at(k),A,(),dt,{},F)}","{k for k in carried if s.carry(u,sl,A,s.at(k),dt,()) or s.carry(k,s.eff(k,d),s.at(k),A,(),dt)}","bare, what a proposed version in doubt holds is ignored when silencing"),
 ("        return s.carry(u,sl,A,V,dt,(),F)","        return s.carry(u,sl,A,V,dt,())","bare, what a proposed version in doubt holds is ignored when carrying"),
 ("(fits(V[1],F) if None in dt else root_of(A[1])==root_of(V[1]))","(None in dt or root_of(A[1])==root_of(V[1]))","bare, what a proposed version in doubt holds is ignored when made on"),
 ("and B.block_id(s.E[i].body)==bid and i in s.valid for i in bits(R))","and B.block_id(s.E[i].body)==bid and i in s.valid for i in range(len(s.E)))","bare, a block is one by a report outside the evidence's own reach"),
+# draft 14: every own ruling put back, as it applies with rulings, and where binding is unsure; the charter in doubt kept
+("            if s.BARE and not s.HALF and not s.inert:                               # on the bare line","            if s.BARE and not s.HALF and not s.inert and i not in U:                # on the bare line","bare, an obligation's own rulings put back only where it surely binds"),
+("                    if (UNK if sb is UNKNM else sb)!=binds: out['bown'][i]=ob_","                    if (UNK if sb is UNKNM else sb)!=bare: out['bown'][i]=ob_","bare, put-back compared with the state unknown for being unsure"),
+("        rc=getattr(ch,'real',ch); A=s.ruled_call(s.asides,R,rc); w=s.ruled_call(s.waivers,p,i,R,rc)","        rc=getattr(ch,'real',ch); A={t:[j for j in rs if s.level(j,R,ch)==2] for t,rs in s.ruled_call(s.asides,R,rc).items()}; A={t:rs for t,rs in A.items() if rs}; w=s.waivers(p,i,R,ch)","bare, an obligation's own rulings put back as they apply bare"),
+("    if of is not None: return True\n","    if of is not None: return False\n","bare, a commons in doubt matches nothing"),
+("(M.get(n)==t if view=='full' else (n in M)==(t is not None))","(M.get(n)==t if view=='full' else True)","bare, a names slice ignores what a proposed version in doubt fixes"),
+("        U=[j for j in cand if s.unknown_ev(j,d)]","        U=[j for j in bits(R) if s.E[j].kind=='evidence' and s.E[j].body['ob']==i and s.unknown_ev(j,d)]","bare, evidence put back set aside still makes a state unknown"),
+("        dt=s.doubt(u); A=s.ats[u]; sl=s.eff(u,d); F=s.fixed(u,dt)\n        if A[0]==V[0]","        dt=s.doubt(u); A=s.ats[u]; sl=s.eff(u,d); F=s.fixed(u,dt)\n        if s.bare_at(u) is not None: A=s.bare_at(u); dt=dt-{'charter',None}; F={}\n        if A[0]==V[0]","bare, unknown evidence bears from the version its at names on the bare line"),
 ]
+# Deleted for draft 14 as equivalent, argued: on the bare line a waiver put back after the unknown evidence is weighed
+# (state's order) in place of before. Its put-back state can then be UNK where it would be waived; but where an own
+# waiver applies, its state with rulings is waived and with all its own rulings left out is not, so the comparison with
+# rulings already names every one of its own rulings wherever the state differs at all (combine).
 # Deleted for draft 10 as equivalent, argued: a charter block whose bare decision is unknown taken as in force, or as a
 # checkpoint, where the line before it is as it is (_twin's first branch). There every charter block before it is its own
 # twin, so no charter block any evidence or verdict in its reach names differs bare, no block of another commons is a block

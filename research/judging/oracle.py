@@ -21,7 +21,9 @@ never a mismatch. And every waiver or set-aside whose removal alone changes a re
 in its mark. A verdict signs the outcome: where it was true with rulings, in each world built it signs what that world
 computes in its own reach, open or closed, as verdicts section 4 counts it bare by the bare result in its own reach,
 whatever it signed; its block, rule and version must still be that world's. So a ruling in a verdict's own reach that
-closed it there is one whose removal alone changes a result (A268).
+closed it there is one whose removal alone changes a result (A268). One false with rulings is as made, judged in that
+world; where it was false only by its result and that world's judged decision in its own reach isn't the one with rulings,
+nobody knows what it would have signed, so the worlds are built again with each such verdict's result turned over (A275).
 
     python3 oracle.py 1200 1           # worlds for rulings below and worlds for rulings on the charter, in turn
     python3 oracle.py 1200 1 verdicts  # worlds with verdicts among rulings, and worlds for marks at a pin"""
@@ -43,17 +45,26 @@ def defs(m0):
 def world_of(M):
     class World(M):
         """M with some rulings doing nothing, and charter blocks forced to checkpoints where they no longer are blocks."""
-        def __init__(s,g,m0,inert,muted,way):
-            s.m0=m0; s.force={}; s.ghost=set(); s.way=way; s.unplaced=set(); M.__init__(s,g,[],**({'kernels':m0.kernels} if hasattr(m0,'kernels') else {})); s.inert=inert; s.muted=frozenset(muted)
+        def __init__(s,g,m0,inert,muted,way,vway='made'):
+            s.m0=m0; s.force={}; s.ghost=set(); s.way=way; s.vway=vway; s.either=set(); s.unplaced=set(); M.__init__(s,g,[],**({'kernels':m0.kernels} if hasattr(m0,'kernels') else {})); s.inert=inert; s.muted=frozenset(muted)
         def true(s,j):
             """A verdict here, in a world with verdicts: it signs the outcome, so where it was true with rulings it may have
             signed either result, and here signs what this world computes in its own reach (verdicts section 4). Its block,
-            rule and version must still be this world's there. One false with rulings, or unknown, stays so."""
+            rule and version must still be this world's there. One false with rulings is as it was made, judged here; but
+            where it was false only by its result and this world's judged decision in its own reach is not the one with
+            rulings, nobody knows what it would have signed: then the worlds are built twice, it as made and turned over
+            (P137). One unknown with rulings, held, stays so."""
             if s.BARE: return s.ruled_call(s.true,j)
             if j in s.truth: return s.truth[j]
             t0=s.m0.true(j)
-            if t0 is not True: s.truth[j]=t0; return t0
+            if t0 is None: s.truth[j]=t0; return t0
             b=s.E[j].body; keep=b['result']
+            if t0 is False:
+                t=M.true(s,j)
+                if s.m0.tbr.get(j) and j in s.ownruled and s.ownruled[j]!=s.m0.ownruled[j]:
+                    s.either.add(j)
+                    if s.vway=='over': b['result']={'open':'closed','closed':'open'}[keep]; s.truth.pop(j,None); t=M.true(s,j)
+                return t
             for res in ('open','closed'):
                 b['result']=res; s.truth.pop(j,None)
                 if M.true(s,j): return True
@@ -151,9 +162,9 @@ class Loose(tuple):
     proposed version in doubt still holds what its change fixes (fixed)."""
     doubt=frozenset(); fixed={}
 WAYS=('out','by-range','by-range-over','everywhere','everywhere-over')
-def rebuild(m0,M,inert=False,muted=(),way='out'):
+def rebuild(m0,M,inert=False,muted=(),way='out',vway='made'):
     """The world from m0's events, admitted again in order. None if some event that was one isn't one there."""
-    m=world_of(M)(m0.gen,m0,inert,muted,way); m.body.update(m0.body)                 # a block id names its body, a fact
+    m=world_of(M)(m0.gen,m0,inert,muted,way,vway); m.body.update(m0.body)                 # a block id names its body, a fact
     for k,e in enumerate(m0.log):
         if m0.E[k] is None: m.E.append(None); m.reach.append(0); continue          # not an event with rulings: none bare
         e2=Ev(e.kind,e.under,e.seq,e.prev,e.seen,dict(e.body))
@@ -173,15 +184,17 @@ def rebuild(m0,M,inert=False,muted=(),way='out'):
         if e.kind=='verdict': m.true(n)                                            # it signs what this world computes, before anything reads it
     return m
 def worlds(m0,M,inert=False,muted=()):
-    """The worlds bare can be: one, where every event can be held as made; else one for each way."""
-    w=rebuild(m0,M,inert,muted,'out')
-    if w is None: return None
-    if not w.unplaced: return [w]
-    out=[w]
-    for way in WAYS[1:]:
-        x=rebuild(m0,M,inert,muted,way)
-        if x is None: return None
-        out.append(x)
+    """The worlds bare can be: one, where every event can be held as made; else one for each way. Where some verdict false
+    with rulings only by its result has another judged decision in its own reach in one of them, each again with every
+    such verdict's result turned over."""
+    out=[]
+    for vway in ('made','over'):
+        for way in WAYS:
+            x=rebuild(m0,M,inert,muted,way,vway)
+            if x is None: return None
+            out.append(x)
+            if not out[0].unplaced: break
+        if not any(x.either for x in out): break
     return out
 def known(vals):
     """What the worlds give: their value where all agree, else UNK."""
@@ -191,7 +204,7 @@ def compare(m,R,c,contexts,M,stats,bad,w,removals=True):
     S('worlds with verdicts',any(e is not None and e.kind=='verdict' for e in m.E))
     Ws=worlds(m,M,inert=True)
     if Ws is None: bad.append((w,'an event is not one with rulings inert')); return
-    S('worlds'); S('worlds with evidence that can\'t be placed',len(Ws)>1); N('evidence that can\'t be placed',len(Ws[0].unplaced))
+    S('worlds'); S('worlds with evidence that can\'t be placed',len(Ws[0].unplaced)>0); N('verdicts false only by their result, signing as made and turned over',len(set().union(*[x.either for x in Ws]))); N('evidence that can\'t be placed',len(Ws[0].unplaced))
     N('charter blocks forced to checkpoints',len(Ws[0].force)); t=m.twin(c); S('worlds whose charter line differs bare',t is not c); S('worlds whose bare line is unknown',t is UNKLINE)
     N('charter blocks not known in force bare',sum(m.inforce(x) is not True for x in m.path(c)[1:]))
     def cmp(what,mine,vals):

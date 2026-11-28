@@ -534,6 +534,24 @@ def scenarios(P=model):
     v=b.verdict(s3,p); b.evidence(s2,T_,'pass',p,[(None,'a','b','full')]); l=b.land(s0,p); z=b.say(s3,p,'note'); st=b.st(l,[z]); dec=b.prove([z],('decision',p)); d=result(dec); r_=result(st)
     ok('A271 a verdict truthfully closed by a set-aside in its own reach, then a fresh pass: the status proof says unmatched, matched bare, and its marks name the set-aside; the decision proof, where it stands with rulings and landed bare, names it too',
        None not in (x,v,l) and acc(b.check(st)) and r_[:2]==(1,0) and r_[5]==(m.ids[x],) and acc(b.check(dec)) and d[0][0]=='judged' and d[1][:2]==('landed',m.ids[l]) and m.ids[x] in d[2])
+    # ---- draft 10
+    # A275's landing as a proof: the judge signed open, false with rulings only by its result, after the set-aside closed
+    # its own reach; bare its currency is unknown, so the block's bare status is null, and its marks name the set-aside
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,('met',))},[T_])); m=b.m; p=b.propose(s1,[('a',None,1)]); k1=b.evidence(s1,T_,'pass',p,[]); x=b.say(s2,k1,'set-aside')
+    v=b.verdict(s3,p,lie='flip'); b.evidence(s2,T_,'pass',p,[]); l=b.land(s0,p); z=b.say(s3,p,'note'); st=b.st(l,[z]); r_=result(st); lie=restate(st,r_[:1]+(1,)+r_[2:])
+    ok('A275 a verdict that signed open after a set-aside closed its own reach, false with rulings only by its result: the status proof says unmatched, its bare status null, its marks the set-aside; claiming it known unmatched bare is refused',
+       None not in (x,v,l) and m.E[v].body['result']=='open' and acc(b.check(st)) and r_[0]==1 and r_[1] is None and r_[5]==(m.ids[x],) and b.check(lie)==('refused','differs'))
+    # A276: judging section 4's codes. A fail from a voice ended only through a ruling, beside a pass, both narrowed to
+    # what no ruling touched: disputed bare, 3. A fail known bare beside unknown evidence that bears: known not met, 5
+    TC=ob('charter','',None,kinds=('test',))
+    b=Bk(genesis(J4,{'charter':RC,'main':C1},[TC])); m=b.m; c=b.propose(s0,[('root/s3',('root',),None),('seat/s3',b.ch().state['seat/s3'],None)],X='charter'); b.say(s1,c,'approve'); w=b.say(s2,c,'waive',ob=oid(TC)); cb=b.land(s0,c,X='charter')
+    c2=b.propose(s1,[('note',None,('note',1))],X='charter'); b.say(s2,c2,'approve'); f=b.evidence(s3,TC,'fail',c2,[(None,'note','notf','full')]); b.evidence(s1,TC,'pass',c2,[(None,'note','notf','full')]); z=b.say(s1,c2,'note')
+    dec=b.prove([z],('decision',c2)); d=result(dec)
+    b2=Bk(genesis(J4,{'charter':RC,'main':('met',)},[RV,T])); m2=b2.m; q=b2.propose(s0,[('y',None,('note','bad'))],X='charter'); b2.say(s1,q,'approve'); w2=b2.say(s2,q,'waive',ob=oid(RV)); cb2=b2.land(s0,q,X='charter')
+    p=b2.propose(s1,[('a',None,1)]); f2=b2.evidence(s2,T,'fail',p,[]); x2=b2.say(s0,f2,'set-aside'); b2.evidence(s1,T,'pass',p,[]); q2=b2.propose(s3,[('a',None,2)]); y=b2.evidence(s3,T,'pass',q2,[('charter','y','y\0','full')],heads=(('charter',cb2),)); z2=b2.say(s3,p,'note')
+    dec2=b2.prove([z2],('decision',p)); d2=result(dec2)
+    ok('A276 a fail from a voice ended only through a ruling, beside a pass, both narrowed to what no ruling touched: its proof gives the state met, disputed bare, code 3; and a fail known bare beside unknown evidence that bears: met, known not met bare, code 5, the decision closed bare',
+       None not in (cb,f,z,cb2,y,z2) and acc(b.check(dec)) and [o[1:3] for o in d[0][3][3]]==[(1,3)] and acc(b2.check(dec2)) and [o[1:3] for o in d2[0][3][3]]==[(1,5)] and d2[0][3][:2]==(True,False))
     return out
 # ---- random worlds
 def worlds(P,r,w):
