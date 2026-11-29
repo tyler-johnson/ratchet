@@ -1,0 +1,26 @@
+[package]
+name = "ratchet-linear"
+description = "The ratchet-linear plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_linear"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-linear"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+ratchet-http.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

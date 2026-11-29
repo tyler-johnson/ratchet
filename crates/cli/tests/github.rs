@@ -11,11 +11,10 @@
 
 mod common;
 
-use cli::http::{Fake, Request, Response};
 use common::{Team, Who, line};
+use ratchet_http::{Http, Log, Request, Response};
 use serde_json::json;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const API: &str = "https://api.github.com/repos/team/project";
 const TOKEN: &str = "placeholder-not-a-token";
@@ -29,8 +28,8 @@ fn github(who: &Who) -> Who {
 }
 
 /// A fake GitHub: pull request 7 with the given head, comments as given, and 201 for writes.
-fn fake(sha: String, comments: serde_json::Value) -> (Fake, Rc<RefCell<Vec<Request>>>) {
-    Fake::new(Box::new(move |r: &Request| {
+fn fake(sha: String, comments: serde_json::Value) -> (Arc<dyn Http>, Log) {
+    common::fake(move |r: &Request| {
         let pr = json!({ "number": 7, "head": { "sha": sha, "ref": "feat" }, "base": { "ref": "main" } });
         let body = match (r.method.as_str(), r.url.as_str()) {
             ("GET", u) if u.ends_with("/pulls/7") => pr.to_string(),
@@ -42,7 +41,7 @@ fn fake(sha: String, comments: serde_json::Value) -> (Fake, Rc<RefCell<Vec<Reque
             status: if r.method == "GET" { 200 } else { 201 },
             body,
         }
-    }))
+    })
 }
 
 fn headers_ok(r: &Request) {
@@ -64,10 +63,14 @@ fn status_and_comment_mirror_the_decision() {
     // Closed: tests unmet and no approval. Pending, not failure: nothing stands against it.
     let (http, log) = fake(sha.clone(), json!([]));
     let out = a
-        .run_with(&t.a, &["github", "status", "--pr", "7"], Box::new(http))
+        .run_with(
+            &t.a,
+            &["github", "status", "--pr", "7"],
+            Box::new(common::plugins(http, common::refusing())),
+        )
         .unwrap();
     assert!(out.contains("pending"), "{out}");
-    let sent = log.borrow().clone();
+    let sent = common::sent(&log);
     assert_eq!(
         sent.iter().map(line).collect::<Vec<_>>(),
         vec![
@@ -90,9 +93,13 @@ fn status_and_comment_mirror_the_decision() {
 
     // One comment, posted the first time.
     let (http, log) = fake(sha.clone(), json!([{ "id": 5, "body": "another comment" }]));
-    a.run_with(&t.a, &["github", "comment", "--pr", "7"], Box::new(http))
-        .unwrap();
-    let sent = log.borrow().clone();
+    a.run_with(
+        &t.a,
+        &["github", "comment", "--pr", "7"],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    let sent = common::sent(&log);
     assert_eq!(
         sent.iter().map(line).collect::<Vec<_>>(),
         vec![
@@ -114,19 +121,27 @@ fn status_and_comment_mirror_the_decision() {
     // Open once CI passes and the other member approves: success, and the comment is edited.
     t.open_up("feat", &p);
     let (http, log) = fake(sha.clone(), json!([{ "id": 9, "body": comment }]));
-    a.run_with(&t.a, &["github", "status", "--sha", &sha], Box::new(http))
-        .unwrap();
-    let body = log.borrow()[0].json().unwrap();
-    assert_eq!(log.borrow()[0].url, format!("{API}/statuses/{sha}"));
+    a.run_with(
+        &t.a,
+        &["github", "status", "--sha", &sha],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    let body = common::sent(&log)[0].json().unwrap();
+    assert_eq!(common::sent(&log)[0].url, format!("{API}/statuses/{sha}"));
     assert_eq!(body["state"], "success");
     assert!(
         body["description"].as_str().unwrap().starts_with("open"),
         "{body}"
     );
     let (http, log) = fake(sha.clone(), json!([{ "id": 9, "body": comment }]));
-    a.run_with(&t.a, &["github", "comment", "--pr", "7"], Box::new(http))
-        .unwrap();
-    let sent = log.borrow().clone();
+    a.run_with(
+        &t.a,
+        &["github", "comment", "--pr", "7"],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    let sent = common::sent(&log);
     assert_eq!(line(&sent[2]), format!("PATCH {API}/issues/comments/9"));
     assert!(
         sent[2].json().unwrap()["body"]
@@ -157,9 +172,13 @@ fn status_and_comment_mirror_the_decision() {
     );
     t.dev_a.ok(&t.a, &["sync"]);
     let (http, log) = fake(sha2.clone(), json!([]));
-    a.run_with(&t.a, &["github", "status", "--sha", &sha2], Box::new(http))
-        .unwrap();
-    let body = log.borrow()[0].json().unwrap();
+    a.run_with(
+        &t.a,
+        &["github", "status", "--sha", &sha2],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    let body = common::sent(&log)[0].json().unwrap();
     assert_eq!(body["state"], "failure", "{body}");
     assert!(body["description"].as_str().unwrap().contains(&q));
 }
@@ -175,10 +194,14 @@ fn a_commit_nobody_proposed_is_pending_and_refresh_covers_open_pulls() {
     let a = github(&t.dev_a);
     let (http, log) = fake(sha.clone(), json!([]));
     let out = a
-        .run_with(&t.a, &["github", "refresh"], Box::new(http))
+        .run_with(
+            &t.a,
+            &["github", "refresh"],
+            Box::new(common::plugins(http, common::refusing())),
+        )
         .unwrap();
     assert!(out.contains("#7: pending"), "{out}");
-    let sent = log.borrow().clone();
+    let sent = common::sent(&log);
     assert_eq!(
         sent.iter().map(line).collect::<Vec<_>>(),
         vec![
@@ -201,17 +224,18 @@ fn a_commit_nobody_proposed_is_pending_and_refresh_covers_open_pulls() {
 #[test]
 fn without_a_token_nothing_is_sent() {
     let t = Team::new(|s| s);
-    let (http, log) = Fake::refusing();
+    let (f, log) = ratchet_http::Fake::refusing();
+    let http: Arc<dyn Http> = Arc::new(f);
     let err = t
         .dev_a
         .run_with(
             &t.a,
             &["github", "status", "--pr", "1", "--repo", "team/project"],
-            Box::new(http),
+            Box::new(common::plugins(http, common::refusing())),
         )
         .unwrap_err();
     assert!(err.contains("GITHUB_TOKEN"), "{err}");
-    assert!(log.borrow().is_empty());
+    assert!(common::sent(&log).is_empty());
 }
 
 #[test]
@@ -267,20 +291,20 @@ fn guarded(t: &Team, branch: &str, edit: impl Fn(&std::path::Path)) -> (String, 
     let out = t.ci.ok(
         &t.c,
         &[
-            "evidence",
-            "record",
-            "--obligation",
-            "tests",
-            "--result",
-            "pass",
-            "--proposal",
-            &sha,
-            "--guard-workflow",
-            ".github/workflows/ratchet-test.yml",
             "--key-env",
             "RATCHET_CI_KEY",
             "--push",
             "origin",
+            "github",
+            "sign",
+            "--obligation",
+            "tests",
+            "--result",
+            "pass",
+            "--sha",
+            &sha,
+            "--guard-workflow",
+            ".github/workflows/ratchet-test.yml",
         ],
     );
     (p, sha, out)
@@ -291,7 +315,10 @@ fn ci_signs_unable_when_a_pull_request_changes_the_test_workflow_or_the_constitu
     let t = team_with_workflows();
     // Unchanged: the pass is signed.
     let (_, _, out) = guarded(&t, "plain", |_| {});
-    assert!(out.starts_with("pass evidence"), "{out}");
+    assert!(
+        out.contains("signing evidence for `github` as ci") && out.contains("\"result\":\"pass\""),
+        "{out}"
+    );
 
     // The test workflow rewritten to always succeed: unable, and the status fails saying why.
     let (p, sha, out) = guarded(&t, "sneaky", |a| {
@@ -303,7 +330,7 @@ fn ci_signs_unable_when_a_pull_request_changes_the_test_workflow_or_the_constitu
         out.contains("guard: the pull request changes .github/workflows/ratchet-test.yml"),
         "{out}"
     );
-    assert!(out.contains("unable evidence"), "{out}");
+    assert!(out.contains("\"result\":\"unable\""), "{out}");
     t.dev_a.ok(&t.a, &["sync"]);
     let status = t.dev_a.ok(&t.a, &["status", &p]);
     assert!(
@@ -313,9 +340,13 @@ fn ci_signs_unable_when_a_pull_request_changes_the_test_workflow_or_the_constitu
     );
     let a = github(&t.dev_a);
     let (http, log) = fake(sha.clone(), json!([]));
-    a.run_with(&t.a, &["github", "status", "--sha", &sha], Box::new(http))
-        .unwrap();
-    let body = log.borrow()[0].json().unwrap();
+    a.run_with(
+        &t.a,
+        &["github", "status", "--sha", &sha],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    let body = common::sent(&log)[0].json().unwrap();
     assert_eq!(body["state"], "failure", "{body}");
     assert!(
         body["description"]
@@ -337,7 +368,7 @@ fn ci_signs_unable_when_a_pull_request_changes_the_test_workflow_or_the_constitu
     });
     assert!(
         out.contains("guard: the pull request changes ratchet.toml")
-            && out.contains("unable evidence"),
+            && out.contains("\"result\":\"unable\""),
         "{out}"
     );
 }
@@ -359,13 +390,17 @@ fn a_run_from_another_path_or_for_another_head_signs_nothing() {
         t.ci.run(
             &t.c,
             &[
-                "evidence",
-                "record",
+                "--key-env",
+                "RATCHET_CI_KEY",
+                "--push",
+                "origin",
+                "github",
+                "sign",
                 "--obligation",
                 "tests",
                 "--result",
                 "pass",
-                "--proposal",
+                "--sha",
                 &sha,
                 "--guard-workflow",
                 ".github/workflows/ratchet-test.yml",
@@ -373,10 +408,6 @@ fn a_run_from_another_path_or_for_another_head_signs_nothing() {
                 path,
                 "--pr-head",
                 head,
-                "--key-env",
-                "RATCHET_CI_KEY",
-                "--push",
-                "origin",
             ],
         )
     };
@@ -398,5 +429,68 @@ fn a_run_from_another_path_or_for_another_head_signs_nothing() {
     );
     // The right path and head: signed.
     let out = record(".github/workflows/ratchet-test.yml", &sha).unwrap();
-    assert!(out.starts_with("pass evidence"), "{out}");
+    assert!(
+        out.contains("signing evidence for `github` as ci") && out.contains("\"result\":\"pass\""),
+        "{out}"
+    );
+}
+
+#[test]
+fn after_sync_starts_the_workflow_so_approvals_show_now() {
+    let t = Team::new(|s| s.replace("# github = \"\"", "github = \"\""));
+    let (p, _) = t.propose_branch("feat", "feat.txt");
+    let b = github(&t.dev_b);
+    t.dev_b.ok(&t.b, &["sync"]);
+    t.dev_b.ok(&t.b, &["approve", &p]);
+    let dispatch = format!("POST {API}/actions/workflows/ratchet.yml/dispatches");
+    // The approval reaches the remote: the workflow is started on the commons' branch.
+    let (http, log) = fake(String::new(), json!([]));
+    let out = b
+        .run_with(
+            &t.b,
+            &["sync"],
+            Box::new(common::plugins(http, common::refusing())),
+        )
+        .unwrap();
+    assert!(
+        out.contains("started the ratchet workflow on main"),
+        "{out}"
+    );
+    let sent = common::sent(&log);
+    assert_eq!(
+        sent.iter().map(line).collect::<Vec<_>>(),
+        vec![dispatch.clone()]
+    );
+    headers_ok(&sent[0]);
+    assert_eq!(sent[0].json().unwrap(), json!({ "ref": "main" }));
+    // Nothing new: nothing sent.
+    let (http, log) = fake(String::new(), json!([]));
+    b.run_with(
+        &t.b,
+        &["sync"],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    assert!(common::sent(&log).is_empty());
+    // Inside GitHub Actions the workflow runs already; and without a token there is nothing to say.
+    t.dev_b.ok(&t.b, &["veto", &p]);
+    let (http, log) = fake(String::new(), json!([]));
+    b.with("GITHUB_ACTIONS", "true")
+        .run_with(
+            &t.b,
+            &["sync"],
+            Box::new(common::plugins(http, common::refusing())),
+        )
+        .unwrap();
+    assert!(common::sent(&log).is_empty());
+    t.dev_b.ok(&t.b, &["approve", &p, "-m", "again"]);
+    let (http, log) = fake(String::new(), json!([]));
+    t.dev_b
+        .run_with(
+            &t.b,
+            &["sync"],
+            Box::new(common::plugins(http, common::refusing())),
+        )
+        .unwrap();
+    assert!(common::sent(&log).is_empty());
 }

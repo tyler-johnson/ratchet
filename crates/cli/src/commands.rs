@@ -1,143 +1,113 @@
-//! The commands.
+//! The core commands, and the dispatch of every other to a plugin.
 
+use crate::Ctx;
 use crate::args::Args;
-use crate::constitution::{self, Toml, fields};
-use crate::git::Git;
-use crate::keys::{self, Key, Pick};
-use crate::publish::{self, Target};
-use crate::sign::Me;
-use crate::state::{self, BlockInfo, GIT_COMMIT, State, short_commit};
-use crate::summary::Summary;
-use crate::{Ctx, Error, Result, hex, manifest, store};
+use crate::core::{Core, Signing, evidence_body, find_root};
+use client::constitution::{self, FILE, Toml, fields};
+use client::keys::{self, Key};
+use client::publish::{self, Target};
+use client::sign::Me;
+use client::state::{self, BlockInfo, REVISION, State, short_rev};
+use client::store::{Store, Update};
+use client::summary::Summary;
+use client::{Error, Result, hex};
 use kernel::cbor::Value;
 use kernel::proof::{self, Checker, Outcome as Checked, Question, Said, Side};
 use kernel::{Digest, Genesis, Root};
-use std::path::{Path, PathBuf};
+use serde_json::{Value as Json, json};
+use std::path::Path;
 
 pub(crate) const USAGE: &str = "\
-ratchet: a first trial of Ratchet's software domain, on git, GitHub and Linear (crates/cli/README.md)
+ratchet: a first trial of Ratchet's software domain (crates/cli/README.md)
 
-  key new [--name N]                       make an Ed25519 key file in your config directory
-  key show [--name N]                      print a key's public half
-  init --template                          write a default ratchet.toml for a code repository
-  init [--new-nonce]                       turn ratchet.toml into the ledger's genesis, and import the branch
-  propose [<rev>] [--title T]              propose a commit (default HEAD) against the commons' head
-  approve <proposal> [-m R]                sign an approval;  also: veto, waive --obligation O, set-aside <event>
-  evidence run --obligation O -- <cmd...>  run a command in a temporary worktree of the proposal's commit, sign the result
-  evidence record --obligation O --result pass|fail|unable [--guard-workflow F]   sign a result found elsewhere (CI)
-  status [<proposal>]                      the kernel's decision, and what is missing
-  land <proposal>                          report the block, and fast-forward the branch to the proposal's commit
-  observe [<rev>]                          report the block for where the branch is now
-  checkpoint                               pin every commons' head with an empty charter block, so it is final
-  log                                      the commons' chain of blocks
+Core commands:
+  key new [--name N] | key show            make an Ed25519 key file in your config directory, or show one
+  init --template | init [--new-nonce]     write a default ratchet.toml; make genesis from it, import each commons
+  propose [<rev>] [--title T]              propose a revision against the commons' head, through its domain plugin
+  approve | veto <proposal> [-m R]         sign a ruling;  also: waive <p> --obligation O, set-aside <event>
+  evidence run --obligation O -- <cmd...>  run a command in a checkout of the proposal, sign the result
+  evidence record --obligation O --result pass|fail|unable [--reason R]   sign a result found elsewhere
+  status [<proposal>] [--json] [--all]     the kernel's decision, and what is missing
+  land <proposal> [--checkpoint]           report the block when open, and apply it through the domain
+  observe [<rev>]                          report the block for where the commons' revision is now
+  checkpoint                               pin every commons' head with an empty charter block
+  log [--all]                              the chain of blocks
   prove <proposal> [--out F]               write a proof of the decision that proof::Checker accepts
   check-proof <file> [--ledger ID]         check a proof without the ledger
   sync [<remote>] [--pull-only]            fetch the remote's events, join them, push
-  github status|comment --pr N | --sha S   mirror a proposal's status to GitHub
-  github refresh                           the same for every open pull request
-  github init-workflow                     write .github/workflows/ratchet.yml
-  linear link <proposal> <KEY>|--from-text T   link Linear issues
-  linear sync [--dry-run]                  comment each linked issue's status; move landed ones
+  plugins [list]                           the plugins this repository can run, with their protocol version
+  plugins new <name> --lang python|typescript|rust   write a working plugin to start from
+  intake serve --source S --listen ADDR --secret-env VAR   receive signed pushes for a source
 
-A proposal is named by its event id (10 hex digits are enough), a commit or a branch.
-Every command takes -C <dir>, --key <name|path> or --key-env <VAR>, and --commons <name>.
-Signing commands keep events in this clone unless --push <remote>; `land` pushes unless --local.";
+Anything else runs a plugin: `ratchet <name> ...` starts ratchet-<name> (or [plugins] in ratchet.toml),
+or the plugin that declares the command, as `ratchet signal list` from ratchet-flow.
 
-/// A repository with ratchet in it.
-pub(crate) struct Repo {
-    pub(crate) git: Git,
-    pub(crate) top: PathBuf,
-    pub(crate) toml: Toml,
-}
+Options before a plugin's name, anywhere for core commands: -C <dir>, --key <name|path>, --key-env <VAR>,
+--push <remote>, --commons <name>. Plugins never see a key: the core signs what they draft.";
 
-impl Repo {
-    pub(crate) fn open(ctx: &Ctx) -> Result<Repo> {
-        let git = Git::new(&ctx.cwd);
-        let top = git.toplevel()?;
-        let path = top.join(constitution::FILE);
-        let text = std::fs::read_to_string(&path).map_err(|_| {
-            Error::new(format!(
-                "no {} at {}: run `ratchet init --template`",
-                constitution::FILE,
-                top.display()
-            ))
-        })?;
-        Ok(Repo {
-            git: Git::new(&top),
-            top,
-            toml: Toml::parse(&text)?,
-        })
-    }
-
-    pub(crate) fn load(&self) -> Result<State> {
-        State::load(&self.git, &self.toml, None)
-    }
-
-    /// With `--push <remote>`, joins the remote's events first, so a proposal named there is found here.
-    pub(crate) fn pull_for(&self, a: &Args) -> Result<()> {
-        if let Some(remote) = a.opt("push") {
-            publish::pull(&self.git, remote)?;
-        }
-        Ok(())
-    }
-}
-
-/// The state, its line, a commons and its chain, all at once.
-pub(crate) struct Here {
-    pub(crate) state: State,
-    pub(crate) commons: String,
-}
-
-impl Here {
-    pub(crate) fn chain(&self) -> Result<Vec<BlockInfo>> {
-        let view = self.state.view()?;
-        self.state.chain(&view, &self.commons)
-    }
-
-    pub(crate) fn summary(&self, id: &Digest) -> Result<Summary> {
-        let view = self.state.view()?;
-        let chain = self.state.chain(&view, &self.commons)?;
-        Summary::of(&self.state, &view, &chain, &self.commons, id)
-    }
-}
-
-pub(crate) fn commons_of(a: &Args, toml: &Toml) -> String {
-    a.opt("commons")
-        .map_or_else(|| toml.default_commons(), str::to_string)
-}
-
-fn pick(a: &Args) -> Pick {
-    Pick {
-        key: a.opt("key").map(str::to_string),
-        env: a.opt("key-env").map(str::to_string),
-    }
-}
-
-pub(crate) fn me(ctx: &Ctx, a: &Args, state: &State) -> Result<Me> {
-    Me::find(state, keys::load(ctx, &pick(a))?)
-}
-
-/// Where signed events go: `--push <remote>`, else this clone.
-pub(crate) fn target(a: &Args) -> Target {
-    Target {
-        remote: a.opt("push").map(str::to_string),
-        branch: None,
-    }
-}
+const CORE: &[&str] = &[
+    "help",
+    "key",
+    "init",
+    "propose",
+    "approve",
+    "veto",
+    "waive",
+    "set-aside",
+    "evidence",
+    "status",
+    "land",
+    "observe",
+    "checkpoint",
+    "log",
+    "prove",
+    "check-proof",
+    "sync",
+    "plugins",
+    "intake",
+];
 
 pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
-    let mut a = Args::parse(raw)?;
-    if let Some(dir) = a.opt("C") {
-        let dir = Path::new(dir);
-        ctx.cwd = if dir.is_absolute() {
-            dir.to_path_buf()
+    // Global options before the command, so a plugin's own arguments stay its own.
+    let mut lead: Vec<String> = Vec::new();
+    let mut rest = raw.iter().peekable();
+    while let Some(a) = rest.peek() {
+        let takes = ["-C", "--key", "--key-env", "--push", "--commons"];
+        if takes.contains(&a.as_str()) {
+            lead.push((*a).clone());
+            rest.next();
+            if let Some(v) = rest.next() {
+                lead.push(v.clone());
+            }
+        } else if takes.iter().any(|t| a.starts_with(&format!("{t}="))) {
+            lead.push((*a).clone());
+            rest.next();
         } else {
-            ctx.cwd.join(dir)
-        };
+            break;
+        }
     }
-    let Some(cmd) = a.take() else {
+    let tail: Vec<String> = rest.cloned().collect();
+    let Some(cmd) = tail.first().cloned() else {
         return ctx.say(USAGE);
     };
+    let is_core = CORE.contains(&cmd.as_str());
+    let all: Vec<String> = if is_core {
+        lead.iter().chain(tail.iter().skip(1)).cloned().collect()
+    } else {
+        lead.clone()
+    };
+    let a = Args::parse(&all)?;
+    if let Some(dir) = a.opt("C") {
+        let dir = Path::new(dir);
+        ctx.env.cwd = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            ctx.env.cwd.join(dir)
+        };
+    }
+    if !is_core {
+        return plugin_command(ctx, &a, &cmd, tail.get(1..).unwrap_or_default());
+    }
     match cmd.as_str() {
         "help" => ctx.say(USAGE),
         "key" => key(ctx, a),
@@ -155,12 +125,54 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
         "prove" => prove(ctx, a),
         "check-proof" => check_proof(ctx, a),
         "sync" => sync(ctx, a),
-        "github" => crate::github::run(ctx, a),
-        "linear" => crate::linear::run(ctx, a),
-        other => Err(Error::new(format!(
-            "no command `{other}`; see `ratchet help`"
-        ))),
+        "plugins" => crate::scaffold::plugins(ctx, a),
+        "intake" => crate::intake::run(ctx, a),
+        other => Err(Error::new(format!("no command `{other}`"))),
     }
+}
+
+/// `ratchet <name> ...`: the plugin of that name, or the one that declares the command.
+fn plugin_command(ctx: &mut Ctx, a: &Args, cmd: &str, args: &[String]) -> Result<()> {
+    let mut core = Core::open(ctx, a)?;
+    let (plugin, command, args) = if core.installed(cmd) {
+        let sub = args.first().cloned().unwrap_or_default();
+        (
+            cmd.to_string(),
+            sub,
+            args.get(1..).unwrap_or_default().to_vec(),
+        )
+    } else {
+        let mut owner = None;
+        for name in core.toml.plugins.keys().cloned().collect::<Vec<_>>() {
+            if let Ok(d) = core.describe(&name)
+                && d.commands.iter().any(|c| c.name == cmd)
+            {
+                owner = Some(name);
+                break;
+            }
+        }
+        let owner = owner.ok_or_else(|| {
+            Error::new(format!(
+                "no command `{cmd}`, and no plugin `ratchet-{cmd}` on the PATH or in [plugins]; see `ratchet help`"
+            ))
+        })?;
+        (owner, cmd.to_string(), args.to_vec())
+    };
+    let signing = match core.toml.source_of_plugin(&plugin) {
+        Some((name, _)) => Signing::Source(name.clone()),
+        None => Signing::User,
+    };
+    core.pull_for_push()?;
+    let before = core.snapshot();
+    let commons = core.commons(a);
+    let done = core.call(
+        &plugin,
+        "command",
+        json!({ "command": command, "args": args, "commons": commons }),
+        &signing,
+    )?;
+    let synced = done.get("synced").cloned();
+    core.fire(before, None, synced)
 }
 
 // ---- keys
@@ -172,18 +184,27 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     match sub.as_str() {
         "new" => {
             let key = Key::generate(&name)?;
-            let repo = Git::new(&ctx.cwd).toplevel().ok();
-            let path = keys::write_new(ctx, &key, repo.as_deref())?;
+            // Never inside a repository: one with a ratchet.toml, or any version-controlled directory.
+            let cwd = ctx.env.cwd.clone();
+            let repo = find_root(&cwd).or_else(|| {
+                cwd.ancestors()
+                    .find(|d| d.join(".git").exists())
+                    .map(Path::to_path_buf)
+            });
+            let path = keys::write_new(&ctx.env, &key, repo.as_deref())?;
             ctx.say(format!("public key: {}", key.public_text()?))?;
             ctx.say(format!("key file:   {}", path.display()))?;
             ctx.say("Send the public key to whoever writes ratchet.toml. Keep the file private; it signs as you.")
         }
         "show" => {
-            let mut p = pick(&a);
+            let mut p = keys::Pick {
+                key: a.opt("key").map(str::to_string),
+                env: a.opt("key-env").map(str::to_string),
+            };
             if a.has("name") {
                 p.key = Some(name);
             }
-            let key = keys::load(ctx, &p)?;
+            let key = keys::load(&ctx.env, &p)?;
             ctx.say(key.public_text()?)
         }
         other => Err(Error::new(format!("no `key {other}`: new or show"))),
@@ -197,8 +218,6 @@ fn explain_refused(toml: &Toml) -> String {
         "the kernel refuses this genesis: it couldn't be adopted (judging §7). Common reasons:"
             .to_string(),
     ];
-    // Only obligations on the charter itself need two voices that may waive them (judging §7, as the
-    // kernel reads it).
     for (name, ob) in toml
         .obligation
         .iter()
@@ -208,17 +227,15 @@ fn explain_refused(toml: &Toml) -> String {
             .seat
             .iter()
             .filter(|s| {
-                s.caps.iter().any(|c| {
-                    let mut w = c.split_whitespace();
-                    let (act, com) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
-                    (act == "rule/waive" || act == "rule/*" || act == "*")
-                        && (com == ob.commons || com == "*")
-                })
+                s.caps
+                    .iter()
+                    .any(|c| c.starts_with("rule/waive charter") || c.starts_with("rule/* "))
             })
             .count();
         if waivers < 2 {
             why.push(format!(
-                "  - obligation `{name}`: {waivers} seat(s) may waive it; it takes two, so no one voice holds the only way past it"
+                "  - obligation `{name}` on {}: {waivers} seat(s) may waive it; it takes two",
+                ob.commons
             ));
         }
     }
@@ -230,16 +247,16 @@ fn explain_refused(toml: &Toml) -> String {
     why.join("\n")
 }
 
+fn nonce() -> Result<String> {
+    let mut n = [0u8; 16];
+    getrandom::fill(&mut n).map_err(|e| Error::new(format!("no randomness: {e}")))?;
+    Ok(hex::encode(&n))
+}
+
 fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
     a.only(&["template", "new-nonce", "force"])?;
-    let git = Git::new(&ctx.cwd);
-    let top = git.toplevel()?;
-    let path = top.join(constitution::FILE);
-    let nonce = || -> Result<String> {
-        let mut n = [0u8; 16];
-        getrandom::fill(&mut n).map_err(|e| Error::new(format!("no randomness: {e}")))?;
-        Ok(hex::encode(&n))
-    };
+    let dir = find_root(&ctx.env.cwd).unwrap_or_else(|| ctx.env.cwd.clone());
+    let path = dir.join(FILE);
     if a.has("template") {
         if path.exists() && !a.has("force") {
             return Err(Error::new(format!(
@@ -247,7 +264,11 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
                 path.display()
             )));
         }
-        let me = keys::load(ctx, &pick(&a))
+        let pick = keys::Pick {
+            key: a.opt("key").map(str::to_string),
+            env: a.opt("key-env").map(str::to_string),
+        };
+        let me = keys::load(&ctx.env, &pick)
             .ok()
             .and_then(|k| k.public_text().ok());
         std::fs::write(&path, constitution::template(me.as_deref(), &nonce()?))?;
@@ -259,17 +280,9 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
     if a.has("new-nonce") {
         let text = std::fs::read_to_string(&path)?;
         let toml = Toml::parse(&text)?;
-        if toml
-            .ledger
-            .as_ref()
-            .and_then(|l| l.nonce.as_ref())
-            .is_some()
-        {
-            return Err(Error::new("ratchet.toml already has a nonce"));
-        }
         if toml.ledger.is_some() {
             return Err(Error::new(
-                "add `nonce = \"<32 hex digits>\"` under [ledger] yourself",
+                "ratchet.toml has a [ledger] already; add `nonce = \"<32 hex digits>\"` there",
             ));
         }
         std::fs::write(
@@ -278,13 +291,13 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
         )?;
         return ctx.say("added a [ledger] nonce to ratchet.toml");
     }
-    let repo = Repo::open(ctx)?;
-    let (bytes, questions) = repo.toml.genesis()?;
-    let genesis = Genesis::read(&bytes).ok_or_else(|| Error::new(explain_refused(&repo.toml)))?;
-    if let Some(head) = store::head(&repo.git)? {
-        let state = State::load(&repo.git, &repo.toml, Some(&head))?;
+    let mut core = Core::open(ctx, &a)?;
+    let (bytes, questions) = core.toml.genesis()?;
+    let genesis = Genesis::read(&bytes).ok_or_else(|| Error::new(explain_refused(&core.toml)))?;
+    if let Some(head) = core.store.local()? {
+        let state = State::load(&core.store, Some(&head))?;
         if state.genesis.id == genesis.id {
-            return ctx.say(format!(
+            return core.say(format!(
                 "already a ledger here: {}",
                 hex::digest(&genesis.id)
             ));
@@ -293,115 +306,85 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
             "this clone holds another ledger's events; ratchet.toml no longer describes it",
         ));
     }
-    let remote = repo.toml.remote();
-    if repo.git.has_remote(&remote)? && store::fetch(&repo.git, &remote)?.is_some() {
+    let remote = core.toml.remote();
+    if core.store.has_remote(&remote)? && core.store.fetch(&remote)?.is_some() {
         return Err(Error::new(format!(
             "{remote} already has a ledger: run `ratchet sync` to fetch it"
         )));
     }
-    let mut listing = store::Listing::new();
-    store::add(&repo.git, &mut listing, store::GENESIS.into(), &bytes)?;
+    let mut listing = client::store::Listing::new();
+    client::store::add(
+        &core.store,
+        &mut listing,
+        client::store::GENESIS.into(),
+        &bytes,
+    )?;
     for (d, q) in &questions {
-        store::add(&repo.git, &mut listing, store::detail_path(d), q)?;
+        client::store::add(&core.store, &mut listing, client::store::detail_path(d), q)?;
     }
-    let first = store::commit(&repo.git, &listing, &[], "ratchet: genesis")?;
-    repo.git.update_ref(store::REF, &first, None)?;
-    ctx.say(format!("ledger {}", hex::digest(&genesis.id)))?;
-    // Import each commons' branch as it stands: a block naming no proposal, so `uncertified`. Nothing
-    // decided the starting tree, and the record says so.
-    let state = repo.load()?;
-    let me = me(ctx, &a, &state);
+    let first = core.store.commit(&listing, &[], "ratchet: genesis")?;
+    core.store.advance(&first, None)?;
+    core.say(format!("ledger {}", hex::digest(&genesis.id)))?;
+    // Import each commons as its domain has it now: blocks naming no proposal, so `uncertified`.
+    let state = core.load()?;
+    let me = core.me(&state);
     for c in state.charter.commons.clone() {
-        let branch = repo.toml.branch(&c);
-        let Some(commit) = repo.git.commit(&format!("refs/heads/{branch}"))? else {
-            ctx.say(format!(
-                "`{c}`: branch {branch} has no commits; the commons starts empty"
+        if core.domain_of(&c).is_err() {
+            core.say(format!("`{c}` names no domain; it starts empty"))?;
+            continue;
+        }
+        let head = core.domain(&c, "head", json!({}))?;
+        let Some(revision) = head
+            .get("revision")
+            .and_then(Json::as_str)
+            .map(str::to_string)
+        else {
+            core.say(format!(
+                "`{c}`: its domain has no revision yet; it starts empty"
             ))?;
             continue;
         };
         match &me {
-            Ok(me) if me.may(&state, "order", &c) => {
-                let reported = report_branch(&repo, me, &c, &commit, &Target::default())?;
-                ctx.say(format!("`{c}`: imported {} as {reported}", short_commit(&commit)))?;
+            Ok(me) if me.may("order", &c) => {
+                let said = report_revision(&mut core, me, &c, &revision, &Target::default())?;
+                core.say(format!(
+                    "`{c}`: imported {} as {said}",
+                    short_rev(&revision)
+                ))?;
             }
-            _ => ctx.say(format!(
-                "`{c}`: your key can't order it; an orderer runs `ratchet observe {branch}` to import it"
+            _ => core.say(format!(
+                "`{c}`: your key can't order it; an orderer runs `ratchet observe` to import it"
             ))?,
         }
     }
-    ctx.say("Next: `ratchet sync` to publish the ledger to the remote, then each member runs `ratchet sync`.")
+    core.say("Next: `ratchet sync` to publish the ledger to the remote, then each member runs `ratchet sync`.")
 }
 
-// ---- reporting blocks
+// ---- blocks
 
-/// Reports the block for a commit of a commons' branch, naming the proposal whose tree it is if one is
-/// based on the head, open or not; otherwise none, so `uncertified`. Returns how it went.
-fn report_branch(repo: &Repo, me: &Me, commons: &str, commit: &str, to: &Target) -> Result<String> {
-    let target = manifest::of_commit(&repo.git, commit)?;
-    let mut said = String::new();
-    publish::publish(&repo.git, &repo.toml, me, to, |state, signer| {
-        let view = state.view()?;
-        let chain = state.chain(&view, commons)?;
-        let head = chain
-            .last()
-            .ok_or_else(|| Error::new("a chain has genesis"))?;
-        let change = manifest::diff(&head.manifest, &target);
-        if change.is_empty() {
-            said = "nothing new: the head has that tree".into();
-            return Ok(Vec::new());
-        }
-        let head_root = head.manifest.root(Root::Full);
-        let named = state
-            .proposals_for_commit(&chain, commons, commit)?
-            .into_iter()
-            .find(|p| state.proposal(p).is_some_and(|(p, _)| p.base == head_root));
-        if let Some(p) = named {
-            let body = report_body(commons, head, &change, &target, commit, Some(p));
-            let id = signer.sign("block", body, &[])?;
-            said = format!("block {} naming {}", hex::short(&id), hex::short(&p));
-            return Ok(Vec::new());
-        }
-        // No proposal: a block, or for a large tree several, since a body is at most 64 KiB (formats
-        // §3). Only the last names the commit; the ones before it are trees no commit has.
-        let chunks = chunked(&change);
-        let mut below = head.clone();
-        let mut ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let manifest = below
-                .manifest
-                .apply(chunk)
-                .ok_or_else(|| Error::new("a change doesn't apply"))?;
-            let last = i + 1 == chunks.len();
-            let outside = last.then_some(commit);
-            let body = report_body_at(commons, &below, chunk, &manifest, outside, None);
-            ids.push(signer.sign("block", body, &[])?);
-            let report = kernel::Report {
-                commons: commons.as_bytes().to_vec(),
-                height: u64::try_from(below.height + 1).unwrap_or(u64::MAX),
-                prev: below.id,
-                change: Vec::new(),
-                root: manifest.root(Root::Full),
-                outside: outside.map(|c| c.as_bytes().to_vec()),
-                proposal: None,
-            };
-            below = BlockInfo {
-                id: report.id(),
-                height: below.height + 1,
-                event: below.event,
-                report: Some(report),
-                manifest,
-                commit: outside.map(str::to_string),
-            };
-        }
-        let shown: Vec<String> = ids.iter().map(hex::short).collect();
-        said = format!(
-            "block{} {} naming no proposal (uncertified)",
-            if ids.len() > 1 { "s" } else { "" },
-            shown.join(", ")
-        );
-        Ok(Vec::new())
-    })?;
-    Ok(said)
+fn report_body(
+    commons: &str,
+    below: &BlockInfo,
+    change: &[kernel::event::Change],
+    target: &kernel::Manifest,
+    outside: Option<&str>,
+    proposal: Option<Digest>,
+) -> Value {
+    fields([
+        (0, Value::Bytes(commons.as_bytes().to_vec())),
+        (
+            1,
+            Value::Int(i64::try_from(below.height + 1).unwrap_or(i64::MAX)),
+        ),
+        (2, below.id.value()),
+        (3, state::rows(change)),
+        (4, target.root(Root::Full).value()),
+        (
+            5,
+            outside.map_or(Value::Null, |c| Value::Bytes(c.as_bytes().to_vec())),
+        ),
+        (6, proposal.map_or(Value::Null, |p| p.value())),
+    ])
 }
 
 /// A change cut so each piece's rows encode to well under the 64 KiB a body may hold.
@@ -423,199 +406,194 @@ fn chunked(change: &[kernel::event::Change]) -> Vec<Vec<kernel::event::Change>> 
     out
 }
 
-fn report_body(
+/// Reports the block for a revision of a commons, naming the proposal whose tree it is if one is based
+/// on the head, open or not; otherwise none, so `uncertified`.
+fn report_revision(
+    core: &mut Core,
+    me: &Me,
     commons: &str,
-    head: &BlockInfo,
-    change: &[kernel::event::Change],
-    target: &kernel::Manifest,
-    commit: &str,
-    proposal: Option<Digest>,
-) -> Value {
-    report_body_at(commons, head, change, target, Some(commit), proposal)
-}
-
-fn report_body_at(
-    commons: &str,
-    head: &BlockInfo,
-    change: &[kernel::event::Change],
-    target: &kernel::Manifest,
-    outside: Option<&str>,
-    proposal: Option<Digest>,
-) -> Value {
-    fields([
-        (0, Value::Bytes(commons.as_bytes().to_vec())),
-        (
-            1,
-            Value::Int(i64::try_from(head.height + 1).unwrap_or(i64::MAX)),
-        ),
-        (2, head.id.value()),
-        (3, state::rows(change)),
-        (4, target.root(Root::Full).value()),
-        (
-            5,
-            outside.map_or(Value::Null, |c| Value::Bytes(c.as_bytes().to_vec())),
-        ),
-        (6, proposal.map_or(Value::Null, |p| p.value())),
-    ])
+    revision: &str,
+    to: &Target,
+) -> Result<String> {
+    let (canonical, _, target) = core.root_of(commons, revision)?.ok_or_else(|| {
+        Error::new(format!(
+            "`{revision}` isn't a revision `{commons}`'s domain knows"
+        ))
+    })?;
+    let mut said = String::new();
+    publish::publish(&core.store, me, to, |state, signer| {
+        let view = state.view()?;
+        let chain = state.chain(&view, commons)?;
+        let head = chain
+            .last()
+            .ok_or_else(|| Error::new("a chain has genesis"))?;
+        let change = state::diff(&head.manifest, &target);
+        if change.is_empty() {
+            said = "nothing new: the head has that tree".into();
+            return Ok(Vec::new());
+        }
+        let head_root = head.manifest.root(Root::Full);
+        let named = state
+            .proposals_for_root(&chain, commons, &target.root(Root::Full), Some(&canonical))
+            .into_iter()
+            .find(|p| state.proposal(p).is_some_and(|(p, _)| p.base == head_root));
+        if let Some(p) = named {
+            let body = report_body(commons, head, &change, &target, Some(&canonical), Some(p));
+            let id = signer.sign("block", body, &[])?;
+            said = format!("block {} naming {}", hex::short(&id), hex::short(&p));
+            return Ok(Vec::new());
+        }
+        let chunks = chunked(&change);
+        let mut below = head.clone();
+        let mut ids = Vec::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let manifest = below
+                .manifest
+                .apply(chunk)
+                .ok_or_else(|| Error::new("a change doesn't apply"))?;
+            let outside = (i + 1 == chunks.len()).then_some(canonical.as_str());
+            let body = report_body(commons, &below, chunk, &manifest, outside, None);
+            ids.push(signer.sign("block", body, &[])?);
+            let report = kernel::Report {
+                commons: commons.as_bytes().to_vec(),
+                height: u64::try_from(below.height + 1).unwrap_or(u64::MAX),
+                prev: below.id,
+                change: Vec::new(),
+                root: manifest.root(Root::Full),
+                outside: outside.map(|c| c.as_bytes().to_vec()),
+                proposal: None,
+            };
+            below = BlockInfo {
+                id: report.id(),
+                height: below.height + 1,
+                event: below.event,
+                report: Some(report),
+                manifest,
+                revision: outside.map(str::to_string),
+            };
+        }
+        let shown: Vec<String> = ids.iter().map(hex::short).collect();
+        said = format!(
+            "block{} {} naming no proposal (uncertified)",
+            if ids.len() > 1 { "s" } else { "" },
+            shown.join(", ")
+        );
+        Ok(Vec::new())
+    })?;
+    Ok(said)
 }
 
 // ---- propose
 
-/// Issue keys like `ENG-123` for the given team prefixes, in any case, uppercased.
-pub(crate) fn issue_keys(text: &str, teams: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let upper = text.to_ascii_uppercase();
-    let bytes = upper.as_bytes();
-    for team in teams {
-        let pat = format!("{}-", team.to_ascii_uppercase());
-        let mut from = 0;
-        while let Some(at) = upper.get(from..).and_then(|s| s.find(&pat)) {
-            let start = from + at;
-            let digits_at = start + pat.len();
-            let digits: String = upper
-                .get(digits_at..)
-                .unwrap_or_default()
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            let before_ok =
-                start == 0 || !bytes.get(start - 1).is_some_and(u8::is_ascii_alphanumeric);
-            let after_ok = !bytes
-                .get(digits_at + digits.len())
-                .is_some_and(u8::is_ascii_alphanumeric);
-            if !digits.is_empty() && before_ok && after_ok {
-                let key = format!("{}-{digits}", team.to_ascii_uppercase());
-                if !out.contains(&key) {
-                    out.push(key);
-                }
-            }
-            from = digits_at;
-        }
-    }
-    out
-}
-
-fn link_body(p: &Digest, commit: &str, branch: Option<&str>, issues: &[String]) -> Value {
-    let mut parts = vec![(0, p.value()), (1, Value::Text(commit.into()))];
-    if let Some(b) = branch {
-        parts.push((2, Value::Text(b.into())));
-    }
-    if !issues.is_empty() {
-        parts.push((
-            3,
-            Value::Array(issues.iter().map(|k| Value::Text(k.clone())).collect()),
-        ));
-    }
-    fields(parts)
-}
-
 fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["title", "if-missing", "push"])?;
-    let repo = Repo::open(ctx)?;
-    repo.pull_for(&a)?;
-    let commons = commons_of(&a, &repo.toml);
+    a.only(&["title", "if-missing"])?;
+    let mut core = Core::open(ctx, &a)?;
+    core.pull_for_push()?;
+    let commons = core.commons(&a);
     let rev = a.take().unwrap_or_else(|| "HEAD".into());
-    let commit = repo
-        .git
-        .commit(&rev)?
-        .ok_or_else(|| Error::new(format!("`{rev}` isn't a commit here")))?;
-    let state = repo.load()?;
-    let me = me(ctx, &a, &state)?;
-    let branch = if rev == "HEAD" {
-        repo.git.current_branch()?
-    } else if repo.git.commit(&format!("refs/heads/{rev}"))?.is_some() {
-        Some(rev.clone())
-    } else {
-        None
-    };
-    let tree = manifest::of_commit(&repo.git, &commit)?;
-    let mut text = branch.clone().unwrap_or_default();
-    let mut said = String::new();
-    {
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    let (head_rev, head_root) = {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let head = chain
             .last()
             .ok_or_else(|| Error::new("a chain has genesis"))?;
-        if let Some(hc) = &head.commit
-            && repo.git.has_object(hc)?
-            && !repo.git.is_ancestor(hc, &commit)?
-        {
-            return Err(Error::new(format!(
-                "{} doesn't descend from {}, the head of `{commons}`: rebase onto it, then propose",
-                short_commit(&commit),
-                short_commit(hc)
-            )));
-        }
-        if let Some(hc) = &head.commit {
-            text.push('\n');
-            text.push_str(
-                &repo
-                    .git
-                    .run(&["log", "--format=%B", &format!("{hc}..{commit}")])
-                    .unwrap_or_default(),
-            );
-        }
-    }
-    if let Some(t) = a.opt("title") {
-        text.push('\n');
-        text.push_str(t);
-    }
-    let issues = issue_keys(&text, &repo.toml.linear.teams);
-    if !me.may(&state, "propose", &commons) {
+        (head.revision.clone(), head.manifest.root(Root::Full))
+    };
+    let found = core.domain(
+        &commons,
+        "before-propose",
+        json!({ "revision": rev, "head": head_rev, "title": a.opt("title") }),
+    )?;
+    let revision = found
+        .get("revision")
+        .and_then(Json::as_str)
+        .ok_or_else(|| {
+            Error::new(format!(
+                "`{rev}` isn't a revision `{commons}`'s domain knows"
+            ))
+        })?
+        .to_string();
+    let context = found.get("context").cloned().unwrap_or(json!({}));
+    let issues = found.get("issues").cloned().unwrap_or(json!([]));
+    let (_, root, tree) = core
+        .root_of(&commons, &revision)?
+        .ok_or_else(|| Error::new("the domain lost the revision"))?;
+    let change = {
+        let view = state.view()?;
+        let chain = state.chain(&view, &commons)?;
+        let head = chain
+            .last()
+            .ok_or_else(|| Error::new("a chain has genesis"))?;
+        state::diff(&head.manifest, &tree)
+    };
+    let names: Vec<Vec<u8>> = change.iter().map(|(n, _, _)| n.clone()).collect();
+    if !me.may_all("propose", &commons, &names) {
         if a.has("if-missing") {
             let view = state.view()?;
             let chain = state.chain(&view, &commons)?;
-            let found = state.proposals_for_commit(&chain, &commons, &commit)?;
-            return ctx.say(match found.first() {
-                Some(p) => format!("proposal {} proposes {}", hex::short(p), short_commit(&commit)),
+            let found = state.proposals_for_root(&chain, &commons, &root, Some(&revision));
+            return core.say(match found.first() {
+                Some(p) => format!("proposal {} proposes {}", hex::short(p), short_rev(&revision)),
                 None => format!(
-                    "no proposal for {} yet, and `{}` may not propose: its author runs `ratchet propose` and `ratchet sync`",
-                    short_commit(&commit),
-                    me.seat
+                    "no proposal for {} yet, and `{}` may not propose it: its author runs `ratchet propose` and `ratchet sync`",
+                    short_rev(&revision),
+                    me.label(&state)
                 ),
             });
         }
+        let outside: Vec<String> = names
+            .iter()
+            .filter(|n| !me.may_all("propose", &commons, std::slice::from_ref(n)))
+            .take(3)
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
         return Err(Error::new(format!(
-            "`{}` may not propose on `{commons}`",
-            me.seat
+            "`{}` may not propose this on `{commons}`: outside its grant: {}",
+            me.label(&state),
+            outside.join(", ")
         )));
     }
-    let branch_name = branch.clone();
-    publish::publish(&repo.git, &repo.toml, &me, &target(&a), |state, signer| {
+    let domain = core.domain_of(&commons)?;
+    let before = core.snapshot();
+    let mut said = String::new();
+    let to = core.target();
+    publish::publish(&core.store, &me, &to, |state, signer| {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let head = chain
             .last()
             .ok_or_else(|| Error::new("a chain has genesis"))?;
-        let head_root = head.manifest.root(Root::Full);
-        let change = manifest::diff(&head.manifest, &tree);
+        if head.manifest.root(Root::Full) != head_root {
+            return Err(Error::new(
+                "the commons moved while proposing; run it again",
+            ));
+        }
         if change.is_empty() {
             return Err(Error::new(format!(
                 "{} has the tree `{commons}` already has: nothing to propose",
-                short_commit(&commit)
+                short_rev(&revision)
             )));
         }
+        let link = |p: &Digest| {
+            client::json::to_cbor(&json!({
+                "proposal": hex::digest(p), "domain": domain, "revision": revision,
+                "context": context, "issues": issues,
+            }))
+        };
         let existing = state
-            .proposals_for_commit(&chain, &commons, &commit)?
+            .proposals_for_root(&chain, &commons, &root, Some(&revision))
             .into_iter()
             .find(|p| state.proposal(p).is_some_and(|(p, _)| p.base == head_root));
         if let Some(p) = existing {
-            let linked = state.domain(GIT_COMMIT).into_iter().any(|(_, f)| {
-                matches!(f.get(&0), Some(Value::Bytes(b)) if b.as_slice() == p.as_bytes())
-                    && matches!(f.get(&1), Some(Value::Text(c)) if *c == commit)
-            });
             said = format!(
                 "proposal {} already proposes {}",
                 hex::short(&p),
-                short_commit(&commit)
+                short_rev(&revision)
             );
-            if !linked {
-                signer.sign(
-                    GIT_COMMIT,
-                    link_body(&p, &commit, branch_name.as_deref(), &issues),
-                    &[p],
-                )?;
+            if !state.revisions_of(&p).iter().any(|(r, _)| *r == revision) {
+                signer.sign(REVISION, link(&p)?, &[p])?;
             }
             return Ok(Vec::new());
         }
@@ -633,25 +611,31 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             )));
         }
         let p = signer.sign("proposal", body, &[])?;
-        signer.sign(
-            GIT_COMMIT,
-            link_body(&p, &commit, branch_name.as_deref(), &issues),
-            &[p],
-        )?;
+        signer.sign(REVISION, link(&p)?, &[p])?;
+        let keys: Vec<String> = issues
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         said = format!(
             "proposed {} on `{commons}`: {} file(s) from {}{}",
             hex::short(&p),
             change.len(),
-            short_commit(&commit),
-            if issues.is_empty() {
+            short_rev(&revision),
+            if keys.is_empty() {
                 String::new()
             } else {
-                format!(", linking {}", issues.join(", "))
+                format!(", linking {}", keys.join(", "))
             }
         );
         Ok(Vec::new())
     })?;
-    ctx.say(said)
+    core.say(said)?;
+    core.fire(before, None, None)
 }
 
 // ---- rulings
@@ -668,59 +652,71 @@ fn reason(a: &Args) -> (Digest, Vec<u8>) {
     (Digest::of(REASON, &text), text)
 }
 
-fn resolve_here(
-    ctx: &Ctx,
-    a: &mut Args,
-    repo: &Repo,
-    what: &str,
-) -> Result<(State, Digest, String)> {
-    repo.pull_for(a)?;
-    let commons = commons_of(a, &repo.toml);
-    let given = a.take().ok_or_else(|| {
-        Error::new(format!(
-            "{what} which proposal? Give its id, commit or branch"
-        ))
-    })?;
-    let _ = ctx;
-    let state = repo.load()?;
+/// Opens the core, joins the remote if pushing, and resolves the proposal named next.
+fn here<'a>(ctx: &'a mut Ctx, a: &mut Args, what: &str) -> Result<(Core<'a>, Digest, String)> {
+    let mut core = Core::open(ctx, a)?;
+    core.pull_for_push()?;
+    let commons = core.commons(a);
+    let given = a
+        .take()
+        .ok_or_else(|| Error::new(format!("{what} which proposal? Give its id, or a revision")))?;
+    let state = core.load()?;
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
-    let id = state.resolve(&chain, &commons, &given)?;
-    drop(chain);
-    drop(view);
-    Ok((state, id, commons))
+    let (id, _) = core.resolve(&state, &chain, &commons, &given)?;
+    Ok((core, id, commons))
+}
+
+fn sign_ruling(
+    core: &mut Core,
+    body: Value,
+    refers: Digest,
+    rd: Digest,
+    rt: Vec<u8>,
+) -> Result<Option<Digest>> {
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    let before = core.snapshot();
+    let to = core.target();
+    let ids = publish::publish(&core.store, &me, &to, |_, signer| {
+        signer.sign("ruling", body.clone(), &[refers])?;
+        Ok(vec![(rd, rt.clone())])
+    })?;
+    core.fire(before, None, None)?;
+    Ok(ids.first().copied())
 }
 
 fn rule(ctx: &mut Ctx, mut a: Args, action: &str) -> Result<()> {
-    a.only(&["m", "message", "push"])?;
-    let repo = Repo::open(ctx)?;
-    let (state, p, commons) = resolve_here(ctx, &mut a, &repo, action)?;
-    let me = me(ctx, &a, &state)?;
-    if !me.may(&state, &format!("rule/{action}"), &commons) {
+    a.only(&["m", "message"])?;
+    let (mut core, p, commons) = here(ctx, &mut a, action)?;
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    if !me.may(&format!("rule/{action}"), &commons) {
         return Err(Error::new(format!(
             "`{}` may not {action} on `{commons}`",
-            me.seat
+            me.label(&state)
         )));
     }
     let author = state.proposal(&p).map(|(_, g)| state.who(&g));
     let (rd, rt) = reason(&a);
-    let ids = publish::publish(&repo.git, &repo.toml, &me, &target(&a), |_, signer| {
-        let body = fields([
-            (0, Value::Bytes(action.as_bytes().to_vec())),
-            (1, Value::Array(vec![Value::Int(0), p.value()])),
-            (2, rd.value()),
-        ]);
-        signer.sign("ruling", body, &[p])?;
-        Ok(vec![(rd, rt.clone())])
-    })?;
-    ctx.say(format!(
-        "{action} {} on {} by {}",
-        ids.first().map(hex::short).unwrap_or_default(),
-        hex::short(&p),
-        me.seat
+    let body = fields([
+        (0, Value::Bytes(action.as_bytes().to_vec())),
+        (1, Value::Array(vec![Value::Int(0), p.value()])),
+        (2, rd.value()),
+    ]);
+    let seat = me.seat.clone();
+    drop(state);
+    let id = sign_ruling(&mut core, body, p, rd, rt)?;
+    core.say(format!(
+        "{action} {} on {} by {seat}",
+        id.as_ref().map(hex::short).unwrap_or_default(),
+        hex::short(&p)
     ))?;
-    if author.as_deref() == Some(me.seat.as_str()) && action == "approve" {
-        ctx.say("note: you are its author; where the rule sets the author apart, your approval doesn't count")?;
+    if author.as_deref() == Some(seat.as_str()) && action == "approve" {
+        core.say(
+            "note: this proposal is your voice's, yours or an agent's under your grant; where the rule sets the \
+             author apart, your approval doesn't count",
+        )?;
     }
     Ok(())
 }
@@ -739,32 +735,30 @@ fn obligation_id(state: &State, name: &str) -> Result<Digest> {
 }
 
 fn waive(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["obligation", "m", "message", "push"])?;
-    let repo = Repo::open(ctx)?;
-    let (state, p, commons) = resolve_here(ctx, &mut a, &repo, "waive")?;
-    let me = me(ctx, &a, &state)?;
+    a.only(&["obligation", "m", "message"])?;
+    let (mut core, p, commons) = here(ctx, &mut a, "waive")?;
+    let state = core.load()?;
+    let me = core.me(&state)?;
     let ob = obligation_id(
         &state,
         a.opt("obligation")
             .ok_or_else(|| Error::new("--obligation"))?,
     )?;
-    if !me.may(&state, "rule/waive", &commons) {
+    if !me.may("rule/waive", &commons) {
         return Err(Error::new(format!(
             "`{}` may not waive on `{commons}`",
             me.seat
         )));
     }
+    drop(state);
     let (rd, rt) = reason(&a);
-    publish::publish(&repo.git, &repo.toml, &me, &target(&a), |_, signer| {
-        let body = fields([
-            (0, Value::Bytes(b"waive".to_vec())),
-            (1, Value::Array(vec![Value::Int(2), p.value(), ob.value()])),
-            (2, rd.value()),
-        ]);
-        signer.sign("ruling", body, &[p])?;
-        Ok(vec![(rd, rt.clone())])
-    })?;
-    ctx.say(format!(
+    let body = fields([
+        (0, Value::Bytes(b"waive".to_vec())),
+        (1, Value::Array(vec![Value::Int(2), p.value(), ob.value()])),
+        (2, rd.value()),
+    ]);
+    sign_ruling(&mut core, body, p, rd, rt)?;
+    core.say(format!(
         "waived {} for {}; the waiver is marked on every state it changes",
         hex::short(&ob),
         hex::short(&p)
@@ -772,53 +766,37 @@ fn waive(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 }
 
 fn set_aside(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["m", "message", "push"])?;
-    let repo = Repo::open(ctx)?;
-    let commons = commons_of(&a, &repo.toml);
+    a.only(&["m", "message"])?;
+    let mut core = Core::open(ctx, &a)?;
+    core.pull_for_push()?;
+    let commons = core.commons(&a);
     let given = a
         .take()
         .ok_or_else(|| Error::new("set aside which event? Give its id"))?;
-    let state = repo.load()?;
-    let me = me(ctx, &a, &state)?;
-    let lower = given.to_ascii_lowercase();
-    let found: Vec<Digest> = state
-        .events
-        .iter()
-        .map(|l| l.id)
-        .filter(|id| hex::hash_part(id).starts_with(&lower))
-        .collect();
-    let [t] = found.as_slice() else {
-        return Err(Error::new(format!(
-            "`{given}` names {} events",
-            found.len()
-        )));
-    };
-    let t = *t;
-    if !me.may(&state, "rule/set-aside", &commons) {
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    let t = state.event_by_prefix(&given)?;
+    if !me.may("rule/set-aside", &commons) {
         return Err(Error::new(format!(
             "`{}` may not set aside on `{commons}`",
             me.seat
         )));
     }
+    drop(state);
     let (rd, rt) = reason(&a);
-    publish::publish(&repo.git, &repo.toml, &me, &target(&a), |_, signer| {
-        let body = fields([
-            (0, Value::Bytes(b"set-aside".to_vec())),
-            (1, Value::Array(vec![Value::Int(3), t.value()])),
-            (2, rd.value()),
-        ]);
-        signer.sign("ruling", body, &[t])?;
-        Ok(vec![(rd, rt.clone())])
-    })?;
-    ctx.say(format!(
+    let body = fields([
+        (0, Value::Bytes(b"set-aside".to_vec())),
+        (1, Value::Array(vec![Value::Int(3), t.value()])),
+        (2, rd.value()),
+    ]);
+    sign_ruling(&mut core, body, t, rd, rt)?;
+    core.say(format!(
         "set aside {}; it stays in the record, marked",
         hex::short(&t)
     ))
 }
 
 // ---- evidence
-
-const DETAIL: &str = "application/vnd.ratchet.detail.v1+json";
 
 fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     a.only(&[
@@ -827,21 +805,17 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         "result",
         "kind",
         "note",
-        "push",
+        "reason",
         "if-missing",
-        "guard-workflow",
-        "run-path",
-        "pr-head",
-        "base",
     ])?;
     let sub = a
         .take()
         .ok_or_else(|| Error::new("evidence run or evidence record"))?;
-    let repo = Repo::open(ctx)?;
-    repo.pull_for(&a)?;
-    let commons = commons_of(&a, &repo.toml);
-    let state = repo.load()?;
-    let me = me(ctx, &a, &state)?;
+    let mut core = Core::open(ctx, &a)?;
+    core.pull_for_push()?;
+    let commons = core.commons(&a);
+    let state = core.load()?;
+    let me = core.me(&state)?;
     let ob_name = a
         .opt("obligation")
         .ok_or_else(|| Error::new("--obligation <name>"))?
@@ -860,7 +834,7 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             .kinds
             .iter()
             .map(|k| String::from_utf8_lossy(k).into_owned())
-            .find(|k| me.may(&state, &format!("evidence/{k}"), &commons))
+            .find(|k| me.may(&format!("evidence/{k}"), &commons))
             .ok_or_else(|| {
                 Error::new(format!(
                     "`{}` may give none of the evidence kinds `{ob_name}` takes",
@@ -873,19 +847,15 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         .map(str::to_string)
         .or_else(|| a.take())
         .unwrap_or_else(|| "HEAD".into());
-    let (p, commit) = {
+    let (p, revision) = {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
-        let (p, named) = state.resolve_rev(&chain, &commons, &given)?;
-        let commit = match named {
-            Some(c) => Some(c),
-            None => state
-                .commits_of(&chain, &p)
-                .into_iter()
-                .find(|(_, ok)| *ok)
-                .map(|(c, _)| c),
+        let (p, named) = core.resolve(&state, &chain, &commons, &given)?;
+        let revision = match named {
+            Some(r) => Some(r),
+            None => core.confirmed(&state, &chain, &commons, &p),
         };
-        (p, commit)
+        (p, revision)
     };
     if a.has("if-missing")
         && state.evidence_on(&p).iter().any(|(l, e)| {
@@ -894,7 +864,7 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
                 && e.outcome != kernel::Outcome::Unable
         })
     {
-        return ctx.say(format!(
+        return core.say(format!(
             "`{}` already gave evidence on {} toward `{ob_name}`",
             me.seat,
             hex::short(&p)
@@ -905,13 +875,10 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             if a.rest.is_empty() {
                 return Err(Error::new("evidence run --obligation O -- <command...>"));
             }
-            let commit = commit.ok_or_else(|| {
-                Error::new(
-                    "this clone has no commit for that proposal: fetch it, or name the commit",
-                )
+            let revision = revision.clone().ok_or_else(|| {
+                Error::new("no revision for that proposal here: fetch it, or name it")
             })?;
-            let (result, detail) = run_in_worktree(&repo.git, &commit, &a.rest)?;
-            (result, detail)
+            run_in_checkout(&mut core, &commons, &revision, &a.rest)?
         }
         "record" => {
             let result = match a.opt("result") {
@@ -920,90 +887,27 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
                 Some("unable") => 2,
                 _ => return Err(Error::new("--result pass, fail or unable")),
             };
-            let guard = match a.opt("guard-workflow") {
-                Some(path) => {
-                    let c = commit.as_deref().ok_or_else(|| {
-                        Error::new("--guard-workflow needs the proposal's commit in this clone")
-                    })?;
-                    // Which run this is, from the workflow_run payload: a pull request can add a workflow of
-                    // the same name at another path, or one run for another commit. Then nothing is signed.
-                    if let Some(run) = a.opt("run-path")
-                        && run != path
-                    {
-                        return Err(Error::new(format!(
-                            "the run came from {run}, not {path}: it isn't the test workflow, and nothing was signed"
-                        )));
-                    }
-                    if let Some(head) = a.opt("pr-head")
-                        && head != c
-                    {
-                        return Err(Error::new(format!(
-                            "the run is for {c}, but the pull request's head is {head}: nothing was signed"
-                        )));
-                    }
-                    guard(&repo, &commons, &ob_name, c, path, a.opt("base"))?
-                }
-                None => None,
-            };
-            let (result, detail) = match &guard {
-                Some(reason) => (
-                    2,
-                    serde_json::json!({
-                        "recorded": "unable",
-                        "commit": commit,
-                        "guard": reason,
-                        "note": a.opt("note"),
-                    }),
-                ),
-                None => (
-                    result,
-                    serde_json::json!({
-                        "recorded": a.opt("result"),
-                        "commit": commit,
-                        "note": a.opt("note"),
-                    }),
-                ),
-            };
-            if let Some(reason) = &guard {
-                ctx.say(format!("guard: {reason}"))?;
+            if a.opt("reason").is_some() && result != 2 {
+                return Err(Error::new("--reason goes with --result unable"));
+            }
+            let detail = json!({ "recorded": a.opt("result"), "revision": revision, "note": a.opt("note"), "reason": a.opt("reason") });
+            if let Some(r) = a.opt("reason") {
+                core.say(format!("unable: {r}"))?;
             }
             (result, detail)
         }
         other => return Err(Error::new(format!("no `evidence {other}`: run or record"))),
     };
-    let detail_bytes = serde_json::to_vec(&detail).map_err(|e| Error::new(e.to_string()))?;
-    let dd = Digest::of(DETAIL, &detail_bytes);
+    drop(state);
+    let before = core.snapshot();
     let words = ["pass", "fail", "unable"];
-    let ids = publish::publish(&repo.git, &repo.toml, &me, &target(&a), |state, signer| {
-        let view = state.view()?;
-        let chain = state.chain(&view, &commons)?;
-        let (proposal, _) = state
-            .proposal(&p)
-            .ok_or_else(|| Error::new("the proposal is gone"))?;
-        let (base, proposed) = state.proposed(&chain, proposal).ok_or_else(|| {
-            Error::new("the proposal's base isn't on the chain: no version can be made")
-        })?;
-        // The conservative slice: everything the proposed version holds, in full (formats §8). Without
-        // a `narrow/<kind>` grant the kernel judges it by everything anyway.
-        let slice = Value::Array(vec![
-            Value::Null,
-            Value::Bytes(Vec::new()),
-            Value::Null,
-            Value::Int(0),
-            proposed.root(Root::Full).value(),
-        ]);
-        let body = fields([
-            (0, ob_id.value()),
-            (1, Value::Int(result)),
-            (2, Value::Bytes(kind.as_bytes().to_vec())),
-            (3, fields([(0, p.value()), (1, base.event.value())])),
-            (4, Value::Array(vec![slice])),
-            (6, dd.value()),
-        ]);
+    let to = core.target();
+    let ids = publish::publish(&core.store, &me, &to, |state, signer| {
+        let (body, kept) = evidence_body(state, &commons, &p, ob_id, result, &kind, &detail)?;
         signer.sign("evidence", body, &[p])?;
-        Ok(vec![(dd, detail_bytes.clone())])
+        Ok(kept)
     })?;
-    ctx.say(format!(
+    core.say(format!(
         "{} evidence {} toward `{ob_name}` on {} by {}",
         words
             .get(usize::try_from(result).unwrap_or(2))
@@ -1011,90 +915,24 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         ids.first().map(hex::short).unwrap_or_default(),
         hex::short(&p),
         me.seat
-    ))
+    ))?;
+    core.fire(before, None, None)
 }
 
-/// The guard CI passes before it signs a result for a pull request's commit. `on: pull_request` runs the
-/// workflow as the pull request has it, so the result is CI's only if the pull request changed neither
-/// the test workflow nor `ratchet.toml`, byte for byte against the base branch, and the base's workflow
-/// runs the command the base's `ratchet.toml` gives the obligation. Returns why not, if not: then CI signs
-/// `unable`, and a member must run the evidence.
-pub(crate) fn guard(
-    repo: &Repo,
+/// Runs a command in a checkout of a revision its domain makes, with the console's stdio. Pass if it
+/// exits 0.
+fn run_in_checkout(
+    core: &mut Core,
     commons: &str,
-    obligation: &str,
-    commit: &str,
-    workflow: &str,
-    base: Option<&str>,
-) -> Result<Option<String>> {
-    let branch = repo.toml.branch(commons);
-    let base = match base {
-        Some(b) => b.to_string(),
-        None => {
-            let tracking = format!("refs/remotes/{}/{branch}", repo.toml.remote());
-            if repo.git.commit(&tracking)?.is_some() {
-                tracking
-            } else {
-                format!("refs/heads/{branch}")
-            }
-        }
-    };
-    let base_commit = repo
-        .git
-        .commit(&base)?
-        .ok_or_else(|| Error::new(format!("no base `{base}` to compare with")))?;
-    let member = format!(
-        "a member must run the evidence (`ratchet evidence run --obligation {obligation} -- ...`)"
-    );
-    for path in [workflow, constitution::FILE] {
-        let at_base = repo.git.blob_at(&base_commit, path)?;
-        if at_base.is_none() {
-            return Ok(Some(format!(
-                "{branch} has no {path}, so CI's result can't be checked: {member}"
-            )));
-        }
-        if repo.git.blob_at(commit, path)? != at_base {
-            return Ok(Some(format!(
-                "the pull request changes {path}, so CI's result can't be trusted: {member}"
-            )));
-        }
-    }
-    let toml = Toml::parse(
-        &repo
-            .git
-            .run(&["show", &format!("{base_commit}:{}", constitution::FILE)])?,
-    )?;
-    let Some(command) = toml
-        .obligation
-        .get(obligation)
-        .and_then(|o| o.command.as_ref())
-        .map(constitution::Command::argv)
-    else {
-        return Ok(Some(format!(
-            "`{obligation}` has no command in ratchet.toml on {branch}: {member}"
-        )));
-    };
-    let want = format!("run: {}", crate::workflow::command_line(&command));
-    let yml = repo
-        .git
-        .run(&["show", &format!("{base_commit}:{workflow}")])?;
-    if !yml.lines().any(|l| l.trim() == want) {
-        return Ok(Some(format!(
-            "{workflow} on {branch} doesn't run `{}`, the command ratchet.toml gives `{obligation}`; \
-             regenerate it with `ratchet github init-workflow --force`. Until then {member}",
-            command.join(" ")
-        )));
-    }
-    Ok(None)
-}
-
-/// Runs a command in a temporary worktree of a commit, with the console's stdio. Pass if it exits 0.
-fn run_in_worktree(git: &Git, commit: &str, argv: &[String]) -> Result<(i64, serde_json::Value)> {
-    let mut tag = [0u8; 6];
-    getrandom::fill(&mut tag).map_err(|e| Error::new(e.to_string()))?;
-    let dir = std::env::temp_dir().join(format!("ratchet-evidence-{}", hex::encode(&tag)));
-    let dir_s = dir.to_string_lossy().into_owned();
-    git.run(&["worktree", "add", "--detach", "--quiet", &dir_s, commit])?;
+    revision: &str,
+    argv: &[String],
+) -> Result<(i64, Json)> {
+    let out = core.domain(commons, "checkout", json!({ "revision": revision }))?;
+    let dir = out
+        .get("dir")
+        .and_then(Json::as_str)
+        .ok_or_else(|| Error::new("the domain made no checkout"))?
+        .to_string();
     let started = std::time::Instant::now();
     let (program, args) = argv.split_first().ok_or_else(|| Error::new("no command"))?;
     let status = std::process::Command::new(program)
@@ -1102,146 +940,142 @@ fn run_in_worktree(git: &Git, commit: &str, argv: &[String]) -> Result<(i64, ser
         .current_dir(&dir)
         .status();
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let _ = git.run(&["worktree", "remove", "--force", &dir_s]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = core.domain(commons, "release", json!({ "dir": dir }));
     let (result, exit) = match status {
         Ok(s) if s.success() => (0, s.code()),
         Ok(s) => (1, s.code()),
         Err(_) => (2, None),
     };
-    let detail = serde_json::json!({ "command": argv, "commit": commit, "exit": exit, "ms": ms });
-    Ok((result, detail))
+    Ok((
+        result,
+        json!({ "command": argv, "revision": revision, "exit": exit, "ms": ms }),
+    ))
 }
 
 // ---- status, log
 
-fn genesis_warning(repo: &Repo, state: &State) -> Option<String> {
-    let branch = repo.toml.branch(&repo.toml.default_commons());
-    let text = repo
-        .git
-        .run(&[
-            "show",
-            &format!("refs/heads/{branch}:{}", constitution::FILE),
-        ])
-        .ok()?;
-    let toml = Toml::parse(&text).ok()?;
-    let (bytes, _) = toml.genesis().ok()?;
-    (bytes.as_slice() != state.genesis.bytes()).then(|| {
-        format!(
-            "warning: ratchet.toml on {branch} doesn't describe this ledger's genesis; it may have been edited \
-             after `init`, or this is another team's ledger"
-        )
-    })
-}
-
 fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["all"])?;
-    let repo = Repo::open(ctx)?;
-    let commons = commons_of(&a, &repo.toml);
-    let state = repo.load()?;
-    if let Some(w) = genesis_warning(&repo, &state) {
-        ctx.say(w)?;
+    a.only(&["all", "json"])?;
+    let mut core = Core::open(ctx, &a)?;
+    let commons = core.commons(&a);
+    let state = core.load()?;
+    let as_json = a.has("json");
+    if !as_json {
+        if !state.described_by(&core.toml) {
+            core.say("warning: ratchet.toml doesn't describe this ledger's genesis; it may have been edited after `init`")?;
+        }
+        if !state.unadmitted.is_empty() {
+            core.say(format!(
+                "note: {} stored item(s) aren't events here (`ratchet log --all` lists them)",
+                state.unadmitted.len()
+            ))?;
+        }
     }
-    if !state.unadmitted.is_empty() {
-        ctx.say(format!(
-            "note: {} stored item(s) aren't events here (`ratchet log --all` lists them)",
-            state.unadmitted.len()
-        ))?;
-    }
-    let here = Here {
-        state,
-        commons: commons.clone(),
-    };
-    let chain = here.chain()?;
+    let view = state.view()?;
+    let chain = state.chain(&view, &commons)?;
     if let Some(given) = a.take() {
-        let id = here.state.resolve(&chain, &commons, &given)?;
-        return ctx.say(here.summary(&id)?.text());
+        let (id, _) = core.resolve(&state, &chain, &commons, &given)?;
+        let s = Summary::of(&state, &view, &chain, &commons, &id)?;
+        return core.say(if as_json {
+            s.json().to_string()
+        } else {
+            s.text()
+        });
     }
     let head = chain
         .last()
         .ok_or_else(|| Error::new("a chain has genesis"))?;
-    ctx.say(format!(
-        "`{commons}` at height {} ({})",
-        head.height,
-        head.commit
-            .as_deref()
-            .map_or_else(|| "genesis".to_string(), |c| short_commit(c).to_string())
-    ))?;
     let mut lines = Vec::new();
-    for (id, _, _) in here.state.proposals(&commons) {
-        let s = here.summary(&id)?;
-        if s.landed.is_some() && !a.has("all") {
+    let mut all = Vec::new();
+    for (id, _, _) in state.proposals(&commons) {
+        let s = Summary::of(&state, &view, &chain, &commons, &id)?;
+        if (s.landed.is_some() || !s.based) && !a.has("all") {
             continue;
         }
-        if !s.based && !a.has("all") {
-            continue;
-        }
+        all.push(s.json());
         lines.push(format!(
             "{}  {:<6}  {:<8}  {}  {}",
             hex::short(&id),
             s.word(),
             s.author,
-            s.commit.as_deref().map_or("?", short_commit),
+            s.revision.as_deref().map_or("?", short_rev),
             s.missing.first().cloned().unwrap_or_default()
         ));
     }
+    if as_json {
+        return core.say(json!({ "commons": commons, "height": head.height, "head": head.revision, "proposals": all }).to_string());
+    }
+    core.say(format!(
+        "`{commons}` at height {} ({})",
+        head.height,
+        head.revision
+            .as_deref()
+            .map_or_else(|| "genesis".to_string(), |c| short_rev(c).to_string())
+    ))?;
     if lines.is_empty() {
         lines.push("no open proposals".into());
     }
     for l in lines {
-        ctx.say(l)?;
+        core.say(l)?;
     }
     Ok(())
 }
 
 fn log(ctx: &mut Ctx, a: Args) -> Result<()> {
     a.only(&["all"])?;
-    let repo = Repo::open(ctx)?;
-    let commons = commons_of(&a, &repo.toml);
-    let state = repo.load()?;
+    let mut core = Core::open(ctx, &a)?;
+    let commons = core.commons(&a);
+    let state = core.load()?;
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
-    ctx.say(format!("ledger {}", hex::digest(&state.lid())))?;
+    let mut out = vec![format!("ledger {}", hex::digest(&state.lid()))];
     for b in chain.iter().rev() {
         if b.height == 0 {
-            ctx.say("#0  genesis")?;
+            out.push("#0  genesis".into());
             continue;
         }
         let proposal = b.report.as_ref().and_then(|r| r.proposal);
-        ctx.say(format!(
+        out.push(format!(
             "#{}  block {}  {}  {:<11}  {}",
             b.height,
             hex::short(&b.id),
-            b.commit.as_deref().map_or("?", short_commit),
+            b.revision.as_deref().map_or("?", short_rev),
             view.status(&b.id),
             proposal.map_or_else(
                 || "no proposal".to_string(),
                 |p| format!("proposal {}", hex::short(&p))
             )
-        ))?;
+        ));
     }
-    ctx.say(format!("{} events", state.events.len()))?;
+    out.push(format!("{} events", state.events.len()));
     if a.has("all") {
-        for line in state.charter.describe() {
-            ctx.say(format!("  {line}"))?;
-        }
+        out.extend(
+            state
+                .charter
+                .describe()
+                .into_iter()
+                .map(|l| format!("  {l}")),
+        );
         for l in &state.events {
-            ctx.say(format!(
-                "  {} {:<12} seq {:<3} by {}",
+            out.push(format!(
+                "  {} {:<16} seq {:<3} by {}",
                 hex::short(&l.id),
                 l.event.kind,
                 l.event.seq,
                 state.who(&l.event.under)
-            ))?;
+            ));
         }
         for (path, why) in &state.unadmitted {
-            ctx.say(format!("  not here: {path}: {why}"))?;
+            out.push(format!("  not here: {path}: {why}"));
         }
+    }
+    for line in out {
+        core.say(line)?;
     }
     Ok(())
 }
 
-// ---- land, observe
+// ---- land, observe, checkpoint
 
 /// An empty charter block (a checkpoint, blocks §3) pinning each commons' head, with the given blocks
 /// standing in for heads not yet held.
@@ -1276,94 +1110,113 @@ fn checkpoint_body(
     ]))
 }
 
-/// Makes a checkpoint: pins every commons' head, so the statuses below are final (proofs §4). Only
-/// published: two checkpoints made apart would fork the charter (blocks §8).
 fn checkpoint(ctx: &mut Ctx, a: Args) -> Result<()> {
-    a.only(&["push"])?;
-    let repo = Repo::open(ctx)?;
-    let state = repo.load()?;
-    let me = me(ctx, &a, &state)?;
-    if !me.may(&state, "order", "charter") {
+    a.only(&[])?;
+    let core = Core::open(ctx, &a)?;
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    if !me.may("order", "charter") {
         return Err(Error::new(format!(
             "`{}` may not order the charter",
             me.seat
         )));
     }
     let to = Target {
-        remote: Some(
-            a.opt("push")
-                .map_or_else(|| repo.toml.remote(), str::to_string),
-        ),
-        branch: None,
+        remote: Some(core.push.clone().unwrap_or_else(|| core.toml.remote())),
+        also: Vec::new(),
     };
-    let ids = publish::publish(&repo.git, &repo.toml, &me, &to, |state, signer| {
+    let ids = publish::publish(&core.store, &me, &to, |state, signer| {
         let view = state.view()?;
         signer.sign("charter", checkpoint_body(state, &view, &[])?, &[])?;
         Ok(Vec::new())
     })?;
-    ctx.say(format!(
-        "checkpoint {}: every block below it is final",
-        ids.first().map(hex::short).unwrap_or_default()
-    ))
+    ctx_say(
+        core,
+        format!(
+            "checkpoint {}: every block below it is final",
+            ids.first().map(hex::short).unwrap_or_default()
+        ),
+    )
+}
+
+fn ctx_say(mut core: Core, line: String) -> Result<()> {
+    core.say(line)
 }
 
 fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["local", "push", "no-move", "checkpoint"])?;
-    let repo = Repo::open(ctx)?;
-    if !a.has("local") {
-        let remote = a
-            .opt("push")
-            .map_or_else(|| repo.toml.remote(), str::to_string);
-        publish::pull(&repo.git, &remote)?;
+    a.only(&["local", "checkpoint"])?;
+    let local = a.has("local");
+    let checkpoint = a.has("checkpoint");
+    let mut core = Core::open(ctx, &a)?;
+    let remote = if local {
+        None
+    } else {
+        Some(core.push.clone().unwrap_or_else(|| core.toml.remote()))
+    };
+    if let Some(r) = &remote {
+        publish::pull(&core.store, r)?;
     }
-    let (state, p, commons) = resolve_here(ctx, &mut a, &repo, "land")?;
-    let me = me(ctx, &a, &state)?;
-    if !me.may(&state, "order", &commons) {
+    let commons = core.commons(&a);
+    let given = a.take().ok_or_else(|| Error::new("land which proposal?"))?;
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    if !me.may("order", &commons) {
         return Err(Error::new(format!(
             "`{}` may not order `{commons}`",
             me.seat
         )));
     }
-    let checkpoint = a.has("checkpoint");
-    if checkpoint && (a.has("local") || !me.may(&state, "order", "charter")) {
+    if checkpoint && (local || !me.may("order", "charter")) {
         return Err(Error::new(
             "--checkpoint needs `order charter`, and a push: a checkpoint made apart could fork the charter",
         ));
     }
-    let branch = repo.toml.branch(&commons);
-    let commit = {
+    let (p, revision) = {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
+        let (p, _) = core.resolve(&state, &chain, &commons, &given)?;
         if state.landing(&view, &chain, &p).is_some() {
             return Err(Error::new(format!("{} has landed already", hex::short(&p))));
         }
-        state
-            .commits_of(&chain, &p)
-            .into_iter()
-            .find(|(_, ok)| *ok)
-            .map(|(c, _)| c)
+        let revision = core
+            .confirmed(&state, &chain, &commons, &p)
             .ok_or_else(|| {
-                Error::new("this clone has no commit for that proposal: fetch its branch first")
-            })?
+                Error::new("no revision here has that proposal's tree: fetch it first")
+            })?;
+        (p, revision)
     };
-    let remote = if a.has("local") {
-        None
-    } else {
-        Some(
-            a.opt("push")
-                .map_or_else(|| repo.toml.remote(), str::to_string),
-        )
+    drop(state);
+    let also: Vec<Update> = match &remote {
+        Some(r) => {
+            let prep = core.domain(
+                &commons,
+                "prepare-landing",
+                json!({ "revision": revision, "remote": r }),
+            )?;
+            prep.get("updates")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|u| {
+                            Some(Update {
+                                name: u.get("name")?.as_str()?.to_string(),
+                                to: u.get("to")?.as_str()?.to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
     };
-    if let Some(r) = &remote {
-        // Fetch the branch as the remote has it, to fast-forward from there.
-        let _ = repo.git.run(&["fetch", "--no-tags", "--quiet", r, &branch]);
-    }
     let to = Target {
         remote: remote.clone(),
-        branch: remote.as_ref().map(|_| (branch.clone(), commit.clone())),
+        also,
     };
+    let before = core.snapshot();
     let mut said = String::new();
-    publish::publish(&repo.git, &repo.toml, &me, &to, |state, signer| {
+    let mut block_id = None;
+    publish::publish(&core.store, &me, &to, |state, signer| {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let head = chain
@@ -1393,24 +1246,32 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             .manifest
             .apply(&proposal.change)
             .ok_or_else(|| Error::new("its change doesn't apply"))?;
-        let body = report_body(&commons, head, &proposal.change, &target, &commit, Some(p));
+        let body = report_body(
+            &commons,
+            head,
+            &proposal.change,
+            &target,
+            Some(&revision),
+            Some(p),
+        );
         let id = signer.sign("block", body, &[p])?;
+        let block = kernel::Report {
+            commons: commons.as_bytes().to_vec(),
+            height: u64::try_from(height).unwrap_or(u64::MAX),
+            prev: head.id,
+            change: Vec::new(),
+            root: target.root(Root::Full),
+            outside: Some(revision.as_bytes().to_vec()),
+            proposal: None,
+        }
+        .id();
+        block_id = Some(block);
         said = format!(
             "landed {} as block {} at height {height}",
             hex::short(&p),
             hex::short(&id)
         );
         if checkpoint {
-            let block = kernel::Report {
-                commons: commons.as_bytes().to_vec(),
-                height: u64::try_from(height).unwrap_or(u64::MAX),
-                prev: head.id,
-                change: Vec::new(),
-                root: target.root(Root::Full),
-                outside: Some(commit.as_bytes().to_vec()),
-                proposal: None,
-            }
-            .id();
             let c = signer.sign(
                 "charter",
                 checkpoint_body(state, &view, &[(commons.clone(), block)])?,
@@ -1423,76 +1284,67 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         }
         Ok(Vec::new())
     })?;
-    ctx.say(said)?;
-    if a.has("no-move") {
-        return Ok(());
+    core.say(said)?;
+    let applied = core.domain(&commons, "apply-landing", json!({ "revision": revision }))?;
+    if let Some(text) = applied.get("said").and_then(Json::as_str) {
+        let text = match &remote {
+            Some(r) => format!("{text}, here and on {r}"),
+            None => text.to_string(),
+        };
+        core.say(text)?;
     }
-    move_branch(&repo.git, &branch, &commit)?;
-    ctx.say(format!(
-        "{branch} is at {}{}",
-        short_commit(&commit),
-        remote
-            .map(|r| format!(", here and on {r}"))
-            .unwrap_or_default()
-    ))
-}
-
-/// Fast-forwards a local branch to a commit: by merge if it is checked out and clean, else by ref.
-fn move_branch(git: &Git, branch: &str, commit: &str) -> Result<()> {
-    let full = format!("refs/heads/{branch}");
-    let old = git.commit(&full)?;
-    if let Some(old) = &old {
-        if old == commit {
-            return Ok(());
-        }
-        if !git.is_ancestor(old, commit)? {
-            return Err(Error::new(format!(
-                "local {branch} has commits the landing doesn't; it wasn't moved"
-            )));
-        }
-    }
-    if git.current_branch()?.as_deref() == Some(branch) {
-        git.run(&["merge", "--ff-only", "--quiet", commit])
-            .map(|_| ())
-    } else {
-        git.update_ref(&full, commit, old.as_deref())
-    }
+    let landed = {
+        let state = core.load()?;
+        let view = state.view()?;
+        let chain = state.chain(&view, &commons)?;
+        let s = Summary::of(&state, &view, &chain, &commons, &p)?;
+        json!({ "commons": commons, "proposal": s.json(), "block": block_id.as_ref().map(hex::digest), "revision": revision })
+    };
+    core.fire(before, Some(landed), None)
 }
 
 fn observe(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["push", "local"])?;
-    let repo = Repo::open(ctx)?;
-    let commons = commons_of(&a, &repo.toml);
-    let branch = repo.toml.branch(&commons);
-    repo.pull_for(&a)?;
-    let rev = a.take().unwrap_or_else(|| format!("refs/heads/{branch}"));
-    let commit = repo
-        .git
-        .commit(&rev)?
-        .ok_or_else(|| Error::new(format!("`{rev}` isn't a commit here")))?;
-    let state = repo.load()?;
-    let me = me(ctx, &a, &state)?;
-    if !me.may(&state, "order", &commons) {
+    a.only(&[])?;
+    let mut core = Core::open(ctx, &a)?;
+    core.pull_for_push()?;
+    let commons = core.commons(&a);
+    let revision = match a.take() {
+        Some(r) => r,
+        None => core
+            .domain(&commons, "head", json!({}))?
+            .get("revision")
+            .and_then(Json::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| Error::new("the domain has no revision for this commons"))?,
+    };
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    if !me.may("order", &commons) {
         return Err(Error::new(format!(
             "`{}` may not order `{commons}`",
             me.seat
         )));
     }
-    let said = report_branch(&repo, &me, &commons, &commit, &target(&a))?;
-    ctx.say(said)
+    drop(state);
+    let before = core.snapshot();
+    let to = core.target();
+    let said = report_revision(&mut core, &me, &commons, &revision, &to)?;
+    core.say(said)?;
+    core.fire(before, None, None)
 }
 
 // ---- proofs
 
 fn prove(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     a.only(&["out"])?;
-    let repo = Repo::open(ctx)?;
-    let (state, p, commons) = resolve_here(ctx, &mut a, &repo, "prove")?;
+    let out_name = a.opt("out").map(str::to_string);
+    let (mut core, p, commons) = here(ctx, &mut a, "prove")?;
+    let state = core.load()?;
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
-    // A landed decision is proved from its landing; one that stands, from everything known here.
+    // A landed decision is proved from its first pin, if a charter block pins it, else its landing; one
+    // that stands, from everything known here.
     let anchors: Vec<Digest> = match state.landing(&view, &chain, &p) {
-        // From the first charter block that pins it, if one does: then the landing is final (proofs §4).
         Some(b) => {
             let pin = state.events.iter().find(|l| match &l.event.body {
                 kernel::Body::Charter(cb) => {
@@ -1515,15 +1367,15 @@ fn prove(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     };
     let bytes = proof::prove(&state.ledger, &anchors, &Question::Decision(p), &[])
         .map_err(|e| Error::new(format!("no proof can be made: {e:?}")))?;
-    let out = match a.opt("out") {
-        Some(o) => ctx.cwd.join(o),
-        None => ctx.cwd.join(format!("ratchet-{}.proof", hex::short(&p))),
+    let cwd = core.ctx.env.cwd.clone();
+    let out = match out_name {
+        Some(o) => cwd.join(o),
+        None => cwd.join(format!("ratchet-{}.proof", hex::short(&p))),
     };
     std::fs::write(&out, &bytes)?;
-    let mut checker = Checker::new(state.lid(), None, None, None);
-    let outcome = checker.check(&bytes);
-    ctx.say(format!("wrote {} ({} bytes)", out.display(), bytes.len()))?;
-    ctx.say(describe_outcome(&outcome))
+    let outcome = Checker::new(state.lid(), None, None, None).check(&bytes);
+    core.say(format!("wrote {} ({} bytes)", out.display(), bytes.len()))?;
+    core.say(describe_outcome(&outcome))
 }
 
 fn judgment_line(j: &proof::Judgment) -> String {
@@ -1550,7 +1402,7 @@ fn judgment_line(j: &proof::Judgment) -> String {
     )
 }
 
-pub(crate) fn describe_outcome(outcome: &Checked) -> String {
+fn describe_outcome(outcome: &Checked) -> String {
     match outcome {
         Checked::Accepted(answer) => {
             let said = match &answer.said {
@@ -1587,13 +1439,12 @@ pub(crate) fn describe_outcome(outcome: &Checked) -> String {
 fn check_proof(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     a.only(&["ledger"])?;
     let file = a.take().ok_or_else(|| Error::new("check-proof <file>"))?;
-    let path = ctx.cwd.join(&file);
-    let bytes = std::fs::read(&path)?;
+    let bytes = std::fs::read(ctx.env.cwd.join(&file))?;
     let ledger = match a.opt("ledger") {
         Some(l) => {
             hex::parse_digest(l).ok_or_else(|| Error::new("--ledger takes a ledger id in hex"))?
         }
-        None => match Repo::open(ctx).and_then(|r| r.load()) {
+        None => match Core::open(ctx, &a).and_then(|c| c.load()) {
             Ok(state) => state.lid(),
             Err(_) => {
                 let Ok(Value::Map(mut m)) = kernel::cbor::decode(&bytes) else {
@@ -1621,32 +1472,83 @@ fn check_proof(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 
 fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     a.only(&["pull-only"])?;
-    let git = Git::new(&ctx.cwd);
-    let top = git.toplevel()?;
-    let git = Git::new(&top);
-    let toml = std::fs::read_to_string(top.join(constitution::FILE))
-        .ok()
-        .and_then(|t| Toml::parse(&t).ok())
-        .unwrap_or_default();
-    let remote = a.take().unwrap_or_else(|| toml.remote());
-    let before = match store::head(&git)? {
-        Some(h) => store::listing(&git, &h)?.len(),
+    let mut core = Core::open(ctx, &a)?;
+    let remote = a.take().unwrap_or_else(|| core.toml.remote());
+    let count = |core: &Core| -> Result<usize> {
+        Ok(match core.store.local()? {
+            Some(h) => core.store.listing(&h)?.len(),
+            None => 0,
+        })
+    };
+    let before_n = count(&core)?;
+    // What the remote held before: a push that brought it something new is news to others.
+    let theirs_n = match core.store.fetch(&remote)? {
+        Some(v) => core.store.listing(&v)?.len(),
         None => 0,
     };
+    let before = core.snapshot();
     let head = if a.has("pull-only") {
-        publish::pull(&git, &remote)?
+        publish::pull(&core.store, &remote)?
     } else {
-        publish::sync(&git, &remote)?
+        publish::sync(&core.store, &remote)?
     };
-    let after = match &head {
-        Some(h) => store::listing(&git, h)?.len(),
-        None => 0,
-    };
+    let after_n = count(&core)?;
     match head {
-        None => ctx.say(format!("neither this clone nor {remote} has a ledger yet")),
-        Some(_) => ctx.say(format!(
-            "synced with {remote}: {after} stored item(s), {} new here",
-            after.saturating_sub(before)
-        )),
+        None => core.say(format!("neither this clone nor {remote} has a ledger yet")),
+        Some(_) => {
+            core.say(format!(
+                "synced with {remote}: {after_n} stored item(s), {} new here",
+                after_n.saturating_sub(before_n)
+            ))?;
+            let pushed = !a.has("pull-only");
+            let sent = pushed && after_n != theirs_n;
+            let synced = json!({
+                "remote": remote, "before": before_n, "after": after_n, "pushed": pushed, "sent": sent,
+                "received": after_n != before_n,
+            });
+            core.fire(before, None, Some(synced))
+        }
     }
+}
+
+/// For `ratchet plugins`: what each plugin a repository can run says of itself.
+pub(crate) fn plugin_rows(core: &mut Core) -> Vec<String> {
+    let mut names: Vec<String> = core.toml.plugins.keys().cloned().collect();
+    for (n, _) in client::host::all_on_path(core.ctx.env.var("PATH")) {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let mut rows = Vec::new();
+    for name in names {
+        let configured = core.toml.plugins.contains_key(&name);
+        let row = match core.describe(&name) {
+            Ok(d) => format!(
+                "{name:<10} protocol {}  {:<8} {:<20} commands: {}  hooks: {}{}",
+                d.protocol,
+                d.version,
+                d.roles.join(","),
+                d.commands
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                d.hooks.join(" "),
+                if configured {
+                    ""
+                } else {
+                    "  (on the PATH, not in [plugins])"
+                }
+            ),
+            Err(e) => format!("{name:<10} unavailable: {e}"),
+        };
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        rows.push(
+            "no plugins: name them in [plugins] of ratchet.toml, or put ratchet-<name> on the PATH"
+                .into(),
+        );
+    }
+    rows
 }

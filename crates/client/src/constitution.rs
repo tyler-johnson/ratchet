@@ -1,0 +1,730 @@
+//! `ratchet.toml`: a small constitution turned into a genesis (formats §9), the settings the core reads
+//! on every run, and each plugin's own section, passed to it as JSON. And the other way: what a genesis
+//! says, read back from its bytes.
+
+use crate::keys::{self, public_text};
+use crate::{Error, Result, hex, rules};
+use kernel::cbor::{self, Map, Value};
+use kernel::id::{Digest, ENTRY};
+use kernel::scope::Range;
+use kernel::{Genesis, Manifest, Obligation, PublicKey, Root, Rule};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+/// The file's name, at the repository's root.
+pub const FILE: &str = "ratchet.toml";
+/// The purpose of an obligation's question, by digest.
+pub const QUESTION: &str = "application/vnd.ratchet.question.v1+text";
+
+/// Content kept by digest: `(digest, bytes)`.
+pub type Kept = Vec<(Digest, Vec<u8>)>;
+type One = Option<(Digest, Vec<u8>)>;
+
+/// The whole file. Sections the core doesn't read belong to plugins.
+#[derive(Deserialize, Default, Clone)]
+pub struct Toml {
+    /// The ledger's nonce and kernel versions.
+    pub ledger: Option<LedgerT>,
+    /// The seats.
+    #[serde(default)]
+    pub seat: Vec<SeatT>,
+    /// Each commons: its rule, its domain, and the domain's settings for it.
+    #[serde(default)]
+    pub commons: BTreeMap<String, CommonsT>,
+    /// The charter's rule.
+    pub charter: Option<CharterT>,
+    /// Obligations in the charter.
+    #[serde(default)]
+    pub obligation: BTreeMap<String, ObligationT>,
+    /// Where `sync` goes.
+    #[serde(default)]
+    pub sync: SyncT,
+    /// Plugins by name: `""` finds `ratchet-<name>` on the `PATH`, a string is a path, a list a command.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, PluginT>,
+    /// Sources of signals: each signs with its own seat's key.
+    #[serde(default)]
+    pub source: BTreeMap<String, SourceT>,
+    /// Every section, as written, for plugins.
+    #[serde(skip)]
+    pub raw: toml::Table,
+}
+
+/// `[ledger]`.
+#[derive(Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerT {
+    /// At least 32 hex digits.
+    pub nonce: Option<String>,
+    /// Kernel versions, `[1]` by default.
+    pub kernel: Option<Vec<i64>>,
+}
+
+/// `[[seat]]`.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SeatT {
+    /// Its name.
+    pub name: String,
+    /// `ed25519:<hex>`.
+    pub key: String,
+    /// Capabilities, `"action commons [names]"`.
+    pub caps: Vec<String>,
+    /// Whether it is a root; true by default.
+    pub root: Option<bool>,
+    /// Whether it may share; false by default.
+    pub may_share: Option<bool>,
+}
+
+/// `[commons.<name>]`.
+#[derive(Deserialize, Clone)]
+pub struct CommonsT {
+    /// Its rule.
+    pub rule: String,
+    /// The domain plugin that knows what its versions are, as `git`.
+    pub domain: Option<String>,
+    /// Everything else: the domain's settings for this commons, as `branch`.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+/// `[charter]`.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct CharterT {
+    /// Its rule.
+    pub rule: String,
+}
+
+/// A command, as a line or a list.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+pub enum Command {
+    /// Split at spaces.
+    Line(String),
+    /// As given.
+    Argv(Vec<String>),
+}
+
+impl Command {
+    /// As a list.
+    pub fn argv(&self) -> Vec<String> {
+        match self {
+            Command::Line(line) => line.split_whitespace().map(str::to_string).collect(),
+            Command::Argv(argv) => argv.clone(),
+        }
+    }
+}
+
+/// `[obligation.<name>]`.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ObligationT {
+    /// Its commons.
+    pub commons: String,
+    /// Its names, `*` by default.
+    pub names: Option<String>,
+    /// The evidence kinds that count.
+    pub kinds: Vec<String>,
+    /// Whose evidence counts, a seat pattern.
+    pub by: Option<String>,
+    /// How many voices.
+    pub at_least: Option<i64>,
+    /// Who is set apart.
+    pub apart: Option<String>,
+    /// What is checked, kept by digest.
+    pub question: Option<String>,
+    /// What CI runs for it. Not in genesis.
+    pub command: Option<Command>,
+}
+
+/// `[sync]`.
+#[derive(Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SyncT {
+    /// The remote, `origin` by default.
+    pub remote: Option<String>,
+}
+
+/// How to run a plugin.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum PluginT {
+    /// `""`: `ratchet-<name>` on the `PATH`; else a path to the executable.
+    Path(String),
+    /// A command and its first arguments, as `["python", "plugins/x.py"]`.
+    Argv(Vec<String>),
+}
+
+/// `[source.<name>]`: a plugin that brings outside data in, signing with its own seat.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SourceT {
+    /// The seat it signs as.
+    pub seat: String,
+    /// The plugin, if not named like the source.
+    pub plugin: Option<String>,
+    /// An environment variable holding its key.
+    pub key_env: Option<String>,
+    /// A key file, outside the repository.
+    pub key_file: Option<String>,
+    /// The kinds it may emit. The kernel admits unknown kinds from anyone: this list is the client's.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// Whether it may store content beyond an id, a digest and a short summary. False by default.
+    pub store_content: Option<bool>,
+}
+
+impl Toml {
+    /// Reads the file.
+    pub fn parse(text: &str) -> Result<Toml> {
+        let mut toml: Toml =
+            toml::from_str(text).map_err(|e| Error::new(format!("{FILE}: {e}")))?;
+        toml.raw = toml::from_str(text).map_err(|e| Error::new(format!("{FILE}: {e}")))?;
+        Ok(toml)
+    }
+
+    /// The remote `sync` uses.
+    pub fn remote(&self) -> String {
+        self.sync.remote.clone().unwrap_or_else(|| "origin".into())
+    }
+
+    /// The commons a command is about when none is named: the only one, or `main`.
+    pub fn default_commons(&self) -> String {
+        if self.commons.len() == 1
+            && let Some(name) = self.commons.keys().next()
+        {
+            return name.clone();
+        }
+        "main".into()
+    }
+
+    /// A plugin's section, as JSON: `{}` if there is none.
+    pub fn section(&self, name: &str) -> serde_json::Value {
+        self.raw
+            .get(name)
+            .and_then(|v| serde_json::to_value(v).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    /// A commons' settings for its domain, as JSON.
+    pub fn commons_settings(&self, commons: &str) -> serde_json::Value {
+        self.commons
+            .get(commons)
+            .and_then(|c| serde_json::to_value(&c.extra).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    /// The source a plugin is, if it is one.
+    pub fn source_of_plugin(&self, plugin: &str) -> Option<(&String, &SourceT)> {
+        self.source
+            .iter()
+            .find(|(name, s)| s.plugin.as_deref().unwrap_or(name.as_str()) == plugin)
+    }
+
+    /// The genesis this file describes, with the question texts to keep by digest.
+    pub fn genesis(&self) -> Result<(Vec<u8>, Kept)> {
+        let nonce = self
+            .ledger
+            .as_ref()
+            .and_then(|l| l.nonce.clone())
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "{FILE} has no [ledger] nonce: run `ratchet init --new-nonce` once, and commit the file"
+                ))
+            })?;
+        let nonce = hex::decode(&nonce)
+            .filter(|n| n.len() >= 16)
+            .ok_or_else(|| Error::new("[ledger] nonce is at least 32 hex digits"))?;
+        let versions = self
+            .ledger
+            .as_ref()
+            .and_then(|l| l.kernel.clone())
+            .unwrap_or_else(|| vec![1]);
+        let mut entries: Vec<(String, Value)> = Vec::new();
+        let mut details = Vec::new();
+        if self.seat.is_empty() {
+            return Err(Error::new(format!("{FILE} has no [[seat]]")));
+        }
+        for seat in &self.seat {
+            if seat.key.trim().is_empty() || seat.key.contains("REPLACE") {
+                return Err(Error::new(format!(
+                    "seat `{}` has no key yet: its holder runs `ratchet key new` and sends the public key",
+                    seat.name
+                )));
+            }
+            let key = keys::parse_public(&seat.key)?;
+            let caps: Result<Vec<Value>> = seat.caps.iter().map(|c| rules::cap(c)).collect();
+            let caps = caps.map_err(|e| Error::new(format!("seat `{}`: {e}", seat.name)))?;
+            if caps.is_empty() {
+                return Err(Error::new(format!("seat `{}` has no caps", seat.name)));
+            }
+            entries.push((
+                format!("seat/{}", seat.name),
+                fields([
+                    (0, key.value()),
+                    (1, Value::Array(caps)),
+                    (2, Value::Bool(seat.may_share.unwrap_or(false))),
+                ]),
+            ));
+            if seat.root.unwrap_or(true) {
+                entries.push((format!("root/{}", seat.name), fields([])));
+            }
+        }
+        if self.commons.is_empty() {
+            return Err(Error::new(format!("{FILE} has no [commons.<name>]")));
+        }
+        for (name, commons) in &self.commons {
+            if name == "charter" {
+                return Err(Error::new(
+                    "`charter` is the charter's own commons; name yours otherwise",
+                ));
+            }
+            entries.push((format!("commons/{name}"), fields([])));
+            entries.push((format!("rule/{name}"), rules::parse(&commons.rule)?));
+        }
+        let charter = self
+            .charter
+            .as_ref()
+            .ok_or_else(|| Error::new(format!("{FILE} has no [charter] rule")))?;
+        entries.push(("rule/charter".into(), rules::parse(&charter.rule)?));
+        for (name, ob) in &self.obligation {
+            let (value, question) = ob.value()?;
+            if let Some(q) = question {
+                details.push(q);
+            }
+            entries.push((format!("oblige/{name}"), value));
+        }
+        let mut charter_map = Map::new();
+        for (name, value) in &entries {
+            if !charter_map.insert(
+                Value::Bytes(name.as_bytes().to_vec()),
+                Value::Bytes(cbor::encode(value)),
+            ) {
+                return Err(Error::new(format!("`{name}` is written twice")));
+            }
+        }
+        let bytes = cbor::encode(&fields([
+            (0, Value::Int(kernel::genesis::PROTOCOL)),
+            (1, Value::Int(1)),
+            (
+                2,
+                Value::Array(versions.into_iter().map(Value::Int).collect()),
+            ),
+            (3, Value::Map(charter_map)),
+            (6, Value::Bytes(nonce)),
+        ]));
+        Ok((bytes, details))
+    }
+}
+
+impl ObligationT {
+    fn value(&self) -> Result<(Value, One)> {
+        let (from, to) = rules::pattern(self.names.as_deref().unwrap_or("*"))?;
+        let mut kinds: Vec<Vec<u8>> = self.kinds.iter().map(|k| k.as_bytes().to_vec()).collect();
+        kinds.sort();
+        kinds.dedup();
+        let mut parts = vec![
+            (0, Value::Bytes(self.commons.as_bytes().to_vec())),
+            (1, Value::Bytes(from)),
+            (2, to.map_or(Value::Null, Value::Bytes)),
+            (
+                3,
+                Value::Array(kinds.into_iter().map(Value::Bytes).collect()),
+            ),
+        ];
+        if let Some(by) = &self.by {
+            let (f, t) = rules::pattern(by)?;
+            if !(f.is_empty() && t.is_none()) {
+                parts.push((
+                    4,
+                    Value::Array(vec![Value::Bytes(f), t.map_or(Value::Null, Value::Bytes)]),
+                ));
+            }
+        }
+        if let Some(n) = self.at_least.filter(|n| *n != 1) {
+            parts.push((5, Value::Int(n)));
+        }
+        if let Some(apart) = &self.apart {
+            let mut bits = 0;
+            for part in apart.split('+') {
+                bits |= match part.trim() {
+                    "author" => 1,
+                    "sponsors" => 2,
+                    "subjects" => 4,
+                    other => return Err(Error::new(format!("`{other}` isn't one to set apart"))),
+                };
+            }
+            if bits != 0 {
+                parts.push((6, Value::Int(bits)));
+            }
+        }
+        let mut question = None;
+        if let Some(q) = &self.question {
+            let d = Digest::of(QUESTION, q.as_bytes());
+            parts.push((10, d.value()));
+            question = Some((d, q.as_bytes().to_vec()));
+        }
+        let value = fields(parts);
+        if Obligation::read(value.clone()).is_none() {
+            return Err(Error::new(
+                "an obligation breaks formats §8: kinds can't be empty, and ranges can't be",
+            ));
+        }
+        Ok((value, question))
+    }
+}
+
+/// A map with integer keys.
+pub fn fields(entries: impl IntoIterator<Item = (i64, Value)>) -> Value {
+    let mut map = Map::new();
+    for (key, value) in entries {
+        map.insert(Value::Int(key), value);
+    }
+    Value::Map(map)
+}
+
+/// A capability, read: actions, commons (none: every), names.
+#[derive(Clone, Debug)]
+pub struct CapInfo {
+    /// The actions.
+    pub actions: Range,
+    /// The commons, or every one.
+    pub commons: Option<Vec<u8>>,
+    /// The names.
+    pub names: Range,
+}
+
+impl CapInfo {
+    /// Whether it holds an action on a commons, on some names.
+    pub fn holds(&self, action: &str, commons: &str) -> bool {
+        self.actions.contains(action.as_bytes())
+            && self
+                .commons
+                .as_ref()
+                .is_none_or(|c| c == commons.as_bytes())
+    }
+
+    /// Whether it holds an action on one name of a commons.
+    pub fn holds_name(&self, action: &str, commons: &str, name: &[u8]) -> bool {
+        self.holds(action, commons) && self.names.contains(name)
+    }
+
+    /// From a kernel capability.
+    pub fn of(cap: &kernel::Cap) -> CapInfo {
+        CapInfo {
+            actions: cap.actions.clone(),
+            commons: cap.commons.clone(),
+            names: cap.names.clone(),
+        }
+    }
+
+    /// In the text form.
+    pub fn show(&self) -> String {
+        let actions = rules::show(&self.actions);
+        let commons = self
+            .commons
+            .as_ref()
+            .map_or_else(|| "*".to_string(), |c| text(c));
+        let names = rules::show(&self.names);
+        if names == "*" {
+            format!("{actions} {commons}")
+        } else {
+            format!("{actions} {commons} {names}")
+        }
+    }
+}
+
+/// A seat as genesis wrote it.
+#[derive(Clone, Debug)]
+pub struct SeatInfo {
+    /// Its name.
+    pub name: String,
+    /// Its id.
+    pub id: Digest,
+    /// Its key.
+    pub key: PublicKey,
+    /// Its capabilities.
+    pub caps: Vec<CapInfo>,
+    /// Whether it may share.
+    pub may_share: bool,
+}
+
+/// What a genesis says, read back.
+#[derive(Clone, Debug)]
+pub struct Charter {
+    /// The seats.
+    pub seats: Vec<SeatInfo>,
+    /// Rules by commons.
+    pub rules: BTreeMap<String, Rule>,
+    /// `oblige/<name>`: name, and the definition.
+    pub obligations: Vec<(String, Obligation)>,
+    /// The commons.
+    pub commons: Vec<String>,
+    /// The charter's manifest: entry names to digests of their content.
+    pub manifest: Manifest,
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn read_cap(value: &Value) -> Option<CapInfo> {
+    let Value::Array(parts) = value else {
+        return None;
+    };
+    let b = |v: Option<&Value>| match v {
+        Some(Value::Bytes(b)) => Some(b.clone()),
+        _ => None,
+    };
+    let range =
+        |from: Option<&Value>, to: Option<&Value>| Range::new(b(from).unwrap_or_default(), b(to));
+    Some(CapInfo {
+        actions: range(parts.first(), parts.get(1))?,
+        commons: b(parts.get(2)),
+        names: range(parts.get(3), parts.get(4))?,
+    })
+}
+
+impl Charter {
+    /// Reads a genesis back.
+    pub fn read(genesis: &Genesis) -> Result<Charter> {
+        let bad = || Error::new("genesis can't be read back");
+        let Value::Map(mut map) = cbor::decode(genesis.bytes()).map_err(|_| bad())? else {
+            return Err(bad());
+        };
+        let Some(Value::Map(entries)) = map.take(3) else {
+            return Err(bad());
+        };
+        let mut seats = Vec::new();
+        let mut rules_map = BTreeMap::new();
+        let mut obligations = Vec::new();
+        let mut commons = Vec::new();
+        let mut manifest = Manifest::new();
+        let ids: BTreeMap<Vec<u8>, Digest> = genesis.seats().into_iter().collect();
+        for (name, content) in entries.into_entries() {
+            let (Value::Bytes(name), Value::Bytes(content)) = (name, content) else {
+                return Err(bad());
+            };
+            manifest = manifest.with(&name, Some(Digest::of(ENTRY, &content)));
+            let value = cbor::decode(&content).map_err(|_| bad())?;
+            if let Some(seat) = name.strip_prefix(b"seat/") {
+                let Value::Map(mut m) = value else {
+                    return Err(bad());
+                };
+                let key = match m.take(0) {
+                    Some(Value::Array(parts)) => match parts.as_slice() {
+                        [Value::Int(alg), Value::Bytes(public)] => {
+                            PublicKey::from_parts(*alg, public)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                .ok_or_else(bad)?;
+                let caps = match m.take(1) {
+                    Some(Value::Array(caps)) => caps.iter().filter_map(read_cap).collect(),
+                    _ => Vec::new(),
+                };
+                let may_share = matches!(m.take(2), Some(Value::Bool(true)));
+                let id = *ids.get(seat).ok_or_else(bad)?;
+                seats.push(SeatInfo {
+                    name: text(seat),
+                    id,
+                    key,
+                    caps,
+                    may_share,
+                });
+            } else if let Some(c) = name.strip_prefix(b"rule/") {
+                if let Some(rule) = Rule::read(value) {
+                    rules_map.insert(text(c), rule);
+                }
+            } else if let Some(o) = name.strip_prefix(b"oblige/") {
+                if let Some(ob) = Obligation::read(value) {
+                    obligations.push((text(o), ob));
+                }
+            } else if let Some(c) = name.strip_prefix(b"commons/") {
+                commons.push(text(c));
+            }
+        }
+        Ok(Charter {
+            seats,
+            rules: rules_map,
+            obligations,
+            commons,
+            manifest,
+        })
+    }
+
+    /// The seats a key holds.
+    pub fn seat_by_key(&self, key: &PublicKey) -> Vec<&SeatInfo> {
+        self.seats.iter().filter(|s| s.key == *key).collect()
+    }
+
+    /// A seat by id.
+    pub fn seat(&self, id: &Digest) -> Option<&SeatInfo> {
+        self.seats.iter().find(|s| s.id == *id)
+    }
+
+    /// A seat's name by id.
+    pub fn seat_name(&self, id: &Digest) -> Option<&str> {
+        self.seat(id).map(|s| s.name.as_str())
+    }
+
+    /// An obligation's name by id.
+    pub fn obligation_name(&self, id: &Digest) -> Option<&str> {
+        self.obligations
+            .iter()
+            .find(|(_, o)| o.id == *id)
+            .map(|(n, _)| n.as_str())
+    }
+
+    /// An obligation by name.
+    pub fn obligation(&self, name: &str) -> Option<&Obligation> {
+        self.obligations
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, o)| o)
+    }
+
+    /// The charter's root.
+    pub fn root(&self) -> Digest {
+        self.manifest.root(Root::Full)
+    }
+
+    /// Lines describing it.
+    pub fn describe(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in &self.seats {
+            let caps: Vec<String> = s.caps.iter().map(CapInfo::show).collect();
+            out.push(format!(
+                "seat {} {} [{}]",
+                s.name,
+                public_text(&s.key),
+                caps.join(", ")
+            ));
+        }
+        for (c, r) in &self.rules {
+            out.push(format!("rule/{c} = {}", rules::display(r)));
+        }
+        for (n, o) in &self.obligations {
+            let kinds: Vec<String> = o.kinds.iter().map(|k| text(k)).collect();
+            out.push(format!(
+                "oblige/{n} on {} {}: kinds {}, by {}, at least {}",
+                text(&o.region.commons),
+                rules::show(&o.region.names),
+                kinds.join("|"),
+                rules::show(&o.by),
+                o.at_least
+            ));
+        }
+        out
+    }
+}
+
+/// The default constitution for a code repository. `me`: the public key of whoever writes it.
+pub fn template(me: Option<&str>, nonce: &str) -> String {
+    let me = me.unwrap_or("ed25519:REPLACE-with-the-key-from-ratchet-key-new");
+    TEMPLATE.replace("@ME@", me).replace("@NONCE@", nonce)
+}
+
+const TEMPLATE: &str = r#"# Ratchet constitution for this repository: a trial (crates/cli/README.md).
+#
+# `ratchet init` turns the [ledger], [[seat]], [commons.*], [charter] and [obligation.*]
+# sections into the ledger's genesis. After that, editing them changes nothing: this trial
+# can't amend a charter yet. Every other section is read on every run, and so is an
+# obligation's `command`.
+
+[ledger]
+# Makes this ledger's id unique. Never reuse it for another ledger.
+nonce = "@NONCE@"
+
+# A seat is one voice. `key` is its holder's public key, from `ratchet key new`.
+# A capability is "action commons [names]": `rule/*` is every ruling, `*` every commons.
+# `refine main` lets a member mark an intent ready and grant an agent the work; `may_share`
+# lets them make that grant.
+[[seat]]
+name = "dev/a"
+key = "@ME@"
+may_share = true
+caps = [
+  "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
+  "refine main", "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
+]
+
+[[seat]]
+name = "dev/b"
+key = "ed25519:REPLACE-with-the-second-member-key"
+may_share = true
+caps = [
+  "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
+  "refine main", "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
+]
+
+# The CI seat: it gives the `ci` evidence, and reports blocks when the branch moves.
+# Its key lives only in a GitHub environment limited to the default branch.
+[[seat]]
+name = "ci"
+key = "ed25519:REPLACE-with-the-ci-key"
+caps = ["evidence/ci main", "order main"]
+
+# A source seat signs signals, and nothing else. Not a root: it is no voice in any count.
+# [[seat]]
+# name = "src/feedback"
+# key = "ed25519:REPLACE-with-the-source-key"
+# root = false
+# caps = ["emit/signal *"]
+
+# A commons is something the team changes only by decision. Its domain plugin says what its
+# versions are: for `git`, the trees of a branch's commits.
+[commons.main]
+domain = "git"
+branch = "main"
+# Every obligation met, one approval from a member other than the author, and no member's veto.
+# An agent working under a member's grant is that member's voice, so the grantor is the author too.
+rule = "all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]"
+
+[charter]
+rule = "all[count(approve, dev/*, 2), none(veto, dev/*)]"
+
+# Evidence of kind `ci`, from the seat named `ci`, that the tests pass on the proposed tree.
+# Members hold `rule/waive main`, so the team can get past a broken check; a waiver is marked wherever it counts.
+[obligation.tests]
+commons = "main"
+kinds = ["ci"]
+by = "ci"
+question = "The test suite passes on the proposed tree"
+command = ["cargo", "test"]
+
+[sync]
+remote = "origin"
+
+# Plugins: "" finds ratchet-<name> on the PATH; a string is a path; a list is a command.
+# Every plugin listed here receives the hooks it asks for.
+[plugins]
+git = ""
+# github = ""
+# linear = ""
+# flow = ""
+# feedback = ["python", "plugins/ratchet_feedback.py"]
+
+[git]
+issue_prefixes = []   # issue key prefixes to find in branches and commits, as ["ENG"]
+
+[github]
+# repo = "owner/name"          # default: GITHUB_REPOSITORY, then the remote's URL
+# environment = "ratchet-ci"   # the GitHub environment holding the CI key, limited to the default branch
+
+[linear]
+# landed_state = "Done"        # move a linked issue here when its proposal lands
+# [linear.signals]             # open or link an issue for matching signals; off by default
+# open = true
+# team_id = "<Linear team id>"
+# tags = ["bug"]
+# min_severity = "medium"
+
+# [source.feedback]
+# seat = "src/feedback"
+# key_env = "RATCHET_SOURCE_FEEDBACK_KEY"
+# kinds = ["signal"]
+"#;

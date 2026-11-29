@@ -136,7 +136,8 @@ fn a_refused_constitution_is_explained_and_nothing_is_written() {
     let text = format!(
         "[ledger]\nnonce = \"00112233445566778899aabbccddeeff\"\n\
          [[seat]]\nname = \"solo\"\nkey = \"{key}\"\ncaps = [\"propose main\", \"order main\"]\n\
-         [commons.main]\nrule = \"by(solo, approve)\"\n[charter]\nrule = \"by(solo, approve)\"\n"
+         [commons.main]\ndomain = \"git\"\nrule = \"by(solo, approve)\"\n\
+         [charter]\nrule = \"by(solo, approve)\"\n[plugins]\ngit = \"\"\n"
     );
     write(&repo.join("ratchet.toml"), &text);
     let err = who.fails(&repo, &["init"]);

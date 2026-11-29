@@ -1,6 +1,6 @@
 [package]
 name = "cli"
-description = "The `ratchet` command line: a first trial of the software domain, on git, GitHub and Linear"
+description = "The `ratchet` command line: the core commands and the plugin host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,15 +12,18 @@ path = "src/main.rs"
 
 [dependencies]
 kernel.workspace = true
-ed25519-zebra.workspace = true
+client.workspace = true
+sha2.workspace = true
 getrandom = "0.3"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.9"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tempfile = "3"
+ratchet-http.workspace = true
+ratchet-git = { path = "../../plugins/git" }
+ratchet-github = { path = "../../plugins/github" }
+ratchet-linear = { path = "../../plugins/linear" }
+ratchet-flow = { path = "../../plugins/flow" }
 
 [lints]
 workspace = true

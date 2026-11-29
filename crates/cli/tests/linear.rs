@@ -11,11 +11,10 @@
 
 mod common;
 
-use cli::http::{Fake, Request, Response};
 use common::{Team, Who};
+use ratchet_http::{Http, Log, Request, Response};
 use serde_json::json;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const KEY: &str = "placeholder-not-a-key";
 
@@ -26,8 +25,8 @@ fn linear(who: &Who) -> Who {
 }
 
 /// A fake Linear: every issue exists, is "In Progress", and has the given comments.
-fn fake(comments: serde_json::Value) -> (Fake, Rc<RefCell<Vec<Request>>>) {
-    Fake::new(Box::new(move |r: &Request| {
+fn fake(comments: serde_json::Value) -> (Arc<dyn Http>, Log) {
+    common::fake(move |r: &Request| {
         let q = r.json().unwrap();
         let query = q["query"].as_str().unwrap();
         let body = if query.starts_with("query Issue") {
@@ -44,7 +43,7 @@ fn fake(comments: serde_json::Value) -> (Fake, Rc<RefCell<Vec<Request>>>) {
             status: 200,
             body: body.to_string(),
         }
-    }))
+    })
 }
 
 fn query_name(r: &Request) -> String {
@@ -57,8 +56,11 @@ fn query_name(r: &Request) -> String {
 #[test]
 fn issues_link_from_branch_names_and_by_hand_and_get_one_comment_each() {
     let t = Team::new(|s| {
-        s.replace("teams = []", "teams = [\"ENG\"]")
-            .replace("# landed_state = \"Done\"", "landed_state = \"Done\"")
+        s.replace("issue_prefixes = []", "issue_prefixes = [\"ENG\"]")
+            .replace(
+                "[linear]\n# landed_state = \"Done\"",
+                "[linear]\nteams = [\"ENG\"]\nlanded_state = \"Done\"",
+            )
     });
     let (p, _) = t.propose_branch("eng-42-faster-start", "fast.txt");
     let status = t.dev_a.ok(&t.a, &["status", &p]);
@@ -81,27 +83,36 @@ fn issues_link_from_branch_names_and_by_hand_and_get_one_comment_each() {
     assert!(again.contains("nothing new"), "{again}");
 
     // A dry run sends nothing.
-    let (http, log) = Fake::refusing();
+    let (f, log) = ratchet_http::Fake::refusing();
+    let http: Arc<dyn Http> = Arc::new(f);
     let out = t
         .dev_a
-        .run_with(&t.a, &["linear", "sync", "--dry-run"], Box::new(http))
+        .run_with(
+            &t.a,
+            &["linear", "sync", "--dry-run"],
+            Box::new(common::plugins(common::refusing(), http)),
+        )
         .unwrap();
     assert!(
         out.contains("ENG-42: would comment") && out.contains("ENG-7"),
         "{out}"
     );
-    assert!(log.borrow().is_empty());
+    assert!(common::sent(&log).is_empty());
 
     let a = linear(&t.dev_a);
     let (http, log) = fake(json!([]));
     let out = a
-        .run_with(&t.a, &["linear", "sync"], Box::new(http))
+        .run_with(
+            &t.a,
+            &["linear", "sync"],
+            Box::new(common::plugins(common::refusing(), http)),
+        )
         .unwrap();
     assert!(
         out.contains("ENG-42: comment posted") && out.contains("ENG-7: comment posted"),
         "{out}"
     );
-    let sent = log.borrow().clone();
+    let sent = common::sent(&log);
     assert_eq!(sent.len(), 4);
     for r in &sent {
         assert_eq!(
@@ -139,13 +150,17 @@ fn issues_link_from_branch_names_and_by_hand_and_get_one_comment_each() {
     t.dev_a.ok(&t.a, &["land", &p]);
     let (http, log) = fake(json!([{ "id": "c1", "body": body }]));
     let out = a
-        .run_with(&t.a, &["linear", "sync"], Box::new(http))
+        .run_with(
+            &t.a,
+            &["linear", "sync"],
+            Box::new(common::plugins(common::refusing(), http)),
+        )
         .unwrap();
     assert!(
         out.contains("ENG-42: comment updated, moved to Done"),
         "{out}"
     );
-    let sent = log.borrow().clone();
+    let sent = common::sent(&log);
     assert_eq!(
         sent.iter().map(query_name).collect::<Vec<_>>(),
         // The fake gives every issue the same comment, so ENG-7 finds one to edit too.

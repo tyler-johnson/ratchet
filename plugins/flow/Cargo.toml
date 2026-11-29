@@ -1,0 +1,25 @@
+[package]
+name = "ratchet-flow"
+description = "The ratchet-flow plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_flow"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-flow"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

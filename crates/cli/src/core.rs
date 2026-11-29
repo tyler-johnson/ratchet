@@ -1,0 +1,1135 @@
+//! The host: a repository's constitution and store, the plugins it names, conversations with them, the
+//! asks they make, the drafts they hand in, and the hooks after each command.
+
+use crate::Ctx;
+use crate::args::Args;
+use client::constitution::{FILE, SourceT, Toml};
+use client::host::{self, Conn};
+use client::keys::{self, Key, Pick};
+use client::protocol::{self, Describe, HOOKS, KindDef};
+use client::publish::{self, Target};
+use client::sign::Me;
+use client::state::{self, BlockInfo, State};
+use client::store::{GitRefs, Store};
+use client::summary::Summary;
+use client::{Error, Result, hex, json, schema};
+use kernel::cbor::Value;
+use kernel::{Digest, Manifest, Root};
+use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// A revision a domain found: its canonical name, root and manifest.
+pub(crate) type Found = (String, Digest, Manifest);
+
+/// Whose key signs a plugin's drafts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Signing {
+    /// The user's: `--key`, `--key-env` or `RATCHET_KEY`.
+    User,
+    /// A source's own, from `[source.<name>]`.
+    Source(String),
+}
+
+/// A repository with ratchet in it, and the plugins it names.
+pub(crate) struct Core<'a> {
+    pub(crate) ctx: &'a mut Ctx,
+    pub(crate) root: PathBuf,
+    pub(crate) toml: Toml,
+    pub(crate) store: GitRefs,
+    pub(crate) pick: Pick,
+    /// `--push <remote>`: where drafts and signing commands publish.
+    pub(crate) push: Option<String>,
+    describes: BTreeMap<String, Describe>,
+    roots: BTreeMap<(String, String), Option<Found>>,
+}
+
+/// What hooks compare: each proposal's state, and the trusted signals.
+pub(crate) struct Snapshot {
+    words: BTreeMap<Digest, (String, String)>,
+    signals: BTreeSet<Digest>,
+}
+
+/// The repository's root: the nearest directory up from `dir` holding `ratchet.toml`.
+pub(crate) fn find_root(dir: &Path) -> Option<PathBuf> {
+    let mut at = Some(dir);
+    while let Some(d) = at {
+        if d.join(FILE).is_file() {
+            return Some(d.to_path_buf());
+        }
+        at = d.parent();
+    }
+    None
+}
+
+fn timeout(ctx: &Ctx) -> Duration {
+    let secs = ctx
+        .env
+        .var("RATCHET_PLUGIN_TIMEOUT")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+    Duration::from_secs(secs)
+}
+
+impl<'a> Core<'a> {
+    pub(crate) fn open(ctx: &'a mut Ctx, a: &Args) -> Result<Core<'a>> {
+        let root = find_root(&ctx.env.cwd).ok_or_else(|| {
+            Error::new(format!(
+                "no {FILE} here or above {}: run `ratchet init --template`",
+                ctx.env.cwd.display()
+            ))
+        })?;
+        let toml = Toml::parse(&std::fs::read_to_string(root.join(FILE))?)?;
+        Ok(Core {
+            store: GitRefs::open(&root),
+            root,
+            toml,
+            pick: Pick {
+                key: a.opt("key").map(str::to_string),
+                env: a.opt("key-env").map(str::to_string),
+            },
+            push: a.opt("push").map(str::to_string),
+            ctx,
+            describes: BTreeMap::new(),
+            roots: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn say(&mut self, line: impl AsRef<str>) -> Result<()> {
+        self.ctx.say(line)
+    }
+
+    pub(crate) fn load(&self) -> Result<State> {
+        State::load(&self.store, None)
+    }
+
+    /// With `--push`, joins the remote's events first, so what was made there is found here.
+    pub(crate) fn pull_for_push(&self) -> Result<()> {
+        if let Some(r) = &self.push {
+            publish::pull(&self.store, r)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn target(&self) -> Target {
+        Target {
+            remote: self.push.clone(),
+            also: Vec::new(),
+        }
+    }
+
+    pub(crate) fn user_key(&self) -> Result<Key> {
+        keys::load(&self.ctx.env, &self.pick)
+    }
+
+    pub(crate) fn me(&self, state: &State) -> Result<Me> {
+        Me::find(state, self.user_key()?)
+    }
+
+    pub(crate) fn commons(&self, a: &Args) -> String {
+        a.opt("commons")
+            .map_or_else(|| self.toml.default_commons(), str::to_string)
+    }
+
+    // ---- plugins
+
+    /// What plugins see of the environment: everything but keys. A key passed with `--key-env`, and each
+    /// source's, stays with the core.
+    fn plugin_env(&self) -> BTreeMap<String, String> {
+        let mut hidden: BTreeSet<String> = ["RATCHET_KEY".to_string()].into_iter().collect();
+        hidden.extend(self.pick.env.clone());
+        hidden.extend(self.toml.source.values().filter_map(|s| s.key_env.clone()));
+        self.ctx
+            .env
+            .vars
+            .iter()
+            .filter(|(k, _)| !hidden.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// How to start a plugin: `[plugins]`, else `ratchet-<name>` on the `PATH`.
+    pub(crate) fn argv(&self, name: &str) -> Option<Vec<String>> {
+        let path = self.ctx.env.var("PATH");
+        match self.toml.plugins.get(name) {
+            Some(client::constitution::PluginT::Argv(argv)) if !argv.is_empty() => {
+                Some(argv.clone())
+            }
+            Some(client::constitution::PluginT::Path(p)) if !p.is_empty() => {
+                let p = Path::new(p);
+                Some(vec![
+                    if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        self.root.join(p)
+                    }
+                    .to_string_lossy()
+                    .into_owned(),
+                ])
+            }
+            _ => host::on_path(name, path).map(|p| vec![p.to_string_lossy().into_owned()]),
+        }
+    }
+
+    pub(crate) fn installed(&self, name: &str) -> bool {
+        self.ctx.launcher.has(name) || self.argv(name).is_some()
+    }
+
+    fn conn(&self, name: &str) -> Result<Box<dyn Conn>> {
+        let argv = self.argv(name);
+        self.ctx
+            .launcher
+            .open(name, argv.as_deref(), &self.plugin_env(), &self.root)
+    }
+
+    /// A plugin's `describe`, checked, once per run.
+    pub(crate) fn describe(&mut self, name: &str) -> Result<Describe> {
+        if let Some(d) = self.describes.get(name) {
+            return Ok(d.clone());
+        }
+        let mut conn = self.conn(name)?;
+        conn.send(&protocol::request("describe", json!({})))?;
+        let wait = timeout(self.ctx);
+        let d: Describe = loop {
+            match conn.recv(wait)? {
+                Some(m) if m.get("say").is_some() => continue,
+                Some(m) if m.get("done").is_some() => {
+                    break serde_json::from_value(m.get("done").cloned().unwrap_or(Json::Null))
+                        .map_err(|e| {
+                            Error::new(format!(
+                                "plugin `{name}` answered `describe` with something else: {e}"
+                            ))
+                        })?;
+                }
+                Some(m) if m.get("error").is_some() => {
+                    return Err(Error::new(format!(
+                        "plugin `{name}` failed `describe`: {}",
+                        m.get("error").and_then(Json::as_str).unwrap_or("?")
+                    )));
+                }
+                Some(_) => {
+                    return Err(Error::new(format!(
+                        "plugin `{name}` broke the protocol in `describe`"
+                    )));
+                }
+                None => {
+                    return Err(Error::new(format!(
+                        "plugin `{name}` ended without answering `describe`"
+                    )));
+                }
+            }
+        };
+        if let Some(problem) = d.problem() {
+            return Err(Error::new(problem));
+        }
+        if d.name != name {
+            return Err(Error::new(format!(
+                "plugin `{name}` calls itself `{}`: rename one of them",
+                d.name
+            )));
+        }
+        self.describes.insert(name.to_string(), d.clone());
+        Ok(d)
+    }
+
+    /// One conversation: the request, then says and asks until `done`. Returns the result.
+    pub(crate) fn call(
+        &mut self,
+        name: &str,
+        op: &str,
+        fields: Json,
+        signing: &Signing,
+    ) -> Result<Json> {
+        let d = self.describe(name)?;
+        let config = d
+            .config
+            .as_deref()
+            .map_or_else(|| json!({}), |s| self.toml.section(s));
+        let mut req = protocol::request(op, fields);
+        if let Some(o) = req.as_object_mut() {
+            o.insert("config".into(), config);
+            o.insert("repo".into(), json!(self.root.to_string_lossy()));
+            o.entry("commons")
+                .or_insert(json!(self.toml.default_commons()));
+        }
+        let mut conn = self.conn(name)?;
+        conn.send(&req)?;
+        let wait = timeout(self.ctx);
+        loop {
+            let Some(m) = conn.recv(wait)? else {
+                return Err(Error::new(format!(
+                    "plugin `{name}` ended without finishing `{op}`"
+                )));
+            };
+            if let Some(text) = m.get("say").and_then(Json::as_str) {
+                self.say(text)?;
+            } else if let Some(method) = m.get("ask").and_then(Json::as_str) {
+                let id = m.get("id").cloned().unwrap_or(Json::Null);
+                let params = m.get("params").cloned().unwrap_or(json!({}));
+                let reply = match self.answer(name, &d, method, &params, signing) {
+                    Ok(result) => json!({ "id": id, "result": result }),
+                    Err(e) => json!({ "id": id, "error": e.0 }),
+                };
+                conn.send(&reply)?;
+            } else if let Some(done) = m.get("done") {
+                let done = done.clone();
+                if let Some(drafts) = done
+                    .get("drafts")
+                    .and_then(Json::as_array)
+                    .filter(|d| !d.is_empty())
+                {
+                    let drafts = drafts.clone();
+                    self.sign_drafts(name, &d, &drafts, signing)?;
+                }
+                return Ok(done);
+            } else if let Some(e) = m.get("error").and_then(Json::as_str) {
+                return Err(Error::new(format!("{name}: {e}")));
+            } else {
+                return Err(Error::new(format!(
+                    "plugin `{name}` wrote a message the protocol lacks: {m}"
+                )));
+            }
+        }
+    }
+
+    fn answer(
+        &mut self,
+        plugin: &str,
+        d: &Describe,
+        method: &str,
+        params: &Json,
+        signing: &Signing,
+    ) -> Result<Json> {
+        let commons = params
+            .get("commons")
+            .and_then(Json::as_str)
+            .map_or_else(|| self.toml.default_commons(), str::to_string);
+        match method {
+            "ledger" => {
+                let state = self.load()?;
+                Ok(json!({
+                    "id": hex::digest(&state.lid()),
+                    "commons": state.charter.commons,
+                    "seats": state.charter.seats.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+                    "sources": self.toml.source.iter().map(|(n, s)| json!({ "name": n, "seat": s.seat, "kinds": s.kinds })).collect::<Vec<_>>(),
+                    "settings": self.toml.commons.keys().map(|c| (c.clone(), self.toml.commons_settings(c))).collect::<serde_json::Map<_, _>>(),
+                    "obligations": self.toml.obligation.iter().map(|(n, o)| json!({
+                        "name": n, "commons": o.commons, "command": o.command.as_ref().map(|c| c.argv()),
+                    })).collect::<Vec<_>>(),
+                    "remote": self.toml.remote(),
+                }))
+            }
+            "status" => self.ask_status(&commons, params),
+            "proposals" => {
+                let state = self.load()?;
+                let view = state.view()?;
+                let chain = state.chain(&view, &commons)?;
+                let all = params.get("all").and_then(Json::as_bool).unwrap_or(false);
+                let mut out = Vec::new();
+                for (id, _, _) in state.proposals(&commons) {
+                    let s = Summary::of(&state, &view, &chain, &commons, &id)?;
+                    if all || (s.landed.is_none() && s.based) {
+                        out.push(s.json());
+                    }
+                }
+                Ok(Json::Array(out))
+            }
+            "events" => {
+                let kind = params.get("kind").and_then(Json::as_str).unwrap_or("");
+                let trusted_only = params
+                    .get("trusted")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false);
+                let state = self.load()?;
+                let def = self.kind_def(plugin, kind).ok().map(|(_, k)| k);
+                let mut out = Vec::new();
+                for (l, body) in state.domain(kind) {
+                    let trusted = self.trusted(&state, kind, def.as_ref(), &l.event.under);
+                    if trusted_only && !trusted {
+                        continue;
+                    }
+                    out.push(event_json(&state, l, body, trusted));
+                }
+                Ok(Json::Array(out))
+            }
+            "domain" => {
+                let m = params.get("method").and_then(Json::as_str).unwrap_or("");
+                let p = params.get("params").cloned().unwrap_or(json!({}));
+                self.domain(&commons, m, p)
+            }
+            "query" => {
+                let target = params
+                    .get("plugin")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !self.installed(&target) {
+                    return Ok(Json::Null);
+                }
+                let m = params.get("method").and_then(Json::as_str).unwrap_or("");
+                let p = params.get("params").cloned().unwrap_or(json!({}));
+                self.call(
+                    &target,
+                    "query",
+                    json!({ "method": m, "params": p }),
+                    signing,
+                )
+            }
+            "sign" => {
+                let drafts = params
+                    .get("drafts")
+                    .and_then(Json::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                self.sign_drafts(plugin, d, &drafts, signing)
+            }
+            "kv-get" | "kv-set" => {
+                let path = self
+                    .store
+                    .local_dir()?
+                    .join("plugins")
+                    .join(format!("{plugin}.json"));
+                let mut kv: serde_json::Map<String, Json> = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default();
+                let key = params
+                    .get("key")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if method == "kv-get" {
+                    return Ok(kv.get(&key).cloned().unwrap_or(Json::Null));
+                }
+                kv.insert(key, params.get("value").cloned().unwrap_or(Json::Null));
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&path, Json::Object(kv).to_string())?;
+                Ok(Json::Bool(true))
+            }
+            "resolve-signal" => self.resolve_signal(params),
+            other => Err(Error::new(format!("the core has no `{other}` for plugins"))),
+        }
+    }
+
+    fn ask_status(&mut self, commons: &str, params: &Json) -> Result<Json> {
+        let state = self.load()?;
+        let view = state.view()?;
+        let chain = state.chain(&view, commons)?;
+        let id = if let Some(p) = params.get("proposal").and_then(Json::as_str) {
+            state.by_id(commons, p)?
+        } else if let Some(r) = params.get("revision").and_then(Json::as_str) {
+            match self.root_of(commons, r)? {
+                Some((canonical, root, _)) => state
+                    .proposals_for_root(&chain, commons, &root, Some(&canonical))
+                    .into_iter()
+                    .next(),
+                None => None,
+            }
+        } else {
+            None
+        };
+        match id {
+            Some(id) => Ok(Summary::of(&state, &view, &chain, commons, &id)?.json()),
+            None => Ok(Json::Null),
+        }
+    }
+
+    // ---- domains
+
+    /// The domain plugin a commons names.
+    pub(crate) fn domain_of(&self, commons: &str) -> Result<String> {
+        self.toml
+            .commons
+            .get(commons)
+            .and_then(|c| c.domain.clone())
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "`{commons}` names no domain in {FILE} (`domain = \"git\"`): nothing can say what its versions are"
+                ))
+            })
+    }
+
+    /// Asks a commons' domain.
+    pub(crate) fn domain(&mut self, commons: &str, method: &str, params: Json) -> Result<Json> {
+        let name = self.domain_of(commons)?;
+        let d = self.describe(&name)?;
+        if !d.is("domain") {
+            return Err(Error::new(format!("`{name}` isn't a domain plugin")));
+        }
+        let settings = self.toml.commons_settings(commons);
+        let remote = self.toml.remote();
+        self.call(
+            &name,
+            "domain",
+            json!({ "method": method, "params": params, "commons": commons, "settings": settings, "remote": remote }),
+            &Signing::User,
+        )
+    }
+
+    /// A revision's canonical name, root and manifest, from its domain; none if it has no such revision.
+    pub(crate) fn root_of(&mut self, commons: &str, revision: &str) -> Result<Option<Found>> {
+        let key = (commons.to_string(), revision.to_string());
+        if let Some(found) = self.roots.get(&key) {
+            return Ok(found.clone());
+        }
+        let answer = self.domain(commons, "manifest", json!({ "revision": revision }))?;
+        let found = match answer.get("revision").and_then(Json::as_str) {
+            None => None,
+            Some(canonical) => {
+                let m = state::manifest_of(answer.get("entries").unwrap_or(&Json::Null))?;
+                Some((canonical.to_string(), m.root(Root::Full), m))
+            }
+        };
+        self.roots.insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// A proposal named by id, or by a revision its domain knows.
+    pub(crate) fn resolve(
+        &mut self,
+        state: &State,
+        chain: &[BlockInfo],
+        commons: &str,
+        given: &str,
+    ) -> Result<(Digest, Option<String>)> {
+        if let Some(id) = state.by_id(commons, given)? {
+            return Ok((id, None));
+        }
+        let (canonical, root, _) = self.root_of(commons, given)?.ok_or_else(|| {
+            Error::new(format!(
+                "`{given}` is neither a proposal's id nor a revision `{commons}`'s domain knows"
+            ))
+        })?;
+        let found = state.proposals_for_root(chain, commons, &root, Some(&canonical));
+        found
+            .first()
+            .map(|p| (*p, Some(canonical.clone())))
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "no proposal proposes the tree of {} yet: run `ratchet propose {given}`",
+                    state::short_rev(&canonical)
+                ))
+            })
+    }
+
+    /// The revision a proposal was made from, confirmed by its domain.
+    pub(crate) fn confirmed(
+        &mut self,
+        state: &State,
+        chain: &[BlockInfo],
+        commons: &str,
+        p: &Digest,
+    ) -> Option<String> {
+        let mut roots: BTreeMap<String, Option<Digest>> = BTreeMap::new();
+        for (r, _) in state.revisions_of(p) {
+            let root = self
+                .root_of(commons, &r)
+                .ok()
+                .flatten()
+                .map(|(_, root, _)| root);
+            roots.insert(r, root);
+        }
+        state.confirmed(chain, p, &mut |r| roots.get(r).copied().flatten())
+    }
+
+    // ---- drafts
+
+    fn source_key(&self, name: &str, source: &SourceT) -> Result<Key> {
+        if let Some(var) = &source.key_env {
+            let text = self.ctx.env.var(var).ok_or_else(|| {
+                Error::new(format!(
+                    "source `{name}` keeps its key in {var}, which isn't set"
+                ))
+            })?;
+            return Key::parse(text, name);
+        }
+        if let Some(file) = &source.key_file {
+            let path = Path::new(file);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                self.root.join(path)
+            };
+            return Key::parse(&std::fs::read_to_string(&path)?, name);
+        }
+        Err(Error::new(format!(
+            "source `{name}` has neither `key_env` nor `key_file`"
+        )))
+    }
+
+    /// The grant that signs for a plugin.
+    fn signer(&self, state: &State, signing: &Signing) -> Result<Me> {
+        match signing {
+            Signing::User => self.me(state),
+            Signing::Source(name) => {
+                let source = self
+                    .toml
+                    .source
+                    .get(name)
+                    .ok_or_else(|| Error::new(format!("no [source.{name}]")))?;
+                let me = Me::find(state, self.source_key(name, source)?)?;
+                if me.seat != source.seat || state.is_share(&me.grant) {
+                    return Err(Error::new(format!(
+                        "source `{name}`'s key holds `{}`, not its seat `{}`",
+                        me.seat, source.seat
+                    )));
+                }
+                Ok(me)
+            }
+        }
+    }
+
+    /// Where a kind is defined: the emitter itself, the plugin named by its namespace, or a process
+    /// plugin, among those this repository names.
+    pub(crate) fn kind_def(&mut self, emitter: &str, kind: &str) -> Result<(String, KindDef)> {
+        let mut candidates = vec![emitter.to_string()];
+        if let Some((ns, _)) = kind.split_once('.') {
+            candidates.push(ns.to_string());
+        } else {
+            candidates.push(kind.to_string());
+        }
+        candidates.extend(self.toml.plugins.keys().cloned());
+        let mut found: Vec<(String, KindDef)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for c in candidates {
+            if !seen.insert(c.clone()) || !self.installed(&c) {
+                continue;
+            }
+            if let Ok(d) = self.describe(&c)
+                && let Some(k) = d.kinds.iter().find(|k| k.name == kind)
+            {
+                found.push((c, k.clone()));
+            }
+        }
+        match found.len() {
+            0 => Err(Error::new(format!(
+                "no plugin here defines the kind `{kind}`"
+            ))),
+            1 => found.pop().ok_or_else(|| Error::new("unreachable")),
+            _ => Err(Error::new(format!(
+                "two plugins define `{kind}`: {}. Remove one",
+                found
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// Whether readers should trust an event of a kind by a grant. `source` kinds: only from a seat of
+    /// a `[source.*]` that lists the kind. Others: any seat of the ledger, or a share under one, but a
+    /// source's seat.
+    pub(crate) fn trusted(
+        &self,
+        state: &State,
+        kind: &str,
+        def: Option<&KindDef>,
+        grant: &Digest,
+    ) -> bool {
+        let seat = state.who(grant);
+        let sources: Vec<&SourceT> = self.toml.source.values().collect();
+        let source_kind = def.and_then(|k| k.trust.as_deref()) == Some("source")
+            || sources.iter().any(|s| s.kinds.iter().any(|k| k == kind));
+        if source_kind {
+            return !state.is_share(grant)
+                && sources
+                    .iter()
+                    .any(|s| s.seat == seat && s.kinds.iter().any(|k| k == kind));
+        }
+        state.seat_of(grant).is_some() && !sources.iter().any(|s| s.seat == seat)
+    }
+
+    /// Checks drafts against the constitution and their kinds' schemas, shows them, and signs them.
+    pub(crate) fn sign_drafts(
+        &mut self,
+        plugin: &str,
+        d: &Describe,
+        drafts: &[Json],
+        signing: &Signing,
+    ) -> Result<Json> {
+        let state = self.load()?;
+        let me = self.signer(&state, signing).map_err(|e| {
+            Error::new(format!(
+                "`{plugin}` asked to sign, and nothing was signed: {e}"
+            ))
+        })?;
+        let commons = self.toml.default_commons();
+        let source = match signing {
+            Signing::Source(name) => self.toml.source.get(name).cloned(),
+            Signing::User => None,
+        };
+        let mut plan: Vec<Planned> = Vec::new();
+        for (i, draft) in drafts.iter().enumerate() {
+            let kind = draft
+                .get("kind")
+                .and_then(Json::as_str)
+                .ok_or_else(|| Error::new(format!("draft {i} from `{plugin}` has no kind")))?
+                .to_string();
+            let refuse =
+                |why: String| Error::new(format!("refused `{plugin}`'s draft of `{kind}`: {why}"));
+            if kind == "evidence" || kind == "share" {
+                if source.is_some() {
+                    return Err(refuse(
+                        "a source signs only the kinds its section lists".into(),
+                    ));
+                }
+                plan.push(Planned::Intent(kind, draft.clone()));
+                continue;
+            }
+            if !d.emits.contains(&kind) && !d.kinds.iter().any(|k| k.name == kind) {
+                return Err(refuse(format!(
+                    "`{plugin}` doesn't declare that it emits it"
+                )));
+            }
+            let (_, def) = self.kind_def(plugin, &kind).map_err(|e| refuse(e.0))?;
+            let body = draft.get("body").cloned().unwrap_or(json!({}));
+            let opted = |flag: &str| {
+                source
+                    .as_ref()
+                    .is_some_and(|s| flag == "store_content" && s.store_content == Some(true))
+            };
+            // `$draft:N` stands for an id not known yet: check the schema with a placeholder id.
+            let probe = substitute(&body, &|_| Some("0".repeat(66)));
+            schema::check(&def.schema, &probe, &opted).map_err(refuse)?;
+            if let Some(action) = &def.requires
+                && !me.may(action, &commons)
+            {
+                return Err(refuse(format!(
+                    "`{}` doesn't hold `{action}` on `{commons}`",
+                    me.label(&state)
+                )));
+            }
+            if let Some(s) = &source
+                && !s.kinds.contains(&kind)
+            {
+                return Err(refuse(format!(
+                    "source `{}` may emit only {:?} ([source] kinds)",
+                    s.seat, s.kinds
+                )));
+            }
+            let dedupe: Vec<String> = draft
+                .get("dedupe")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !dedupe.is_empty() {
+                let same = state.domain(&kind).into_iter().find(|(l, b)| {
+                    state.who(&l.event.under) == me.seat
+                        && dedupe.iter().all(|f| b.get(f) == body.get(f))
+                });
+                if let Some((l, _)) = same {
+                    plan.push(Planned::Have(l.id));
+                    continue;
+                }
+            }
+            let refs: Vec<Digest> = draft
+                .get("refs")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .filter_map(|r| state.event_by_prefix(r).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            plan.push(Planned::Kind(kind, body, refs));
+        }
+        drop(state);
+        let label = {
+            let state = self.load()?;
+            me.label(&state)
+        };
+        for p in &plan {
+            if let Planned::Kind(kind, body, _) | Planned::Intent(kind, body) = p {
+                let shown: String = body.to_string().chars().take(400).collect();
+                self.say(format!("signing {kind} for `{plugin}` as {label}: {shown}"))?;
+            }
+        }
+        let mut results: Vec<Json> = Vec::new();
+        let to = self.target();
+        let commons_for = commons.clone();
+        let ids = publish::publish(&self.store, &me, &to, |state, signer| {
+            results.clear();
+            let mut made: Vec<Digest> = Vec::new();
+            let mut kept = Vec::new();
+            for p in &plan {
+                let id_of = |n: usize| made.get(n).map(hex::digest);
+                match p {
+                    Planned::Have(id) => {
+                        made.push(*id);
+                        results.push(json!({ "id": hex::digest(id), "skipped": true }));
+                    }
+                    Planned::Kind(kind, body, refs) => {
+                        let body = substitute(body, &id_of);
+                        let mut also = refs.clone();
+                        also.extend(draft_refs(&body, &made));
+                        let id = signer.sign(kind, json::to_cbor(&body)?, &also)?;
+                        made.push(id);
+                        results.push(json!({ "id": hex::digest(&id), "skipped": false }));
+                    }
+                    Planned::Intent(kind, draft) => {
+                        let draft = substitute(draft, &id_of);
+                        let (body, detail) = intent_body(state, &me, &commons_for, kind, &draft)?;
+                        kept.extend(detail);
+                        let id = signer.sign(kind, body, &[])?;
+                        made.push(id);
+                        results.push(json!({ "id": hex::digest(&id), "skipped": false }));
+                    }
+                }
+            }
+            Ok(kept)
+        })?;
+        let _ = ids;
+        Ok(Json::Array(results))
+    }
+
+    fn resolve_signal(&mut self, params: &Json) -> Result<Json> {
+        let state = self.load()?;
+        let given = params.get("signal").and_then(Json::as_str).unwrap_or("");
+        let id = state.event_by_prefix(given)?;
+        let l = state
+            .event(&id)
+            .ok_or_else(|| Error::new("no such signal"))?;
+        let seat = state.who(&l.event.under);
+        let Some((name, source)) = self.toml.source.iter().find(|(_, s)| s.seat == seat) else {
+            return Ok(json!({ "resolved": false, "why": "no configured source signed it" }));
+        };
+        let (name, plugin) = (
+            name.clone(),
+            source.plugin.clone().unwrap_or_else(|| name.clone()),
+        );
+        let body = state
+            .domain(&l.event.kind)
+            .into_iter()
+            .find(|(e, _)| e.id == id)
+            .map(|(_, b)| b);
+        let signal = event_json(&state, l, body.unwrap_or(Json::Null), true);
+        drop(state);
+        let d = self.describe(&plugin)?;
+        if !d.is("source") {
+            return Ok(json!({ "resolved": false, "why": format!("`{plugin}` isn't a source") }));
+        }
+        let proposal = params.get("proposal").cloned().unwrap_or(Json::Null);
+        self.call(
+            &plugin,
+            "signal-resolved",
+            json!({ "signal": signal, "proposal": proposal }),
+            &Signing::Source(name),
+        )
+    }
+
+    // ---- hooks
+
+    /// The plugins hooks go to: those `[plugins]` names, in name order.
+    fn hook_plugins(&self) -> Vec<String> {
+        self.toml.plugins.keys().cloned().collect()
+    }
+
+    /// Whether any plugin wants a hook. One that can't be described might, so it counts.
+    fn hooks_wanted(&mut self) -> bool {
+        let names = self.hook_plugins();
+        names.iter().any(|n| {
+            self.describe(n)
+                .map_or(true, |d| d.hooks.iter().any(|h| h != "before-propose"))
+        })
+    }
+
+    pub(crate) fn snapshot(&mut self) -> Option<Snapshot> {
+        if !self.hooks_wanted() {
+            return None;
+        }
+        let state = self.load().ok()?;
+        let view = state.view().ok()?;
+        let mut words = BTreeMap::new();
+        for commons in state.charter.commons.clone() {
+            let Ok(chain) = state.chain(&view, &commons) else {
+                continue;
+            };
+            for (id, _, _) in state.proposals(&commons) {
+                if let Ok(s) = Summary::of(&state, &view, &chain, &commons, &id) {
+                    words.insert(id, (commons.clone(), s.word().to_string()));
+                }
+            }
+        }
+        let mut signals = BTreeSet::new();
+        let kinds: BTreeSet<String> = self
+            .toml
+            .source
+            .values()
+            .flat_map(|s| s.kinds.clone())
+            .collect();
+        for kind in &kinds {
+            for (l, _) in state.domain(kind) {
+                if self.trusted(&state, kind, None, &l.event.under) {
+                    signals.insert(l.id);
+                }
+            }
+        }
+        Some(Snapshot { words, signals })
+    }
+
+    /// Fires hooks for what changed since `before`: `after-land`, `status-changed`, `signal-added`, then
+    /// `after-sync`. A hook plugin that is missing or fails is reported and passed over.
+    pub(crate) fn fire(
+        &mut self,
+        before: Option<Snapshot>,
+        landed: Option<Json>,
+        synced: Option<Json>,
+    ) -> Result<()> {
+        let Some(before) = before else { return Ok(()) };
+        let Some(after) = self.snapshot() else {
+            return Ok(());
+        };
+        let mut calls: Vec<(&str, Json)> = Vec::new();
+        if let Some(l) = landed {
+            calls.push(("after-land", l));
+        }
+        let state = self.load()?;
+        let view = state.view()?;
+        for (id, (commons, word)) in &after.words {
+            let from = before.words.get(id).map(|(_, w)| w.as_str());
+            if from != Some(word.as_str()) {
+                let chain = state.chain(&view, commons)?;
+                let s = Summary::of(&state, &view, &chain, commons, id)?;
+                calls.push((
+                    "status-changed",
+                    json!({ "proposal": s.json(), "from": from, "to": word }),
+                ));
+            }
+        }
+        for id in after.signals.difference(&before.signals) {
+            if let Some(l) = state.event(id) {
+                let body = state
+                    .domain(&l.event.kind)
+                    .into_iter()
+                    .find(|(e, _)| e.id == *id)
+                    .map(|(_, b)| b);
+                calls.push((
+                    "signal-added",
+                    json!({ "event": event_json(&state, l, body.unwrap_or(Json::Null), true) }),
+                ));
+            }
+        }
+        drop(view);
+        drop(state);
+        if let Some(s) = synced {
+            calls.push(("after-sync", s));
+        }
+        calls.sort_by_key(|(h, _)| HOOKS.iter().position(|x| x == h));
+        let plugins = self.hook_plugins();
+        for (hook, data) in calls {
+            for name in &plugins {
+                match self.describe(name) {
+                    Ok(d) if d.wants(hook) => {
+                        if let Err(e) = self.call(
+                            name,
+                            "hook",
+                            json!({ "hook": hook, "data": data }),
+                            &Signing::User,
+                        ) {
+                            self.say(format!("warning: hook {hook} of `{name}` failed: {e}"))?;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.say(format!("warning: hook plugin `{name}` is unavailable: {e}"))?
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+enum Planned {
+    /// An event of a plugin's kind: kind, body, events it refers to.
+    Kind(String, Json, Vec<Digest>),
+    /// A kind the kernel knows, built by the core from what the plugin asked for.
+    Intent(String, Json),
+    /// Already there, by its dedupe key.
+    Have(Digest),
+}
+
+/// Replaces `"$draft:N"` strings with the ids `id_of` gives.
+fn substitute(v: &Json, id_of: &dyn Fn(usize) -> Option<String>) -> Json {
+    match v {
+        Json::String(s) => match s
+            .strip_prefix("$draft:")
+            .and_then(|n| n.parse().ok())
+            .and_then(id_of)
+        {
+            Some(id) => Json::String(id),
+            None => v.clone(),
+        },
+        Json::Array(a) => Json::Array(a.iter().map(|x| substitute(x, id_of)).collect()),
+        Json::Object(o) => Json::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), substitute(x, id_of)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Events made earlier in the same call that a body names, so the new event reaches them.
+fn draft_refs(body: &Json, made: &[Digest]) -> Vec<Digest> {
+    let text = body.to_string();
+    made.iter()
+        .filter(|d| text.contains(&hex::digest(d)))
+        .copied()
+        .collect()
+}
+
+/// An event as plugins see it.
+pub(crate) fn event_json(
+    state: &State,
+    l: &client::state::Loaded,
+    body: Json,
+    trusted: bool,
+) -> Json {
+    json!({
+        "id": hex::digest(&l.id),
+        "short": hex::short(&l.id),
+        "kind": l.event.kind,
+        "seat": state.who(&l.event.under),
+        "grant": hex::digest(&l.event.under),
+        "time": l.time,
+        "body": body,
+        "trusted": trusted,
+    })
+}
+
+const DETAIL: &str = "application/vnd.ratchet.detail.v1+json";
+
+/// A kernel kind's body from what a plugin asked for: `evidence` or `share`.
+fn intent_body(
+    state: &State,
+    me: &Me,
+    commons: &str,
+    kind: &str,
+    draft: &Json,
+) -> Result<(Value, client::constitution::Kept)> {
+    let s = |k: &str| draft.get(k).and_then(Json::as_str);
+    match kind {
+        "evidence" => {
+            let ob_name = s("obligation")
+                .ok_or_else(|| Error::new("an evidence draft names its obligation"))?;
+            let ob = state
+                .charter
+                .obligation(ob_name)
+                .cloned()
+                .ok_or_else(|| Error::new(format!("no obligation `{ob_name}`")))?;
+            let kind = ob
+                .kinds
+                .iter()
+                .map(|k| String::from_utf8_lossy(k).into_owned())
+                .find(|k| me.may(&format!("evidence/{k}"), commons))
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "`{}` may give none of the kinds `{ob_name}` takes",
+                        me.seat
+                    ))
+                })?;
+            let p = s("proposal")
+                .and_then(hex::parse_digest)
+                .ok_or_else(|| Error::new("an evidence draft names its proposal by full id"))?;
+            let result = match s("result") {
+                Some("pass") => 0,
+                Some("fail") => 1,
+                Some("unable") => 2,
+                _ => {
+                    return Err(Error::new(
+                        "an evidence draft's result is pass, fail or unable",
+                    ));
+                }
+            };
+            let detail = json!({ "recorded": s("result"), "note": s("note"), "reason": s("reason"), "revision": s("revision") });
+            evidence_body(state, commons, &p, ob.id, result, &kind, &detail)
+        }
+        "share" => {
+            if !me.may_share {
+                return Err(Error::new(format!("`{}` may not share", me.seat)));
+            }
+            let key = client::keys::parse_public(
+                s("key").ok_or_else(|| Error::new("a share draft names a key"))?,
+            )?;
+            let caps: Result<Vec<Value>> = draft
+                .get("caps")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .map(client::rules::cap)
+                        .collect()
+                })
+                .unwrap_or_else(|| Ok(Vec::new()));
+            let caps = caps?;
+            if caps.is_empty() {
+                return Err(Error::new("a share draft names its capabilities"));
+            }
+            let mut parts = vec![
+                (0, key.value()),
+                (1, Value::Array(caps)),
+                (2, Value::Bool(false)),
+            ];
+            if let Some(n) = draft.get("max_events").and_then(Json::as_i64) {
+                parts.push((
+                    3,
+                    Value::Array(vec![Value::Array(vec![Value::Int(1), Value::Int(n)])]),
+                ));
+            }
+            Ok((client::constitution::fields(parts), Vec::new()))
+        }
+        other => Err(Error::new(format!("no draft of `{other}`"))),
+    }
+}
+
+/// An evidence body: the conservative full slice of the proposed version (formats §8).
+pub(crate) fn evidence_body(
+    state: &State,
+    commons: &str,
+    p: &Digest,
+    ob: Digest,
+    result: i64,
+    kind: &str,
+    detail: &Json,
+) -> Result<(Value, client::constitution::Kept)> {
+    let view = state.view()?;
+    let chain = state.chain(&view, commons)?;
+    let (proposal, _) = state
+        .proposal(p)
+        .ok_or_else(|| Error::new("the proposal is gone"))?;
+    let (base, proposed) = state.proposed(&chain, proposal).ok_or_else(|| {
+        Error::new("the proposal's base isn't on the chain: no version can be made")
+    })?;
+    let slice = Value::Array(vec![
+        Value::Null,
+        Value::Bytes(Vec::new()),
+        Value::Null,
+        Value::Int(0),
+        proposed.root(Root::Full).value(),
+    ]);
+    let bytes = serde_json::to_vec(detail).map_err(|e| Error::new(e.to_string()))?;
+    let dd = Digest::of(DETAIL, &bytes);
+    let body = client::constitution::fields([
+        (0, ob.value()),
+        (1, Value::Int(result)),
+        (2, Value::Bytes(kind.as_bytes().to_vec())),
+        (
+            3,
+            client::constitution::fields([(0, p.value()), (1, base.event.value())]),
+        ),
+        (4, Value::Array(vec![slice])),
+        (6, dd.value()),
+    ]);
+    Ok((body, vec![(dd, bytes)]))
+}

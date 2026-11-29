@@ -1,0 +1,791 @@
+//! `ratchet-github`: GitHub as a mirror. A commit status named `ratchet` on a pull request's head and
+//! one summary comment, both from the core's summary; the two-file workflow; `sign`, which CI's
+//! signing job runs behind the guard; and an `after-sync` hook that starts the `ratchet` workflow so a
+//! status shows approvals right away. Nothing read from GitHub changes a ruling; a review there is not a
+//! signature.
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
+)]
+
+pub mod workflow;
+
+use client::plugin::{self, Io, Plugin};
+use client::protocol::{CommandDef, Describe, VERSION};
+use client::{Error, Result};
+use ratchet_http::{Http, Request};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
+
+/// What marks the one summary comment.
+pub const MARKER: &str = "<!-- ratchet:summary -->";
+
+/// Serves one request, with the real client.
+pub fn serve(io: &mut dyn Io, env: &BTreeMap<String, String>) {
+    serve_with(io, env, &ratchet_http::Ureq::new());
+}
+
+/// Serves one request with an HTTP client: tests pass a fake.
+pub fn serve_with(io: &mut dyn Io, env: &BTreeMap<String, String>, http: &dyn Http) {
+    plugin::serve(io, env, |p| handle(p, http));
+}
+
+fn describe() -> Json {
+    let c = |name: &str, about: &str| CommandDef {
+        name: name.into(),
+        about: about.into(),
+    };
+    plugin::describe(&Describe {
+        protocol: VERSION,
+        name: "github".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        roles: vec!["service".into()],
+        commands: vec![
+            c(
+                "status",
+                "set the `ratchet` commit status for --pr N or --sha S",
+            ),
+            c("comment", "post or edit the one summary comment on --pr N"),
+            c(
+                "refresh",
+                "both, for every open pull request into the commons' branch",
+            ),
+            c("init-workflow", "write ratchet-test.yml and ratchet.yml"),
+            c(
+                "sign",
+                "CI's signing step: check the run, guard the workflow, draft the evidence",
+            ),
+        ],
+        hooks: vec!["after-sync".into()],
+        config: Some("github".into()),
+        emits: vec!["evidence".into()],
+        ..Default::default()
+    })
+}
+
+fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
+    match p.op() {
+        "describe" => Ok(describe()),
+        "hook" if p.field("hook") == Some("after-sync") => after_sync(p, http),
+        "hook" => Ok(json!({})),
+        "command" => {
+            let (pos, opts) = plugin::flags(&p.args(), &["force"]);
+            let _ = pos;
+            match p.field("command").unwrap_or("") {
+                "status" => status(p, http, &opts),
+                "comment" => comment(p, http, &opts),
+                "refresh" => refresh(p, http),
+                "init-workflow" => init_workflow(p, &opts),
+                "sign" => sign(p, &opts),
+                other => Err(Error::new(format!("no `github {other}`"))),
+            }
+        }
+        other => Err(Error::new(format!(
+            "ratchet-github doesn't answer `{other}`"
+        ))),
+    }
+}
+
+struct Gh<'a> {
+    http: &'a dyn Http,
+    api: String,
+    repo: String,
+    token: String,
+}
+
+/// `owner/name` from a remote URL: `https://github.com/o/n(.git)`, `git@github.com:o/n(.git)`.
+pub fn slug_of_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .split_once("github.com/")
+        .or_else(|| url.split_once("github.com:"))
+        .map(|(_, r)| r)?;
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !name.is_empty() && parts.next().is_none())
+        .then(|| format!("{owner}/{name}"))
+}
+
+fn remote_url(p: &Plugin) -> Option<String> {
+    let repo = p.field("repo")?;
+    let out = std::process::Command::new("git")
+        .args(["-C", repo, "remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+impl<'a> Gh<'a> {
+    fn new(p: &Plugin, http: &'a dyn Http, opts: &BTreeMap<String, String>) -> Result<Gh<'a>> {
+        let slug = opts
+            .get("repo")
+            .cloned()
+            .or_else(|| {
+                p.config()
+                    .get("repo")
+                    .and_then(Json::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| p.var("GITHUB_REPOSITORY").map(str::to_string))
+            .or_else(|| remote_url(p).and_then(|u| slug_of_url(&u)))
+            .ok_or_else(|| {
+                Error::new("which GitHub repository? Pass --repo owner/name, or set [github] repo")
+            })?;
+        let token = p
+            .var("GITHUB_TOKEN")
+            .ok_or_else(|| Error::new("GITHUB_TOKEN isn't set"))?
+            .to_string();
+        let api = p
+            .var("GITHUB_API_URL")
+            .unwrap_or("https://api.github.com")
+            .trim_end_matches('/')
+            .to_string();
+        Ok(Gh {
+            http,
+            api,
+            repo: slug,
+            token,
+        })
+    }
+
+    fn req(&self, method: &str, path: &str, body: Option<Json>) -> Request {
+        let mut headers = vec![
+            (
+                "Accept".to_string(),
+                "application/vnd.github+json".to_string(),
+            ),
+            (
+                "Authorization".to_string(),
+                format!("Bearer {}", self.token),
+            ),
+            ("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string()),
+            ("User-Agent".to_string(), "ratchet-github".to_string()),
+        ];
+        if body.is_some() {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        }
+        Request {
+            method: method.into(),
+            url: format!("{}/repos/{}{path}", self.api, self.repo),
+            headers,
+            body: body.map(|b| b.to_string()),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<Json>) -> Result<Json> {
+        ratchet_http::json(self.http, &self.req(method, path, body)).map_err(Error::new)
+    }
+
+    fn pr(&self, n: u64) -> Result<(String, String)> {
+        let v = self.call("GET", &format!("/pulls/{n}"), None)?;
+        let sha = v.pointer("/head/sha").and_then(Json::as_str);
+        let base = v.pointer("/base/ref").and_then(Json::as_str);
+        match (sha, base) {
+            (Some(s), Some(b)) => Ok((s.to_string(), b.to_string())),
+            _ => Err(Error::new(format!(
+                "pull request {n} came back without a head"
+            ))),
+        }
+    }
+
+    fn set_status(
+        &self,
+        sha: &str,
+        state: &str,
+        description: &str,
+        context: &str,
+        url: Option<&str>,
+    ) -> Result<()> {
+        let mut body = json!({ "state": state, "description": description, "context": context });
+        if let (Some(u), Some(fields)) = (url, body.as_object_mut()) {
+            fields.insert("target_url".into(), json!(u));
+        }
+        self.call("POST", &format!("/statuses/{sha}"), Some(body))
+            .map(|_| ())
+    }
+
+    fn upsert_comment(&self, n: u64, body: &str) -> Result<&'static str> {
+        let list = self.call("GET", &format!("/issues/{n}/comments?per_page=100"), None)?;
+        let mine = list.as_array().and_then(|a| {
+            a.iter().find(|c| {
+                c.get("body")
+                    .and_then(Json::as_str)
+                    .is_some_and(|b| b.contains(MARKER))
+            })
+        });
+        match mine {
+            Some(c) if c.get("body").and_then(Json::as_str) == Some(body) => Ok("unchanged"),
+            Some(c) => {
+                let id = c
+                    .get("id")
+                    .and_then(Json::as_u64)
+                    .ok_or_else(|| Error::new("a comment without an id"))?;
+                self.call(
+                    "PATCH",
+                    &format!("/issues/comments/{id}"),
+                    Some(json!({ "body": body })),
+                )?;
+                Ok("updated")
+            }
+            None => {
+                self.call(
+                    "POST",
+                    &format!("/issues/{n}/comments"),
+                    Some(json!({ "body": body })),
+                )?;
+                Ok("posted")
+            }
+        }
+    }
+}
+
+fn run_url(p: &Plugin) -> Option<String> {
+    Some(format!(
+        "{}/{}/actions/runs/{}",
+        p.var("GITHUB_SERVER_URL")?,
+        p.var("GITHUB_REPOSITORY")?,
+        p.var("GITHUB_RUN_ID")?
+    ))
+}
+
+fn short(s: &str) -> &str {
+    s.get(..10).unwrap_or(s)
+}
+
+/// The line naming the intent an agent's proposal works under, if it does: from `intent` events.
+fn intent_line(p: &mut Plugin, summary: &Json) -> Result<Option<String>> {
+    let Some(share) = summary.get("share").and_then(Json::as_str) else {
+        return Ok(None);
+    };
+    let intents = p.ask("events", json!({ "kind": "intent", "trusted": true }))?;
+    Ok(intents.as_array().and_then(|all| {
+        all.iter()
+            .find(|e| e.pointer("/body/share").and_then(Json::as_str) == Some(share))
+            .map(|e| {
+                format!(
+                    "intent {}, refined by {}",
+                    e.pointer("/body/issue")
+                        .and_then(Json::as_str)
+                        .unwrap_or("?"),
+                    e.get("seat").and_then(Json::as_str).unwrap_or("?")
+                )
+            })
+    }))
+}
+
+/// At most 140 characters, for a commit status.
+fn headline(s: &Json) -> String {
+    let id = s.get("short").and_then(Json::as_str).unwrap_or("?");
+    let text = match s.get("state").and_then(Json::as_str) {
+        Some("landed") => "landed".to_string(),
+        Some("open") => "open: may land".to_string(),
+        _ => {
+            let missing: Vec<&str> = s
+                .get("missing")
+                .and_then(Json::as_array)
+                .map(|a| a.iter().filter_map(Json::as_str).collect())
+                .unwrap_or_default();
+            format!("closed: {}", missing.join("; "))
+        }
+    };
+    let text = format!("{text} ({id})");
+    if text.chars().count() <= 140 {
+        return text;
+    }
+    let cut: String = text.chars().take(137).collect();
+    format!("{cut}...")
+}
+
+fn markdown(s: &Json, intent: Option<&str>, proof: Option<&str>) -> String {
+    let get = |k: &str| s.get(k).and_then(Json::as_str).unwrap_or("");
+    let state = match get("state") {
+        "landed" => "landed",
+        "open" => "open, may land",
+        _ => "closed",
+    };
+    let mut out = vec![
+        format!("{MARKER}\n### Ratchet: {state} `{}`", get("short")),
+        String::new(),
+        format!(
+            "Proposal `{}` on `{}` by `{}`{}, changing {} file(s).",
+            get("short"),
+            get("commons"),
+            get("author"),
+            s.get("revision")
+                .and_then(Json::as_str)
+                .map(|r| format!(" at `{}`", short(r)))
+                .unwrap_or_default(),
+            s.get("files").and_then(Json::as_u64).unwrap_or(0)
+        ),
+    ];
+    if let Some(i) = intent {
+        out.push(String::new());
+        out.push(format!("Works {i}: an agent's change, under that member's grant, so their approval doesn't count."));
+    }
+    out.push(String::new());
+    let obligations = s
+        .get("obligations")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !obligations.is_empty() {
+        out.push("| Obligation | State | Evidence |".into());
+        out.push("| --- | --- | --- |".into());
+        for o in &obligations {
+            let ev: Vec<String> = o
+                .get("evidence")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|e| {
+                            format!(
+                                "{} `{}` by `{}`{}",
+                                e.get("result").and_then(Json::as_str).unwrap_or(""),
+                                e.get("kind").and_then(Json::as_str).unwrap_or(""),
+                                e.get("by").and_then(Json::as_str).unwrap_or(""),
+                                if e.get("current").and_then(Json::as_bool) == Some(true) {
+                                    ""
+                                } else {
+                                    " (not current)"
+                                }
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push(format!(
+                "| `{}` | {}{} | {} |",
+                o.get("name").and_then(Json::as_str).unwrap_or(""),
+                o.get("state").and_then(Json::as_str).unwrap_or(""),
+                if o.get("marked").and_then(Json::as_bool) == Some(true) {
+                    " (marked)"
+                } else {
+                    ""
+                },
+                if ev.is_empty() {
+                    "none".into()
+                } else {
+                    ev.join("<br>")
+                }
+            ));
+        }
+        out.push(String::new());
+    }
+    let rulings: Vec<String> = s
+        .get("rulings")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    format!(
+                        "`{}` by `{}`{}",
+                        r.get("action").and_then(Json::as_str).unwrap_or(""),
+                        r.get("by").and_then(Json::as_str).unwrap_or(""),
+                        if r.get("author").and_then(Json::as_bool) == Some(true) {
+                            " (author)"
+                        } else {
+                            ""
+                        }
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.push(format!(
+        "Rulings: {}",
+        if rulings.is_empty() {
+            "none".into()
+        } else {
+            rulings.join(", ")
+        }
+    ));
+    let missing: Vec<&str> = s
+        .get("missing")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(Json::as_str).collect())
+        .unwrap_or_default();
+    if !missing.is_empty() {
+        out.push(String::new());
+        out.push("Missing:".into());
+        out.extend(missing.iter().map(|m| format!("- {m}")));
+    }
+    if let Some(pr) = proof {
+        out.push(String::new());
+        out.push(format!("Proof: {pr}"));
+    }
+    out.push(String::new());
+    out.push(
+        "_Approvals are signed ratchet events (`ratchet approve`), not GitHub reviews. This status mirrors the \
+         ledger; it decides nothing._"
+            .into(),
+    );
+    out.join("\n")
+}
+
+/// What GitHub should show for a commit: `(state, description, comment)`.
+fn verdict_for(
+    p: &mut Plugin,
+    sha: &str,
+    opts: &BTreeMap<String, String>,
+) -> Result<(&'static str, String, String)> {
+    let s = p.ask("status", json!({ "revision": sha }))?;
+    if s.is_null() {
+        let text = format!(
+            "no proposal for {}: its author runs `ratchet propose` and `ratchet sync`",
+            short(sha)
+        );
+        return Ok((
+            "pending",
+            text.clone(),
+            format!("{MARKER}\n### Ratchet: no proposal\n\n{text}."),
+        ));
+    }
+    let state = match s.get("state").and_then(Json::as_str) {
+        Some("open" | "landed") => "success",
+        _ if s.get("blocked").and_then(Json::as_bool) == Some(true) => "failure",
+        _ => "pending",
+    };
+    let intent = intent_line(p, &s)?;
+    let comment = markdown(
+        &s,
+        intent.as_deref(),
+        opts.get("proof-url").map(String::as_str),
+    );
+    Ok((state, headline(&s), comment))
+}
+
+fn context(p: &Plugin) -> String {
+    p.config()
+        .get("context")
+        .and_then(Json::as_str)
+        .unwrap_or("ratchet")
+        .to_string()
+}
+
+fn status(p: &mut Plugin, http: &dyn Http, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let gh = Gh::new(p, http, opts)?;
+    let sha = match (opts.get("sha"), opts.get("pr")) {
+        (Some(s), _) => s.clone(),
+        (None, Some(n)) => {
+            gh.pr(n.parse().map_err(|_| Error::new("--pr takes a number"))?)?
+                .0
+        }
+        _ => return Err(Error::new("--pr <number> or --sha <commit>")),
+    };
+    let (state, desc, _) = verdict_for(p, &sha, opts)?;
+    let url = opts.get("url").cloned().or_else(|| run_url(p));
+    gh.set_status(&sha, state, &desc, &context(p), url.as_deref())?;
+    p.say(format!("{} {}: {state}: {desc}", gh.repo, short(&sha)))?;
+    Ok(json!({ "state": state }))
+}
+
+fn comment(p: &mut Plugin, http: &dyn Http, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let gh = Gh::new(p, http, opts)?;
+    let n: u64 = opts
+        .get("pr")
+        .ok_or_else(|| Error::new("a comment needs --pr"))?
+        .parse()
+        .map_err(|_| Error::new("--pr takes a number"))?;
+    let sha = match opts.get("sha") {
+        Some(s) => s.clone(),
+        None => gh.pr(n)?.0,
+    };
+    let (_, _, body) = verdict_for(p, &sha, opts)?;
+    let did = gh.upsert_comment(n, &body)?;
+    p.say(format!("#{n}: comment {did}"))?;
+    Ok(json!({ "comment": did }))
+}
+
+fn branch(p: &mut Plugin) -> Result<String> {
+    let ledger = p.ask("ledger", json!({}))?;
+    let commons = p.field("commons").unwrap_or("main").to_string();
+    Ok(ledger
+        .pointer(&format!("/settings/{commons}/branch"))
+        .and_then(Json::as_str)
+        .unwrap_or(&commons)
+        .to_string())
+}
+
+fn refresh(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
+    let opts = BTreeMap::new();
+    let gh = Gh::new(p, http, &opts)?;
+    let branch = branch(p)?;
+    let list = gh.call("GET", "/pulls?state=open&per_page=100", None)?;
+    let mut n = 0;
+    for pr in list.as_array().cloned().unwrap_or_default() {
+        let (Some(num), Some(sha), Some(base)) = (
+            pr.get("number").and_then(Json::as_u64),
+            pr.pointer("/head/sha").and_then(Json::as_str),
+            pr.pointer("/base/ref").and_then(Json::as_str),
+        ) else {
+            continue;
+        };
+        if base != branch {
+            continue;
+        }
+        match verdict_for(p, sha, &opts) {
+            Ok((state, desc, body)) => {
+                gh.set_status(sha, state, &desc, &context(p), run_url(p).as_deref())?;
+                let c = gh.upsert_comment(num, &body)?;
+                p.say(format!("#{num}: {state}, comment {c}"))?;
+            }
+            Err(e) => p.say(format!("#{num}: skipped: {e}"))?,
+        }
+        n += 1;
+    }
+    if n == 0 {
+        p.say(format!("no open pull requests into {branch}"))?;
+    }
+    Ok(json!({ "refreshed": n }))
+}
+
+/// After a sync that brought or sent something new: start the `ratchet` workflow, so its `refresh` job
+/// sets each pull request's status now, rather than at the next scheduled run.
+fn after_sync(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
+    let data = p.request.get("data").cloned().unwrap_or(Json::Null);
+    // Only a sync that sent the remote something new: what others haven't seen yet.
+    let sent = data.get("sent").and_then(Json::as_bool) == Some(true);
+    if p.var("GITHUB_TOKEN").is_none() || !sent || p.var("GITHUB_ACTIONS").is_some() {
+        return Ok(json!({ "dispatched": false }));
+    }
+    let gh = Gh::new(p, http, &BTreeMap::new())?;
+    let branch = branch(p)?;
+    gh.call(
+        "POST",
+        "/actions/workflows/ratchet.yml/dispatches",
+        Some(json!({ "ref": branch })),
+    )?;
+    p.say(format!(
+        "github: started the ratchet workflow on {branch}, so statuses show this sync now"
+    ))?;
+    Ok(json!({ "dispatched": true }))
+}
+
+fn init_workflow(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let ledger = p.ask("ledger", json!({}))?;
+    let commons = p.field("commons").unwrap_or("main").to_string();
+    let branch = branch(p)?;
+    let ob = ledger
+        .get("obligations")
+        .and_then(Json::as_array)
+        .and_then(|a| {
+            a.iter().find(|o| {
+                o.get("commons").and_then(Json::as_str) == Some(commons.as_str())
+                    && o.get("command").is_some_and(|c| !c.is_null())
+            })
+        })
+        .cloned()
+        .ok_or_else(|| Error::new("no obligation on this commons has a `command` for CI to run"))?;
+    let name = ob
+        .get("name")
+        .and_then(Json::as_str)
+        .unwrap_or("tests")
+        .to_string();
+    let command: Vec<String> = ob
+        .get("command")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let environment = p
+        .config()
+        .get("environment")
+        .and_then(Json::as_str)
+        .unwrap_or("ratchet-ci")
+        .to_string();
+    let remote = ledger
+        .get("remote")
+        .and_then(Json::as_str)
+        .unwrap_or("origin")
+        .to_string();
+    let root = std::path::PathBuf::from(p.field("repo").unwrap_or("."));
+    let files = [
+        (workflow::TEST_FILE, workflow::render_test(&name, &command)),
+        (
+            workflow::MAIN_FILE,
+            workflow::render_main(&branch, &name, &remote, &environment),
+        ),
+    ];
+    for (file, _) in &files {
+        if root.join(file).exists() && !opts.contains_key("force") {
+            return Err(Error::new(format!(
+                "{} exists; pass --force to replace it",
+                root.join(file).display()
+            )));
+        }
+    }
+    for (file, text) in &files {
+        let path = root.join(file);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, text)?;
+        p.say(format!("wrote {}", path.display()))?;
+    }
+    p.say(format!(
+        "ratchet-test.yml runs the pull request's code with no secrets; ratchet.yml runs as the default branch \
+         defines it, and signs. Commit both to the default branch. Then: create the environment `{environment}` \
+         with deployment branches \"Selected branches: {branch}\", and put the secrets RATCHET_CI_KEY and \
+         LINEAR_API_KEY there, never as repository secrets (those reach every pull request's workflows). Add \
+         the variables RATCHET_GIT and RATCHET_REV, and require the status check `ratchet` on {branch}, from \
+         GitHub Actions. See crates/cli/README.md."
+    ))?;
+    Ok(json!({}))
+}
+
+/// CI's signing step. It signs nothing for a run of another workflow or another commit; it signs
+/// `unable`, with the reason, if the pull request changed the test workflow or `ratchet.toml`, or the
+/// base's test workflow doesn't run the command the base's `ratchet.toml` gives; otherwise it drafts the
+/// run's conclusion as evidence, which the core signs with the CI key it was given.
+fn sign(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let o = |k: &str| opts.get(k).cloned();
+    let sha = o("sha").ok_or_else(|| Error::new("--sha <head commit>"))?;
+    let obligation = o("obligation").unwrap_or_else(|| "tests".into());
+    let mut result = o("result").ok_or_else(|| Error::new("--result pass|fail|unable"))?;
+    let workflow = o("guard-workflow").unwrap_or_else(|| workflow::TEST_FILE.into());
+    if let Some(run) = o("run-path")
+        && run != workflow
+    {
+        return Err(Error::new(format!(
+            "the run came from {run}, not {workflow}: it isn't the test workflow, and nothing was signed"
+        )));
+    }
+    if let Some(head) = o("pr-head")
+        && head != sha
+    {
+        return Err(Error::new(format!(
+            "the run is for {sha}, but the pull request's head is {head}: nothing was signed"
+        )));
+    }
+    let s = p.ask("status", json!({ "revision": sha }))?;
+    let proposal = s
+        .get("id")
+        .and_then(Json::as_str)
+        .ok_or_else(|| {
+            Error::new(format!(
+                "no proposal for {}: nothing was signed",
+                short(&sha)
+            ))
+        })?
+        .to_string();
+    let reason = guard(p, &sha, &obligation, &workflow)?;
+    if let Some(r) = &reason {
+        p.say(format!("guard: {r}"))?;
+        result = "unable".into();
+    }
+    let have = s
+        .get("obligations")
+        .and_then(Json::as_array)
+        .and_then(|a| {
+            a.iter()
+                .find(|x| x.get("name").and_then(Json::as_str) == Some(obligation.as_str()))
+        })
+        .and_then(|x| x.get("evidence"))
+        .and_then(Json::as_array)
+        .is_some_and(|evs| {
+            evs.iter().any(|e| {
+                e.get("result").and_then(Json::as_str) != Some("unable")
+                    && e.get("by").and_then(Json::as_str) == Some("ci")
+            })
+        });
+    if have && reason.is_none() {
+        p.say(format!(
+            "CI already gave evidence on {} toward `{obligation}`",
+            short(&proposal)
+        ))?;
+        return Ok(json!({ "drafts": [] }));
+    }
+    let draft = json!({
+        "kind": "evidence", "obligation": obligation, "result": result, "proposal": proposal,
+        "revision": sha, "note": o("note"), "reason": reason,
+    });
+    Ok(json!({ "drafts": [draft], "result": result }))
+}
+
+fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<Option<String>> {
+    let ledger = p.ask("ledger", json!({}))?;
+    let branch = branch(p)?;
+    let remote = ledger
+        .get("remote")
+        .and_then(Json::as_str)
+        .unwrap_or("origin")
+        .to_string();
+    let base = {
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let found = p.ask(
+            "domain",
+            json!({ "method": "manifest", "params": { "revision": tracking } }),
+        )?;
+        if found.get("revision").is_some_and(|r| !r.is_null()) {
+            tracking
+        } else {
+            format!("refs/heads/{branch}")
+        }
+    };
+    let member = format!(
+        "a member must run the evidence (`ratchet evidence run --obligation {obligation} -- ...`)"
+    );
+    for path in [workflow, "ratchet.toml"] {
+        let blob = |p: &mut Plugin, rev: &str| -> Result<Json> {
+            Ok(p.ask(
+                "domain",
+                json!({ "method": "blob", "params": { "revision": rev, "path": path } }),
+            )?
+            .get("id")
+            .cloned()
+            .unwrap_or(Json::Null))
+        };
+        let at_base = blob(p, &base)?;
+        if at_base.is_null() {
+            return Ok(Some(format!(
+                "{branch} has no {path}, so CI's result can't be checked: {member}"
+            )));
+        }
+        if blob(p, sha)? != at_base {
+            return Ok(Some(format!(
+                "the pull request changes {path}, so CI's result can't be trusted: {member}"
+            )));
+        }
+    }
+    let command: Option<Vec<String>> = ledger
+        .get("obligations")
+        .and_then(Json::as_array)
+        .and_then(|a| {
+            a.iter()
+                .find(|o| o.get("name").and_then(Json::as_str) == Some(obligation))
+        })
+        .and_then(|o| o.get("command"))
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    let Some(command) = command else {
+        return Ok(Some(format!(
+            "`{obligation}` has no command in ratchet.toml on {branch}: {member}"
+        )));
+    };
+    let want = format!("run: {}", workflow::command_line(&command));
+    let yml = p.ask(
+        "domain",
+        json!({ "method": "file", "params": { "revision": base, "path": workflow } }),
+    )?;
+    let yml = yml.get("text").and_then(Json::as_str).unwrap_or("");
+    if !yml.lines().any(|l| l.trim() == want) {
+        return Ok(Some(format!(
+            "{workflow} on {branch} doesn't run `{}`, the command ratchet.toml gives `{obligation}`; regenerate it \
+             with `ratchet github init-workflow --force`. Until then {member}",
+            command.join(" ")
+        )));
+    }
+    Ok(None)
+}

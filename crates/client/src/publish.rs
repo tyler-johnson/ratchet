@@ -1,0 +1,110 @@
+//! Writing events to the store, and publishing them to a remote.
+//!
+//! Published, an event is signed against what the remote holds and pushed with the store's
+//! compare-and-swap: if the remote moved, the push is refused, the event is dropped unseen, and it is
+//! signed again on top of the union. So a key that signs from several machines at once, as CI's does
+//! from parallel runs, never branches its chain: an event at a `seq` reaches the remote only if no
+//! other did first.
+
+use crate::sign::{Me, Signer};
+use crate::state::State;
+use crate::store::{self, Pushed, Store, Update};
+use crate::{Error, Result};
+use kernel::Digest;
+
+/// Where new events go.
+#[derive(Clone, Debug, Default)]
+pub struct Target {
+    /// A remote to push to; none keeps them in this clone until `sync`.
+    pub remote: Option<String>,
+    /// What a domain asks to move with the events, atomically.
+    pub also: Vec<Update>,
+}
+
+const TRIES: usize = 6;
+
+/// Fetches a remote's events and joins them into the local store. Returns the local version.
+pub fn pull(store: &dyn Store, remote: &str) -> Result<Option<String>> {
+    let theirs = store.fetch(remote)?;
+    let ours = store.local()?;
+    let joined = store.join(ours.as_deref(), theirs.as_deref())?;
+    if let Some(j) = &joined
+        && joined != ours
+    {
+        store.advance(j, ours.as_deref())?;
+    }
+    Ok(joined)
+}
+
+/// Pulls, then pushes the joined store; on a refused push, pulls and joins again.
+pub fn sync(store: &dyn Store, remote: &str) -> Result<Option<String>> {
+    let mut last = String::new();
+    for _ in 0..TRIES {
+        let Some(head) = pull(store, remote)? else {
+            return Ok(None);
+        };
+        match store.push(remote, &head, &[])? {
+            Pushed::Done => return Ok(Some(head)),
+            Pushed::Rejected(why) => last = why,
+        }
+    }
+    Err(Error::new(format!(
+        "{remote} kept moving while syncing; try again. Last refusal: {last}"
+    )))
+}
+
+/// Signs what `make` drafts on the store's current state and writes it, pushing it if asked. `make`
+/// may run more than once, each time on a newer state; it returns content to keep by digest.
+pub fn publish<F>(store: &dyn Store, me: &Me, to: &Target, mut make: F) -> Result<Vec<Digest>>
+where
+    F: FnMut(&State, &mut Signer) -> Result<Vec<(Digest, Vec<u8>)>>,
+{
+    for _ in 0..TRIES {
+        if let Some(remote) = &to.remote {
+            pull(store, remote)?;
+        }
+        let state = State::load(store, None)?;
+        let mut signer = Signer::new(&state, me)?;
+        let details = make(&state, &mut signer)?;
+        if signer.made.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut listing = state.listing.clone();
+        for (id, wire) in &signer.made {
+            store::add(store, &mut listing, store::event_path(id), wire)?;
+        }
+        for (d, bytes) in &details {
+            store::add(store, &mut listing, store::detail_path(d), bytes)?;
+        }
+        let kinds: Vec<String> = signer
+            .made
+            .iter()
+            .filter_map(|(id, wire)| {
+                let (body, _) = kernel::Event::open(wire)?;
+                let e = kernel::Event::read(&body)?;
+                Some(format!("{} {}", e.kind, crate::hex::short(id)))
+            })
+            .collect();
+        let message = format!("ratchet: {} by {}", kinds.join(", "), me.seat);
+        let parents: Vec<String> = state.head.iter().cloned().collect();
+        let new = store.commit(&listing, &parents, &message)?;
+        let ids: Vec<Digest> = signer.made.iter().map(|(id, _)| *id).collect();
+        match &to.remote {
+            None => {
+                store.advance(&new, state.head.as_deref())?;
+                return Ok(ids);
+            }
+            Some(remote) => match store.push(remote, &new, &to.also)? {
+                Pushed::Done => {
+                    store.advance(&new, state.head.as_deref())?;
+                    return Ok(ids);
+                }
+                // Never seen by anyone: dropped, and signed again on what the remote has now.
+                Pushed::Rejected(_) => continue,
+            },
+        }
+    }
+    Err(Error::new(
+        "the remote kept moving; nothing was published. Try again",
+    ))
+}

@@ -97,7 +97,7 @@ fn a_team_proposes_checks_approves_lands_and_proves() {
     // The author's own approval doesn't count: the rule sets the author apart.
     t.dev_a.ok(a, &["sync"]);
     let out = t.dev_a.ok(a, &["approve", &p2, "-m", "mine"]);
-    assert!(out.contains("you are its author"), "{out}");
+    assert!(out.contains("this proposal is your voice"), "{out}");
     let status = t.dev_a.ok(a, &["status", &p2]);
     assert!(status.contains("obligation tests: met"), "{status}");
     assert!(status.contains(": closed"), "{status}");

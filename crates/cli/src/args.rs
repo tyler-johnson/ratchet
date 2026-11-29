@@ -1,6 +1,6 @@
 //! A small argument reader: positionals, `--flag value` or `--flag=value`, switches, and `--`.
 
-use crate::{Error, Result};
+use client::{Error, Result};
 use std::collections::BTreeMap;
 
 /// Options that take no value.
@@ -15,6 +15,7 @@ const SWITCHES: &[&str] = &[
     "no-move",
     "pull-only",
     "checkpoint",
+    "json",
 ];
 
 #[derive(Debug, Default)]
@@ -82,7 +83,7 @@ impl Args {
 
     /// Fails on options a command doesn't know.
     pub(crate) fn only(&self, known: &[&str]) -> Result<()> {
-        let global = ["C", "key", "key-env", "commons"];
+        let global = ["C", "key", "key-env", "commons", "push"];
         for name in self.opts.keys() {
             if !known.contains(&name.as_str()) && !global.contains(&name.as_str()) {
                 return Err(Error::new(format!("unknown option --{name}")));

@@ -1,0 +1,303 @@
+# Plugins
+
+Status: draft 1. Not normative. The kernel needs none of this, and others may build it differently
+([building on](building-on.md)). This is the protocol the trial's `ratchet` command line speaks with the programs
+that know about everything else: git, GitHub, Linear, a team's own systems.
+
+## 1. What a plugin is
+
+A plugin is an executable that speaks JSON, one message a line, over stdin and stdout. Its stderr is its own. The
+core (`ratchet`) starts it for one request, and it ends when it has answered. It can be written in any language;
+`plugins/sdk` has the framing for Python and TypeScript, and `client::plugin` for Rust.
+
+A plugin has one or more **roles**:
+
+| Role | Knows | Example |
+| --- | --- | --- |
+| `domain` | What a commons' versions are: a revision's manifest, and how a landing is applied | `ratchet-git` |
+| `service` | An outside system it mirrors decisions to | `ratchet-github`, `ratchet-linear` |
+| `source` | Outside data it brings in as signals | `examples/feedback-source` |
+| `process` | Kinds of the process layer, as signals and intents | `ratchet-flow` |
+
+The core knows keys, the constitution, the ledger's store and this protocol. It knows no outside system. The one
+thing close to one is storage: the default store keeps events in a git repository's objects, as a shared folder
+would, behind a trait.
+
+## 2. The conversation
+
+The core writes one request line. Every request has `protocol` (1), `op`, `config` (the plugin's section of
+`ratchet.toml`, as JSON), `repo` (the repository's root) and `commons`.
+
+| `op` | Asks for | Other fields |
+| --- | --- | --- |
+| `describe` | What the plugin is (section 3). First in every run that uses a plugin | |
+| `command` | `ratchet <plugin> <command> ...`, or a command the plugin declared | `command`, `args` |
+| `hook` | A hook (section 7) | `hook`, `data` |
+| `domain` | A domain method (section 8) | `method`, `params`, `settings` (the commons' table), `remote` |
+| `query` | An answer for another plugin, through the core | `method`, `params` |
+| `intake` | A pushed payload, for a source | `payload` |
+| `signal-resolved` | That a signal's proposal landed, for its source | `signal`, `proposal` |
+
+The plugin may then write any number of these, and must end with `done` or `error`:
+
+| Line | Means |
+| --- | --- |
+| `{"say": text}` | A line for the user |
+| `{"ask": method, "id": n, "params": {...}}` | A call into the core (section 6). The core answers on stdin with `{"id": n, "result": ...}` or `{"id": n, "error": text}` |
+| `{"done": result}` | The answer. A result may hold `"drafts": [...]`, which the core checks and signs (section 5) |
+| `{"error": text}` | A failure, shown to the user |
+
+- **Versions.** A plugin whose `describe` names another protocol version is refused with both versions named. A
+  plugin that gets a request of a version it doesn't speak answers `error`.
+- **Time.** A plugin that says nothing for `RATCHET_PLUGIN_TIMEOUT` seconds (300 by default) is stopped, and the
+  command fails, naming it.
+- **Missing plugins.** A command that needs a plugin the core can't find fails, saying how to install it. A hook
+  plugin that is missing or fails is reported and passed over: it never blocks a core command.
+
+## 3. `describe`
+
+```json
+{ "protocol": 1, "name": "linear", "version": "0.1.0", "roles": ["service"],
+  "commands": [{ "name": "sync", "about": "..." }],
+  "hooks": ["after-land", "status-changed", "signal-added"],
+  "config": "linear",
+  "kinds": [{ "name": "linear.link", "schema": { ... }, "trust": "member", "requires": null, "about": "..." }],
+  "emits": ["linear.link", "flow.link"],
+  "queries": ["issue"] }
+```
+
+`name` must be the name the plugin is installed under. `commands` become `ratchet <name>`, and a plugin may declare
+commands that aren't its own name: `ratchet-flow` declares `signal` and `intent`. `config` names the section of
+`ratchet.toml` it is given. `kinds` are the event kinds it **defines**, each with a JSON schema; `emits` the kinds it
+**drafts**, its own or others'. `queries` are what it answers for other plugins.
+
+**Schemas** use a small subset of JSON Schema, which the core checks: `type`, `properties`, `required`,
+`additionalProperties` (false only), `enum`, `minLength`, `maxLength`, `minimum`, `maximum`, `items`, `maxItems`,
+`description`, and `x-ratchet-opt-in` (section 10). A schema using anything else is refused at `describe`, so a
+plugin can't believe a check holds that the core doesn't make.
+
+## 4. Kinds and their names
+
+The kernel admits events of any kind it doesn't know, keeps them, orders them, and gives them no effect
+([formats](formats.md) §3). That is how everything is built on it. Two plugins that meant different things by one
+kind name would corrupt each other's readers, so names have owners:
+
+| A kind named | May be defined by |
+| --- | --- |
+| `<plugin>` or `<plugin>.<name>` | The plugin of that name: `linear.link` by `ratchet-linear` |
+| `signal`, `problem`, `intent`, `criterion`, `target`, `finding`, `round` | A plugin with the `process` role: the process layer of [building on](building-on.md) |
+| `x-<org>.<name>` | A team's own plugin, for private kinds: `x-acme.feedback` |
+| `ratchet.<name>` | The core only: `ratchet.revision` records a proposal's revision in its domain |
+| A kernel kind (`proposal`, `evidence`, `share`, ...) | Nobody |
+
+The core refuses a plugin that defines a kind outside these, and a draft of a kind two installed plugins define.
+Plugin names are unique on a `PATH` and in `[plugins]`, so namespaces don't collide; an organization prefix keeps
+private kinds apart from every published plugin's.
+
+## 5. Drafts: plugins never hold member keys
+
+A plugin never signs. To make an event it returns a draft, in `done` or by the `sign` ask:
+
+```json
+{ "kind": "signal", "body": { ... }, "refs": ["<event id>"], "dedupe": ["source", "external_id"] }
+```
+
+`refs` are events the new one must reach; the core puts them in its `seen`. `dedupe` names body fields: if the
+signer already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body
+may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Two
+drafts name kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`,
+`proposal`, `note`, `reason`) and `share` (`key`, `caps`, `max_events`).
+
+Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
+
+1. The plugin declares that it emits the kind, and some installed plugin defines it.
+2. The body meets the kind's schema, opt-in fields included (section 10).
+3. The signer holds the capability action the kind `requires`, as `refine` for an intent.
+4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
+5. For a share, the signer's seat may share.
+
+Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
+source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
+to a plugin**: the core removes that variable, `RATCHET_KEY` and every source's key variable from a plugin's
+environment.
+
+A plugin runs as the user. It could read a key file the user can read; the protocol keeps keys out of its way, but
+it is no sandbox. Install plugins you would run yourself.
+
+## 6. What a plugin may ask
+
+| Ask | Answers |
+| --- | --- |
+| `ledger` | The ledger's id, commons and their settings, seats, sources, obligations and their commands, the remote |
+| `status` | A proposal's summary, by `proposal` (id) or `revision` (the domain finds it): the kernel's decision, obligations, rulings, the share it works under, what is missing |
+| `proposals` | Every proposal's summary on a commons; `all` includes landed ones |
+| `events` | Events of a `kind`, with bodies as JSON, each marked `trusted` (section 9); `trusted: true` returns only those |
+| `domain` | A method of the commons' domain plugin, forwarded |
+| `query` | Another plugin's `query`, forwarded; null if it isn't installed |
+| `sign` | Section 5, now: one result per draft, `{ id, skipped }` |
+| `kv-get`, `kv-set` | A plugin's own small state in this clone, never synced: a source's cursor |
+| `resolve-signal` | Asks a signal's source to report it addressed (section 9) |
+
+Plugins read state only this way, or by `ratchet status --json`; never by reading the store.
+
+## 7. Hooks
+
+| Hook | When | `data` |
+| --- | --- | --- |
+| `before-propose` | Only to a commons' domain, as a domain method | `revision`, `head`, `title` |
+| `after-land` | After `land` | `commons`, `proposal` (summary), `block`, `revision` |
+| `status-changed` | A proposal's state moved: new, closed, open, landed | `proposal`, `from`, `to` |
+| `signal-added` | A new trusted signal | `event` |
+| `after-sync` | After `sync` | `remote`, `before`, `after`, `pushed`, `sent`, `received` |
+
+After every command that changed the store, the core fires them in that order: `after-land`, then `status-changed`
+for each proposal that moved, then `signal-added` for each new trusted signal, then `after-sync`. Each goes to the
+plugins in `[plugins]` that declared it, in name order. Drafts a hook returns are signed with the user's key; they
+fire no hooks of their own, so hooks can't loop.
+
+## 8. Domains
+
+A commons names its domain: `[commons.main] domain = "git"`. The core asks it:
+
+| Method | Answers |
+| --- | --- |
+| `head` | The commons' current revision |
+| `manifest` | A revision's canonical name and its manifest: `[[name in hex, digest in hex], ...]` |
+| `before-propose` | The revision to propose, what it found around it (`context`, `issues`), or a refusal, as "rebase first" |
+| `checkout`, `release` | A directory holding a revision, for `evidence run`, and its removal |
+| `prepare-landing` | What the store must move with the landing's block, atomically: for git, the branch |
+| `apply-landing` | The landing's local effect: for git, the fast-forward |
+| `blob`, `file` | A file's id or text at a revision, for guards such as `ratchet-github`'s |
+
+The core keeps a proposal's revision in a `ratchet.revision` event and believes it only when the domain gives that
+revision the proposed manifest's root.
+
+## 9. Sources
+
+A source brings outside data in as signals, and signs with its own narrow key, never a member's.
+
+```toml
+[[seat]]
+name = "src/feedback"
+key = "ed25519:..."
+root = false                 # no voice in any count
+caps = ["emit/signal *"]
+
+[source.feedback]
+seat = "src/feedback"
+key_env = "RATCHET_SOURCE_FEEDBACK_KEY"   # or key_file, outside the repository
+kinds = ["signal"]
+```
+
+| | Enforced by |
+| --- | --- |
+| A signal was signed by the source seat's key | The kernel: its signature and chain |
+| The source may emit only the kinds it lists | The client. The kernel admits unknown kinds from any key, at no level |
+| A reader trusts a `source` kind only from a seat whose `[source]` lists it | The client: each `events` answer marks `trusted`. `signal list` and `ratchet-linear` read only trusted signals |
+| A signal's body meets the schema | The client, before signing |
+
+**Pull.** `ratchet <source> pull` asks the system for what's new since a cursor (`kv-get`, `kv-set`) and drafts one
+signal per item, deduped by `source` and `external_id`, so pulling twice makes no duplicates even where a scheduled job
+starts with no cursor. Run it from a scheduled workflow with the source's key in an environment limited to the default
+branch.
+
+**Push.** `ratchet intake serve --source <name> --listen <addr> --secret-env <VAR>` is a tiny HTTP receiver. It
+accepts `POST /intake` (or `/intake/<name>`) whose `X-Ratchet-Signature: sha256=<hex>` header is the HMAC-SHA256 of the
+body under the shared secret, hands the payload to the source plugin as `intake`, and signs its drafts with the
+source's key. It answers 202, or 401 for a bad signature. It is optional, speaks plain HTTP, and is meant to run in the
+team's own infrastructure, behind its TLS.
+
+**Closing the loop.** When a proposal lands, `ratchet-flow` asks the core to `resolve-signal` each signal linked to
+it or to its intent's issue; the core sends `signal-resolved` to the plugin of the source whose seat signed it.
+
+## 10. Privacy
+
+The ledger is git, synced to every clone, and effectively permanent. [Building on](building-on.md): "Keep names and
+conversation out of the ledger." So by default a signal holds:
+
+| Field | Is |
+| --- | --- |
+| `source`, `external_id` | Where it came from, and the source's opaque id for it |
+| `digest` | `sha256:<hex>` of the content, which stays in the source system |
+| `summary` | At most 140 characters the plugin writes: "crash feedback, app 2.3", never a customer's words |
+| `severity`, `tags`, `key` | Optional: how bad, what about, and a key repeated signals share |
+| `observed` | When the source saw it |
+
+Customer text and anything that identifies a person stay in the source system. A field marked
+`"x-ratchet-opt-in": "store_content"` in the schema (the signal's `content`) is refused unless the source's table sets
+`store_content = true`: a plugin can store more only when the team opts in, in its constitution file, where review sees
+it.
+
+## 11. Running plugins
+
+- `[plugins]` in `ratchet.toml` names the plugins a repository uses: `git = ""` finds `ratchet-git` on the `PATH`, a
+  string is a path, a list a command (`feedback = ["python", "plugins/ratchet_feedback.py"]`). Hooks go to these.
+- `ratchet <name> ...` runs a plugin even when it isn't listed, if `ratchet-<name>` is on the `PATH`.
+- `ratchet plugins` lists what this repository can run, each with its protocol version, roles, commands and hooks, or
+  why it can't be used.
+- `ratchet plugins new <name> --lang python|typescript|rust [--role source]` writes a working plugin to start from.
+
+## 12. The team's flow, as a worked example
+
+Signal, then a Linear issue, then a person's refinement of value and taste, then an agent's work, then review, then a
+landing. Each step names who signs.
+
+1. **A signal comes in.** A scheduled job runs `ratchet --key-env RATCHET_CI_KEY --push origin feedback pull`. The
+   feedback plugin drafts signals; the core signs them with the source's key. For each new trusted signal,
+   `signal-added` reaches `ratchet-linear`, which, with `[linear] signals = { open = true, team_id = "..." }`, finds the
+   issue earlier signals with the same `key` went to, or opens one, and drafts a `flow.link`, signed with the CI key.
+   Repeated feedback gathers on one issue. Off by default.
+2. **A person refines it.** In Linear: the description, the acceptance criteria, the priority: value and taste. Linear
+   is context; nothing there is signed.
+3. **The intent is marked ready, and the agent granted the work.** A member whose seat holds `refine main` runs
+   `ratchet intent ready ENG-9 --agent <agent's public key> --names "src/*" --events 20`. `ratchet-flow` asks Linear,
+   through the core, for the issue, and drafts two events: a **share** for the agent's key holding only
+   `propose main src/*` and ending after 20 events, and an **intent** naming the issue, the linked signals, a digest of
+   the criteria and the share. The member's key signs both. The kernel enforces the gate: with no refined intent there
+   is no share, and an agent's key that holds no grant can't propose anything. Endings by attested time wait for O11;
+   until then a grant ends after its events.
+4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
+   its names before signing, and links the proposal to its revision. Its summary names the share and the member whose
+   voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
+5. **Review.** Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
+   ([counting](counting.md), [foundations](foundations.md) §3: "A seat is one voice, however many keys share it"), so
+   the agent's proposal is the granting member's voice, and `count(approve, dev/*, 1, author)` sets that member apart:
+   their approval doesn't count, another member's does. This is the kernel's rule, not a client check: the trial's
+   end-to-end test shows the kernel keeping the decision closed on the grantor's approval alone. What the kernel can't
+   see is a person behind the work who isn't the grantor, as a member who asked for the change while another member
+   granted the agent: their approval counts. "On behalf of" in that sense is still missing.
+6. **Land, and close the loop.** `ratchet land` reports the block and fast-forwards the branch. `after-land` reaches
+   `ratchet-linear`, which comments and moves the issue to `landed_state`, and `ratchet-flow`, which asks each linked
+   signal's source to report it addressed (`signal-resolved`).
+
+## 13. Write a source plugin
+
+The example in `examples/feedback-source/ratchet_feedback.py` is about 100 lines. Start from `ratchet plugins new
+feedback --lang python --role source`, then:
+
+1. **Describe it.** Roles `source`, a command `pull`, the config section it reads, and `emits: ["signal"]`. It defines
+   no kind of its own: `signal` is `ratchet-flow`'s.
+2. **Pull.** Read the cursor (`p.ask("kv-get", {"key": "cursor"})`), fetch what's new from your system, and map each
+   item to a draft: `draft("signal", {...}, dedupe=["source", "external_id"])`. Write the summary yourself, from
+   fields you know aren't personal. Digest the content; don't carry it.
+3. **Sign.** `p.sign(drafts)`. The core checks each against `signal`'s schema and your source's `kinds`, signs with your
+   source's key, and answers which were new. Save the cursor.
+4. **Push, if your system pushes.** Answer `op == "intake"` with `{"drafts": [...]}` for the payload.
+5. **Close the loop.** Answer `op == "signal-resolved"` by telling your system, with the signal's `external_id`.
+6. **Configure it.** A seat for the source in the constitution, `[source.<name>]` with its key's variable and kinds,
+   `[plugins] <name> = ["python", "<path>"]`, and your section, as `[feedback] api = "..."`.
+
+## 14. Open questions
+
+- **Where signals live.** Signals belong to no commons here: they are events the kernel keeps and judges nothing by. A
+  `signals` commons, or a charter entry for each source, would let the constitution itself say who may emit them,
+  rather than `ratchet.toml`'s client-side allowlist.
+- **Who may emit signals.** A source seat with `emit/signal *` is a convention the kernel doesn't read. A capability
+  action for unknown kinds, checked by the kernel, would make the allowlist kernel-enforced.
+- **"On behalf of."** Shares give agents a voice that is their grantor's, which is enough for review. A human author
+  whose code an agent of another member proposes is still invisible to the kernel (gap 10 in
+  [the trial's README](../crates/cli/README.md)).
+- **Plugins run as the user.** Keys stay out of a plugin's environment and messages, but a plugin could read a key
+  file. A signer process, or keys only in an agent of the OS, would close that.
+- **Atomic landings.** A domain names refs the store moves with the block (`prepare-landing`); that works because the
+  default store is git. Another store would need its own way, or landings would lose atomicity.
