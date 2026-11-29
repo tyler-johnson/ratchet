@@ -40,6 +40,7 @@ Software is the first domain.
 | [docs/scenarios.md](docs/scenarios.md) | The settings and attacks the design must handle; the simulator's specification |
 | [docs/decisions.md](docs/decisions.md) | What's decided, what's proposed, what's open |
 | [docs/prior-art.md](docs/prior-art.md) | What others do, with what we checked and what we haven't |
+| [docs/plugins.md](docs/plugins.md) | How the trial's plugins talk to its core, sign nothing themselves, and bring in signals. Draft 1, not normative |
 
 ## Code
 
@@ -47,6 +48,9 @@ Software is the first domain.
 | --- | --- |
 | `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness. `Ledger::new` judges under every kernel version genesis lists, by its one set of rules; `Ledger::implementing` is a kernel that lacks some, and holds what it can't judge. `proof::prove` makes a proof's bytes, and `proof::Checker` checks one without the ledger, keeping the events of what it accepts for deltas |
 | `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs`, `tests/verdicts.rs` and `tests/proofs.rs`; `tests/*_cases.rs` cover what the models can't express |
+| `crates/client` | The trial's core library: keys, signing, the store, state and publishing, and the plugin protocol. Knows no git, GitHub or Linear |
+| `crates/cli` | `ratchet`, the trial's command line: core commands, plugin discovery, hooks, templates and pushed intake. See [its README](crates/cli/README.md) |
+| `plugins/*` | `git`, `github`, `linear` and `flow`, each its own binary, with Python and TypeScript SDKs; `examples/feedback-source` is a signal source |
 
 ```
 cargo test                                   # the kernel against its tests and the model's answers
