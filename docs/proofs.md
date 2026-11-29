@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 14. Proposed as normative. Not built: the model is `research/proofs/model.py`, on top of the verdicts
+Status: draft 15. Proposed as normative. Not built: the model is `research/proofs/model.py`, on top of the verdicts
 model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
 The bytes are in the style of [formats](formats.md). Drafts 1 to 10 each went to an attacker, and to a second implementer
@@ -42,8 +42,12 @@ vectors read the bare certificate off the bare rule's terms. Against draft 13 ne
 changes a result was missing from its mark, in thousands of worlds built to nest them, and the comparison found no
 fault. What was left was how far section 12's promise reaches: one ruling at a time, which is what every check here
 makes. Two rulings that change a result only together, through a rule neither line holds, may not both be named, and
-judging §9 (draft 18) and section 12 now say so (P156). Draft 14 changes no rule. Section 14 lists what broke, and
-section 15 what the model checked.
+judging §9 (draft 18) and section 12 now say so (P156). Draft 14 changes no rule. Draft 15 makes the edits section 13
+proposed to other documents, and section 13 now records them. One is a rule: verdicts §6 (draft 24) judges a first
+report naming another commons' proposal nowhere, which this model had taught its own copy alone, and the verdicts and
+judging models now do (A314, P158). Here, an event in a proof carries the type number 1, as formats §1 and the kernel
+have it (section 7), and an event whose `ledger` field isn't a digest isn't one, at step 3 (A315). Section 14 lists what
+broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
 (section 10, O29); the strength report (section 11); forks of a ledger.
@@ -99,7 +103,7 @@ They need no clock and no server. Section 12 says what's given up, first of all 
 - **Content stays by digest.** Reasons, details, large bodies and the content of manifest entries are digests in events
   (formats §3), and judging reads none of their content, so a proof carries none, and erasing content (A20) never breaks
   one. Slices are inline: judging reads their roots, and a fail whose slices were only a digest would hide whether it
-  contradicts a pass (section 13 proposes formats §3 say so).
+  contradicts a pass (formats §3 says so, section 13).
 
 **Why the whole reach.** Judging needs absence. A decision is open only if no fail, veto or obligation closes it; an
 event is full only if no cut drops it and its chain hasn't branched; a block is matched only if no other first report
@@ -176,9 +180,9 @@ its certificate is empty, and setting anyone apart would change nothing (A197).
 
 - **First reports.** One that names no proposal, by null or by naming an event that isn't one, has null for its proposal
   and both judgments. One that names a proposal of another commons names it, and has null for both judgments: it is
-  unmatched, no judgment of it is made, here or at the pin, and it needs no kernel version (section 13 proposes
-  verdicts §6 say so). Otherwise its first judgment is its own, made in its own reach, and its second is the first pin's
-  where verdicts §6 judged it again with rulings, null where it didn't. Each is a whole judgment, both halves made in the
+  unmatched, no judgment of it is made, here or at the pin, and it needs no kernel version (verdicts §6, section 13).
+  Otherwise its first judgment is its own, made in its own reach, and its second is the first pin's where verdicts §6
+  judged it again with rulings, null where it didn't. Each is a whole judgment, both halves made in the
   same set. Where the pin judged it again only bare, or the bare line's re-judgment differs, that shows in the bare
   status alone, which reads the bare line's re-judgment.
 - **Bare status.** A first report is matched bare when it names a proposal of that commons whose change is exactly the
@@ -354,7 +358,7 @@ Deterministic CBOR, strictly read, as formats §1. A proof isn't signed: its eve
 ```
 proof      = { 0: 1, 1: genesis, 2: [+ event-id], 3: [* event], 4: question, 5: answer, ? 6: [+ event-id] }
 genesis    = bytes                                genesis's encoding (formats §9); its digest is the ledger id
-event      = [ 0, body, signature ]               exactly as on the wire (formats §1); 0 is the event type
+event      = [ 1, body, signature ]               exactly as on the wire (formats §1); 1 is the event's type number
 question   = [0, commons, block-id]               status
            / [1, proposal-id]                     decision
            / [2, verdict-id]                      truth
@@ -413,7 +417,7 @@ hold its line (section 5) and a limit on size. It checks a proof in this order. 
 refusal; within a step, the checks are in the order written.
 
 1. **Read** the proof strictly: one encoding, known keys, key 0 equal to 1, genesis as bytes, anchors 1 to 64 and the base
-   non-empty, each rising and none twice, every event `[0, bytes, bytes]`, the question one of section 7's forms, every
+   non-empty, each rising and none twice, every event `[1, bytes, bytes]`, the question one of section 7's forms, every
    anchor, base entry and id the question names, a status's block id and a seat's block included, a digest of a hash the
    kernel knows, and the answer of section 7's five parts. Otherwise `malformed` (A191). A result that doesn't
    fit its question can't equal the one computed, and is refused at step 12. Then, more events than its limit:
@@ -423,12 +427,12 @@ refusal; within a step, the checks are in the order written.
 3. **Order and bodies.** The events' ids, each `H(PAE(event type, body))`, rise strictly. Otherwise `not-canonical`. Every
    body reads strictly as one event, with exactly the fields of its kind, each of its type (formats §1, §3 rule 1 and
    §6): `seen` rising, none twice, a change's names rising, none twice (formats §5), and every id a digest of a hash the
-   kernel knows. A block's outside id is bytes, not an id, and isn't read as one (formats §6, A213). Otherwise
-  `not-an-event`, naming the lowest such id (A188). That is what the bytes alone show. Whatever
-   needs another event, such as a verdict's proposal, a set-aside's target or formats §3 rule 6, is admission's (step
-   8). A kind the kernel doesn't know reads as any strict CBOR, and refers to nothing but what its envelope names
-   (formats §3).
-4. **Ledger.** Every event's `ledger` is the ledger id. Otherwise `other-ledger`.
+   kernel knows, the event's `ledger` included (A315). A block's outside id is bytes, not an id, and isn't read as one
+   (formats §6, A213). Otherwise `not-an-event`, naming the lowest such id (A188). That is what the bytes alone show.
+   Whatever needs another event, such as a verdict's proposal, a set-aside's target or formats §3 rule 6, is
+   admission's (step 8). A kind the kernel doesn't know reads as any strict CBOR, and refers to nothing but what its
+   envelope names (formats §3).
+4. **Ledger.** Every event's `ledger`, a digest by step 3, is the ledger id. Otherwise `other-ledger`.
 5. **Base.** Every base id is an event the checker holds. Otherwise `no-base`.
 6. **References.** Every reference of every event in the proof (formats §3: its `prev`, its `seen`, its grant unless that
    is a seat, every event its body names, and a charter verdict's `at`, formats §6) is to an event in the proof, or, for
@@ -513,8 +517,8 @@ kept.
   holding the reach can check it. So a lighter proof is a statement by those keys: worth having, and of the same kind as
   the trust a charter already states, but a different promise from foundations'.
 - **This draft takes the whole reach.** No event changes, and of blocks, judging and verdicts only one rule does here: a
-  report naming another commons' proposal is judged nowhere (section 13). Two others, that a bare result reads the
-  blocks below bare and the charter line bare, were judging's own faults, and are made there (judging §4). The kernel already computes every part of
+  report naming another commons' proposal is judged nowhere (verdicts §6, section 13). Two others, that a bare result
+  reads the blocks below bare and the charter line bare, were judging's own faults, and are made there (judging §4). The kernel already computes every part of
   every answer (`View::status`, `marks`, `rejudged`, `judge`, `certified`, `permits` and `level`, and `Ledger::truth`);
   standing, the bare status, a landing's finality and a truth's judged decision are new combinations of what it has. The
   bare line is new: a second reading of the line, and of what reads it, with every waiver and set-aside left out.
@@ -592,46 +596,59 @@ who never signed; O16 — hard cases say "unknown".
 - **Retiring an algorithm** (formats §2, not built) will be the first place a proof rests on a commitment: what came
   before the retiring block stands on its word, which is the charter's decision. Proofs across one are designed with it.
 
-## 13. Edits proposed to other documents
+## 13. Edits made to other documents
 
-None of these is made in this draft.
+Drafts 1 to 14 proposed these, and draft 15 makes them, but for the event's type number, which formats and the kernel
+already fix at 1 (section 7): foundations draft 3, verdicts draft 24, formats draft 11, blocks draft 5, judging draft 19
+for item 5's model, the constitution, decisions, scenarios and the README.
 
-1. **Foundations §6**, the last paragraph: "A **proof** is the reach of an event, whole: the block, its certificate, the
-   grants behind each signature and every event the judgment relied on, each named by hash by another back to that event.
-   Anyone holding the genesis hash can check it without the ledger ([proofs](proofs.md))."
-2. **Foundations §2,** guarantee 7, now reads "...with what it would have been, or that the record can't say", by the
-   owner's decision (P116, made). Every proof's answer that rulings can change carries the marks and the bare result,
-   through the charter too, or null where the record can't say.
-3. **Verdicts §9,** the "Proofs" item: "Settled in [proofs](proofs.md). A proof is its reach, whole. t verdicts with their
-   grants and paths can't show marks, co-reports or cuts complete, so they are testimony by t judges, not a proof." The
-   status line's "Out of this draft... proofs and checking without the ledger" points to it.
-4. **Verdicts §5:** "A proof carries a part of it: t of them, with t disjoint paths" becomes "A proof's answer names it
+1. **Foundations §6,** the last paragraph, now reads: "A **proof** is the reach of an event, whole: the block, its
+   certificate, the grants behind each signature and every event the judgment relied on, each named by hash by another
+   back to that event. Anyone holding the genesis hash can check it without the ledger ([proofs](proofs.md))."
+2. **Foundations §2,** guarantee 7, reads "...with what it would have been, or that the record can't say", by the
+   owner's decision (P116, made before draft 15). Every proof's answer that rulings can change carries the marks and the
+   bare result, through the charter too, or null where the record can't say.
+3. **Verdicts §9,** the "Proofs" item, now reads: "Settled in [proofs](proofs.md). A proof is its reach, whole. t
+   verdicts with their grants and paths can't show marks, co-reports or cuts complete, so they are testimony by t
+   judges, not a proof." The status line's "Out of this draft" no longer lists proofs and checking without the ledger,
+   and points here.
+4. **Verdicts §5:** "A proof carries a part of it: t of them, with t disjoint paths" is now "A proof's answer names it
    (proofs §3)".
-5. **Verdicts §6,** first reports: "A first report naming a proposal of another commons is unmatched. No judgment of it
-   is made, in its own reach or at its pin; it adds no marks, and it is never held. It still names a proposal, so its
-   block isn't `uncertified`." The kernel judges such a report today, and its block's marks can hold that judgment's.
-6. **Constitution,** "Strength is stated": "Every proof names the charter in force, whose root is the constitution's hash,
-   and lets its checker compute this summary."
-7. **Decisions,** P11: "The kernel reports a constitution's strength, and every proof lets its checker compute it."
-8. **Formats:** a type, `application/vnd.ratchet.proof.v1+cbor`, beside the others; in §1, the event's type number, 0;
-   in §3, "Only reasons, slices, manifest entries and unknown kinds may be digests" loses "slices", since judging reads
-   their roots; in §10, a row for `research/proofs/model.py`. Formats draft 5 has made two others: an outside id isn't an
-   id, and the stale `ending` form in §4 is gone; and says that a seat is one digest on the wire. Draft 6 says a seat
-   resolves from the event's own reach; draft 7 drops draft 6's reading of evidence's slices by range on the bare line,
-   since bare reads every event as made; draft 8 says that evidence that read nothing a ruling changed is read on the
-   version its `at` names on the bare line; draft 9 says that, bare, a base or head that is a block event names the
-   block it reports; draft 10 that it is one bare by what the evidence's own reach holds.
+5. **Verdicts §6,** first reports, gains: "A first report naming a proposal of another commons is unmatched. No
+   judgment of it is made, in its own reach or at its pin; it adds no marks, and it is never held. It still names a
+   proposal, so its block isn't `uncertified`." This is the one rule among these edits. The verdicts model now judges
+   such a report nowhere, as this model's copy alone did, and the judging model leaves it out of a block's marks and
+   closure; A314 pins it in both, and in the verdicts vectors (P158). Judged on the other commons' chain at the report's
+   height, the judgment has a version wherever that chain has a block below that height, so it can be open and marked:
+   the mutants draft 4 deleted as equivalent, such a report judged again at its pin or marking its block, weren't, and
+   are the verdicts and judging models' now, caught by A314. The kernel now judges such a report nowhere too, and agrees
+   on the vectors; before, it marked the block with that judgment's marks, judged it again at its pin, and held it under a
+   version it lacked ([verdicts](verdicts.md) §12).
+6. **Constitution,** "Strength is stated": "A proof carries the constitution's hash and this summary" is now "Every
+   proof names the charter in force, whose root is the constitution's hash, and lets its checker compute this summary".
+7. **Decisions,** P11, now reads: "The kernel reports a constitution's strength, and every proof lets its checker
+   compute it."
+8. **Formats:** the type `application/vnd.ratchet.proof.v1+cbor` beside the event's in §1, and the event's type number
+   there, 1, as the kernel's `WIRE_EVENT`, `vectors/events.json` and `vectors/check.py` have it (drafts 2 to 14 proposed
+   0); in §3, "Only reasons, slices, manifest entries and unknown kinds may be digests" loses "slices", since judging
+   reads their roots. That changes no refusal: the kernel reads a slice only as its five fields, and the models have no
+   form for a slice given as a digest. In §10, a row for `research/proofs/model.py`. Formats draft 5 made two others: an
+   outside id isn't an id, and the stale `ending` form in §4 is gone; and says that a seat is one digest on the wire.
+   Draft 6 says a seat resolves from the event's own reach; draft 7 drops draft 6's reading of evidence's slices by
+   range on the bare line, since bare reads every event as made; draft 8 says that evidence that read nothing a ruling
+   changed is read on the version its `at` names on the bare line; draft 9 says that, bare, a base or head that is a
+   block event names the block it reports; draft 10 that it is one bare by what the evidence's own reach holds.
 9. **Blocks §8:** "An outsider needs one block they trust, and can then check everything after it" gains "with proofs
    whose line holds it ([proofs](proofs.md) §5)".
-10. **Scenarios,** A49: "shown in every proof" becomes "computable from every proof".
-11. **README:** "Proofs... are designed to fit later" becomes "proofs are designed and modeled".
-12. **Blocks §5:** "Once a charter block on the line pins it or a block at a greater height, on any branch" becomes "pins
-    a block of its commons at its height or above, on any branch", as section 4, verdicts §6, the models and the kernel
-    read it. The two differ where a rival at the same height is pinned.
-13. **Formats §6,** the verdict row: a charter `at` "is a reference" gains "unless it is the ledger id"; and §3's "every
-    event its body names" gains "a manifest entry names events only in a charter proposal's `ended/` content".
+10. **Scenarios,** A49: "shown in every proof" is now "computable from every proof".
+11. **README:** "Proofs... are designed to fit later" is now "Proofs are designed and modeled".
+12. **Blocks §5:** "Once a charter block on the line pins it or a block at a greater height, on any branch" is now
+    "Once a charter block on the line pins a block of its commons at its height or above, on any branch", as section 4,
+    verdicts §6, the models and the kernel read it. The two differ where a rival at the same height is pinned.
+13. **Formats §6,** the verdict row: a charter `at` "is a reference" gains "unless it is the ledger id"; and §3's
+    "every event its body names" gains "a manifest entry names events only in a charter proposal's `ended/` content".
 
-Judging §4 (drafts 7 to 13) and verdicts (drafts 12 to 18) are edited already: a bare result reads the blocks below by
+Judging §4 (drafts 7 to 13) and verdicts (drafts 12 to 18) were edited before: a bare result reads the blocks below by
 their bare statuses and the charter line bare, a block has a bare status, an obligation's state can be none, an act has
 a bare answer, and every event is read as made, unknown bare where it read what a charter ruling changed (section 14).
 
@@ -640,6 +657,15 @@ a bare answer, and every event is read as made, unknown bare where it read what 
 Newest first. Each draft goes to an attacker's scripts and to a second implementation written from the text alone; each
 row is now a scenario or a check in `research/proofs/sim.py` that fails if the rule comes back. "Later" marks a fix that
 a later draft replaced.
+
+**Draft 14.** No attack. Writing the contract for a port (`research/proofs/dump.py`, section 15), from the text, the
+model and the kernel side by side, found three places where they said different things, which the owner settled:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| Section 7's event type number | Section 7 and its proposed edit to formats §1 said 0; formats named none, and the kernel's wire, `vectors/events.json` and `vectors/check.py` fix 1 | 1, as the kernel has it (section 7, formats §1) |
+| Step 3's "every id a digest", for the `ledger` field | The model's step 3 read the field only as text, so an event whose `ledger` isn't a digest was `other-ledger` at step 4; the text, and a kernel reading events strictly, say `not-an-event` at step 3. No vector held one | The text: not an event, named (A315), and the contract carries one |
+| A report naming another commons' proposal, judged nowhere | Only this model's copy of the verdicts model judged it nowhere; verdicts §6 hadn't been edited, so the verdicts model and the kernel judged such a report, marked its block with that judgment and held it under a version a kernel lacks. Draft 4 had deleted the mutants that tell this apart as equivalent, arguing the judgment has no version; it has one wherever the other commons has a block below the report's height | Verdicts §6 (draft 24) says it, and the verdicts and judging models do it (A314, P158). The kernel doesn't yet |
 
 **Draft 13.** Attacker, with the oracle and checks of its own, and the second implementation. Round 13 found no shared
 hole. The attacker found no ruling that alone flips a differing result missing from its mark, in 7,800 worlds that
@@ -910,7 +936,7 @@ Our own, while fixing them for draft 4:
 
 The ambiguities it listed are settled: the ledger id is no reference (A192); two proofs show a fork only where neither's
 charter in force is on the other's line; blocks §5's "a block at a greater height" against this text's "at its height or
-above", which the models and kernel read, is an edit proposed to blocks (section 13); step 3 reads what the bytes alone
+above", which the models and kernel read, is an edit made to blocks (section 13); step 3 reads what the bytes alone
 show, and the rest of formats §6 is admission's; standing's capabilities come as the grant lists them (A193); on another
 commons, content under an `ended/` name is a digest that names nothing (A196).
 
@@ -977,7 +1003,8 @@ charter, or of a block on another commons, is `no-subject` (Q16); a seat is in t
 at genesis is on every line (Q18); a result out of form is `differs` (Q19); `extra` comes before `missing` (Q21); the base
 may lie outside the reach and has no cap (Q22); genesis's adoption needs no version (Q23); held names the lowest version
 (Q24); a bad signature on a carried copy refuses the proof (Q25); a verdict whose proposal is missing is `missing` (Q26);
-"final" covers the whole status answer (Q27); the event type is 0 (Q28); a refused or held proof leaves nothing kept
+"final" covers the whole status answer (Q27); the event's type number is 1 (Q28; drafts 2 to 14 wrote 0, against
+formats and the kernel); a refused or held proof leaves nothing kept
 (Q29); and Q30's wording. The model choices, Q-M1 to Q-M10, concern its harness: claimed times are never read now (Q-M2),
 and the rest are outside the text.
 
@@ -1023,11 +1050,12 @@ has two verdicts, one of unknown currency, and a landing on a commons the bare c
 don't reach, or reach without changing a figure here. Draft 13's, on the same machine, came out as draft 12's but for
 four counts of mutated proofs, each moved by one or two, where a mark the closure adds or P154 drops changed what a
 mutated question or a smaller reach answers. Draft 14's, on the same machine, came out as draft 13's in every figure: it
-changes no rule.
+changes no rule. Draft 15's, on the same machine, came out as draft 14's in every figure but its scenarios': its one
+rule is verdicts', and changes nothing in these worlds, and no mutation here changes an event's ledger field.
 
 | Test | Result |
 | --- | --- |
-| Scenarios: A145 to A179, A186 to A197, A208 to A214, A218, A219, A221, A223, A225, A241 to A244, A258, A266, A271, A275, A276, A287, A291, A292, A302, A306 | 104 of 104 |
+| Scenarios: A145 to A179, A186 to A197, A208 to A214, A218, A219, A221, A223, A225, A241 to A244, A258, A266, A271, A275, A276, A287, A291, A292, A302, A306, A315 | 105 of 105 |
 | Honest proofs, two seeds of 300 worlds, each with a world for rulings below and one for rulings on the charter: 1,784 ledgers | 38,843, every one accepted with its answer: 9,294 statuses, 3,767 decisions, 1,775 truths, 895 acts, 8,940 levels, 7,020 grants, 7,152 reaches. 534 answers hold an obligation that binds one way only. A proof held 71% of the events on its line, taken over every proof |
 | The bare line in answers | 5,214 answers name the line's marks. 693 answers are on a line unknown bare, their version bare null, and 229 hold a judgment unknown bare; 98 decisions have a bare side unknown, where draft 8 gave 811, 317 and 119: a proposed version in doubt now holds its change (judging A269). Each names the line's marks, and each judgment unknown bare names a ruling. 250 decisions landed one way and not the other, or by two events. Draft 5 gave 323 versions and 61 levels that differ bare, which now are mostly null |
 | Honest proofs admitted again in a random order | 19,390, every one accepted with the same answer |
@@ -1037,14 +1065,15 @@ changes no rule.
 | Deltas | 783, each accepted, and refused without its base. 7,644 events, against 17,809 in their full proofs |
 | Proofs from another line | 16, each refused by a checker on this line and accepted by one with none |
 | Mutated proofs, by 15 kinds of change | 74,942, each also admitted in another order, with the same outcome and the same event named. 69,777 refused: 20,508 missing, 10,254 not canonical, 10,227 not an event, 7,133 differing, 5,824 extra, 5,266 no base, 5,203 another ledger, 4,136 no subject, 1,226 no anchor. 5,165 accepted, each stating exactly what the ledger says for its anchors and question; 3,659 of those differ from the honest proof, by a moved anchor, another question or a smaller reach |
-| Deliberately broken checkers caught | 89 of 89, two by random worlds alone. Draft 14 added none: it changes no rule, and the mutant that would widen the verdict gate is verdicts' (A311). Draft 13 added one, caught by its scenario: the bare certificate over the terms of the rule with rulings (A306); the closure's mutants are judging's and verdicts'. Draft 12 added one, caught by its scenario: a bare certificate unknown only where a voice has no verdict that counts (A291). Draft 11 added none: its changes are judging's and verdicts', and so are their mutants. Draft 10 added one, a disputed state answered as refuted, caught by A154 before A276. Draft 8 added one, caught by its scenario: a truth's judged decision read bare onto a block the bare chain doesn't hold (A266). Draft 7 added one, caught by its scenario: a bare certificate on an unknown line given as empty (A258). Draft 6 added seven, each caught by its scenario: an unknown bare result shown closed (A211), an unknown bare state shown as not binding and the version bare on an unknown line read as the line's (A241), an unknown bare status shown unmatched and a bare side whose landing is unknown judged where it stands (A244), and a standing or an act on an unknown line shown false bare (A242); three of those survived a first run, and A241 and A242 gained the checks that catch them. Nine of draft 5's were rewritten for null. Draft 5 added six: a decision that walks only the chain with rulings for its versions, which survived a first run and now has a scenario (A218), a status that needs only the first reports with rulings (A218), an act the same bare (A219), a side where it stands whose half with rulings sees the landing (A221), and a seat resolved from what the checker holds (A225); a sixth, a judgment's bare half needing no version, was deleted as equivalent, argued in `mutants.py`. Draft 4 added eight: an answer that doesn't show the line bare, a decision showing only its landing with rulings or naming no marks where its landings differ, a level shown the same bare, a grant never a reference, the root read from the body admission rewrote, and two that were then deleted. A first run left six alive: a seat read as genesis's (what was "a seat's block must be in the reach", retargeted since seats are digests) and a level shown the same bare now have scenarios (A174, A210); four were deleted as equivalent, argued in `mutants.py`: another commons' proposal judged again at the pin, or marking the block (judged at this commons' height it has no version, so it opens and marks nothing), a grant that names nothing read as a value (step 6 refuses it first), and a bare version a checker lacks not held (section 6). Of the earlier drafts', four changed nothing and were deleted, each argued in `mutants.py`, and eight that survived a first run have scenarios. Judging's and verdicts' mutants of the bare line are theirs (judging §11, verdicts §12), and draft 9 added none here: its changes are theirs, and so are their mutants |
+| Deliberately broken checkers caught | 89 of 89, two by random worlds alone. Draft 15 moved one out, another commons' proposal held, which is the verdicts model's now with the two draft 4 deleted, each caught there by verdicts A314; and added one, caught by its scenario: a ledger field that need only be text (A315). Draft 14 added none: it changes no rule, and the mutant that would widen the verdict gate is verdicts' (A311). Draft 13 added one, caught by its scenario: the bare certificate over the terms of the rule with rulings (A306); the closure's mutants are judging's and verdicts'. Draft 12 added one, caught by its scenario: a bare certificate unknown only where a voice has no verdict that counts (A291). Draft 11 added none: its changes are judging's and verdicts', and so are their mutants. Draft 10 added one, a disputed state answered as refuted, caught by A154 before A276. Draft 8 added one, caught by its scenario: a truth's judged decision read bare onto a block the bare chain doesn't hold (A266). Draft 7 added one, caught by its scenario: a bare certificate on an unknown line given as empty (A258). Draft 6 added seven, each caught by its scenario: an unknown bare result shown closed (A211), an unknown bare state shown as not binding and the version bare on an unknown line read as the line's (A241), an unknown bare status shown unmatched and a bare side whose landing is unknown judged where it stands (A244), and a standing or an act on an unknown line shown false bare (A242); three of those survived a first run, and A241 and A242 gained the checks that catch them. Nine of draft 5's were rewritten for null. Draft 5 added six: a decision that walks only the chain with rulings for its versions, which survived a first run and now has a scenario (A218), a status that needs only the first reports with rulings (A218), an act the same bare (A219), a side where it stands whose half with rulings sees the landing (A221), and a seat resolved from what the checker holds (A225); a sixth, a judgment's bare half needing no version, was deleted as equivalent, argued in `mutants.py`. Draft 4 added eight: an answer that doesn't show the line bare, a decision showing only its landing with rulings or naming no marks where its landings differ, a level shown the same bare, a grant never a reference, the root read from the body admission rewrote, and two that were then deleted. A first run left six alive: a seat read as genesis's (what was "a seat's block must be in the reach", retargeted since seats are digests) and a level shown the same bare now have scenarios (A174, A210); four were deleted as equivalent, argued in `mutants.py`: another commons' proposal judged again at the pin, or marking the block (judged at this commons' height it has no version, so it opens and marks nothing; wrong wherever the other commons has a block below that height, and since draft 15 the verdicts and judging models' mutants, caught by A314), a grant that names nothing read as a value (step 6 refuses it first), and a bare version a checker lacks not held (section 6). Of the earlier drafts', four changed nothing and were deleted, each argued in `mutants.py`, and eight that survived a first run have scenarios. Judging's and verdicts' mutants of the bare line are theirs (judging §11, verdicts §12), and draft 9 added none here: its changes are theirs, and so are their mutants |
+| The contract for a port: `research/proofs/dump.py 30 1` writes `vectors/proofs.json` and `proofs-answers.json` | Every proof the scenarios check and every one `sim.py 30 1` hands a checker, 12,142 in 170 worlds, each written as another implementation builds it from its own copy of the world (anchors, question and base by event, the events carried, a few named changes to bytes, the answer as its prover gives it or as a value) and checked again by the model from that alone, with the outcome: none checks otherwise. 446 random mutations of a kind or a body leaf, which only the model's own values can say, are left out |
 
 **What the model simplifies,** so a kernel's own tests must cover it:
 
 | Rule | The model |
 | --- | --- |
 | Bytes, encodings, signatures | An event is a Python value naming events by id, its id a digest of it, its signature a digest of the id with the signer's key, one per event, so promise 7's exception never arises. A share's key is fixed by its id |
-| Reading strictly | Step 3 checks each kind's fields, `seen`, at most 64 of them (P151), a change's names and that every id is a digest, 16 hex digits standing for one. After admission, an event whose encoding again differs from its bytes isn't one. The events the model's own worlds make are written with a change's names rising, as an encoder must |
+| Reading strictly | Step 3 checks each kind's fields, `seen`, at most 64 of them (P151), a change's names and that every id, the `ledger` field included, is a digest, 16 hex digits standing for one. After admission, an event whose encoding again differs from its bytes isn't one. The events the model's own worlds make are written with a change's names rising, as an encoder must |
 | Capabilities | Actions, not formats §4's rectangles, in the order the seat's entry or the share lists them |
 | Seats | One digest on the wire, of the charter block's id or the ledger id and the name, resolved from genesis and the charter blocks the checker has |
 | The bare line | Judging's model's, computed in a bare mode on the rebuilt events; the answer's bare version and line's marks come from it, and a value unknown there is null |
@@ -1052,6 +1081,6 @@ changes no rule.
 | Kinds the kernel doesn't know | The model knows none, and reads them as not an event |
 | Roots | Model contents hold event indices; a charter's root and a slice's root on the wire are over the entries with each event given by id |
 | Admission in any order | The rebuilt model admits each event after what it refers to, the lowest id first or at random; its indices are its own. The sim admits each honest proof again in a random order, and each mutated one, comparing the outcome and the event named |
-| Judging | The verdicts model's, on the rebuilt events, with section 13's change for a report naming another commons' proposal. The proofs model checks what a proof carries and what its checker does, not judging, which the other models check |
+| Judging | The verdicts model's, on the rebuilt events, a report naming another commons' proposal judged nowhere by it since verdicts draft 24 (section 13). The proofs model checks what a proof carries and what its checker does, not judging, which the other models check |
 | A non-charter verdict's `at` that is an event index | A value that names no block, as the bytes would be |
 | Answers | A decision's answer is tagged `landed` or `judged` where the bytes use 1 and 0 |

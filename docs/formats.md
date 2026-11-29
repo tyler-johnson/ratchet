@@ -1,8 +1,11 @@
 # Formats
 
-Status: draft 10. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
+Status: draft 11. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
 [verdicts](verdicts.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a
-ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
+ledger, attestations and proofs ([proofs](proofs.md)). There is no certificate kind. Section 10 says how it's checked.
+Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
+slices always inline, and which events a body names (section 3); and a charter verdict's `at` that is the ledger id,
+which is no reference (section 6).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -28,8 +31,11 @@ event type      = "application/vnd.ratchet.event.v1+cbor"
 signature       = Sign(key, PAE(type, body))
 ```
 
-On the wire an event is `[type-number, body, signature]`, with the body exactly as signed. A reader
-verifies, then decodes **those same bytes**. DSSE allows encodings other than its JSON envelope.
+On the wire an event is `[1, body, signature]`, 1 being the event's type number, with the body exactly as
+signed. A reader verifies, then decodes **those same bytes**. DSSE allows encodings other than its JSON envelope.
+
+**A proof** ([proofs](proofs.md) §7) travels as `application/vnd.ratchet.proof.v1+cbor`. It isn't signed: its
+events are, each as on the wire, and its answer is computed.
 
 **Ids:** `id = H(PAE(type, body))`. The signature is left out, since some schemes allow two valid
 signatures on one message. A **digest** is a byte string: the algorithm's number, then the hash. SHA-256
@@ -77,7 +83,7 @@ event = { 0: ledger-id, 1: kind, 2: under, 3: seq, 4: prev / null,
 | `under` | The grant this acts under: a seat or a share. **The grant names the key,** so the event doesn't |
 | `seq`, `prev` | One chain **per grant**, from 0, with no gaps |
 | `seen` | Latest events known from others. At most 64, in rising order, none twice. Leaving out what is implied is advice |
-| body | Kinds the kernel knows are inline, at most 64 KiB. Only reasons, slices, manifest entries and unknown kinds may be digests |
+| body | Kinds the kernel knows are inline, at most 64 KiB. Only reasons, manifest entries and unknown kinds may be digests. Slices are inline: judging reads their roots |
 | `claimed-time` | Never read by the kernel |
 
 A key with two grants has two chains, and revoking one leaves the other. Kinds are text. Unknown ones are
@@ -102,7 +108,8 @@ kernels can't disagree about it.
 Rule 4 is what makes equivocation visible. With gaps allowed, one chain could have two branches and no two
 events at one `seq`, and a share with a `max-events` ending could count backwards forever.
 
-**Reach.** An event reaches itself, its `prev`, its `seen`, its grant, and every event its body names.
+**Reach.** An event reaches itself, its `prev`, its `seen`, its grant, and every event its body names; a manifest
+entry names events only in a charter proposal's `ended/` content.
 Reach is fixed forever, because ids are hashes. **Everything below is computed inside some event's
 reach,** so there is never a question of what had happened "already".
 
@@ -208,7 +215,7 @@ root is a node of the tree.
 | `charter` | `{ 0: prev, 1: change, 2: root, 3: proposal-id / null, 4: { * commons => block-id } }`. `prev` is the charter block before, or the ledger id | `order` on every name of the charter |
 | `block` | `{ 0: commons, 1: height, 2: prev-block-id, 3: change, 4: root, 5: outside-id / null, 6: proposal-id / null }` | `order` on every name of that commons |
 | `share`, `unshare` | Section 4 | Section 4 |
-| `verdict` | `{ 0: proposal-id, 1: at, 2: rule-digest / null, 3: kernel-version, 4: result }`, no other key. 4 is 0 open or 1 closed. `at` is, for a charter proposal, the charter block that last changed an entry, or the ledger id, and is a reference; otherwise a block id of the proposal's commons, or the ledger id, and not a reference. 2 is the digest of the `rule/<commons>` entry. 3 is a uint. It isn't an event if 0 isn't a proposal, or if any of this fails. A charter `at` that isn't a charter block that changed an entry, or another `at` not on the chain, makes it false, not a non-event ([verdicts](verdicts.md) §2) | `verdict` on each changed name |
+| `verdict` | `{ 0: proposal-id, 1: at, 2: rule-digest / null, 3: kernel-version, 4: result }`, no other key. 4 is 0 open or 1 closed. `at` is, for a charter proposal, the charter block that last changed an entry, or the ledger id, and is a reference unless it is the ledger id; otherwise a block id of the proposal's commons, or the ledger id, and not a reference. 2 is the digest of the `rule/<commons>` entry. 3 is a uint. It isn't an event if 0 isn't a proposal, or if any of this fails. A charter `at` that isn't a charter block that changed an entry, or another `at` not on the chain, makes it false, not a non-event ([verdicts](verdicts.md) §2) | `verdict` on each changed name |
 | `certificate` | None: a certificate is computed from verdicts ([verdicts](verdicts.md) §5) | |
 | `attest` | Not built yet. There is no `manifest` kind: every manifest judged is a block's, or a base plus a change ([judging](judging.md) §3) | |
 
@@ -319,6 +326,7 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | `research/blocks/model.py` | The rules of [blocks](blocks.md) and sections 3 and 4, small enough to read. `sim.py` grows worlds and attacks them; `mutants.py` breaks it rule by rule |
 | `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, `oracle.py`, which checks bare against the worlds with every ruling inert, worlds with verdicts included, and `dump.py`, which writes its scenarios, random worlds and worlds for rulings on the charter, and its answers, as JSON. A bare value the record can't say is `"unknown"` there |
 | `research/verdicts/model.py` | The rules of [verdicts](verdicts.md), on top of the judging model. The same four files; `dump.py` adds race worlds for what a pin sees, worlds for marks at a pin, worlds for rulings on the charter, and kernels that lack a version |
+| `research/proofs/model.py` | The rules of [proofs](proofs.md), on top of the verdicts model: a proof's bytes as Python values, the checker step by step, and every answer. `sim.py` attacks it, `mutants.py` breaks it rule by rule, and `dump.py` writes `vectors/proofs.json` and its answers, the contract for a port: worlds as the verdicts model's dump gives them, forged events as recipes, and each proof's outcome. No kernel test reads them yet |
 | A second model | Written from the text alone by someone who never saw the first, four times over as the text changed |
 | `crates/kernel` | Must give the models' answers on their worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs` and `verdicts.rs` compare them; `judging_cases.rs` and `verdicts_cases.rs` cover what the models can't express |
 | `vectors/check.py` | Reads what the Rust writes with its own CBOR, hashing, curve arithmetic and tries: every kind, definitions and their ids, rules, and slice roots |
@@ -328,7 +336,7 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | Before judging, kernel against the blocks model: 3,000 worlds, 174,365 events, every refusal, line, chain, halt, status and open decision | 0 differences, in 632,618 levels. That comparison, on the decisions judging replaced, is retired; the judging worlds below are grown from the same model |
 | Kernel against the judging model: the 89 hand-built scenarios as 97 worlds, and 3,000 random ones, 172,780 events, every refusal, line, chain, halt, status and level, and every judgment where we stand, at each landing and at each charter block: each obligation's state, bare state and mark, and the decision both ways | 0 differences, in 70,063 judgments, 47,948 obligation states and 367,889 levels. 104 geneses refused by both. 49 proposals landed by several first reports naming them, each judged by the lowest real id |
 | Kernel against the verdicts model: 6,047 worlds, 241 of them from scenarios, then random, race and mark worlds, 1,314 on a kernel lacking a version: everything judging compares, and which bytes are events or held, every verdict's truth, statuses with `held`, judged decisions, the verdicts each `certified` term counts, every re-judgment at a first pin, block marks and acts | 0 differences, in 165,655 judgments, 35,354 verdicts, 31,896 of them counted, 3,016 re-judgments at a pin, 1,011 block marks and 156,366 acts |
-| Kernel against judging draft 18's and verdicts draft 23's models: their vectors, the worlds the model builds for the kernel's tests, and the larger sets of [judging](judging.md) §11 and [verdicts](verdicts.md) §12, 19,497 worlds, each query's view first asked every proposal at other heights | 0 differences, in 527,174 events, 410,724 judgments, 1,171,605 levels, 16,152 verdicts, 15,780 of them counted, and 240,770 acts; 58,854 bare values unknown. The same on round 13's nesting worlds, the attacker's 3,768 and draft 23's 600 |
+| Kernel against judging draft 19's and verdicts draft 24's models: their vectors, the worlds the model builds for the kernel's tests, and the larger sets of [judging](judging.md) §11 and [verdicts](verdicts.md) §12 regenerated with these models, 19,526 worlds, each query's view first asked every proposal at other heights | 0 differences, in 527,561 events, 410,964 judgments, 1,171,704 levels, 16,170 verdicts, 15,947 of them counted, and 241,233 acts; 58,970 bare values unknown. A first report naming another commons' proposal is judged nowhere (verdicts §6, P158), where the draft 23 kernel differed on 9 values of A314's worlds. Against judging draft 18's and verdicts draft 23's models, 19,497 worlds, the draft 23 kernel gave 0 differences in 527,174 events, 410,724 judgments and 240,770 acts, and the same on round 13's nesting worlds, the attacker's 3,768 and draft 23's 600 |
 | What the judging model can't express: regional `rule/waive` and the two who may waive each charter obligation, regional capabilities in citing, slices on real tries in both views and over prefixes, lowest id as bytes, and the bytes and refusals of every new kind | Each a case in `judging_cases.rs` |
 | What the verdicts model can't express: the bytes of a verdict, the `certified` term, the `kernel` entry and genesis's list of versions, `verdict` on each changed name, a charter `at` as a reference, rule digests of real content, and a kernel that holds what it can't judge | Each a case in `verdicts_cases.rs` |
 | Mutated kernel: `judge.rs`, `adopt.rs`, `flow.rs` and `rule.rs`, 389 mutants (`cargo mutants`) | 4 survive, each changing nothing we could find: an exclusive bound made inclusive where the loop then stops the same, a pre-filter whose test is made again, two bits that never overlap, and a flow mutant that agrees with the fewest cutting voices on 400 random graphs. Eight others survived the first run and now have cases |
@@ -337,6 +345,7 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | Mutated kernel, the port to judging draft 16 and verdicts draft 21: 25 mutants of the changed code, applied by hand, the verdicts model's surviving mutant's counterpart among them | 18 caught by the vectors; the larger sets catch one more; 6 survive, none argued equivalent, each with the world that would catch it; listed in [judging](judging.md) §11 and [verdicts](verdicts.md) §12 |
 | Mutated kernel, the port to judging draft 17 and verdicts draft 22: 40 mutants of the changed code, applied by hand, the last port's three survivors the attacker argued equivalent among them | 23 caught by the vectors, draft 21's survivor among them; the larger sets and the attack's worlds catch three more; 14 survive, five equivalent, the last port's three among them, and nine no world reaches, each named in [judging](judging.md) §11 and [verdicts](verdicts.md) §12 |
 | Mutated kernel, judging draft 18 and verdicts draft 23: the nine of the last port's survivors no world reached, re-run | 5 caught, four by the vectors' new worlds and one by the test's asking other heights first; 4 equivalent, as the attacker argued; listed in [judging](judging.md) §11 |
+| Mutated kernel, the port to judging draft 19 and verdicts draft 24: 9 mutants of the change, applied by hand | 6 caught by the vectors; 3 survive the larger sets too: one equivalent and two no world reaches, each with the world that would catch it; listed in [judging](judging.md) §11 |
 | Second model against model, draft 4 text: 2,000 worlds, 14,390 queries | Differences only where the text was unclear, and fixed |
 | Model's promises under attack by every ended and revoked key on a line, colluding, on any line | 0 failures in 15,000 worlds |
 | Deliberately broken models caught | 84 of 86, 14 of them only by hand-built scenarios. The other two change nothing, each argued in `research/blocks/mutants.py` |

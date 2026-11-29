@@ -2011,6 +2011,10 @@ impl<'a> View<'a> {
         let record = l.record(ev)?;
         let (p, below, line, stored) = match &record.event.body {
             Body::Block(report) => {
+                // One naming another commons' proposal is judged nowhere (verdicts §6).
+                if l.names_other(report) {
+                    return None;
+                }
                 let p = report.proposal.and_then(|p| l.position(&p))?;
                 let height = usize::try_from(report.height).ok()?;
                 let valid = l.valid.get(&ev);

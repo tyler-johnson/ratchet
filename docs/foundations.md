@@ -1,6 +1,7 @@
 # Foundations
 
-Status: draft 2. Normative. Everything else is built on this.
+Status: draft 3. Normative. Everything else is built on this. Draft 3 says what a proof is (section 6), as
+[proofs](proofs.md) settles it.
 
 ## 1. What belongs in the kernel
 
@@ -194,8 +195,9 @@ who counts, are in [judging](judging.md). A veto counts only where the rule name
 [Verdicts](verdicts.md) makes these exact: a verdict's cut is its own reach, a certificate is computed from verdicts,
 and a block whose report names a proposal it has no certificate for is `unmatched`; one that names none is `uncertified`.
 
-A **proof** is the block, its certificate, the grants behind each signature and Merkle paths to the
-events relied on. Anyone holding the genesis hash can check it without the ledger.
+A **proof** is the reach of an event, whole: the block, its certificate, the grants behind each signature and
+every event the judgment relied on, each named by hash by another back to that event. Anyone holding the genesis hash
+can check it without the ledger ([proofs](proofs.md)).
 
 ## 7. Transport
 

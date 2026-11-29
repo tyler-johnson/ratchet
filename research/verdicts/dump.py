@@ -199,9 +199,9 @@ def answers(m,r,twin=None):
             c=m.line(R); q=dict(heads=x)
             if c is None: q['answer']=None; out['queries'].append(q); continue
         q['answer']=query(m,R,c); out['queries'].append(q)
-    for j in sorted(m.valid):                                     # every landing, judged where its report was made, its maker apart
-        p=m.E[j].body['proposal']
-        if p is not None and m.E[p] is not None and m.E[p].kind=='proposal':
+    for j in sorted(m.valid):                                     # every landing, judged where its report was made, its maker apart;
+        p=m.E[j].body['proposal']                                 # one naming another commons' proposal is judged nowhere
+        if p is not None and m.E[p] is not None and m.E[p].kind=='proposal' and not m.cross(j):
             R=m.reach[j]&~(1<<j); c=m.line(R); h=m.E[j].body['height']; o=maker(m,j)
             out['landings'].append(dict(report=j,proposal=p,height=h,judged=judged(m.judge(p,R,c,h,o)),decided=judged(m.judge(p,R,c,h,None,True)),certified=certs(m,p,R,c,h,o)))
     for n,c in sorted(m.blocks.items()):

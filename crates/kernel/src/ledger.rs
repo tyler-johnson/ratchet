@@ -468,6 +468,14 @@ impl Ledger {
         self.records.get(at)
     }
 
+    /// Whether a report names a proposal of another commons: it is unmatched and judged nowhere, in its
+    /// own reach or at its pin, so it adds no marks and is never held; it still names a proposal, so its
+    /// block isn't `uncertified` (verdicts §6).
+    pub(crate) fn names_other(&self, report: &Report) -> bool {
+        let named = report.proposal.and_then(|p| self.event(&p));
+        matches!(named.map(|e| &e.body), Some(Body::Proposal(p)) if p.commons != report.commons)
+    }
+
     pub(crate) fn charter(&self, at: usize) -> Option<&Charter> {
         self.charters.get(at)
     }
@@ -1909,10 +1917,12 @@ impl Ledger {
             let Some(p) = report.proposal.and_then(|p| self.position(&p)) else {
                 continue;
             };
+            // Another commons' proposal: judged nowhere.
             if !matches!(
                 self.record(p).map(|r| &r.event.body),
                 Some(Body::Proposal(_))
-            ) {
+            ) || self.names_other(report)
+            {
                 continue;
             }
             let Some(from) = path.iter().position(|c| *c == record.line) else {
@@ -2021,6 +2031,8 @@ impl Ledger {
             .proposal
             .and_then(|p| self.event(&p))
             .is_some_and(|e| matches!(e.body, Body::Proposal(_)));
+        // One naming another commons' proposal is judged nowhere, so it is never held.
+        let other = self.names_other(report);
         let ends = grant.ends_by_block(self);
         let ruled = (!ends)
             .then(|| {
@@ -2039,9 +2051,11 @@ impl Ledger {
                     named,
                     judgment: None,
                     closures: Default::default(),
-                    held: named && !self.judges_under(line),
+                    held: named && !other && !self.judges_under(line),
                 };
-                if let Some((p, same)) = naming {
+                if let Some((p, same)) = naming
+                    && !other
+                {
                     let place = (p, Some(height), maker, false, false);
                     let judged = (*view.judged_kind(place, Kind::Full)).clone();
                     valid.matched = same && judged.open;
@@ -2072,7 +2086,7 @@ impl Ledger {
                 block,
                 matched: Tri::False,
                 named,
-                held: named && !self.judges_under_as(line, true),
+                held: named && !other && !self.judges_under_as(line, true),
             };
             if let Some((p, same)) = naming
                 && same

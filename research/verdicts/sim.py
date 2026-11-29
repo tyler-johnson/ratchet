@@ -1205,6 +1205,37 @@ def scenarios(M=Model):
     ok('A313 a rival checkpoint on the charter block before the last, and a checkpoint on the last after it, an honest change with a set-aside that changes nothing between: past it, open, closed bare, naming the set-aside through the line\'s closure beside the own waiver; on the rival leaf, the waiver alone',
        None not in (cn,w,f,c3,z,Jf) and b.ch().at==c3 and len(m.leaves())==2 and m.inforce(m.blocks[cn]) is True and J['open'] and J['bare'] is False and J['mark']=={w,z}
        and Jf['open'] and Jf['bare'] is False and Jf['mark']=={z} and clean(b))
+    # A314 (proofs section 13's item 5, made in section 6): a first report naming a proposal of another commons. q on acts,
+    # whose block at height 1 gives it a version at main's height 2, with a waiver of its own obligation w; s0 reports main's
+    # block at height 2 naming q. Judged there q would be open, marked by w: no judgment is made, so the block is unmatched,
+    # not uncertified, bare too, with no marks, and q is carried out by nothing. Then the same report leaves out a charter
+    # block making main's rule certified(2), and a checkpoint pins it: no re-judgment, still no marks. And under kernel
+    # version 2, offered to a kernel that implements only 1: the report needs no judgment, so it isn't held, and its block
+    # is unmatched both ways where it was held
+    TA=ob('acts','',None,('test',))
+    def cross(pin,lack=False):
+        g=genesis(J4,{'charter':C1,'main':cert(1,C1),'acts':('all',C1,('met',))},[TA],more={'commons/acts':('commons',)})
+        b=Book(g,JS0.recorded(M)); m=b.m
+        if lack: b.charter(s2,[('kernel',None,('kernel',2))],s3)
+        a1=b.propose(s1,[('x0',None,1)],X='acts'); b.say(s1,a1,'approve'); b.evidence(s2,TA,'pass',a1,[]); la=b.land(s0,a1,X='acts')
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p)
+        q=b.propose(s1,[('x',None,1)],X='acts'); b.say(s1,q,'approve'); w=b.say(s3,q,'waive',ob=oid(TA)); keep=b.all()
+        if pin: b.charter(s3,[('rule/main',b.ch().state['rule/main'],('rule',cert(2,C1)))],s3)
+        r=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=keep)
+        cp=b.land(s2,None,change=[],X='charter') if pin else 0
+        k=m
+        if lack:
+            k=M(m.gen,[],{1},m.kernels)
+            for e in m.log: k.admit(e)
+        R=b.R(); ch=k.line(R); bid=k.valid[r][0] if r in k.valid else None; h=2; r0=m.reach[r]&~(1<<r)
+        Jq=m.judge(q,r0,m.line(r0),h,m.vo(m.seat_of(r)))                     # what judging it there would give
+        return (None not in (la,l,q,w,r,cp) and bid is not None and Jq['open'] and w in Jq['mark'] and k.valid[r][1] is False and k.valid[r][2] is True
+                and r not in k.unknown and k.status(R,'main',bid,ch)=='unmatched' and k.bstatus(R,'main',bid,ch)=='unmatched' and not k.block_marks(R,'main',bid,ch)
+                and not k.full_marks(R,'main',bid,ch) and not k.pin_judgments(k.reports(bid,h,R,'main',ch),'main',h,ch) and m.judge(q,R)['open'] and 'landed' not in m.judge(q,R)
+                and (lack or clean(b)))
+    ok('A314 a first report naming another commons\' proposal, which judged there would be open and marked by a waiver: unmatched, not uncertified, bare too, with no judgment and no marks, and the proposal carried out by nothing',cross(False))
+    ok('A314 the same report leaving out a charter block that makes the rule certified, at its pin: judged nowhere again, still no marks',cross(True))
+    ok('A314 under a version a kernel lacks: never held, its block unmatched both ways',cross(False,True))
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):

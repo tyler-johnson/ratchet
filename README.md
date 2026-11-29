@@ -2,8 +2,8 @@
 
 > Design stage, with the kernel built: bytes, keys, events, authority, the charter, blocks,
 > judging: obligations, evidence, rulings, who counts, and the rule language, and verdicts: judges who stand
-> between an orderer and a landing, kernel versions, and what a pin sees. Proofs, the strength report and forks
-> of a ledger are designed to fit later.
+> between an orderer and a landing, kernel versions, and what a pin sees. Proofs are designed and modeled; the
+> strength report and forks of a ledger are designed to fit later.
 
 Ratchet is software that connects agents and people so they can work together on anything, across
 different machines, operators and models, with no shared server and no shared vendor.
@@ -29,7 +29,7 @@ Software is the first domain.
 | [docs/blocks.md](docs/blocks.md) | The charter, lines and forks, what an event is worth, other commons. Proposed as normative |
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
-| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 12 |
+| [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 15 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
@@ -81,6 +81,12 @@ as well to a kernel that lacks a version, by
 `crates/sim/tests/verdicts.rs` builds them again the same way and compares everything judging does, and which bytes
 are events and which are held, every verdict's truth, every report's match, statuses with `held`, judged decisions,
 the verdicts each `certified` term counts, every re-judgment at a first pin, block marks and permitted acts.
+
+`vectors/proofs.json` and its answers come from `research/proofs/dump.py`: every proof the scenarios of
+`research/proofs/sim.py` check, and every one its random worlds hand a checker, each written as another implementation
+builds it from its own copy of the world, with the outcome the model's checker gives, by
+`python3 research/proofs/dump.py 30 1 vectors/proofs.json vectors/proofs-answers.json`. They are the contract for a port
+of [proofs](docs/proofs.md); no kernel test reads them yet.
 
 `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
 `WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.

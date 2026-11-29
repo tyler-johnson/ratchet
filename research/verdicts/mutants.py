@@ -57,7 +57,7 @@ M=[
 ("        return X in ch.pins and not s.chain(R,X,ch)[1]","        return X in ch.pins","an act is permitted on a halted commons"),
 ("        if 'order' not in g['acts'] or not g['sound']","        if not g['sound']","an act is permitted to a key without order"),
 (" or any(s.cuts(q,R,ch) for q in path): return False",": return False","an act is permitted to a revoked key"),
-("        if v and v[2] and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)","        pass","a report a kernel cannot judge is unmatched, not held"),
+("        if v and v[2] and not s.cross(n) and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)","        pass","a report a kernel cannot judge is unmatched, not held"),
 ('s.truth[j]=None; return None         # unknown here','s.truth[j]=False; return False         # unknown here','a verdict a kernel cannot judge is false'),
 # draft 4
 ('        lo=s.left_out(evs,X,h,ch)\n','        lo=False\n','a pin forgives a left-out change of the rule or version'),
@@ -162,6 +162,10 @@ jm("            if p is not None: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()
 # draft 23: the promise is single-ruling (P156): the verdict gate widened to any rule the line's charter blocks set,
 # which would name A311's waiver that matters only beside a line ruling
 ("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))) and (ch is UNKLINE or not any(cert(c) for c in s.path(ch))): return set()","verdict marks gated by any rule a charter block on the path sets"),
+# draft 24: a report naming another commons' proposal is judged nowhere, adds no marks and is never held (section 6, A314)
+("        if v and v[2] and not s.cross(n) and s.impl","        if v and v[2] and s.impl","a report naming another commons' proposal held"),
+("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue                 # another commons'","            if p is None or s.E[p].kind!='proposal': continue                 # another commons'","a report naming another commons' proposal judged again at its pin"),
+("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\n            r=s.reach[j]&~(1<<j); out|=marks(","            if p is None or s.E[p].kind!='proposal': continue\n            r=s.reach[j]&~(1<<j); out|=marks(","a report naming another commons' proposal marking its block"),
 ]
 # Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. Draft 20 makes every
 # verdict true but for its result add it, its states' marks included (P142).

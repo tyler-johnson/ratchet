@@ -95,9 +95,9 @@ would take to capture it, and says so plainly:
 - "If the owner's key is lost, nothing can change."
 - "One seat can set aside any evidence."
 
-It's a report and never a refusal. Adopting the text anyway is legitimate. **A proof carries the
-constitution's hash and this summary,** so someone outside can judge what the group's acceptance is
-worth.
+It's a report and never a refusal. Adopting the text anyway is legitimate. **Every proof names the
+charter in force, whose root is the constitution's hash, and lets its checker compute this summary,**
+so someone outside can judge what the group's acceptance is worth.
 
 ## Choices left to each constitution
 

@@ -163,9 +163,9 @@ def answers(m,r):
             status={X:{b:m.status(R,X,b,c) for b in m.chain(R,X,c)[0][1:]} for X in c.pins},bare={X:{b:m.bstatus(R,X,b,c) for b in m.chain(R,X,c)[0][1:]} for X in c.pins},levels={str(i):m.level(i,R,c) for i in bits(R)},
             judged={str(p):judged_here(m,p,R,c) for p in bits(R) if m.E[p].kind=='proposal'})
         out['queries'].append(q)
-    for j in sorted(m.valid):                                     # every landing, judged where its report was made
-        p=m.E[j].body['proposal']
-        if p is not None and m.E[p] is not None and m.E[p].kind=='proposal':
+    for j in sorted(m.valid):                                     # every landing, judged where its report was made;
+        p=m.E[j].body['proposal']                                 # one naming another commons' proposal is judged nowhere
+        if p is not None and m.E[p] is not None and m.E[p].kind=='proposal' and not m.cross(j):
             R=m.reach[j]&~(1<<j); out['landings'].append(dict(report=j,proposal=p,height=m.E[j].body['height'],judged=judged(m.judge(p,R,m.line(R),m.E[j].body['height']))))
     for n,c in sorted(m.blocks.items()):
         p=m.E[n].body['proposal']

@@ -624,6 +624,15 @@ def scenarios(P=model):
         lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
         ok('A306 the bare certificate over the bare rule\'s certified terms, %s; read off the rule with rulings, it is refused'%('a waiver having landed certified(1, met): empty, known' if case=='landed' else 'a waiver having landed met: the verdict, which with rulings no term counts'),
            None not in (cw,w,v,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][4:6]==want and b.check(lie)==('refused','differs'))
+    # A315 (section 8, step 3): the ledger field is an id, so an event whose ledger field isn't a digest is not an event,
+    # named at step 3, before step 4 reads the field; one whose field is a digest of another ledger is other-ledger at
+    # step 4. Each is the one change to an honest report, signed again by its own key
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p); pr=b.st(l,[l])
+    w,_=evs(pr)[m.ids[l]]; ck=P.Checker(m.lid); outs=[]
+    for led in (w[0]+'x',model.digest('another ledger')):
+        y=(led,)+w[1:]; yi=model.eid(y); Q=put(adding(without(pr,m.ids[l]),(y,model.sign('ks0',yi))),2,(yi,)); outs.append((ck.check(Q),ck.named,yi))
+    ok('A315 an event whose ledger field isn\'t a digest is not an event, named at step 3; one whose field is a digest of another ledger is other-ledger, at step 4',
+       acc(b.check(pr)) and outs[0][0]==('refused','not-an-event') and outs[0][1]==outs[0][2] and outs[1][0]==('refused','other-ledger'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

@@ -231,6 +231,9 @@ M=[
 ("        if s.unknown_ev(t,d): return s.bears(t,d,V) or bool(s.silences(t,d,carried))","        if s.unknown_ev(t,d): return s.bears(t,d,V)","bare, own rulings not of unknown evidence that only silences"),
 ("s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}\n        return","s.E[t].body['ob']==i for r in rs}\n        return","bare, own rulings put back of evidence anywhere"),
 ("s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}   # P154","s.E[t].body['ob']==i for r in rs}   # P154","with rulings, own rulings of evidence anywhere"),
+# draft 19: a report naming another commons' proposal is judged nowhere, so it adds no marks (verdicts section 6, A314)
+("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\n            r=s.reach[j]&~(1<<j); out|=set(","            if p is None or s.E[p].kind!='proposal': continue\n            r=s.reach[j]&~(1<<j); out|=set(","a report naming another commons' proposal marking its block"),
+("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\n            r=s.reach[j]&~(1<<j); out|=s.closure(","            if p is None or s.E[p].kind!='proposal': continue\n            r=s.reach[j]&~(1<<j); out|=s.closure(","a report naming another commons' proposal in its block's closure"),
 ]
 # Deleted for draft 17: draft 15's "a charter block's own rulings without set-asides of rulings on its proposal", whose
 # code went with line_rulings: a charter block's closure takes its own part from every_mark, whose "on" the mutant "the

@@ -1,7 +1,6 @@
-"""The rules of docs/proofs.md, draft 12: complete proofs, their bytes, and their checker. Built on
+"""The rules of docs/proofs.md, draft 15: complete proofs, their bytes, and their checker. Built on
 research/verdicts/model.py, loaded as it is into a private copy (which loads the judging and blocks models the same way),
-so nothing there changes. Some of its rules are taught here, in this copy only, as the bytes have them: a report naming
-another commons' proposal is judged nowhere (proofs section 13 proposes it for verdicts section 6); a vouch's seat is no
+so nothing there changes. Some of its rules are taught here, in this copy only, as the bytes have them: a vouch's seat is no
 reference, and a seat whose block isn't here is a value; a manifest's root, on the wire, names events by id, as a trie
 of real digests does; content under an ended/ name on another commons than the charter names nothing; and a change's
 names rise, as an encoder writes them.
@@ -138,7 +137,7 @@ def reads_wire(pool,x):
     is admission's (step 8)."""
     if not(isinstance(x,tuple) and len(x)==8): return False
     led,kind,u,seq,prev,seen,b,_=x                                    # the claimed time, x[7], is never read
-    if not isinstance(led,str) or kind not in NEEDS or not isinstance(b,dict): return False
+    if not is_digest(led) or kind not in NEEDS or not isinstance(b,dict): return False   # the ledger field is an id: a digest
     if not isinstance(u,str): return False
     if not isinstance(seq,int) or isinstance(seq,bool) or seq<0 or prev is not None and not isinstance(prev,str): return False
     if not isinstance(seen,tuple) or not all(isinstance(y,str) for y in seen) or list(seen)!=sorted(set(seen)) or len(seen)>64: return False   # rising, none twice, at most 64 (formats section 3)
@@ -232,25 +231,6 @@ class Model(V.Model):
         if s.deem and s.E[p].body['commons']=='charter': return True           # held_version: only the decision deemed open
         return super().open(p,R,ch,below)
     def rr(s,M,lo,hi,view): return root_of({n:(idval(s,n,d) if view=='full' else True) for n,d in M.items() if J.inr(n,lo,hi)})
-    # a report naming another commons' proposal: unmatched, judged nowhere, never held
-    def cross(s,j):
-        p=s.E[j].body['proposal']
-        return p is not None and s.E[p].kind=='proposal' and s.E[p].body['commons']!=s.E[j].body['commons']
-    def world_block(s,n):
-        v=super().world_block(n)
-        if v and n in s.unknown and s.cross(n): s.unknown.discard(n)
-        return v
-    def pin_judgments(s,evs,X,h,ch,kind='full'): return super().pin_judgments([j for j in evs if not s.cross(j)],X,h,ch,kind)
-    def block_marks(s,R,X,b,ch=None,kind='full',every=False):
-        ch=ch or s.line(R); h=len(s.back(b))-1; evs=[j for j in s.reports(b,h,R,X,ch) if not s.cross(j)]; out=set()
-        marks=lambda J: s.closure(J) if every else set(J['mark'])
-        for j in evs:
-            p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal': continue
-            r=s.reach[j]&~(1<<j); out|=marks(s.rjudge(p,r,s.line(r),h,j,kind))
-        for _,Jp in s.pin_judgments(evs,X,h,ch,kind):
-            if Jp not in (None,'held'): out|=marks(Jp)
-        return out
     def lowest(s,js): return min(js,key=s.ids.__getitem__)                         # the lowest id, as bytes
     def judge(s,p,R,ch=None,below=None,orderer=None,stripped=False,here=False):
         ch=ch or s.line(R); out=super().judge(p,R,ch,below,orderer,stripped,here)

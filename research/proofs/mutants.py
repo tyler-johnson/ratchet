@@ -60,8 +60,8 @@ M=[
 ("    else: res=bool(sub(q[1]))","    else: res=True","every event in every reach"),
 ("and not any(m.cuts(q,R,ch) for q in path) \\","\\","standing ignores cuts"),
 (' and m.branch(g,R,ch) is None and not m.phantom(path[0])',' and not m.phantom(path[0])','standing ignores a branch'),
-# a report naming another commons' proposal
-("        if v and n in s.unknown and s.cross(n): s.unknown.discard(n)\n","","another commons' proposal held"),
+# a report naming another commons' proposal (held, judged again or marking its block: the verdicts and judging models'
+# mutants since draft 15, caught by A314)
 ("        if not on_commons(m,j,X): reps.append((I(j),I(p),None,None)); continue","        if not on_commons(m,j,X): reps.append((I(j),None,None,None)); continue","another commons' proposal named as none"),
 # a vouch's seat
 ("    elif kind=='vouch': b['seat']=g(b['seat'],False)","    elif kind=='vouch': b['seat']=g(b['seat'],True)","a vouch's seat a reference"),
@@ -111,13 +111,15 @@ M=[
 ("    if X!='charter' and not m.on_bare_chain(v): return","    if False: return","a truth's judged decision read bare onto a block the bare chain doesn't hold"),
 # draft 10
 ("    code=lambda x: None if x is None else 5 if x is UNK else STATE.index(x)","    code=lambda x: None if x is None else 5 if x is UNK else STATE.index('refuted' if x=='disputed' else x)","a disputed state answered as refuted"),
+# draft 15: the ledger field is an id, read at step 3
+("    if not is_digest(led) or kind not in NEEDS","    if not isinstance(led,str) or kind not in NEEDS","a ledger field need only be text"),
 ]
 # Deleted for draft 5, argued: a judgment's bare half needing no version of its own (a version in force bare is one the
 # line was under with rulings until a change of version not in force bare, judged under it, so wherever the bare half's
 # version is lacking the half with rulings lacks one too; section 6).
-# Deleted for draft 4, each argued: another commons' proposal judged again at the pin, or marking the block (judged at
-# this commons' height it has no version, so it opens nothing and adds no marks; the filters keep the text's "judged
-# nowhere"); a grant that names nothing read as a value (step 6 refuses it as missing before anything is decoded); and a
+# Deleted for draft 4, each argued: another commons' proposal judged again at the pin, or marking the block (argued: judged
+# at this commons' height it has no version; wrong where the other commons has a block below that height, A314, and since
+# draft 15 the verdicts and judging models' mutants); a grant that names nothing read as a value (step 6 refuses it as missing before anything is decoded); and a
 # bare version a checker lacks not held (section 6: one in force only bare is always implemented once the reach admits).
 # Deleted as equivalent, each argued:
 # - A carried copy stored over the one the checker holds: the model has one signature per id, so the copies are equal.

@@ -1,7 +1,10 @@
 # Blocks and the charter
 
-Status: draft 4. Proposed as normative. Draft 1 chose between rival charters by counting votes, and a review
+Status: draft 5. Proposed as normative. Draft 1 chose between rival charters by counting votes, and a review
 broke all its promises. Draft 2 stopped choosing, and two more rounds closed smaller holes. Section 9 lists them.
+Draft 5 makes two edits [proofs](proofs.md) §13 asked for: first reports are fixed by the first charter block that pins
+a block of their commons at their height or above, as the models and the kernel read it (section 5), and an outsider
+checks what follows a trusted block with proofs (section 8).
 The bytes are in [formats](formats.md).
 
 ## 1. Promises
@@ -133,9 +136,9 @@ built on it. A block backed but for revocations that aren't firm is a rival, and
 - **One bad orderer can halt it,** until the charter pins and removes them. It can't change what's pinned.
 
 **First reports** of a block are the valid, full events for it that hadn't seen another valid, full event for it.
-Once a charter block on the line pins it or a block at a greater height, on any branch, they're the ones in the first such block's reach,
-itself left out, judged there, and don't change again. Before, they're those in R. A revocation that isn't firm
-doesn't remove one.
+Once a charter block on the line pins a block of its commons at its height or above, on any branch, they're the ones
+in the first such block's reach, itself left out, judged there, and don't change again. Before, they're those in R. A
+revocation that isn't firm doesn't remove one.
 
 **Status.** A block is `matched` if it has first reports and all of them were matched; `uncertified` if it has
 some and none named a proposal; and `unmatched` otherwise. A report is matched when it names a proposal for
@@ -183,7 +186,8 @@ fork, redo lost work only from an event that cites the true line's charter block
 ## 8. What's given up, and what's left
 
 - **Which line is the group's is something you know,** not something computed. A newcomer learns it from
-  whoever admits them. An outsider needs one block they trust, and can then check everything after it. Shown
+  whoever admits them. An outsider needs one block they trust, and can then check everything after it with proofs
+  whose line holds it ([proofs](proofs.md) §5). Shown
   two lines, the kernel can say how many seats went on along each, as information.
 - **Whoever may order the charter can fork it.** So give `order` there to few keys, best to one at a time, or
   use a transport that takes one winner. Two honest orderers who don't see each other also make a fork. In the

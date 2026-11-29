@@ -1109,6 +1109,20 @@ def scenarios(M=Model):
     x=b.say(s0,u,'set-aside'); w=b.say(s3,p,'waive',ob=oid(O7)); m=b.m; J=b.judge(p)
     ok('A307 bare, a set-aside of evidence unknown bare that could silence a pass carried here only through its version in doubt: no own ruling with rulings, one put back, so the state, met and unknown bare, names it beside the waiver',
        None not in (B9,k,u,x,w) and m.bare_call(m.unknown_ev,u,T) and not m.bare_call(m.unknown_ev,k,T) and not m.touches(u,T,p,b.R(),J['V']) and J['states'][oid(T)][:3]==('met',UNK,{w9,x}) and J['open'] and J['bare'] is False and J['mark']=={w9,x,w} and inert_ok(b))
+    # A314's judging world (verdicts section 6): a first report naming a proposal of another commons. q on acts, whose
+    # block at height 1 gives it a version at main's height 2, with a waiver of its own obligation; s0 reports main's block
+    # at height 2 naming q. Judged there q would be open, marked by the waiver; it is judged nowhere, so the block,
+    # unmatched both ways and not uncertified, has no marks and its closure none, and q is carried out by nothing
+    TA=ob('acts','',None,('test',)); C1=('count','approve',ALL,1,())
+    b=BookR(genesis(seats,{'charter':C1,'main':C1,'acts':('all',C1,('met',))},[TA],more={'commons/acts':('commons',)})); m=b.m
+    a1=b.propose(s1,[('x0',None,1)],X='acts'); b.say(s1,a1,'approve'); b.evidence(s2,TA,'pass',a1,[]); la=b.land(s0,a1,X='acts')
+    p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p)
+    q=b.propose(s1,[('x',None,1)],X='acts'); b.say(s1,q,'approve'); w=b.say(s2,q,'waive',ob=oid(TA))
+    r=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=root_of({'a':1,'b':1}),outside=None,proposal=q))
+    R=b.R(); ch=b.ch(); bid=m.valid[r][0] if r in m.valid else None; r0=m.reach[r]&~(1<<r); Jq=m.judge(q,r0,m.line(r0),2)
+    ok('A314 a first report naming another commons\' proposal, which judged there would be open and marked by a waiver: its block unmatched both ways, not uncertified, with no marks and no closure, and the proposal carried out by nothing',
+       None not in (la,l,w,r,bid) and Jq['open'] and w in Jq['mark'] and m.valid[r][1:]==(False,True) and b.status(r)=='unmatched' and m.bstatus(R,'main',bid,ch)=='unmatched'
+       and not m.block_marks(R,'main',bid,ch) and not m.full_marks(R,'main',bid,ch) and b.judge(q)['open'] and 'landed' not in b.judge(q) and inert_ok(b))
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):

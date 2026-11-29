@@ -1,4 +1,4 @@
-"""The rules of docs/judging.md, draft 16: obligations, evidence, rulings, counting and the rule language. Built on
+"""The rules of docs/judging.md, draft 19: obligations, evidence, rulings, counting and the rule language. Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -630,12 +630,18 @@ class Model(B.Model):
         t=s.twin(ch); return UNK if t is UNKLINE else s.bare_call(s.level,i,R,t)
     def bare_chain(s,R,X,ch):
         t=s.twin(ch); return UNK if t is UNKLINE else s.bare_call(s.chain,R,X,t)
+    def cross(s,j):
+        """Whether a report names a proposal of another commons: it is unmatched and judged nowhere, so it adds no marks
+        (verdicts section 6). It still names a proposal, so its block isn't uncertified."""
+        p=s.E[j].body['proposal']
+        return p is not None and s.E[p].kind=='proposal' and s.E[p].body['commons']!=s.E[j].body['commons']
     def block_marks(s,R,X,b,ch=None,kind='full'):
-        """A block's marks: the union of its first reports' own judgments' marks."""
+        """A block's marks: the union of its first reports' own judgments' marks. A report naming another commons'
+        proposal has no judgment."""
         ch=ch or s.line(R); h=len(s.back(b))-1; out=set()
         for j in s.reports(b,h,R,X,ch):
             p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal': continue
+            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
             r=s.reach[j]&~(1<<j); out|=set(s.rjudge(p,r,s.line(r),h,j,kind)['mark'])
         return out
     def differing(s,R,X,ch,below,hit,kind='full'):
@@ -692,7 +698,7 @@ class Model(B.Model):
         ch=ch or s.line(R); h=len(s.back(b))-1; out=set()
         for j in s.reports(b,h,R,X,ch):
             p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal': continue
+            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
             r=s.reach[j]&~(1<<j); out|=s.closure(s.rjudge(p,r,s.line(r),h,j,kind))
         return out
     def read_marks(s,p,R,ch,below,kind='full'):

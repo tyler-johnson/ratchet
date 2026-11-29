@@ -1,4 +1,4 @@
-"""The rules of docs/verdicts.md, draft 21: verdicts, certificates and the `certified` term. Built on
+"""The rules of docs/verdicts.md, draft 24: verdicts, certificates and the `certified` term. Built on
 research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
 there changes. Five of its plain functions learn the new term and kind in that copy only.
 
@@ -116,7 +116,7 @@ class Model(J.Model):
         keep=s.ord; s.ord=s.vo(s.seat_of(n)); r=s.reach[n]&~(1<<n)
         try: v=super().world_block(n)
         finally: s.ord=keep
-        if v and v[2] and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)   # held: its status can't be judged here
+        if v and v[2] and not s.cross(n) and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)   # held: its status can't be judged here; one naming another commons' proposal needs no judgment
         return v
     def rjudge(s,p,r,ch,h,j,kind='full'): return s.jd(p,r,ch,h,False,(s.vo(s.seat_of(j)),False),kind)
     def status(s,R,X,b,ch=None):
@@ -168,7 +168,7 @@ class Model(J.Model):
         path=s.path(ch); out=[]
         for j in evs:
             p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal': continue
+            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue                 # another commons': judged nowhere
             cj=s.line(s.reach[j]&~(1<<j)); left=[c for c in path[path.index(cj)+1:path.index(pin)] if not (c.reach>>j)&1]
             changed=[c for c in left if s.cchange(c)]                                         # bare, on the bare line
             if not changed or not any(c.state.get('rule/'+X) is not None and has_cert(c.state['rule/'+X][1]) for c in [cj]+left): continue
@@ -204,7 +204,7 @@ class Model(J.Model):
         marks=lambda J: s.closure(J) if every else set(J['mark'])
         for j in evs:
             p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal': continue
+            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
             r=s.reach[j]&~(1<<j); out|=marks(s.rjudge(p,r,s.line(r),h,j,kind))
         for _,J in s.pin_judgments(evs,X,h,ch,kind):
             if J not in (None,'held'): out|=marks(J)
