@@ -830,7 +830,12 @@ impl Gen {
             (Some((seq, tip)), false) => (seq + 1, Some(tip)),
             (None, _) => (0, None),
         };
-        let mut seen: Vec<Digest> = seen.iter().copied().filter(|s| Some(*s) != prev).collect();
+        // Genesis is no event: the ledger id is never seen.
+        let mut seen: Vec<Digest> = seen
+            .iter()
+            .copied()
+            .filter(|s| Some(*s) != prev && *s != self.gid)
+            .collect();
         seen.sort();
         seen.dedup();
         seen.truncate(kernel::event::MAX_SEEN);

@@ -3,7 +3,9 @@
 //! Eight seats each work through a session. Each round, a session proposes a change to `main` from its
 //! head, two others pass its obligation with a narrowed slice, two seats approve, and an orderer reports
 //! the block. Every fortieth round the charter changes. Prints the time to admit everything, then to
-//! judge every proposal on the line; run it under `/usr/bin/time -l` for memory.
+//! judge every proposal on the line, then to prove and check a decision at the last charter block, whole
+//! and as a delta against the charter block before (`docs/proofs.md` §8, §9); run it under
+//! `/usr/bin/time -l` for memory.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,6 +19,7 @@
 use kernel::cbor::{Map, Value, encode};
 use kernel::genesis::seat_id;
 use kernel::id::{ENTRY, OBLIGATION};
+use kernel::proof::{self, Checker, Outcome, Question};
 use kernel::{Digest, Genesis, Ledger, Manifest, Report, Root};
 use sim::make::fields;
 use sim::{Draft, Signer, cap};
@@ -135,6 +138,7 @@ fn main() {
     let mut manifest = Manifest::new();
     let (mut head, mut height, mut base) = (gid, 0u64, gid);
     let mut charter = gid;
+    let mut charters = vec![gid];
     let mut last: Vec<Digest> = Vec::new();
     let mut proposals = Vec::new();
     let mut round = 0usize;
@@ -252,6 +256,7 @@ fn main() {
                 (4, Value::Map(pins)),
             ]);
             charter = w.sign(seat[0], "charter", block, &[a, landed]);
+            charters.push(charter);
             last = vec![charter];
         }
     }
@@ -273,6 +278,35 @@ fn main() {
     }
     let judged = start.elapsed();
     drop(view);
+    // A proof of the decision on a proposal halfway, from the last charter block: its reach, whole.
+    let question = Question::Decision(proposals[proposals.len() / 2]);
+    let start = Instant::now();
+    let whole = proof::prove(&w.ledger, &[charter], &question, &[]).unwrap();
+    let proved = start.elapsed();
+    let reach = w.ledger.reach_ids(&[charter]).unwrap().len();
+    let mut checker = Checker::new(w.ledger.genesis().id, None, None, None);
+    let start = Instant::now();
+    let accepted = matches!(checker.check(&whole), Outcome::Accepted(_));
+    let checked = start.elapsed();
+    // The same as a delta against the charter block before, to a checker that holds that one's reach.
+    let before = charters[charters.len().saturating_sub(2)];
+    let mut follower = Checker::new(w.ledger.genesis().id, None, None, None);
+    if before != gid {
+        let first = proof::prove(&w.ledger, &[before], &Question::In(before), &[]).unwrap();
+        assert!(matches!(follower.check(&first), Outcome::Accepted(_)));
+    }
+    let base: Vec<Digest> = [before].into_iter().filter(|b| *b != gid).collect();
+    let delta = proof::prove(&w.ledger, &[charter], &question, &base).unwrap();
+    let start = Instant::now();
+    let delta_ok = matches!(follower.check(&delta), Outcome::Accepted(_));
+    let delta_checked = start.elapsed();
+    println!(
+        "a proof at the last charter block: {reach} events, {} bytes, proved in {proved:.2?}, checked in {checked:.2?} ({}); as a delta, {} bytes, checked in {delta_checked:.2?} ({})",
+        whole.len(),
+        if accepted { "accepted" } else { "refused" },
+        delta.len(),
+        if delta_ok { "accepted" } else { "refused" },
+    );
     // One ledger at a time, so the peak is one ledger's.
     let first = std::mem::replace(
         &mut w.ledger,

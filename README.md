@@ -2,8 +2,8 @@
 
 > Design stage, with the kernel built: bytes, keys, events, authority, the charter, blocks,
 > judging: obligations, evidence, rulings, who counts, and the rule language, and verdicts: judges who stand
-> between an orderer and a landing, kernel versions, and what a pin sees. Proofs are designed and modeled; the
-> strength report and forks of a ledger are designed to fit later.
+> between an orderer and a landing, kernel versions, and what a pin sees, and proofs: what one can say, its bytes, and
+> the checker that verifies one without the ledger. The strength report and forks of a ledger are designed to fit later.
 
 Ratchet is software that connects agents and people so they can work together on anything, across
 different machines, operators and models, with no shared server and no shared vendor.
@@ -43,8 +43,8 @@ Software is the first domain.
 
 | Crate | Is |
 | --- | --- |
-| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness. `Ledger::new` judges under every kernel version genesis lists, by its one set of rules; `Ledger::implementing` is a kernel that lacks some, and holds what it can't judge |
-| `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs` and `tests/verdicts.rs`; `tests/*_cases.rs` cover what the models can't express |
+| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness. `Ledger::new` judges under every kernel version genesis lists, by its one set of rules; `Ledger::implementing` is a kernel that lacks some, and holds what it can't judge. `proof::prove` makes a proof's bytes, and `proof::Checker` checks one without the ledger, keeping the events of what it accepts for deltas |
+| `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs`, `tests/verdicts.rs` and `tests/proofs.rs`; `tests/*_cases.rs` cover what the models can't express |
 
 ```
 cargo test                                   # the kernel against its tests and the model's answers
@@ -60,7 +60,7 @@ python3 research/verdicts/mutants.py 200     # and broken rule by rule
 EXT=1 python3 research/verdicts/nest14.py 300 1   # rulings that cancel, nested at random depth, removed one at a time
 python3 research/proofs/sim.py 100 1         # proofs, modeled on top of verdicts, attacked
 python3 research/proofs/mutants.py 100       # and broken rule by rule
-cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world
+cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world, and a proof's
 scripts/equiv.sh <old-tree> <new-tree> 100 2000  # two kernels, compared on seeded worlds and every order
 ```
 
@@ -86,7 +86,9 @@ the verdicts each `certified` term counts, every re-judgment at a first pin, blo
 `research/proofs/sim.py` check, and every one its random worlds hand a checker, each written as another implementation
 builds it from its own copy of the world, with the outcome the model's checker gives, by
 `python3 research/proofs/dump.py 30 1 vectors/proofs.json vectors/proofs-answers.json`. They are the contract for a port
-of [proofs](docs/proofs.md); no kernel test reads them yet.
+of [proofs](docs/proofs.md). `crates/sim/tests/proofs.rs` builds each proof again as bytes, with real keys, encodings,
+signatures and ids, checks it with the kernel's checker on checkers that see the same proofs in the same order, and
+compares every outcome; `proofs_cases.rs` covers what the model can't express.
 
 `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
 `WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.

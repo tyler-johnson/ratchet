@@ -5,7 +5,8 @@
     clippy::expect_used,
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
-    clippy::panic
+    clippy::panic,
+    dead_code
 )]
 
 use kernel::cbor::{Map, Value, encode};
@@ -19,7 +20,7 @@ use sim::make::fields;
 use sim::{Draft, Signer, cap};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn seed(text: &str) -> u64 {
+pub fn seed(text: &str) -> u64 {
     text.bytes().fold(1469598103934665603u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(1099511628211)
     })
@@ -29,13 +30,13 @@ fn bytes(text: &str) -> Value {
     Value::Bytes(text.as_bytes().to_vec())
 }
 
-fn junk(what: &str, text: &str) -> Digest {
+pub fn junk(what: &str, text: &str) -> Digest {
     Digest::of(what, text.as_bytes())
 }
 
 /// The model's actions as capabilities over every commons and name. Its `rule` is every ordinary ruling:
 /// everything under `rule/` but waivers and set-asides, which are their own.
-fn caps(acts: &J) -> Vec<Value> {
+pub fn caps(acts: &J) -> Vec<Value> {
     let every = |from: &str, to: &str| cap((from, to), ("", ""));
     let exact = |action: &str| every(action, &format!("{action}\0"));
     let mut out = Vec::new();
@@ -207,7 +208,7 @@ impl Defs {
         Defs { values, ids }
     }
 
-    fn id(&self, oid: &J) -> Digest {
+    pub fn id(&self, oid: &J) -> Digest {
         let oid = oid.as_str().unwrap_or("?");
         self.ids
             .get(oid)
@@ -220,26 +221,41 @@ impl Defs {
     }
 }
 
-struct World<'d> {
-    defs: &'d Defs,
-    ledger: Ledger,
-    ids: Vec<Digest>,
-    blocks: BTreeMap<String, Digest>,
-    seats: BTreeMap<String, Signer>,
-    shares: BTreeMap<usize, Signer>,
-    refused: BTreeSet<usize>,
+/// Whose key signs an event: a seat's, by the key's name in the model, or a share's, by its event.
+#[derive(Clone, Debug)]
+pub enum Signed {
+    Seat(String),
+    Share(usize),
+    /// A share the world doesn't have: the first seat's key.
+    First,
+}
+
+pub struct World<'d> {
+    pub defs: &'d Defs,
+    pub ledger: Ledger,
+    pub ids: Vec<Digest>,
+    pub blocks: BTreeMap<String, Digest>,
+    pub seats: BTreeMap<String, Signer>,
+    pub shares: BTreeMap<usize, Signer>,
+    pub refused: BTreeSet<usize>,
     /// Refused because judging them needs a version this kernel lacks.
-    held: BTreeSet<usize>,
+    pub held: BTreeSet<usize>,
     /// Each event's grant.
-    unders: Vec<Digest>,
+    pub unders: Vec<Digest>,
+    /// Each event as drafted, its wire, and whose key signed it.
+    pub drafts: Vec<Draft>,
+    pub wires: Vec<Vec<u8>>,
+    pub signed: Vec<Signed>,
+    /// Write a change in the order given, not sorted (a forged event's, A188).
+    pub as_given: bool,
 }
 
 impl World<'_> {
-    fn genesis_id(&self) -> Digest {
+    pub fn genesis_id(&self) -> Digest {
         self.ledger.genesis().id
     }
 
-    fn event(&self, at: &J) -> Digest {
+    pub fn event(&self, at: &J) -> Digest {
         match at {
             J::String(g) if g == "genesis" => self.genesis_id(),
             J::Number(n) => match self.ids.get(n.as_u64().unwrap() as usize) {
@@ -250,7 +266,7 @@ impl World<'_> {
         }
     }
 
-    fn grant(&self, under: &J) -> Digest {
+    pub fn grant(&self, under: &J) -> Digest {
         match under {
             J::Array(parts) => seat_id(
                 &self.event(&parts[1]),
@@ -260,7 +276,7 @@ impl World<'_> {
         }
     }
 
-    fn block(&self, id: &J) -> Digest {
+    pub fn block(&self, id: &J) -> Digest {
         let id = id.as_str().unwrap();
         if id == "genesis" {
             return self.genesis_id();
@@ -282,7 +298,7 @@ impl World<'_> {
     }
 
     /// A content's bytes. Anything the model doesn't give a shape is opaque.
-    fn content(&self, value: &J) -> Vec<u8> {
+    pub fn content(&self, value: &J) -> Vec<u8> {
         let parts = value.as_array();
         let kind = parts.and_then(|v| v.first()).and_then(J::as_str);
         let opaque = || encode(&Value::Text(value.to_string()));
@@ -338,7 +354,9 @@ impl World<'_> {
     /// A change, in name order, and the content of each entry it sets.
     fn change(&self, change: &J) -> (Value, Vec<Vec<u8>>) {
         let mut rows: Vec<&J> = change.as_array().unwrap().iter().collect();
-        rows.sort_by_key(|row| self.name(row[0].as_str().unwrap()));
+        if !self.as_given {
+            rows.sort_by_key(|row| self.name(row[0].as_str().unwrap()));
+        }
         let contents = rows
             .iter()
             .filter(|r| !r[2].is_null())
@@ -364,7 +382,7 @@ impl World<'_> {
         entries.as_array().unwrap().iter().map(entry).collect()
     }
 
-    fn body(&mut self, n: usize, e: &J) -> (&'static str, Value) {
+    pub fn body(&mut self, n: usize, e: &J) -> (&'static str, Value) {
         let b = &e["body"];
         let at = |w: &Self, v: &J| w.event(v).value();
         match e["kind"].as_str().unwrap() {
@@ -632,19 +650,28 @@ impl World<'_> {
 }
 
 fn genesis_bytes(world: &J, w: &World) -> Vec<u8> {
-    let mut charter = Map::new();
-    for pair in world["genesis"].as_array().unwrap() {
-        let name = w.name(pair[0].as_str().unwrap());
-        assert!(charter.insert(Value::Bytes(name), Value::Bytes(w.content(&pair[1]))));
-    }
+    let entries: Vec<(String, J)> = world["genesis"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| (pair[0].as_str().unwrap().to_owned(), pair[1].clone()))
+        .collect();
     // The kernel versions the ledger may name; worlds without any list only the first.
     let versions = match world.get("kernels").and_then(J::as_array) {
-        Some(list) => list
-            .iter()
-            .map(|v| Value::Int(v.as_i64().unwrap()))
-            .collect(),
-        None => vec![Value::Int(1)],
+        Some(list) => list.iter().map(|v| v.as_i64().unwrap()).collect(),
+        None => vec![1],
     };
+    genesis_of(&entries, &versions, w)
+}
+
+/// Genesis bytes from entries in the model's form, and the kernel versions it lists.
+pub fn genesis_of(entries: &[(String, J)], versions: &[i64], w: &World) -> Vec<u8> {
+    let mut charter = Map::new();
+    for (name, content) in entries {
+        let name = w.name(name);
+        assert!(charter.insert(Value::Bytes(name), Value::Bytes(w.content(content))));
+    }
+    let versions: Vec<Value> = versions.iter().map(|v| Value::Int(*v)).collect();
     encode(&fields([
         (0, Value::Int(kernel::genesis::PROTOCOL)),
         (1, Value::Int(1)),
@@ -654,40 +681,10 @@ fn genesis_bytes(world: &J, w: &World) -> Vec<u8> {
     ]))
 }
 
-fn build<'d>(world: &J, defs: &'d Defs) -> Option<World<'d>> {
-    let placeholder = Genesis::read(&sim::genesis(&[(
-        "p",
-        sim::share(
-            &Signer::new(1).public(),
-            vec![cap(("", ""), ("", ""))],
-            true,
-            None,
-        ),
-    )]))
-    .unwrap();
-    let mut w = World {
-        defs,
-        ledger: Ledger::new(placeholder),
-        ids: Vec::new(),
-        blocks: BTreeMap::new(),
-        seats: BTreeMap::new(),
-        shares: BTreeMap::new(),
-        refused: BTreeSet::new(),
-        held: BTreeSet::new(),
-        unders: Vec::new(),
-    };
-    let genesis = Genesis::read(&genesis_bytes(world, &w))?;
-    w.ledger = match world.get("impl").and_then(J::as_array) {
-        Some(versions) => {
-            let versions: Vec<u64> = versions.iter().map(|v| v.as_u64().unwrap()).collect();
-            Ledger::implementing(genesis, &versions)
-        }
-        None => Ledger::new(genesis),
-    };
-    for (n, e) in world["events"].as_array().unwrap().iter().enumerate() {
-        let (kind, body) = w.body(n, e);
-        let under = w.grant(&e["under"]);
-        let signer = match &e["under"] {
+impl World<'_> {
+    /// Whose key signs an event done under a grant in the model's form.
+    pub fn signer_of(&mut self, world: &J, under: &J) -> Signed {
+        match under {
             J::Array(parts) => {
                 let charter = &parts[1];
                 let name = parts[2].as_str().unwrap();
@@ -709,17 +706,70 @@ fn build<'d>(world: &J, defs: &'d Defs) -> Option<World<'d>> {
                         .unwrap_or(J::Null)
                 };
                 let key = content.get(1).and_then(J::as_str).unwrap_or("?").to_owned();
-                w.seats
+                self.seats
                     .entry(key.clone())
                     .or_insert_with(|| Signer::new(seed(&key)));
-                w.seats.get(&key).unwrap()
+                Signed::Seat(key)
             }
-            J::Number(s) => w
-                .shares
-                .get(&(s.as_u64().unwrap() as usize))
-                .unwrap_or_else(|| w.seats.values().next().unwrap()),
+            J::Number(s) => {
+                let s = s.as_u64().unwrap() as usize;
+                if self.shares.contains_key(&s) {
+                    Signed::Share(s)
+                } else {
+                    Signed::First
+                }
+            }
             _ => panic!(),
-        };
+        }
+    }
+
+    pub fn signer(&self, signed: &Signed) -> &Signer {
+        match signed {
+            Signed::Seat(key) => &self.seats[key],
+            Signed::Share(s) => &self.shares[s],
+            Signed::First => self.seats.values().next().unwrap(),
+        }
+    }
+}
+
+pub fn build<'d>(world: &J, defs: &'d Defs) -> Option<World<'d>> {
+    let placeholder = Genesis::read(&sim::genesis(&[(
+        "p",
+        sim::share(
+            &Signer::new(1).public(),
+            vec![cap(("", ""), ("", ""))],
+            true,
+            None,
+        ),
+    )]))
+    .unwrap();
+    let mut w = World {
+        defs,
+        ledger: Ledger::new(placeholder),
+        ids: Vec::new(),
+        blocks: BTreeMap::new(),
+        seats: BTreeMap::new(),
+        shares: BTreeMap::new(),
+        refused: BTreeSet::new(),
+        held: BTreeSet::new(),
+        unders: Vec::new(),
+        drafts: Vec::new(),
+        wires: Vec::new(),
+        signed: Vec::new(),
+        as_given: false,
+    };
+    let genesis = Genesis::read(&genesis_bytes(world, &w))?;
+    w.ledger = match world.get("impl").and_then(J::as_array) {
+        Some(versions) => {
+            let versions: Vec<u64> = versions.iter().map(|v| v.as_u64().unwrap()).collect();
+            Ledger::implementing(genesis, &versions)
+        }
+        None => Ledger::new(genesis),
+    };
+    for (n, e) in world["events"].as_array().unwrap().iter().enumerate() {
+        let (kind, body) = w.body(n, e);
+        let under = w.grant(&e["under"]);
+        let signed = w.signer_of(world, &e["under"]);
         let draft = Draft {
             ledger: w.genesis_id(),
             kind,
@@ -735,9 +785,12 @@ fn build<'d>(world: &J, defs: &'d Defs) -> Option<World<'d>> {
             body,
             time: n as i64,
         };
-        let wire = draft.wire(signer);
+        let wire = draft.wire(w.signer(&signed));
         w.ids.push(draft.id());
         w.unders.push(under);
+        w.drafts.push(draft);
+        w.wires.push(wire.clone());
+        w.signed.push(signed);
         match w.ledger.admit(&wire) {
             Ok(_) => {}
             Err(Refused::Held(_)) => {

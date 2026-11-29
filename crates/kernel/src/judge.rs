@@ -1676,8 +1676,8 @@ impl<'a> View<'a> {
     fn combine(&self, place: Place, proposal: &Proposal, kind: Kind) -> Judgment {
         let (p, below, ..) = place;
         let ruled = self.pass(place);
-        // Where the bare line is unknown, nothing read on it can be said.
-        let other = if kind == Kind::Full && self.ledger.unknown(self.line) {
+        // Where the bare line is unknown, nothing read on it can be said; nor in a view that is off it.
+        let other = if kind == Kind::Full && (self.ledger.unknown(self.line) || self.off_bare) {
             Rc::new(ruled.unknown())
         } else {
             self.sibling(kind).pass(place)
@@ -1900,7 +1900,7 @@ impl<'a> View<'a> {
 
     /// Where a proposal's landing differs bare: the marks of the blocks that make its change whose
     /// statuses differ, and the line's.
-    fn landing_marks(&self, proposal: &Proposal, kind: Kind) -> BTreeSet<Digest> {
+    pub(crate) fn landing_marks(&self, proposal: &Proposal, kind: Kind) -> BTreeSet<Digest> {
         let mut out = match kind {
             Kind::Full => self.line_marks().clone(),
             Kind::Half => BTreeSet::new(),
@@ -1940,7 +1940,7 @@ impl<'a> View<'a> {
     /// The charter line's marks, where it differs bare: of every charter block on it that isn't known
     /// to be in force bare, the closure of its own judgment, everything that decides whether it is a
     /// charter block (P152).
-    fn line_marks(&self) -> &BTreeSet<Digest> {
+    pub(crate) fn line_marks(&self) -> &BTreeSet<Digest> {
         self.line_marks.get_or_init(|| {
             let l = self.ledger;
             let mut out = BTreeSet::new();
@@ -2042,6 +2042,13 @@ impl<'a> View<'a> {
         })
     }
 
+    /// The view the judgment at a landing or report is made in, and its place there: none where nothing
+    /// is judged there.
+    pub(crate) fn landing_place(&self, ev: usize) -> Option<(View<'a>, Place)> {
+        let at = self.landing_at(ev, Kind::Full)?;
+        Some(self.landing_view(ev, &at))
+    }
+
     /// The view a landing's judgment is made in, and its place there.
     fn landing_view(&self, ev: usize, at: &LandingAt) -> (View<'a>, Place) {
         let l = self.ledger;
@@ -2116,7 +2123,7 @@ impl<'a> View<'a> {
     /// The event that carried a proposal out bare, on the bare line. Where that line is unknown, a landing
     /// fixed before it stands: on the charter by a block in force bare, and elsewhere by a report of a
     /// block a charter block before it pins; otherwise unknown (A243).
-    fn bare_landed(&self, p: usize, proposal: &Proposal) -> Landing {
+    pub(crate) fn bare_landed(&self, p: usize, proposal: &Proposal) -> Landing {
         let l = self.ledger;
         if !l.unknown(self.line) {
             return self.sibling(Kind::Full).landed_at(p, proposal);

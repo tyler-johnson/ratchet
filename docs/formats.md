@@ -1,8 +1,8 @@
 # Formats
 
-Status: draft 11. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md) and in
-[verdicts](verdicts.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped signatures, forks of a
-ledger, attestations and proofs ([proofs](proofs.md)). There is no certificate kind. Section 10 says how it's checked.
+Status: draft 11. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+[verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
+signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
 slices always inline, and which events a body names (section 3); and a charter verdict's `at` that is the ledger id,
 which is no reference (section 6).
@@ -326,9 +326,9 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | `research/blocks/model.py` | The rules of [blocks](blocks.md) and sections 3 and 4, small enough to read. `sim.py` grows worlds and attacks them; `mutants.py` breaks it rule by rule |
 | `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, `oracle.py`, which checks bare against the worlds with every ruling inert, worlds with verdicts included, and `dump.py`, which writes its scenarios, random worlds and worlds for rulings on the charter, and its answers, as JSON. A bare value the record can't say is `"unknown"` there |
 | `research/verdicts/model.py` | The rules of [verdicts](verdicts.md), on top of the judging model. The same four files; `dump.py` adds race worlds for what a pin sees, worlds for marks at a pin, worlds for rulings on the charter, and kernels that lack a version |
-| `research/proofs/model.py` | The rules of [proofs](proofs.md), on top of the verdicts model: a proof's bytes as Python values, the checker step by step, and every answer. `sim.py` attacks it, `mutants.py` breaks it rule by rule, and `dump.py` writes `vectors/proofs.json` and its answers, the contract for a port: worlds as the verdicts model's dump gives them, forged events as recipes, and each proof's outcome. No kernel test reads them yet |
+| `research/proofs/model.py` | The rules of [proofs](proofs.md), on top of the verdicts model: a proof's bytes as Python values, the checker step by step, and every answer. `sim.py` attacks it, `mutants.py` breaks it rule by rule, and `dump.py` writes `vectors/proofs.json` and its answers, the contract for a port: worlds as the verdicts model's dump gives them, forged events as recipes, and each proof's outcome. `crates/sim/tests/proofs.rs` reads them |
 | A second model | Written from the text alone by someone who never saw the first, four times over as the text changed |
-| `crates/kernel` | Must give the models' answers on their worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs` and `verdicts.rs` compare them; `judging_cases.rs` and `verdicts_cases.rs` cover what the models can't express |
+| `crates/kernel` | Must give the models' answers on their worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs`, `verdicts.rs` and `proofs.rs` compare them; `judging_cases.rs`, `verdicts_cases.rs` and `proofs_cases.rs` cover what the models can't express |
 | `vectors/check.py` | Reads what the Rust writes with its own CBOR, hashing, curve arithmetic and tries: every kind, definitions and their ids, rules, and slice roots |
 
 | Test | Result |
@@ -346,6 +346,8 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | Mutated kernel, the port to judging draft 17 and verdicts draft 22: 40 mutants of the changed code, applied by hand, the last port's three survivors the attacker argued equivalent among them | 23 caught by the vectors, draft 21's survivor among them; the larger sets and the attack's worlds catch three more; 14 survive, five equivalent, the last port's three among them, and nine no world reaches, each named in [judging](judging.md) §11 and [verdicts](verdicts.md) §12 |
 | Mutated kernel, judging draft 18 and verdicts draft 23: the nine of the last port's survivors no world reached, re-run | 5 caught, four by the vectors' new worlds and one by the test's asking other heights first; 4 equivalent, as the attacker argued; listed in [judging](judging.md) §11 |
 | Mutated kernel, the port to judging draft 19 and verdicts draft 24: 9 mutants of the change, applied by hand | 6 caught by the vectors; 3 survive the larger sets too: one equivalent and two no world reaches, each with the world that would catch it; listed in [judging](judging.md) §11 |
+| Kernel against the proofs model: `vectors/proofs.json`, 170 worlds and 12,142 proofs, each built again as bytes and checked by `kernel::proof::Checker`, each honest one made again by `proof::prove`; and `dump.py 150` with seeds 2 to 5, 2,113 worlds and 240,919 proofs | 0 differences: every outcome the model's, accepted with its answer byte for byte, refused with its code and the event it names, or held for its version; 2,006 honest proofs made again byte for byte. What the model can't express is in `proofs_cases.rs`; listed in [proofs](proofs.md) §15 |
+| Mutated kernel, the port of [proofs](proofs.md): 83 mutants, applied by hand | 78 caught by the vectors, one by the larger sets, two by cases written for them; 2 survive, one equivalent and one no world reaches; listed in [proofs](proofs.md) §15 |
 | Second model against model, draft 4 text: 2,000 worlds, 14,390 queries | Differences only where the text was unclear, and fixed |
 | Model's promises under attack by every ended and revoked key on a line, colluding, on any line | 0 failures in 15,000 worlds |
 | Deliberately broken models caught | 84 of 86, 14 of them only by hand-built scenarios. The other two change nothing, each argued in `research/blocks/mutants.py` |

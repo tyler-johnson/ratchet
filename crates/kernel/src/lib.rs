@@ -7,7 +7,8 @@
 //! genesis (§9), `docs/blocks.md`: lines, the charter, levels, other commons and endings by block,
 //! `docs/judging.md`: obligations, evidence, rulings, voices, counting, the rule language and adoption, and
 //! `docs/verdicts.md`: verdicts and their truth, kernel versions, the `certified` term, the maker apart,
-//! re-judgment at a first pin, marks and acts.
+//! re-judgment at a first pin, marks and acts, and `docs/proofs.md`: a proof's bytes, the prover, and the
+//! checker that verifies one without the ledger.
 
 mod adopt;
 mod bits;
@@ -21,6 +22,7 @@ pub mod judge;
 pub mod key;
 pub mod ledger;
 pub mod manifest;
+pub mod proof;
 pub mod rule;
 pub mod scope;
 mod shape;

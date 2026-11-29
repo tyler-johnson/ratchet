@@ -19,6 +19,8 @@ pub struct Genesis {
     pub(crate) text: Text,
     /// Every kernel version the ledger may name, rising.
     pub(crate) versions: Vec<u64>,
+    /// Its bytes, as read: what a proof carries (proofs §7).
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl Genesis {
@@ -79,12 +81,22 @@ impl Genesis {
                 return None;
             }
         }
-        Some(Genesis { id, text, versions })
+        Some(Genesis {
+            id,
+            text,
+            versions,
+            bytes: bytes.to_vec(),
+        })
     }
 
     /// Every kernel version the ledger may name.
     pub fn versions(&self) -> &[u64] {
         &self.versions
+    }
+
+    /// Its bytes, whose digest is the ledger's id.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// The ids of the first seats, by name.

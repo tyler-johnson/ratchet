@@ -100,7 +100,7 @@ pub(crate) struct Seen {
 
 /// A cut on a grant.
 #[derive(Clone, Debug)]
-struct Cut {
+pub(crate) struct Cut {
     honors: Bits,
     /// The events that make it.
     makers: Bits,
@@ -198,6 +198,10 @@ pub struct View<'a> {
     /// the pass.
     pub(crate) read: RefCell<ReadClosures>,
     pub(crate) line_marks: OnceCell<BTreeSet<Digest>>,
+    /// Its judgments' bare passes are unknown, as for a truth's judged decision onto a block the bare
+    /// chain doesn't hold in the verdict's own reach (verdicts §4, proofs §3, A266). Only a proof's
+    /// answer makes such a view.
+    pub(crate) off_bare: bool,
 }
 
 impl<'a> View<'a> {
@@ -259,7 +263,16 @@ impl<'a> View<'a> {
             closures: RefCell::default(),
             read: RefCell::default(),
             line_marks: OnceCell::new(),
+            off_bare: false,
         }
+    }
+
+    /// A view whose judgments' bare passes are unknown, with its own memory: a truth's judged decision
+    /// onto a block the bare chain doesn't hold there.
+    pub(crate) fn off_bare(ledger: &'a Ledger, set: Bits, line: usize) -> Self {
+        let mut view = Self::new(ledger, set, line);
+        view.off_bare = true;
+        view
     }
 
     /// Whether the bare charter line differs from this one, at its last block.
@@ -548,7 +561,7 @@ impl<'a> View<'a> {
         self.first_pin_at(block).and_then(|at| self.ch(at))
     }
 
-    fn first_pin_at(&self, block: &Digest) -> Option<usize> {
+    pub(crate) fn first_pin_at(&self, block: &Digest) -> Option<usize> {
         let l = self.ledger;
         let pins = l.first_pins.get(block).into_iter().flatten();
         let mut on_line = pins.filter(|c| self.path.binary_search(c).is_ok());
@@ -773,7 +786,7 @@ impl<'a> View<'a> {
     /// share on its path are here; no share on its path ends by block; no cut here, firm or not, is on any
     /// grant of its path; every share on it is full, strictly; its chain hasn't branched; and the commons
     /// is in the charter and not halted.
-    fn could_report(&self, actor: &Digest, commons: &[u8]) -> bool {
+    pub(crate) fn could_report(&self, actor: &Digest, commons: &[u8]) -> bool {
         let l = self.ledger;
         let Some(grant) = l.grants.get(actor) else {
             return false;
@@ -822,7 +835,7 @@ impl<'a> View<'a> {
     }
 
     /// The voice of a grant's seat.
-    fn maker(&self, grant: &Digest) -> Option<Digest> {
+    pub(crate) fn maker(&self, grant: &Digest) -> Option<Digest> {
         let seat = self.ledger.grants.get(grant)?.path.first()?;
         Some(self.voice(seat))
     }
@@ -872,7 +885,7 @@ impl<'a> View<'a> {
 
     // ---- cuts
 
-    fn cuts(&self, grant: &Digest) -> Vec<Cut> {
+    pub(crate) fn cuts(&self, grant: &Digest) -> Vec<Cut> {
         if let Some(found) = self.facts.cuts.borrow().get(grant) {
             return found.clone();
         }
@@ -1082,7 +1095,7 @@ impl<'a> View<'a> {
     }
 
     /// The first place in a grant's chain where two events here that no firm cut drops both are.
-    fn branch(&self, under: &Digest) -> Option<u64> {
+    pub(crate) fn branch(&self, under: &Digest) -> Option<u64> {
         if let Some(found) = self.facts.branches.borrow().get(under) {
             return *found;
         }
@@ -1097,7 +1110,7 @@ impl<'a> View<'a> {
         first
     }
 
-    fn full(&self, at: usize, weak: bool) -> bool {
+    pub(crate) fn full(&self, at: usize, weak: bool) -> bool {
         if let Some(found) = self.facts.full.borrow().get(&(at, weak)) {
             return *found;
         }

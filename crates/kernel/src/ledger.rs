@@ -116,6 +116,8 @@ impl Grant {
 #[derive(Clone, Debug)]
 pub(crate) struct Record {
     pub(crate) event: Event,
+    /// Its bytes as they came, with the signature it was found with: what a proof carries (proofs §7).
+    pub(crate) wire: Vec<u8>,
     /// Whether its grant, as granted, covers it.
     pub(crate) covered: bool,
     pub(crate) refs: Vec<usize>,
@@ -238,9 +240,9 @@ pub(crate) enum Rejudged {
     Judged(Box<Judgment>, Option<Box<Judgment>>, [Closure; 2]),
 }
 
-/// What is done with each first report a pin judges again: the view it is judged in and its place there,
-/// or none where held.
-type Again<'f> = dyn FnMut(usize, Option<(&View, crate::view::Place)>) + 'f;
+/// What is done with each first report a pin judges again: the charter block its synced set ends at, and
+/// the view it is judged in and its place there, or none where held.
+pub(crate) type Again<'f> = dyn FnMut(usize, usize, Option<(&View, crate::view::Place)>) + 'f;
 
 /// What a verdict says, judged once it is an event (verdicts §2).
 #[derive(Clone, Debug, Default)]
@@ -480,6 +482,18 @@ impl Ledger {
         self.charters.get(at)
     }
 
+    /// Whether this kernel may lack a version: it implements only some.
+    pub(crate) fn lacks_some(&self) -> bool {
+        self.implements.is_some()
+    }
+
+    /// Whether this kernel lacks a version: one it doesn't judge under.
+    pub(crate) fn lacks(&self, version: u64) -> bool {
+        self.implements
+            .as_ref()
+            .is_some_and(|v| !v.contains(&version))
+    }
+
     /// The version in force under a charter: its `kernel` entry, or genesis's first.
     pub(crate) fn version(&self, charter: usize) -> u64 {
         self.version_as(charter, false)
@@ -636,7 +650,11 @@ impl Ledger {
         {
             names.insert(verdict.at);
         }
-        names.remove(&self.genesis.id);
+        // The ledger id is no reference where an `at`, a base or a charter block's `prev` names it. Anywhere
+        // else it names no event, so it is missing.
+        if !names_ledger_elsewhere(&event, &self.genesis.id) {
+            names.remove(&self.genesis.id);
+        }
         let known = |id: &Digest| self.index.contains_key(id) || self.grants.contains_key(id);
         let missing: Vec<Digest> = names.iter().filter(|id| !known(id)).copied().collect();
         if !missing.is_empty() {
@@ -691,6 +709,7 @@ impl Ledger {
         };
         self.records.push(Record {
             event,
+            wire: wire.to_vec(),
             covered,
             refs,
             prev,
@@ -1131,6 +1150,15 @@ impl Ledger {
             None => self.record(at)?.line,
         };
         Some(View::new(self, reach, line))
+    }
+
+    /// The ids of everything these events reach, themselves included (§3), whatever lines they hold.
+    /// `None` if one isn't held.
+    pub fn reach_ids(&self, heads: &[Digest]) -> Option<Vec<Digest>> {
+        let start: Option<Vec<usize>> = heads.iter().map(|id| self.position(id)).collect();
+        let reach = self.closure(start?);
+        let id = |at: usize| self.record(at).map(|r| r.event.id);
+        Some(reach.iter().filter_map(id).collect())
     }
 
     /// Everything these events reach. `None` if one isn't held.
@@ -1839,20 +1867,28 @@ impl Ledger {
         first: &[usize],
     ) -> Vec<(usize, Rejudged)> {
         let mut out = Vec::new();
-        self.rejudge_in(pin, commons, height, first, Mode::Ruled, &mut |j, again| {
-            let judged = match again {
-                None => Rejudged::Held,
-                Some((view, place)) => {
-                    let full = Box::new((*view.judged_kind(place, Kind::Full)).clone());
-                    let half = view
-                        .differs()
-                        .then(|| Box::new((*view.judged_kind(place, Kind::Half)).clone()));
-                    let closures = [Kind::Full, Kind::Half].map(|kind| view.closure(place, kind));
-                    Rejudged::Judged(full, half, closures)
-                }
-            };
-            out.push((j, judged));
-        });
+        self.rejudge_in(
+            pin,
+            commons,
+            height,
+            first,
+            Mode::Ruled,
+            &mut |j, _, again| {
+                let judged = match again {
+                    None => Rejudged::Held,
+                    Some((view, place)) => {
+                        let full = Box::new((*view.judged_kind(place, Kind::Full)).clone());
+                        let half = view
+                            .differs()
+                            .then(|| Box::new((*view.judged_kind(place, Kind::Half)).clone()));
+                        let closures =
+                            [Kind::Full, Kind::Half].map(|kind| view.closure(place, kind));
+                        Rejudged::Judged(full, half, closures)
+                    }
+                };
+                out.push((j, judged));
+            },
+        );
         out
     }
 
@@ -1866,15 +1902,23 @@ impl Ledger {
         first: &[usize],
     ) -> Vec<(usize, Option<Tri>)> {
         let mut out = Vec::new();
-        self.rejudge_in(pin, commons, height, first, Mode::Bare, &mut |j, again| {
-            out.push((j, again.map(|(view, place)| view.pass(place).open)));
-        });
+        self.rejudge_in(
+            pin,
+            commons,
+            height,
+            first,
+            Mode::Bare,
+            &mut |j, _, again| {
+                out.push((j, again.map(|(view, place)| view.pass(place).open)));
+            },
+        );
         out
     }
 
-    /// Each first report a pin judges again, in a mode, with the view it is judged in and its place there,
-    /// or none where the version it is judged under is one this kernel lacks.
-    fn rejudge_in(
+    /// Each first report a pin judges again, in a mode, with the charter block its synced set ends at, and
+    /// the view it is judged in and its place there, or none where the version it is judged under is one
+    /// this kernel lacks.
+    pub(crate) fn rejudge_in(
         &self,
         pin: usize,
         commons: &[u8],
@@ -1947,7 +1991,7 @@ impl Ledger {
                 continue;
             }
             if !self.judges_under_as(last, bare) {
-                each(j, None);
+                each(j, last, None);
                 continue;
             }
             let mut set = self.closure([j]);
@@ -1994,7 +2038,7 @@ impl Ledger {
                 .and_then(|g| g.path.first())
                 .map(|seat| synced.voice(seat));
             let view = View::forced_in_mode(self, set, last, forced, mode);
-            each(j, Some((&view, (p, Some(h), maker, false, false))));
+            each(j, last, Some((&view, (p, Some(h), maker, false, false))));
         }
     }
 
@@ -2149,6 +2193,18 @@ impl Ledger {
         }
         self.blocks.get(block).map(|b| b.manifest.clone())
     }
+}
+
+/// Whether an event names the ledger id anywhere but an `at`, a base or a charter block's `prev` (formats §3,
+/// proofs §8 step 6): its grant, its `prev`, its `seen`, or a body's reference.
+fn names_ledger_elsewhere(event: &Event, ledger: &Digest) -> bool {
+    let body = match &event.body {
+        Body::Charter(block) => block.proposal == Some(*ledger),
+        Body::Evidence(evidence) => evidence.at.proposal == Some(*ledger),
+        Body::Verdict(verdict) => verdict.proposal == *ledger,
+        body => body.names().contains(ledger),
+    };
+    body || event.under == *ledger || event.prev == Some(*ledger) || event.seen.contains(ledger)
 }
 
 fn endings_in(change: &[event::Change], contents: &[Vec<u8>]) -> Vec<(Vec<u8>, charter::Ended)> {
