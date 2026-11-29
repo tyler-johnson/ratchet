@@ -630,13 +630,13 @@ The charter's rule (blocks §3) is unchanged: a charter block names one proposal
 
 **The charter's own decisions** use `rule/charter` and the charter's obligations, the same way. A charter block can
 be adopted ([blocks](blocks.md) §3) only if every `seat/`, `commons/`, `rule/`, `ended/`, `root/`, `oblige/` and
-`lifted/` entry reads, and its rule could still open some change. And for **each** `oblige/` entry on the charter, the
-live seats whose grant holds `rule/waive` on every name of its region, inside a single capability, must count, by the
-count rule on sponsorship at admission, for at least 2: no one voice, an attacker or one gone silent, holds the only
-way to clear that obligation. Each obligation is judged alone; different pairs may hold different ones. A charter that
-sets `sealed` skips this and the rest of "could open". **Genesis** is judged the same way, as a
-charter block with nothing before it: an `ended/` entry makes it invalid, and if it couldn't be adopted, nothing is an
-event on that ledger.
+`lifted/` entry reads, and its rule could still open some change. And for **each** `oblige/` entry whose region is in
+the charter commons, the live seats whose grant holds `rule/waive` on every name of its region, inside a single
+capability, must count, by the count rule on sponsorship at admission, for at least 2: no one voice, an attacker or one
+gone silent, holds the only way to clear that obligation. Each obligation is judged alone; different pairs may hold
+different ones. A charter that sets `sealed` skips this and the rest of "could open". **Genesis** is judged the same
+way, as a charter block with nothing before it: an `ended/` entry makes it invalid, and if it couldn't be adopted,
+nothing is an event on that ledger.
 
 > **Could open:** for some live seat that may propose, and some single **free** name, the rule holds when every live
 > seat makes every ruling it may, waivers included, except an action a `none` term forbids it. Every charter
