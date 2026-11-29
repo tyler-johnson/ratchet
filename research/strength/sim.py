@@ -1,8 +1,13 @@
 """Checks what docs/strength.md promises: named scenarios (A316 on), then random charters, each report against an oracle
-that judges, in the verdicts model, every coalition of live voices doing all it may, and nobody else anything: the fewest
-that carry out each decision, who it needs, who alone can, whether those who signed can, who can veto it, each term's
-value by brute force over the graph, and growth, replayed block by block. Every known value must be what the oracle finds,
-and every range must hold it. Usage: sim.py [worlds] [seed]"""
+that replays, in the verdicts model, every coalition of live voices doing all it may and nobody else anything: with every
+proposer, bundling any set of its own seats' rotations where the charter's rule reads `subjects`, setting aside its own
+rulings a `none` would count, vouching as it chooses (each voice that may vouch for one live voice or none, every such
+choice, where a `share-of` is read), and one of its orderers making the block. From that: the fewest that carry out each
+decision, who it needs, who alone can, whether those who signed can, who can veto it, who can stall it; each term's floor
+recomputed on the judging model's graph; and growth and capture, replayed block by block: admissions at every cell's
+names, confirmations and rotations, greedily, until the charter's rule is changed or nothing more lands. Every known value
+must be what the oracle finds, every range must hold it, and every value the report calls unsure must be one its two
+readings part on. Usage: sim.py [worlds] [seed]"""
 import importlib.util, itertools, os, random, sys, time
 import model
 HERE=os.path.dirname(os.path.abspath(__file__))
@@ -17,7 +22,9 @@ V,J=model.V,model.J
 G,ALL,D,oid,ob,inr=model.G,model.ALL,model.D,model.oid,J.ob,model.inr
 EVERY=VS.EVERY; S=VS.S; genesis=VS.genesis
 C1=('count','approve',ALL,1,()); C2=('count','approve',ALL,2,())
+NOSA=tuple(a for a in EVERY if a!='set-aside')
 def cert(t,r,sc=ALL,ap=()): return ('certified',sc,t,ap,r)
+def NO(*xs): return tuple(a for a in EVERY if a not in xs)
 # ---- worlds as recipes: a function that builds the same world on any model, so the oracle can build it again
 class Book(VS.Book):
     def acts(s,u): return s.m.grants[u]['acts']
@@ -30,42 +37,85 @@ class Book(VS.Book):
     def put(s,u,kind,body,seen=None): return super().put(u,kind,body,s.heads() if seen is None else seen)
     def verdict(s,u,p,seen=None,lie=None,at=None,**kw):
         return super().verdict(u,p,s.heads() if seen is None else seen,lie,at,**kw)
-    def everyone(s,p,K=None):
-        """Every live seat in K (every one by default) does all it may for p: each ruling the rule counts that no binding
-        none would count from it, a waiver and a pass of each obligation on p, then a verdict where the rule is certified."""
-        m=s.m; ch=s.ch(); R=s.R(); X=m.E[p].body['commons']; rule=ch.state['rule/'+X][1]; E=m.graph(R,ch)[0]
-        names=[n for n,_,_ in m.E[p].body['change']]; nos=V.nones(rule,names[0]) if len(names)==1 else {}
-        seats=[ch.live[n] for n in sorted(ch.live) if K is None or n in K]
-        for u in seats:
-            v=m.vo(u)
-            if 'rule' in s.acts(u):
-                for a in sorted(V.counted(rule)):
-                    if forbidden(m,nos.get(a,()),p,ch,E,v): continue
-                    s.say(u,p,a)
-        for d in sorted(m.obligations(p,R,ch).values()):
-            for u in seats:
-                if 'waive' in s.acts(u): s.say(u,p,'waive',ob=oid(d))
-                k=[k for k in D(d)['kinds'] if 'evidence/'+k in s.acts(u)]
-                if k: s.evidence(u,d,'pass',p,kind=k[0])
-        if V.has_cert(rule):
-            for u in seats:
-                if 'verdict' in s.acts(u): s.verdict(u,p)
-    def opens_by(s,p):
-        """The live orderers of p's commons with whom p's decision is open, each apart as the maker."""
-        m=s.m; ch=s.ch(); R=s.R()
-        return {n for n,u in ch.live.items() if 'order' in s.acts(u) and m.judge(p,R,None,None,m.vo(u))['open']}
+    def everyone(s,p,K=None,aside=None):
+        """Every live seat in K (every one by default) does all it may for p: each ruling the rule counts, those a binding
+        none would count only where one of K sets them aside; a waiver and a pass of each obligation on p; then a verdict
+        where the rule is certified."""
+        ch=s.ch(); K=set(ch.live) if K is None else set(K)&set(ch.live)
+        act(s,p,K)
+    def opens_by(s,p,K=None,first=False):
+        """The live orderers of p's commons, in K if given, with whom p's decision is open with rulings, each apart as the
+        maker. first: stop at the first, where no certified term makes the maker matter."""
+        m=s.m; ch=s.ch(); R=s.R(); out=set()
+        X=m.E[p].body['commons']; r=ch.state.get('rule/'+X)
+        one=first and r is not None and not any(t[0]=='certified' for t in model.terms_of(r[1],[]))
+        for n,u in sorted(ch.live.items()):
+            if (K is None or n in K) and 'order' in s.acts(u):
+                if m.judge1(p,R,ch,None,False,(m.vo(u),False))['open'] is True:
+                    out.add(n)
+                    if one: return out
+                elif one: return out
+        return out
     def charter(s,u,change,K=None):
-        """A charter change by u, everyone in K doing all they may, landed by the first orderer with whom it is open."""
+        """A charter change by u, everyone in K doing all they may, landed by the first orderer of K with whom it is open."""
         q=s.propose(u,change,X='charter')
         if q is None: return None
-        s.everyone(q,K); ok=sorted(s.opens_by(q))
+        K=set(s.ch().live) if K is None else set(K)
+        s.everyone(q,K); ok=sorted(s.opens_by(q,K))
         return s.land(s.ch().live[ok[0]],q,X='charter') if ok else None
+def counted_all(r):
+    """Every action a rule counts toward opening, certified terms' rules included."""
+    if r[0] in('all','any'): return set().union(*map(counted_all,r[1:]))
+    if r[0]=='changes': return counted_all(r[3])
+    if r[0]=='certified': return counted_all(r[4])
+    return {r[2]} if r[0]=='by' else {r[1]} if r[0] in('count','share') else set()
+def nones_for(r,names,out=None):
+    """For the names a proposal changes, the (seats, apart) each action is forbidden from by the none terms that bind it."""
+    out={} if out is None else out
+    if r[0] in('all','any'): [nones_for(x,names,out) for x in r[1:]]
+    elif r[0]=='changes':
+        if any(inr(n,r[1],r[2]) for n in names): nones_for(r[3],names,out)
+    elif r[0]=='certified': nones_for(r[4],names,out)
+    elif r[0]=='none': out.setdefault(r[1],[]).append((r[2],r[3]))
+    return out
+def has_share(r):
+    if r[0] in('all','any'): return any(has_share(x) for x in r[1:])
+    if r[0]=='changes': return has_share(r[3])
+    if r[0]=='certified': return has_share(r[4])
+    return r[0]=='share'
 def forbidden(m,nos,p,ch,E,v):
-    """Whether a none binding the name would count v's ruling: the judging model's own apart, on the real proposal."""
+    """Whether a none binding the proposal would count v's ruling: the judging model's own apart, on the real proposal."""
     for sc,ap in nos:
         inside=v in m.apart(('subjects',),p,ch,E) if sc=='subjects' else inr(v[2],*sc)
         if inside and v not in m.apart(ap,p,ch,E): return True
     return False
+def act(b,p,K,veto=None):
+    """The seats K do all they may on p: each counted ruling, a binding none's only where one of them sets it aside, which
+    it then does; a waiver and a pass toward each obligation; then verdicts. veto: a seat that then also makes a ruling of
+    each none action, not set aside."""
+    m=b.m; ch=b.ch(); R=b.R(); X=m.E[p].body['commons']; rule=ch.state['rule/'+X][1]; E=m.graph(R,ch)[0]
+    names=[n for n,_,_ in m.E[p].body['change']]; nos=nones_for(rule,names)
+    seats=[ch.live[n] for n in sorted(ch.live) if n in K]
+    aside=[u for u in seats if 'set-aside' in b.acts(u)]; forb=[]
+    for u in seats:
+        for a in sorted(counted_all(rule)):
+            if a in model.SPECIAL: continue                                     # a term never counts these (formats §7)
+            if 'rule' not in b.acts(u): continue
+            f=forbidden(m,nos.get(a,()),p,ch,E,m.vo(u))
+            if f and not aside: continue
+            j=b.say(u,p,a)
+            if f and j is not None: forb.append(j)
+    for j in forb: b.say(aside[0],j,'set-aside')
+    for d in sorted(m.obligations(p,R,ch).values(),key=oid):
+        for u in seats:
+            if 'waive' in b.acts(u): b.say(u,p,'waive',ob=oid(d))
+            k=[k for k in D(d)['kinds'] if 'evidence/'+k in b.acts(u)]
+            if k: b.evidence(u,d,'pass',p,kind=k[0])
+    if V.has_cert(rule) or any(t[0]=='certified' for t in model.terms_of(rule,[])):
+        for u in seats:
+            if 'verdict' in b.acts(u): b.verdict(u,p)
+    if veto is not None and veto in ch.live and 'rule' in b.acts(ch.live[veto]):
+        for a in sorted(nos): b.say(ch.live[veto],p,a)
 def value(n,cur):
     """A change of name n from what it holds: any content, since a decision reads names; a root's entry removed."""
     if n.startswith('root/') and cur is not None: return None
@@ -74,170 +124,276 @@ def build(recipe,M):
     b=Book(recipe['g'],M); recipe['f'](b); return b
 def names_of(rep_model,R):
     m=rep_model; ch=m.line(R); I=model.ids_of(m); return {I(m.vo(u)):n for n,u in ch.live.items()}
-# ---- the oracle: every coalition, judged
+def recipe(g,f=lambda b: None): return dict(g=g,f=f)
+# ---- the oracle: every coalition, every strategy, judged
 def subsets(xs):
     xs=sorted(xs)
     for k in range(len(xs)+1):
         for T in itertools.combinations(xs,k): yield frozenset(T)
-def oracle(recipe,cells):
-    """For each (commons, name): for each coalition K of live seat names, the orderers with whom some proposal by one of K,
-    K alone acting, opens."""
-    b=build(recipe,V.Model); ch=b.ch(); live=sorted(ch.live); out={c:{} for c in cells}
-    for K in subsets(live):
-        b=build(recipe,V.Model); m=b.m; ch=b.ch(); ps=[]
-        for X,n in cells:
-            if X=='charter': cur=ch.state.get(n)
-            else: cur=m.manifest(m.chain(b.R(),X,ch)[0][-1]).get(n)
+CAP=64                                                                          # vouch choices the oracle tries for one coalition
+def vouch_sets(b,K,share):
+    """The vouches a coalition may make, as the oracle tries them: where no share-of is read, every voice of K that may
+    vouch vouches for every live voice (vouches only add paths); otherwise each such voice vouches for one live voice or
+    none, every choice, or where there are more than CAP, each one alone and every one for every voice of K."""
+    ch=b.ch(); live=sorted(ch.live); vs=[n for n in sorted(K) if 'vouch' in b.acts(ch.live[n])]
+    if not share: return [tuple((u,t) for u in vs for t in live if t!=u)]
+    opts=[[None]+[t for t in live if t!=u] for u in vs]
+    n=1
+    for o in opts: n*=len(o)
+    if n<=CAP: return [tuple((u,t) for u,t in zip(vs,c) if t is not None) for c in itertools.product(*opts)]
+    out=[(),tuple((u,t) for u in vs for t in sorted(K) if t!=u)]
+    for u,o in zip(vs,opts):
+        for t in o[1:]: out.append(((u,t),))
+    return out
+def bundles(b,X,n,K):
+    """Rotations of K's own seats a proposal of n may bundle: every set of them, where the charter's rule reads subjects."""
+    ch=b.ch()
+    if X!='charter' or not model.mentions(ch.state['rule/charter'][1],'subjects'): return [()]
+    own=[x for x in sorted(K) if x in ch.live and 'seat/'+x!=n]
+    return [B for k in range(len(own)+1) for B in itertools.combinations(own,k)]
+def propose_all(b,cells,K,cur_of):
+    """Every proposal K may make for each cell: each proposer of K, each bundle of its own seats."""
+    m=b.m; ch=b.ch(); ps=[]
+    for X,n in cells:
+        if 'rule/'+X not in ch.state: continue
+        cur=cur_of(b,X,n)
+        for B in bundles(b,X,n,K):
+            change=[(n,cur,value(n,cur))]+[('seat/'+x,ch.state['seat/'+x],('seat','k'+x+'-b',ch.state['seat/'+x][2])) for x in B]
             for a in sorted(K):
-                if 'propose' in b.acts(ch.live[a]):
-                    p=b.propose(ch.live[a],[(n,cur,value(n,cur))],X=X)
-                    if p is not None: ps.append(((X,n),p))
-        for c,p in ps:
-            if ('rule/'+c[0]) in ch.state: b.everyone(p,K)
-        for c,p in ps:
-            if ('rule/'+c[0]) in ch.state: out[c][K]=out[c].get(K,set())|b.opens_by(p)
-        for c in cells: out[c].setdefault(K,set())
-    return out,live
-def truth(res,live,makers=None):
+                if a in ch.live and 'propose' in b.acts(ch.live[a]):
+                    p=b.propose(ch.live[a],change,X=X)
+                    if p is not None: ps.append(((X,n),a,p))
+    return ps
+def cur_of(b,X,n):
+    m=b.m; ch=b.ch()
+    return ch.state.get(n) if X=='charter' else m.manifest(m.chain(b.R(),X,ch)[0][-1]).get(n)
+def oracle(recipe,cells,vetoes=()):
+    """For each (commons, name): for each coalition K of live seat names, whether some strategy of K opens a proposal of
+    it with an orderer of K as the maker. With vetoes: also, for each proposer and voice v, whether every live voice,
+    with v also vetoing, still opens one."""
+    b=build(recipe,V.Model); ch=b.ch(); live=sorted(ch.live); out={c:{} for c in cells}
+    share=any(has_share(ch.state['rule/'+X][1]) for X in {c[0] for c in cells} if 'rule/'+X in ch.state)
+    for K in subsets(live):
+        for c in cells: out[c][K]=False
+        for T in vouch_sets(b,K,share):
+            for c in cells:
+                if out[c][K]: continue
+                b2=build(recipe,V.Model); ch2=b2.ch()
+                for u,t in T: b2.put(ch2.live[u],'vouch',dict(seat=ch2.live[t]))
+                for c_,a,p in propose_all(b2,[c],K,cur_of):
+                    act(b2,p,K)
+                    if b2.opens_by(p,K,True): out[c][K]=True; break
+    vt=None
+    if vetoes:
+        L=frozenset(live); opened={}; still={}
+        vs=[v for v in live if 'rule' in b.acts(ch.live[v])]
+        for T in vouch_sets(b,L,share):
+            for v in [None]+vs:
+                for c in vetoes:
+                    b2=build(recipe,V.Model); ch2=b2.ch()
+                    for u,t in T: b2.put(ch2.live[u],'vouch',dict(seat=ch2.live[t]))
+                    for c_,a,p in propose_all(b2,[c],L,cur_of):
+                        if v is None and opened.get((c,a)): continue
+                        if v is not None and (not opened.get((c,a)) or still.get((c,a,v))): continue
+                        act(b2,p,L,veto=v); o=bool(b2.opens_by(p,L,True))
+                        if v is None: opened[(c,a)]=opened.get((c,a),False) or o
+                        else: still[(c,a,v)]=still.get((c,a,v),False) or o
+        vt={c:{v for v in vs if any(opened.get((c,a)) and not still.get((c,a,v)) for a in live)} for c in vetoes}
+        vt['opened']={c for c in vetoes if any(opened.get((c,a)) for a in live)}
+    return out,live,vt
+def truth(res,live):
     """From one cell's coalitions: the fewest, who it needs, who alone can."""
-    ok=lambda K,M=None: bool(res[K]&(set(live) if M is None else M))
-    sizes=[len(K) for K in res if ok(K)]; few=min(sizes) if sizes else None
-    needs={v for v in live if few is not None and not ok(frozenset(live)-{v},set(live)-{v})}
-    alone={v for v in live if ok(frozenset([v]))}
+    ok=lambda K: bool(res[frozenset(K)])
+    sizes=[len(K) for K in res if res[K]]; few=min(sizes) if sizes else None
+    needs={v for v in live if few is not None and not ok(set(live)-{v})}
+    alone={v for v in live if ok({v})}
     return few,needs,alone,ok
-def grows(recipe,K,nu):
-    """Replayed: K admits a seat at nu, holding every capability, and then, with it, confirms it as a root."""
-    b=build(recipe,V.Model); ch=b.ch()
-    us=[ch.live[a] for a in sorted(K) if 'propose' in b.acts(ch.live[a])]
-    allacts=tuple(sorted(set(EVERY)|{a for u in ch.live.values() for a in b.acts(u)}))
-    for u in us:
-        b2=build(recipe,V.Model); ch2=b2.ch(); u2=ch2.live[u[2]]
-        if b2.charter(u2,[('seat/'+nu,None,('seat','k'+nu,allacts))],K) is None: continue
-        ch3=b2.ch()
-        for w in [ch3.live[a] for a in sorted(set(K)|{nu}) if a in ch3.live and 'propose' in b2.acts(ch3.live[a])]:
-            q=b2.propose(w,[('root/'+nu,None,('root',))],X='charter')
-            if q is None: continue
-            b2.everyone(q,set(K)|{nu})
-            if b2.opens_by(q): return True
-    return False
-def leaves_of(m,p,r,n,out):
-    """The oracle's own reading of a rule for one name: its leaves in order, met as the obligations the judging model
+# ---- each term's floor, recomputed on the judging model's graph
+def leaves_of(m,p,r,names,out):
+    """The oracle's own reading of a rule for a proposal: its leaves in order, met as the obligations the judging model
     finds on the proposal, in rising order of id."""
     op=r[0]
-    if op in('all','any'): [leaves_of(m,p,x,n,out) for x in r[1:]]
+    if op in('all','any'): [leaves_of(m,p,x,names,out) for x in r[1:]]
     elif op=='changes':
-        if inr(n,r[1],r[2]): leaves_of(m,p,r[3],n,out)
+        if any(inr(n,r[1],r[2]) for n in names): leaves_of(m,p,r[3],names,out)
     elif op=='met':
         ch=m.line(m.reach[p]); out.extend(('obligation',d) for _,d in sorted((oid(d),d) for d in m.obligations(p,m.reach[p],ch).values()))
-    elif op=='certified': out.append(r); leaves_of(m,p,r[4],n,out)
+    elif op=='certified': out.append(r); leaves_of(m,p,r[4],names,out)
     else: out.append(r)
     return out
 def term_truth(recipe,X,n):
-    """Each term's fewest by brute force over the graph: for every proposer's real proposal and every orderer, the smallest
-    set of live voices that makes the term alone hold, counted by the judging model's count, set apart by its apart."""
+    """Each term's floor as section 5 defines it, over every proposer's real proposal and every orderer: counted by the
+    judging model's count on its graph, with every vouch a live voice may make for another added for the side that acts,
+    and none for an electorate; set apart by its apart."""
     b=build(recipe,V.Model); m=b.m; ch=b.ch(); R=b.R()
-    cur=ch.state.get(n) if X=='charter' else m.manifest(m.chain(R,X,ch)[0][-1]).get(n)
-    rule=ch.state.get('rule/'+X)
+    cur=cur_of(b,X,n); rule=ch.state.get('rule/'+X)
     if rule is None: return ()
     voices={m.vo(u):u for u in ch.live.values()}; has=lambda v,a: a in m.grants[voices[v]]['acts']
     ps=[b.propose(u,[(n,cur,value(n,cur))],X=X) for u in ch.live.values() if 'propose' in m.grants[u]['acts']]
     ps=[p for p in ps if p is not None]; R=b.R(); E,roots=m.graph(R,ch)
-    if not ps: return None
+    Ev=frozenset(E|{(a,x) for a in voices if has(a,'vouch') for x in voices if x!=a})
+    aside=any(has(v,'set-aside') for v in voices)
+    bund=X=='charter' and model.mentions(ch.state['rule/charter'][1],'subjects')
     orderers=[v for v in voices if has(v,'order')] or [None]
-    cnt=lambda S,gone: J.count(E,roots,S,gone)
-    def least(pool,test):
-        for k in range(len(pool)+1):
-            if any(test(set(T)) for T in itertools.combinations(sorted(pool,key=repr),k)): return k
-        return None
+    cnt=lambda S,gone,EE=Ev: J.count(EE,roots,S,gone)
+    if not ps: ps=[None]
     vals=None; kinds=None
     for p in ps:
-        L=leaves_of(m,p,rule[1],n,[]); nos=V.nones(rule[1],n); sub=m.apart(('subjects',),p,ch,E)
-        inside=lambda v,sc: v in sub if sc=='subjects' else inr(v[2],*sc)
+        if p is None: return None
+        L=leaves_of(m,p,rule[1],[n],[]); nos=nones_for(rule[1],[n]); sub=m.apart(('subjects',),p,ch,E)
+        plus=set(voices) if bund else set()
+        inside=lambda v,sc,pl=False: (v in sub or (pl and v in plus)) if sc=='subjects' else inr(v[2],*sc)
+        fb=lambda v,a: (not aside) and forbidden(m,[x for x in nos.get(a,()) if not (bund and 'subjects' in x[1])],p,ch,E,v)   # a bundled seat a none sets apart is spared
+        gone=lambda ap,most=False: m.apart(ap,p,ch,E)|(frozenset(plus) if most and 'subjects' in ap else frozenset())
         out=[]
         for t in L:
             if t[0]=='none': out.append(0); continue
             if t[0]=='by':
                 v=m.vo(ch.live[t[1]]) if t[1] in ch.live else None
-                out.append(1 if v is not None and has(v,'rule') and not forbidden(m,nos.get(t[2],()),p,ch,E,v) else None); continue
+                out.append(1 if v is not None and has(v,'rule') and not fb(v,t[2]) else None); continue
             if t[0]=='obligation':
                 d=t[1]; x=D(d)
                 if any(has(v,'waive') for v in voices): out.append(1); continue
-                pool={v for v in voices if inr(v[2],*x['scope']) and any(has(v,'evidence/'+k) for k in x['kinds'])}; gone=m.apart(x['apart'],p,ch,E)
-                out.append(least(pool,lambda S: cnt(S,gone)>=x['t']) if cnt(pool,gone)>=x['t'] else None); continue
+                pool={v for v in voices if inr(v[2],*x['scope']) and any(has(v,'evidence/'+k) for k in x['kinds'])}
+                out.append(x['t'] if cnt(pool,m.apart(x['apart'],p,ch,E))>=x['t'] else None); continue
             if t[0]=='certified':
                 pool={v for v in voices if inside(v,t[1]) and has(v,'verdict')}
-                ks=[k for k in (least(pool,lambda S,mk=mk: cnt(S,m.apart(t[3],p,ch,E)|({mk} if mk else set()))>=t[2]) for mk in orderers) if k is not None]
-                out.append(min(ks) if ks else None); continue
-            gone=m.apart(t[-1],p,ch,E)
-            pool={v for v in voices if inside(v,t[2]) and has(v,'rule') and not forbidden(m,nos.get(t[1],()),p,ch,E,v)}
-            if t[0]=='count': out.append(least(pool,lambda S: cnt(S,gone)>=t[3])); continue
-            El={v for v in voices if inside(v,t[2]) and has(v,'rule')}; e=cnt(El,gone)
-            out.append(least(pool,lambda S: (lambda y: y>=1 and y*t[4]>=t[3]*e)(cnt(S,gone))))
+                out.append(t[2] if any(cnt(pool,m.apart(t[3],p,ch,E)|({mk} if mk else set()))>=t[2] for mk in orderers) else None); continue
+            pool={v for v in voices if inside(v,t[2],True) and has(v,'rule') and not fb(v,t[1])}
+            if t[2]=='subjects' and 'subjects' in t[-1]: pool=set()                 # a bundle's own seats are set apart with it
+            if t[0]=='count': out.append(t[3] if cnt(pool,gone(t[4]))>=t[3] else None); continue
+            El={v for v in voices if inside(v,t[2]) and has(v,'rule')}; e=J.count(E,roots,El,gone(t[5],True)); y=cnt(pool,gone(t[5]))
+            out.append(max(1,-(-t[3]*e//t[4])) if y>=1 and y*t[4]>=t[3]*e else None)
         kinds=tuple(model.TERMS.index(t[0]) for t in L)
         vals=out if vals is None else [x if y is None else y if x is None else min(x,y) for x,y in zip(vals,out)]
     return tuple(zip(kinds,vals))
-def vetoes_truth(recipe,cells):
-    """For each cell, the voices whose ruling of a none action closes a proposal that every live voice made open: each
-    voice vetoes every proposal of its own world, everyone else doing all they may. Only where something opens."""
-    b=build(recipe,V.Model); live=sorted(b.ch().live); out={c:set() for c in cells}
-    def world(v):
-        b=build(recipe,V.Model); m=b.m; ch=b.ch(); ps=[]
-        for X,n in cells:
-            if 'rule/'+X not in ch.state: continue
-            cur=ch.state.get(n) if X=='charter' else m.manifest(m.chain(b.R(),X,ch)[0][-1]).get(n)
-            for a in live:
-                if 'propose' in b.acts(ch.live[a]):
-                    p=b.propose(ch.live[a],[(n,cur,value(n,cur))],X=X)
-                    if p is not None: ps.append(((X,n),p))
-        for c,p in ps: b.everyone(p)
-        if v is not None and 'rule' in b.acts(ch.live[v]):
-            for c,p in ps:
-                for a in sorted({t[1] for t in leaves_of(m,p,ch.state['rule/'+c[0]][1],c[1],[]) if t[0]=='none'}): b.say(ch.live[v],p,a)
-        return {(c,i):bool(b.opens_by(p)) for i,(c,p) in enumerate(ps)}
-    base=world(None)
-    for v in live:
-        w=world(v)
-        for (c,i),o in base.items():
-            if o and not w[(c,i)]: out[c].add(v)
-    return out,{c for (c,i),o in base.items() if o}
-def controls(recipe,K,cells,N):
-    """Replayed: K admits and confirms N roots in one of the cells it grows in, then K with them carries out a change of
-    rule/charter: true if it can for some cell. None where it can't and N names don't fit in some cell."""
-    out=False
-    for c in cells:
-        x=controls1(recipe,K,c,N)
-        if x: return True
-        if x is None: out=None
-    return out
-def controls1(recipe,K,cell,N):
-    b=build(recipe,V.Model); C=set(K); lo,hi=cell
-    allacts=tuple(sorted(set(EVERY)|{a for u in b.ch().live.values() for a in b.acts(u)}))
-    for i in range(N):
-        nu=lo+'\x01'*(i+1)
-        if hi is not None and not nu<hi: return None
-        ch=b.ch(); done=False
-        for a in sorted(C):
-            if a in ch.live and 'propose' in b.acts(ch.live[a]) and b.charter(ch.live[a],[('seat/'+nu,None,('seat','k'+nu,allacts))],C) is not None: done=True; break
-        if not done: return False
-        ch=b.ch(); done=False
-        for a in sorted(C|{nu}):
-            if 'propose' in b.acts(ch.live[a]) and b.charter(ch.live[a],[('root/'+nu,None,('root',))],C|{nu}) is not None: done=True; break
-        if not done: return False
-        C.add(nu)
-    ch=b.ch(); ps=[]
-    for a in sorted(C):
-        if 'propose' in b.acts(ch.live[a]):
-            p=b.propose(ch.live[a],[('rule/charter',ch.state['rule/charter'],('rule',('any',ch.state['rule/charter'][1])))],X='charter')
-            if p is not None: ps.append(p)
-    for p in ps: b.everyone(p,C)
-    return any(b.opens_by(p) for p in ps)
+# ---- stall, replayed
+def stalls(recipe,X,K):
+    """Replayed: K carries out some change of X whose proposal lists a standing obligation of its own, binding every name
+    of X: one of K's kinds, or one nobody holds; K passes it where it can."""
+    b=build(recipe,V.Model); ch=b.ch()
+    if any('oblige' in b.acts(ch.live[x]) for x in K if x in ch.live): return True
+    kinds=sorted({a[9:] for x in K if x in ch.live for a in b.acts(ch.live[x]) if a.startswith('evidence/')}) or ['nobody']
+    rb=build(recipe,model.Model)
+    for lo in model.Report(rb.m,rb.R()).breaks(X):
+        trap=ob(X,'',None,(kinds[0],),t=1,standing=True)
+        for a in sorted(K):
+            b2=build(recipe,V.Model); ch2=b2.ch()
+            if a not in ch2.live or 'propose' not in b2.acts(ch2.live[a]): continue
+            cur=cur_of(b2,X,lo)
+            p=b2.propose(ch2.live[a],[(lo,cur,value(lo,cur))],X=X,obliges=(trap,))
+            if p is None: continue
+            act(b2,p,set(K))
+            if b2.opens_by(p,set(K),True): return True
+    return False
+# ---- growth and capture, replayed
+class Closure:
+    """Replayed block by block: K admits seats (every capability, a key it holds) at the names of the report's growth cells,
+    confirms the seats it holds as roots, and rotates seats into keys it holds, each where K alone lands it, greedily, until
+    the charter's rule changes or nothing more lands. old: whether it also confirms voices that were there before."""
+    def __init__(s,recipe,K,cells,N=5,old=True):
+        s.r=recipe; s.ops=[]; s.C=set(K); s.K0=set(K); s.firsts=set(); s.cells=cells; s.N=N; s.old=old; s.b=build(recipe,V.Model); s.grew=False; s.took=False
+        s.allacts=tuple(sorted(set(EVERY)|{a for u in s.b.ch().live.values() for a in s.b.acts(u)}))
+        s.rot=set(); s.share=has_share(s.b.ch().state['rule/charter'][1]) if 'rule/charter' in s.b.ch().state else False
+    def fresh(s):
+        b=build(s.r,V.Model)
+        for f in s.ops: f(b)
+        return b
+    def land(s,b,change,C,vouch=False):
+        ch=b.ch()
+        if vouch:
+            done=b.__dict__.setdefault('vouched',set())                         # each vouch once: another adds no path
+            for u in sorted(C):
+                if u in ch.live and 'vouch' in b.acts(ch.live[u]):
+                    for t in sorted(C):
+                        if t!=u and t in ch.live and (ch.live[u],ch.live[t]) not in done:
+                            b.put(ch.live[u],'vouch',dict(seat=ch.live[t])); done.add((ch.live[u],ch.live[t]))
+        ch=b.ch(); base=change(b); names={n for n,_,_ in base}
+        own=[x for x in sorted(C) if x in ch.live and 'seat/'+x not in names and (x in s.K0 or x in s.rot or x in s.firsts)]
+        bund=[B for k in range(min(len(own),3)+1) for B in itertools.combinations(own,k)] if model.mentions(ch.state['rule/charter'][1],'subjects') else [()]
+        rule=ch.state['rule/charter'][1]; who=model.mentions(rule,'author') or model.mentions(rule,'sponsors')
+        for B in bund:
+            chg=base+[('seat/'+x,ch.state['seat/'+x],('seat','k'+x+'-b'+str(len(b.m.E)),ch.state['seat/'+x][2])) for x in B]
+            tried=0
+            for a in sorted(C):
+                if a in ch.live and 'propose' in b.acts(ch.live[a]) and (a in s.K0 or a in s.rot or a in s.firsts):   # seats it admitted in one cell are alike
+                    if tried and not who: break                                  # the proposer matters only where it is set apart
+                    q=b.propose(ch.live[a],chg,X='charter'); tried+=1
+                    if q is None: continue
+                    rest=set(C)-s.K0
+                    if rest and s.firsts: act(b,q,rest); ok=sorted(b.opens_by(q,C))   # the seats it admitted alone first, so they sponsor what lands
+                    else: ok=[]
+                    if not ok: act(b,q,s.K0 if rest and s.firsts else C); ok=sorted(b.opens_by(q,C))
+                    if ok: return b.land(b.ch().live[ok[0]],q,X='charter')
+        return None
+    def step(s,change,C):
+        """Lands a charter change with K's current voices: on the book as it is, without new vouches (a change that fails
+        leaves only rulings on a proposal nothing lands); or, on a fresh copy, with them."""
+        C_=set(C)
+        if s.land(s.b,change,C_,False) is not None:
+            s.ops.append(lambda b,change=change,C_=C_: s.land(b,change,C_,False)); return True
+        b=s.fresh() if s.share else s.b                                         # vouches only add paths where no share-of is read
+        if s.land(b,change,C_,True) is not None:
+            s.ops.append(lambda b,change=change,C_=C_: s.land(b,change,C_,True)); s.b=b; return True
+        return False
+    def check(s,change):
+        """Whether K's current voices land a change, on a fresh copy, without new vouches or with them; nothing is kept."""
+        return s.land(s.fresh(),change,s.C,False) is not None or s.land(s.fresh(),change,s.C,True) is not None
+    def take(s):
+        """Changes rule/charter to a rule that holds where it holds, any[old]: if K lands it, K takes the charter, and the
+        world reads the same after."""
+        tgt=lambda b: [('rule/charter',b.ch().state['rule/charter'],('rule',('any',b.ch().state['rule/charter'][1])))]
+        return s.step(tgt,s.C)
+    def run(s,rounds=30):
+        tgt=lambda b: [('rule/charter',b.ch().state['rule/charter'],('rule',('any',b.ch().state['rule/charter'][1])))]
+        made={c:[] for c in s.cells}
+        for _ in range(rounds):
+            ch=s.b.ch()
+            if 'rule/charter' not in ch.state or 'sealed' in ch.state: return s
+            if not s.took and s.take(): s.took=True
+            if s.took and s.grew: return s
+            moved=False
+            for lo,hi in s.cells:
+                k=model.finite(lo,hi); cap=k if k is not None else s.N
+                while len(made[(lo,hi)])<cap:                                   # as many as it can, then confirm
+                    nm=lo+'\0'*len(made[(lo,hi)])
+                    if nm in s.b.ch().live or not s.step(lambda b,nm=nm: [('seat/'+nm,None,('seat','k'+nm,s.allacts))],s.C): break
+                    made[(lo,hi)].append(nm); s.C.add(nm); moved=True
+                    if len(made[(lo,hi)])==1: s.firsts.add(nm)
+            tried=set()
+            for nm in sorted(s.C):
+                ch=s.b.ch()
+                if nm not in ch.live or 'root/'+nm in ch.state: continue
+                cell_=next((c for c in made if nm in made[c]),None); mine=cell_ is not None
+                if not mine and not s.old: continue
+                if cell_ in tried: continue                                     # seats it admitted in one cell are alike
+                if not s.step(lambda b,nm=nm: [('root/'+nm,None,('root',))],s.C):
+                    if mine: tried.add(cell_)
+                else:
+                    moved=True
+                    if any(nm in made[c] for c in made if model.finite(*c) is None):
+                        if sum(1 for x in made[next(c for c in made if nm in made[c])] if 'root/'+x in s.b.ch().state)>=2: s.grew=True
+            for nm in sorted(s.b.ch().live):
+                if nm in s.rot or any(nm in v for v in made.values()): continue
+                if s.step(lambda b,nm=nm: [('seat/'+nm,b.ch().state['seat/'+nm],('seat','k'+nm+'-K',s.allacts))],s.C):
+                    s.rot.add(nm); s.C.add(nm); moved=True
+            if not moved: break
+        return s
+def closure_truth(recipe,K,cells,N=3):
+    """Whether K grows and whether it takes the charter, by either greedy order, with N roots in a cell of unlimited
+    names."""
+    a=Closure(recipe,K,cells,N=N,old=True).run(); g,t=a.grew,a.took
+    if not (g and t):
+        c=Closure(recipe,K,cells,N=N,old=False).run(); g,t=g or c.grew,t or c.took
+    return g,t
+# ---- the report against the oracle
 def check_report(recipe,limit=model.LIMIT,St=None,bad=None,growth=True,rng=None):
     """The report of a recipe's world against the oracle. Returns the report."""
     St=St or (lambda k,n=1: None); bad=bad or (lambda k: None)
     rb=build(recipe,model.Model); rm=rb.m; R=rb.R(); rep=model.Report(rm,R,limit); out=rep.report(); nm=names_of(rm,R)
     N=lambda ids: {nm[i] for i in ids}
     cells=[]; claim={}
-    for X,_,cs in out[0]:
+    for X,_,_,cs in out[0]:
         for lo,hi,d in cs:
             if d is None: continue
             names=[lo]+[x for x in rep.breaks(X) if lo<x and (hi is None or x<hi)][:3]
@@ -245,101 +401,139 @@ def check_report(recipe,limit=model.LIMIT,St=None,bad=None,growth=True,rng=None)
                 y=lo+rng.choice(['a','~','\x01'])
                 if hi is None or y<hi: names.append(y)
             for x in names: cells.append((X,x)); claim[(X,x)]=d
-    res,live=oracle(recipe,cells)
-    signed=N(out[1])
-    signed=set(live)-signed
+    nonecells=[c for c in cells if any(t[0]=='none' for t in model.Change(rep.w,c[0],(c[1],)).leaves)]
+    res,live,vt=oracle(recipe,cells,vetoes=nonecells)
+    signed=set(live)-N(out[2])
+    if N(out[1])!=set(live): bad('the voices differ')
     for c in cells:
         d=claim[c]; few,needs,alone,ok=truth(res[c],live); St('decisions checked')
-        f=d[0]
+        f=d[0]; uns=N(d[10])
         if f is None:
-            if few is not None: bad('a decision called never that %d voices carry out'%few)
-        elif few is None: bad('a decision some voices carry out by the report that none do')
+            St('fewest never')
+            if few is not None: bad('a decision called never that %d voices carry out'%few); St('never wrong at %s %r'%c)
+        elif few is None:
+            if f[1] is not None: bad('a decision some voices carry out by the report that none do'); St('carried wrongly at %s %r: %s'%(c[0],c[1],f))
+            else: St('fewest a range with no upper end, never')
         else:
-            if not f[0]<=few<=f[1]: bad('the fewest outside its range')
+            if not f[0]<=few or (f[1] is not None and few>f[1]): bad('the fewest outside its range'); St('range wrong at %s %r: %s against %d'%(c[0],c[1],f,few))
             if f[0]==f[1]: St('fewest known')
             else: St('fewest a range')
-        if N(d[2])!=needs: bad('needs differ'); St('needs differ at %s %r: %s against %s'%(c[0],c[1],sorted(N(d[2])),sorted(needs)))
-        if N(d[3])!=alone: bad('alone differs')
-        if few is not None and d[4]!=ok(frozenset(signed),signed): bad('whether the voices that signed can differs')
-    # each term's value, by brute force over the graph
+        rn=N(d[2])
+        if not rn<=needs or not (needs-rn)<=uns: bad('needs differ'); St('needs differ at %s %r: %s unsure %s against %s'%(c[0],c[1],sorted(rn),sorted(uns),sorted(needs)))
+        if uns: St('decisions with an unsure voice')
+        if N(d[3])!=alone: bad('alone differs'); St('alone differs at %s %r: %s against %s'%(c[0],c[1],sorted(N(d[3])),sorted(alone)))
+        if few is not None and d[4] is not None and d[4]!=ok(signed): bad('whether the voices that signed can differs')
+        if few is not None and d[4] is None: St('signed unsure')
     for c in cells:
         tv=term_truth(recipe,*c)
         if tv is None: continue
         if tv!=claim[c][1]: bad('a term differs'); St('terms differ at %s %r: %s against %s'%(c[0],c[1],claim[c][1],tv))
         St('terms checked',len(tv))
-    # vetoes, by judging: whose ruling closes what everyone opened
-    vt,opened=vetoes_truth(recipe,cells)
     for c in cells:
-        if c in opened:
-            St('veto lists checked')
-            if N(claim[c][5])!=vt[c]: bad('vetoes differ'); St('vetoes differ at %s %r: %s against %s'%(c[0],c[1],sorted(N(claim[c][5])),sorted(vt[c])))
-    # growth, replayed: who alone can, the fewest, and who alone can then take the charter's rule
+        if c not in nonecells:
+            if claim[c][5]: bad('a veto of a decision no none binds')
+        elif c in vt['opened']:
+            St('veto lists checked'); rv=N(claim[c][5]); uns=N(claim[c][10])
+            if not rv<=vt[c] or not (vt[c]-rv)<=uns: bad('vetoes differ'); St('vetoes differ at %s %r: %s against %s'%(c[0],c[1],sorted(rv),sorted(vt[c])))
+    # stall: who alone can, and the fewest
+    for X,_,sf,cs in out[0]:
+        if X=='charter':
+            if sf is not None: bad('the charter stalled')
+            continue
+        al={v for v in live if stalls(recipe,X,{v})}
+        for lo,hi,d in cs:
+            if d is None: continue
+            chg=model.Change(rep.w,X,(lo,))
+            want=al if chg.met else set()
+            St('stall lists checked')
+            if N(d[7])!=want: bad('stall differs'); St('stall differs at %s %r: %s against %s'%(X,lo,sorted(N(d[7])),sorted(want)))
+        if len(live)<=3:
+            sz=[len(K) for K in subsets(live) if K and stalls(recipe,X,K)]; few=min(sz) if sz else None
+            St('stall fewests checked')
+            if (sf is None)!=(few is None) or few is not None and not(sf[0]<=few and (sf[1] is None or few<=sf[1])): bad('the stall fewest differs'); St('stall fewest %s against %s'%(sf,few))
+    # growth and capture, replayed
     if growth:
-        gr=out[3]; cs=rep.growth_cells()
-        if len(cs)<=4:
-            G1={K:any(grows(recipe,K,lo) for lo,_ in cs) for K in subsets(live) if len(live)<=3 or len(K)<=1}
-            g1={v for v in live if G1[frozenset([v])]}
-            if N(gr[1])!=g1: bad('who alone can grow differs')
-            if len(live)<=3:
-                sz=[len(K) for K,v in G1.items() if v]; few=min(sz) if sz else None
-                if (gr[0] is None)!=(few is None) or few is not None and not gr[0][0]<=few<=gr[0][1]: bad('the fewest who can grow differs')
-                St('growth fewest checked')
-            St('growth checked')
-            if gr[0] is not None and gr[0][0]==gr[0][1]: St('growth fewest known')
-            for v in sorted(g1):
-                mine=[c for c in cs if grows(recipe,{v},c[0])]
-                x=controls(recipe,{v},mine,3)
-                if x is False and v in N(gr[3]): x=controls(recipe,{v},mine,6)
-                if x is None: St('control unchecked'); continue
-                St('control checked')
-                if x!=(v in N(gr[3])): bad('who alone can take the charter after growing differs'); St('control differs for %s: %s'%(v,x))
+        gr=out[4]; cs=rep.growth_cells(); uns=N(gr[4])
+        Ks=list(subsets(live))[1:] if len(live)<=3 else [frozenset([v]) for v in live]
+        tr={}
+        for K in Ks:                                                            # what a part of K does, K does: its other voices stay silent
+            sub=[tr[J] for J in tr if J<K]; g0=any(x[0] for x in sub); t0=any(x[1] for x in sub)
+            tr[K]=(True,True) if g0 and t0 else (lambda x: (x[0] or g0,x[1] or t0))(closure_truth(recipe,K,cs))
+        def deeper(K):                                                          # where the report says K can and 3 roots weren't enough: 8
+            if not all(tr[K]): tr[K]=(lambda x: (x[0] or tr[K][0],x[1] or tr[K][1]))(closure_truth(recipe,K,cs,N=8)); St('replays with 8 roots')
+        for v in live:
+            S0=frozenset([v])
+            if S0 in tr and ((v in N(gr[1]) and not tr[S0][0]) or (v in N(gr[3]) and not tr[S0][1])): deeper(S0)
+        if len(live)<=3:
+            for i in (0,2):
+                f=gr[i]
+                if f is not None and f[1] is not None and not any(tr[K][i//2] for K in Ks if len(K)<=f[1]):
+                    for K in Ks:
+                        if len(K)<=f[1]: deeper(K)
+        ga={v for v in live if tr[frozenset([v])][0]}; ta={v for v in live if tr[frozenset([v])][1]}
+        St('growth checked')
+        for name,mine,true in (('grow',N(gr[1]),ga),('take',N(gr[3]),ta)):
+            if not mine<=true: bad('who alone can %s: the report says one can that the replay finds can\'t'%name); St('%s alone: report %s, replay %s'%(name,sorted(mine),sorted(true)))
+            if not (true-mine)<=uns: bad('who alone can %s: the replay finds one the report rules out'%name); St('%s alone: report %s unsure %s, replay %s'%(name,sorted(mine),sorted(uns),sorted(true)))
+        if len(live)<=3:
+            for i,name in ((0,'grow'),(2,'take')):
+                sz=[len(K) for K in Ks if tr[K][i//2]]; few=min(sz) if sz else None; f=gr[i]
+                St('%s fewest checked'%name)
+                if f is None:
+                    if few is not None: bad('the fewest who can %s: the report says never, the replay %d'%(name,few)); St('%s never wrong: %d'%(name,few))
+                else:
+                    if few is not None and few<f[0]: bad('the fewest who can %s: below the report\'s range'%name); St('%s fewest %s against %d'%(name,f,few))
+                    if f[1] is not None and (few is None or few>f[1]): bad('the fewest who can %s: the replay finds none within the report\'s range'%name); St('%s fewest %s, replay %s'%(name,f,few))
+                    if f[0]==f[1]: St('%s fewest known'%name)
     return out
 # ---- scenarios
-def recipe(g,f=lambda b: None): return dict(g=g,f=f)
 def rep_of(r,limit=model.LIMIT):
     b=build(r,model.Model); return b,model.Report(b.m,b.R(),limit).report()
-def cell(rep,X,n):
-    for Y,_,cs in rep[0]:
-        if Y==X:
-            for lo,hi,d in cs:
-                if lo<=n and (hi is None or n<hi): return d
-def scenarios():
+cell=model.cell_of
+def scenarios(oracle=True):
+    """The named scenarios; without the oracle, only each one's own values."""
     out=[]
     def ok(name,v): out.append((name,bool(v)))
     def checked(name,r,**kw):
-        fails=[]; check_report(r,bad=fails.append,**kw); ok(name+': the oracle agrees',not fails)
-        if fails: print('   ',name,fails[:3])
+        if not oracle: return
+        fails=[]; st={}
+        check_report(r,bad=fails.append,St=lambda k,n=1: st.__setitem__(k,st.get(k,0)+n),**kw); ok(name+': the oracle agrees',not fails)
+        if fails: print('   ',name,fails[:3],[k for k in st if 'differ' in k or 'wrong' in k or 'against' in k or 'replay' in k][:4])
     I=lambda b,n: model.ids_of(b.m)(b.m.vo(b.ch().live[n]))
+    Is=lambda b,*ns: tuple(sorted(I(b,n) for n in ns))
+    sen=lambda rep: [x for x,_ in model.sentences(rep)]
+    ch_of=lambda rep: dict((X,c) for X,_,_,c in rep[0])['charter']
+    alld=lambda rep: [d for _,_,_,cs in rep[0] for _,_,d in cs if d is not None]
+    four={'s%d'%i:EVERY for i in range(4)}
     # A316 solo: one seat decides everything, alone, and is needed everywhere
     r=recipe(genesis({'me':EVERY},{'charter':('by','me','approve'),'main':('by','me','approve')}))
-    b,rep=rep_of(r); me=I(b,'me'); sen=[x for x,_ in model.sentences(rep)]
-    ok('A316 solo: fewest 1 everywhere, needed everywhere',all(d[0]==(1,1) and d[2]==(me,) and d[3]==(me,) for _,_,cs in rep[0] for _,_,d in cs if d is not None))
-    ok('A316 solo: the four sentences',"If this voice's key is lost, nothing can change." in sen and 'Any one seat can admit unlimited voices and then decide anything.' in sen
-       and 'One seat alone can amend every clause.' in sen and 'One seat can set aside any evidence.' in sen)
-    ch=dict((X,c) for X,_,c in rep[0])['charter']
-    ok('A316 solo: equal neighbors merge, nine charter cells, four null by name',[(lo,d is None) for lo,_,d in ch]==[('',False),('commons/charter',True),('commons/charter\0',False),('commons/main',True),('commons/main\0',False),('root/',True),('root/me',False),('root/me\0',True),('root0',False)])
+    b,rep=rep_of(r); me=I(b,'me'); s_=sen(rep)
+    ok('A316 solo: fewest 1 everywhere, needed everywhere',all(d[0]==(1,1) and d[2]==(me,) and d[3]==(me,) for d in alld(rep)))
+    ok('A316 solo: the four sentences',"If this voice's key is lost, nothing can change." in s_ and 'Any one seat can admit unlimited voices and then decide anything.' in s_
+       and 'One seat alone can amend every clause.' in s_ and 'One seat can set aside any evidence or veto.' in s_)
+    ok('A316 solo: equal neighbors merge, nine charter cells, four null by name',[(lo,d is None) for lo,_,d in ch_of(rep)]==[('',False),('commons/charter',True),('commons/charter\0',False),('commons/main',True),('commons/main\0',False),('root/',True),('root/me',False),('root/me\0',True),('root0',False)])
     checked('A316',r)
     # A317 council: three of four, and each may veto its own seat's change
-    four={'s%d'%i:EVERY for i in range(4)}
     rule=('all',('count','approve',('s','t'),3,()),('changes','seat/','seat0',('none','veto','subjects',())))
     r=recipe(genesis(four,{'charter':rule,'main':('count','approve',('s','t'),3,())}))
     b,rep=rep_of(r); d=cell(rep,'charter','seat/s1'); d2=cell(rep,'charter','note')
     ok('A317 council: three of four, nobody needed',d2[0]==(3,3) and d2[2]==() and d2[5]==())
     ok('A317 council: a seat vetoes a change of its own entry, only',d[0]==(3,3) and d[5]==(I(b,'s1'),) and d[1]==((0,3),(3,0)))
+    ok('A317 council: rotation takes the charter with three, as one change does',rep[4][2]==(3,3))
     checked('A317',r)
     # A318 open door: every seat a root, any one admits and confirms anyone
     r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':C1,'main':C2}))
-    b,rep=rep_of(r); gr=rep[3]
-    ok('A318 open door: one seat can admit unlimited voices and then decide anything',gr[0]==(1,1) and gr[2]==(1,1) and len(gr[3])==3)
+    b,rep=rep_of(r); gr=rep[4]
+    ok('A318 open door: any one seat can admit unlimited voices and then decide anything',gr[0]==(1,1) and gr[2]==(1,1) and len(gr[3])==3 and 'Any one seat can admit unlimited voices and then decide anything.' in sen(rep))
     ok('A318 open door: two seats decide main',cell(rep,'main','a')[0]==(2,2))
     checked('A318',r)
-    # A319 roots matter: only s0 is a root, so others count through it; one can admit but confirming needs two
+    # A319 one seat admits and rotates, two confirm: rotating s1, a root, into a key s0 holds, s0 alone confirms
     r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':('all',('changes','seat/','seat0',C1),('changes','','seat/',C2),('changes','seat0',None,C2)),'main':C2},roots=['s0','s1']))
-    b,rep=rep_of(r); gr=rep[3]
-    ok('A319 one seat admits, two confirm: growth takes two',cell(rep,'charter','seat/x')[0]==(1,1) and cell(rep,'charter','root/s2')[0]==(2,2) and gr[0]==(2,2))
+    b,rep=rep_of(r); gr=rep[4]
+    ok('A319 one change: admission 1, confirmation 2; capture: one seat grows, by rotating a root first',cell(rep,'charter','seat/x')[0]==(1,1) and cell(rep,'charter','root/s2')[0]==(2,2) and gr[0]==(1,1))
     checked('A319',r)
-    # A320 forbidden rulings: s1 may approve but its approval is also a veto, so it never counts
-    r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':C1,'main':('all',C2,('none','approve',('s1','s2'),()))}))
+    # A320 forbidden rulings: s1 may approve but its approval is also a veto, and nobody can set it aside
+    r=recipe(genesis({'s0':NOSA,'s1':NOSA,'s2':NOSA},{'charter':C1,'main':('all',C2,('none','approve',('s1','s2'),()))}))
     b,rep=rep_of(r); d=cell(rep,'main','a')
     ok('A320 a none of the counted action: s1 never counts, s0 and s2 both needed',d[0]==(2,2) and set(d[2])=={I(b,'s0'),I(b,'s2')} and d[5]==(I(b,'s1'),))
     checked('A320',r)
@@ -348,203 +542,431 @@ def scenarios():
         for n in ('s0','s1'): b.put(b.ch().live[n],'vouch',dict(seat=b.ch().live['s2']))
     r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':C1,'main':('share','approve',ALL,3,3,())}),f321)
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok("A321 unanimous share-of: three, the silent founder named, the signed can't",d[0]==(3,3) and rep[1]==(I(b,'s2'),) and d[4] is False and I(b,'s2') in d[2])
+    ok("A321 unanimous share-of: three, the silent founder named, the signed can't",d[0]==(3,3) and rep[2]==(I(b,'s2'),) and d[4] is False and I(b,'s2') in d[2])
     checked('A321',r)
     # A322 apart: an author and its sponsors set apart cut what counts through them
-    def f322(b):
-        b.charter(b.ch().live['s0'],[('seat/n0',None,('seat','kn0',EVERY))],{'s0'})
+    def f322(b): b.charter(b.ch().live['s0'],[('seat/n0',None,('seat','kn0',EVERY))],{'s0'})
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':('all',('met',),('count','approve',ALL,1,('author','sponsors')))},roots=['s0']),f322)
     b,rep=rep_of(r); d=cell(rep,'main','a')
     ok('A322 sponsors apart: s1 counts for nothing and must propose; s0 lends n0 its path without acting',d[0]==(2,2) and d[2]==(I(b,'s1'),) and d[1]==((0,1),))
     checked('A322',r)
-    # A323 certified: two judges besides the maker; the only orderer is apart at its own block, so two others judge
-    r=recipe(genesis({'s0':EVERY,'s1':[a for a in EVERY if a!='order'],'s2':[a for a in EVERY if a!='order'],'s3':[a for a in EVERY if a not in('order','verdict')]},{'charter':C1,'main':cert(2,('met',))}))
+    # A323 certified: two judges besides the maker, and the maker is one of the coalition
+    r=recipe(genesis({'s0':EVERY,'s1':NO('order'),'s2':NO('order'),'s3':NO('order','verdict')},{'charter':C1,'main':cert(2,('met',))}))
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok('A323 certified: two judges besides the maker, the maker any orderer',d[0]==(2,2) and d[9]==((2,tuple(sorted(I(b,n) for n in ('s0','s1','s2')))),) and I(b,'s0') in d[2])
+    ok('A323 certified: the only orderer makes the block and is apart, so two others judge: fewest 3',d[0]==(3,3) and d[9]==((2,Is(b,'s0','s1','s2')),) and d[2]==Is(b,'s0','s1','s2') and d[1]==((5,2),))
     checked('A323',r)
-    # A324 an obligation only a waiver can clear: its term is 1, the waivers and refuters named
+    # A324 an obligation only a waiver can clear
     Tm=ob('main','',None,('test',),t=3)
-    r=recipe(genesis({'s0':EVERY,'s1':[a for a in EVERY if a!='waive'],'s2':[a for a in EVERY if a!='waive']},{'charter':C1,'main':('met',)},[Tm],roots=['s0']))
+    r=recipe(genesis({'s0':EVERY,'s1':NO('waive'),'s2':NO('waive')},{'charter':C1,'main':('met',)},[Tm],roots=['s0']))
     b,rep=rep_of(r); d=cell(rep,'main','a')
     ok('A324 at-least 3 with one root: only s0 waiving clears it',d[0]==(1,1) and d[1]==((4,1),) and d[8][0][1]==(I(b,'s0'),) and d[2]==(I(b,'s0'),))
     ok('A324 a fail refutes only from a voice that could count: s0 alone',d[8][0][2]==(I(b,'s0'),))
     checked('A324',r)
-    # A325 oblige: every holder of oblige on main can stall it; nobody can stall the charter
-    r=recipe(genesis({'s0':EVERY,'s1':[a for a in EVERY if a!='oblige']},{'charter':C1,'main':C1}))
+    # A325 stall: main reads met; s0 holds oblige; s1 can neither oblige nor propose
+    r=recipe(genesis({'s0':EVERY,'s1':NO('oblige','propose')},{'charter':C1,'main':('all',('met',),C1)}))
     b,rep=rep_of(r)
-    ok('A325 stall: s0 can stall main, nobody the charter',cell(rep,'main','a')[7]==(I(b,'s0'),) and cell(rep,'charter','note')[7]==())
-    # A326 a range, not a guess: two disjoint pairs, whose floor is 2 and whose fewest is 4; the limit decides how much is said
+    ok('A325 stall: s0 can stall main, nobody the charter',cell(rep,'main','a')[7]==(I(b,'s0'),) and cell(rep,'charter','note')[7]==() and rep[0][1][2]==(1,1) and rep[0][0][2] is None)
+    checked('A325',r)
+    # A326 a range, not a guess
     r=recipe(genesis(four,{'charter':C1,'main':('all',('count','approve',('s0','s2'),2,()),('count','approve',('s2','s4'),2,()))}))
     got={lim:cell(rep_of(r,limit=lim)[1],'main','a')[0] for lim in (1,6,10,model.LIMIT)}
     ok('A326 the search within its limit: [2, 4] with 1 set, [3, 4] with 6, exact with 10 or more',got=={1:(2,4),6:(3,4),10:(4,4),model.LIMIT:(4,4)})
-    checked('A326',r,limit=1); checked('A326 at 6',r,limit=6)
-    # A343 the floor is the text's: all by its largest term, certified by its t; with no room to search, the range starts there
+    checked('A326',r,limit=1,growth=False); checked('A326 at 6',r,limit=6,growth=False)
+    # A343 the floor is the text's
     r=recipe(genesis(four,{'charter':C1,'main':('all',('count','approve',ALL,3,()),('by','s0','approve'))}))
     r2=recipe(genesis(four,{'charter':C1,'main':cert(3,C1)}))
-    ok('A343 with a limit of 1 set: floors 3 and 3, so exact',cell(rep_of(r,limit=1)[1],'main','a')[0]==(3,3) and cell(rep_of(r2,limit=1)[1],'main','a')[0]==(3,3))
-    checked('A343',r,limit=1); checked('A343 certified',r2,limit=1)
-    # A344 a voice that can only waive is a candidate: the obligation needs it
+    ok('A343 with a limit of 1 set: floors 3 and 3, the first exact, the second [3, 4] since the maker is apart',cell(rep_of(r,limit=1)[1],'main','a')[0]==(3,3) and cell(rep_of(r2,limit=1)[1],'main','a')[0]==(3,4))
+    checked('A343',r,limit=1,growth=False); checked('A343 certified',r2,limit=1,growth=False)
+    # A344 a voice that can only waive is a candidate
     T3=ob('main','',None,('test',),t=3)
-    r=recipe(genesis({'s0':[a for a in EVERY if a!='waive'],'w':['waive']},{'charter':C1,'main':('met',)},[T3]))
+    r=recipe(genesis({'s0':NO('waive'),'w':['waive']},{'charter':C1,'main':('met',)},[T3]))
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok('A344 fewest 2: s0 proposes, w waives, and both are needed',d[0]==(2,2) and d[2]==tuple(sorted((I(b,'s0'),I(b,'w')))) and d[8][0][1]==(I(b,'w'),))
+    ok('A344 fewest 2: s0 proposes, w waives, and both are needed',d[0]==(2,2) and d[2]==Is(b,'s0','w') and d[8][0][1]==(I(b,'w'),))
     checked('A344',r)
     # A345 a voice that can only give a pass is a candidate too
-    r=recipe(genesis({'s0':[a for a in EVERY if a!='waive'],'e':['evidence/test']},{'charter':C1,'main':('met',)},[ob('main','',None,('test',),t=2)]))
+    r=recipe(genesis({'s0':NO('waive'),'e':['evidence/test']},{'charter':C1,'main':('met',)},[ob('main','',None,('test',),t=2)]))
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok('A345 fewest 2: s0 proposes and passes, e passes, both needed',d[0]==(2,2) and d[2]==tuple(sorted((I(b,'s0'),I(b,'e')))))
+    ok('A345 fewest 2: s0 proposes and passes, e passes, both needed',d[0]==(2,2) and d[2]==Is(b,'s0','e'))
     checked('A345',r)
-    # A346 an obligation's region cuts cells: names from m need three passes nobody can give
-    r=recipe(genesis({'s0':[a for a in EVERY if a!='waive'],'s1':[a for a in EVERY if a!='waive']},{'charter':C1,'main':('met',)},[ob('main','m',None,('test',),t=3)]))
+    # A346 an obligation's region cuts cells
+    r=recipe(genesis({'s0':NO('waive'),'s1':NO('waive')},{'charter':C1,'main':('met',)},[ob('main','m',None,('test',),t=3)]))
     b,rep=rep_of(r)
     ok('A346 below m, one; from m, never',cell(rep,'main','a')[0]==(1,1) and cell(rep,'main','x')[0] is None)
     checked('A346',r)
-    # A347 an admitted seat counts through those who admitted it: only n/ seats confirm roots, and s0 admits one
+    # A347 an admitted seat counts through those who admitted it
     N1=('count','approve',('n','o'),1,())
     r=recipe(genesis({'s0':EVERY},{'charter':('all',('changes','root/','root0',N1),('changes','','root/',C1),('changes','root0',None,C1)),'main':C1}))
-    b,rep=rep_of(r); gr=rep[3]
+    b,rep=rep_of(r); gr=rep[4]
     ok('A347 s0 alone grows, the seat it admits confirming itself through s0',gr[0]==(1,1) and gr[1]==(I(b,'s0'),) and cell(rep,'charter','root/s0')[0] is None)
     checked('A347',r)
-    # A336 the upper end is the text's: voices removed in rising order of id, so the range is the same at every checker
+    # A336 the upper end is the text's
     r=recipe(genesis({'a':EVERY,'b':EVERY,'c':EVERY},{'charter':C1,'main':('any',('all',('by','a','approve'),('by','b','approve')),('by','c','approve'))}))
     b,rep=rep_of(r,limit=1); ids={n:I(b,n) for n in 'abc'}; left={'a','b','c'}
     works=lambda T: 'c' in T or {'a','b'}<=T
     for v in sorted(left,key=ids.get):
         if works(left-{v}): left=left-{v}
     ok('A336 with no room to search, [1, the size the removal in rising order of id leaves]',cell(rep,'main','x')[0]==(1,len(left)))
-    checked('A336',r,limit=1)
-    # A327 never: a rule that needs a seat that isn't there
+    checked('A336',r,limit=1,growth=False)
+    # A327 never
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':('by','gone','approve')}))
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok('A327 by a vacant name: never, its term null',d[0] is None and d[1]==((2,None),) and d[2]==())
+    ok('A327 by a vacant name: never, its term null; the charter cuts its name',d[0] is None and d[1]==((2,None),) and d[2]==() and cell(rep,'charter','seat/gone')[0]==(1,1) and 'seat/gone' in model.Report(b.m,b.R()).breaks('charter'))
     checked('A327',r)
-    # A338 a certified term needs its own rule: judges enough, and three approvals of two seats
+    # A338 a certified term needs its own rule
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':cert(1,('count','approve',ALL,3,()))}))
     b,rep=rep_of(r); d=cell(rep,'main','a')
     ok('A338 certified over a rule that cannot hold: never, its judges still named',d[0] is None and d[1]==((5,1),(0,None)))
     checked('A338',r)
-    # A339 an obligation of at-least 2 that nobody can waive: two passes
+    # A339 an obligation of at-least 2 that nobody can waive
     T2=ob('main','',None,('test',),t=2)
-    r=recipe(genesis({'s0':[a for a in EVERY if a!='waive'],'s1':[a for a in EVERY if a!='waive'],'s2':[a for a in EVERY if a!='waive']},{'charter':C1,'main':('met',)},[T2]))
+    r=recipe(genesis({'s0':NO('waive'),'s1':NO('waive'),'s2':NO('waive')},{'charter':C1,'main':('met',)},[T2]))
     b,rep=rep_of(r); d=cell(rep,'main','a')
     ok('A339 two passes, no waiver: fewest 2, its term 2, nobody to waive',d[0]==(2,2) and d[1]==((4,2),) and d[8][0][1]==())
     checked('A339',r)
-    # A340 a none with the author apart: the author's own approval closes nothing, everyone else's would
+    # A340 a none with the author apart
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':('all',C1,('none','approve',ALL,('author',)))}))
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok('A340 the author approves its own: fewest 1, each alone',d[0]==(1,1) and len(d[3])==2 and d[5]==tuple(sorted((I(b,'s0'),I(b,'s1')))))
+    ok('A340 the author approves its own: fewest 1, each alone',d[0]==(1,1) and len(d[3])==2 and d[5]==Is(b,'s0','s1'))
     checked('A340',r)
-    # A341 the maker matters: judges counted only through s0, and s3 orders too, though it can't judge
+    r2=recipe(genesis({'s0':NOSA,'s1':NOSA},{'charter':C1,'main':('all',C1,('none','approve',ALL,('author',)))}))
+    b2,rep2=rep_of(r2); d=cell(rep2,'main','a')
+    ok('A340 and where nobody can set rulings aside, the author is still not forbidden its own approval',d[0]==(1,1) and len(d[3])==2)
+    checked('A340 without set-asides',r2)
+    # A341 the maker matters
     def f341(b): b.charter(b.ch().live['s0'],[('seat/n0',None,('seat','kn0',EVERY))],{'s0'})
-    r=recipe(genesis({'s0':EVERY,'s3':[a for a in EVERY if a!='verdict']},{'charter':C1,'main':cert(1,('met',),('n','o'))}),f341)
+    r=recipe(genesis({'s0':EVERY,'s3':NO('verdict')},{'charter':C1,'main':cert(1,('met',),('n','o'))}),f341)
     b,rep=rep_of(r); d=cell(rep,'main','a')
-    ok('A341 with s3 the maker, n0 judges alone through s0: fewest 1; s3 needed, s0 not acting',d[0]==(1,1) and d[3]==(I(b,'n0'),) and I(b,'s3') in d[2])
+    ok('A341 with s3 the maker, n0 judges alone through s0: fewest 2, s3 and n0 needed, s0 not acting',d[0]==(2,2) and d[3]==() and d[2]==Is(b,'s3','n0'))
     checked('A341',r)
-    # A342 a veto from the only proposer, set apart as its author, stops nothing; its partner's does; and nothing that never opens has a veto
-    r=recipe(genesis({'s0':EVERY,'s1':[a for a in EVERY if a!='propose']},{'charter':C1,'main':('all',('none','veto',ALL,('author',)),C1)}))
+    # A342 vetoes
+    r=recipe(genesis({'s0':EVERY,'s1':NO('propose')},{'charter':C1,'main':('all',('none','veto',ALL,('author',)),C1)}))
     b,rep=rep_of(r); d=cell(rep,'main','a')
     ok('A342 vetoes: s1, not s0, whose own proposals are the only ones',d[5]==(I(b,'s1'),))
     r2=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':('all',('by','gone','approve'),('none','veto',ALL,()))}))
     b2,rep2=rep_of(r2)
-    ok('A342 a decision nobody can carry out has no vetoes',cell(rep2,'main','a')[5]==())
+    ok('A342 a decision nobody can carry out has no vetoes, and nobody unsure',cell(rep2,'main','a')[5]==() and cell(rep2,'main','a')[10]==())
     checked('A342',r)
-    # A328 sealed: only ended/ can change
+    # A328 sealed
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':C1},more={'sealed':('v',1)}))
-    b,rep=rep_of(r); ch=dict((X,c) for X,_,c in rep[0])['charter']
-    ok('A328 sealed: every charter cell null but ended/',all((d is None)!=lo.startswith('ended/') for lo,hi,d in ch) and rep[3][0] is None)
+    b,rep=rep_of(r)
+    ok('A328 sealed: every charter cell null but ended/; nobody grows; the sentence',all((d is None)!=lo.startswith('ended/') for lo,hi,d in ch_of(rep)) and rep[4][0] is None and 'The charter is sealed: only endings of keys can change.' in sen(rep)
+       and cell(rep,'main','a')[0]==(1,1))
     checked('A328',r)
-    # A329 changes cut cells: the rules are entrenched, and seats are admitted by one
+    # A329 changes cut cells; capture by rotation
     r=recipe(genesis(four,{'charter':('all',('changes','rule/','rule0',('count','approve',ALL,4,())),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
     b,rep=rep_of(r)
     ok('A329 entrenchment: rule/ cells need all four, notes one',cell(rep,'charter','rule/main')[0]==(4,4) and cell(rep,'charter','note')[0]==(1,1) and cell(rep,'charter','seat/x')[0]==(1,1))
-    ok("A329: four seats acting together can amend every clause",'4 seats acting together can amend every clause.' in [x for x,_ in model.sentences(rep)])
+    ok("A329: one seat rotates the other three into its keys, so one seat alone can amend every clause",'One seat alone can amend every clause.' in sen(rep) and rep[4][2]==(1,1))
     checked('A329',r)
-    # A330 vouches count: with s0 the only root, s1 and s2 count once vouched by... nobody: then a vouch from s0 doesn't help; two roots do
+    # A330 vouches count, and a coalition's own vouch is one of its moves
     def f330(b): b.put(b.ch().live['s1'],'vouch',dict(seat=b.ch().live['s2']))
     r0=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':C1,'main':C2},roots=['s0','s1']))
     r1=recipe(r0['g'],f330)
     _,a=rep_of(r0); _,c=rep_of(r1)
     ok('A330 the graph at the reach: a vouch is another path, and a root lends it',cell(a,'main','a')[0]==(2,2) and cell(c,'main','a')[0]==(2,2))
     r2=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':C1,'main':('count','approve',('s2','s3'),1,())},roots=['s0']))
-    _,a=rep_of(r2); ok('A330 a voice nobody sponsored and no root counts for nothing: never',cell(a,'main','a')[0] is None)
+    b2,a=rep_of(r2); ok('A330 a voice nobody sponsored and no root: two, with the root vouching for it',cell(a,'main','a')[0]==(2,2) and cell(a,'main','a')[2]==Is(b2,'s0','s2'))
     r3=recipe(r2['g'],lambda b: b.put(b.ch().live['s0'],'vouch',dict(seat=b.ch().live['s2'])))
-    _,c=rep_of(r3); ok('A330 a root vouches for it: one',cell(c,'main','a')[0]==(1,1))
+    _,c=rep_of(r3); ok('A330 a root vouched for it: one',cell(c,'main','a')[0]==(1,1))
     checked('A330 unvouched',r2); checked('A330 vouched',r3)
     # A331 a point of failure that the rule doesn't name: the only orderer
-    r=recipe(genesis({'s0':EVERY,'s1':[a for a in EVERY if a!='order'],'s2':[a for a in EVERY if a!='order']},{'charter':C1,'main':C1}))
+    r=recipe(genesis({'s0':EVERY,'s1':NO('order'),'s2':NO('order')},{'charter':C1,'main':C1}))
     b,rep=rep_of(r)
-    ok('A331 the only orderer is needed everywhere, though one of any three decides',all(d[2]==(I(b,'s0'),) and d[0]==(1,1) for _,_,cs in rep[0] for _,_,d in cs if d is not None)
-       and "If this voice's key is lost, nothing can change." in [x for x,_ in model.sentences(rep)])
+    ok('A331 the only orderer is needed everywhere and alone everywhere',all(d[2]==(I(b,'s0'),) and d[3]==(I(b,'s0'),) and d[0]==(1,1) for d in alld(rep))
+       and "If this voice's key is lost, nothing can change." in sen(rep))
     checked('A331',r)
-    # A332 growth without control: one seat admits and confirms, but the charter's rule names two seats
+    # A332 growth without control: live seats rotate only with both
     O=('all',('by','owner','approve'),('by','s1','approve'))
-    r=recipe(genesis({'owner':EVERY,'s1':EVERY},{'charter':('all',('changes','root/','root0',C1),('changes','seat/','seat0',C1),('changes','','root/',O),('changes','root0','seat/',O),('changes','seat0',None,O)),'main':C1}))
-    b,rep=rep_of(r); gr=rep[3]
-    ok('A332 unlimited voices, and still not the charter alone: the rule names two seats',gr[0]==(1,1) and len(gr[1])==2 and gr[2]==(2,2) and gr[3]==() and cell(rep,'charter','rule/charter')[2]==tuple(sorted((I(b,'owner'),I(b,'s1')))))
-    sen=[x for x,_ in model.sentences(rep)]
-    ok('A332: the first sentence without its end','Any one seat can admit unlimited voices.' in sen)
+    r=recipe(genesis({'owner':EVERY,'s1':EVERY},{'charter':('all',('changes','root/','root0',C1),('changes','seat/','seat0',C1),('changes','seat/owner','seat/owner\0',O),('changes','seat/s1','seat/s1\0',O),('changes','','root/',O),('changes','root0','seat/',O),('changes','seat0',None,O)),'main':C1}))
+    b,rep=rep_of(r); gr=rep[4]
+    ok('A332 unlimited voices, and still not the charter alone: the rule names two seats',gr[0]==(1,1) and len(gr[1])==2 and gr[2]==(2,2) and gr[3]==() and cell(rep,'charter','rule/charter')[2]==Is(b,'owner','s1'))
+    ok('A332: the first sentence without its end','Any one seat can admit unlimited voices.' in sen(rep))
     checked('A332',r)
-    # A337 growth needs the admission too: only the owner admits, anyone confirms
+    # A337 growth needs the admission too
     O=('by','owner','approve')
     r=recipe(genesis({'owner':EVERY,'s1':EVERY},{'charter':('all',('changes','seat/','seat0',O),('changes','root/','root0',C1),('changes','','root/',O),('changes','root0','seat/',O),('changes','seat0',None,O)),'main':C1}))
-    b,rep=rep_of(r); gr=rep[3]
-    ok('A337 only the owner admits: it alone grows, though anyone confirms',gr[0]==(1,1) and gr[1]==(I(b,'owner'),) and cell(rep,'charter','root/s1')[3]==tuple(sorted((I(b,'owner'),I(b,'s1')))))
+    b,rep=rep_of(r); gr=rep[4]
+    ok('A337 only the owner admits: it alone grows, though anyone confirms',gr[0]==(1,1) and gr[1]==(I(b,'owner'),) and cell(rep,'charter','root/s1')[3]==Is(b,'owner','s1'))
+    ok('A337: "One seat can admit unlimited voices and then decide anything", naming the owner',('One seat can admit unlimited voices and then decide anything.',(I(b,'owner'),)) in model.sentences(rep))
     checked('A337',r)
-    # A333 a rotation: s1 rotated keeps its voice, sponsors and votes, and the report names the voice by its first seat
+    # A333 a rotation
     def f333(b): b.charter(b.ch().live['s0'],[('seat/s1',b.ch().state['seat/s1'],('seat','k1b',EVERY))])
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':C2}),f333)
     b,rep=rep_of(r)
     ok('A333 a rotated seat is one voice, named by the seat that began it',I(b,'s1')==model.ids_of(b.m)(S('s1')) and cell(rep,'main','a')[0]==(2,2))
     checked('A333',r)
-    # A348 a sponsor is one whose ruling counted: s1, the root, is forbidden to approve admissions, so a seat s0 admits counts for nothing
+    # A348 a sponsor is one whose ruling counted; nobody can set rulings aside
     N1=('count','approve',('n','o'),1,())
-    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('changes','seat/','seat0',('all',('by','s0','approve'),('none','approve',('s1','s2'),()))),('changes','root/','root0',N1),('changes','','root/',('by','s0','approve')),('changes','root0','seat/',('by','s0','approve')),('changes','seat0',None,('by','s0','approve'))),'main':C1},roots=['s1']))
+    r=recipe(genesis({'s0':NOSA,'s1':NOSA},{'charter':('all',('changes','seat/','seat0',('all',('by','s0','approve'),('none','approve',('s1','s2'),()))),('changes','seat/s1','seat/s1\0',('by','s1','approve')),('changes','root/','root0',N1),('changes','','root/',('by','s0','approve')),('changes','root0','seat/',('by','s0','approve')),('changes','seat0',None,('by','s0','approve'))),'main':C1},roots=['s1']))
     b,rep=rep_of(r)
-    ok('A348 nobody can grow: s1 sponsors nothing it was forbidden to approve',rep[3][0] is None)
+    ok('A348 s0 can\'t grow alone: s1, the only root, sponsors nothing it was forbidden to approve, and nobody rotates s1',I(b,'s0') not in rep[4][1] and rep[4][0]!=(1,1))
     checked('A348',r)
-    # A349 unlimited roots a none forbids to approve are no help: rule/ names need an n/ approval, and n/ may not approve
-    r=recipe(genesis({'s0':EVERY},{'charter':('all',('changes','rule/','rule0',('all',('count','approve',('n','o'),1,()),('none','approve',('n','o'),()))),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
-    b,rep=rep_of(r); gr=rep[3]
-    ok('A349 s0 grows alone and still can never take the charter',gr[0]==(1,1) and gr[2] is None)
+    # A349 roots it admitted set aside their own approvals: a none no longer forbids them
+    r=recipe(genesis({'s0':NOSA},{'charter':('all',('changes','rule/','rule0',('all',('count','approve',('n','o'),1,()),('none','approve',('n','o'),()))),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
+    b,rep=rep_of(r); gr=rep[4]
+    ok('A349 s0 holds no set-aside, grows alone, and takes the charter: the roots it admits set aside their own approvals',gr[0]==(1,1) and gr[2]==(1,1) and cell(rep,'charter','rule/charter')[0] is None)
     checked('A349',r)
-    # A350 unanimity can't be outgrown: rule/ names need every voice that may approve
-    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('changes','rule/','rule0',('share','approve',ALL,1,1,())),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
-    b,rep=rep_of(r); gr=rep[3]
+    # A350 unanimity can't be outgrown, where live seats rotate only with every voice
+    U=('share','approve',ALL,1,1,())
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('changes','rule/','rule0',U),('changes','seat/s0','seat/s0\0',U),('changes','seat/s1','seat/s1\0',U),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
+    b,rep=rep_of(r); gr=rep[4]
     ok('A350 one seat grows; taking the charter takes both',gr[0]==(1,1) and gr[2]==(2,2))
     checked('A350',r)
-    # A351 after growth a root it admitted waives: an obligation on rule/ names only s1 and s2 may waive, and s0 none
+    # A351 after growth a root it admitted waives
     Tr=ob('charter','rule/','rule0',('test',),t=3)
-    nw=[a for a in EVERY if a not in('waive','evidence/test')]
+    nw=NO('waive','evidence/test')
     r=recipe(genesis({'s0':nw,'s1':EVERY,'s2':EVERY},{'charter':('all',('met',),C1),'main':C1},[Tr]))
-    b,rep=rep_of(r); gr=rep[3]
+    b,rep=rep_of(r); gr=rep[4]
     ok('A351 s0 needs a waiver for rule/charter, but takes the charter alone by growth',I(b,'s0') not in cell(rep,'charter','rule/charter')[3] and I(b,'s0') in gr[3])
     checked('A351',r)
-    # A353 after growth one of the coalition may still propose: a none spares only its author, so the roots it admitted may not approve, but it may
+    # A353 after growth one of the coalition may still propose
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('none','approve',ALL,('author',)),C1),'main':C1}))
-    b,rep=rep_of(r); gr=rep[3]
-    ok('A353 each seat alone takes the charter by growth, approving its own proposal',gr[2]==(1,1) and len(gr[3])==2)
+    b,rep=rep_of(r); gr=rep[4]
+    ok('A353 each seat alone takes the charter by growth',gr[2]==(1,1) and len(gr[3])==2)
     checked('A353',r)
-    # A334 question 7: a proof of the report, accepted, and its answer checked
+    # A334 question 7
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':C2}),lambda b: b.put(b.ch().live['s0'],'vouch',dict(seat=b.ch().live['s1'])))
     b=build(r,model.Model); m=b.m; anchors=[max(b.all())]
     pr=model.prove(m,anchors,('strength',)); ck=lambda P: model.Checker(m.lid).check(P)
     ok('A334 question 7 accepted, with the report computed again',ck(pr)==('accepted',pr[5]) and pr[5][2]==model.report(m,model.reach(m,anchors)))
-    bad_=dict(pr); res=list(pr[5][2]); res[1]=(); bad_[5]=pr[5][:2]+(tuple(res),)+pr[5][3:]
+    bad_=dict(pr); res=list(pr[5][2]); res[2]=(); bad_[5]=pr[5][:2]+(tuple(res),)+pr[5][3:]
     ok('A334 a report that leaves out a silent voice differs',ck(bad_)==('refused','differs'))
     q7=dict(pr); q7[4]=('strength','x')
     ok('A334 question 7 with anything after it is malformed',ck(q7)==('refused','malformed'))
     ok('A334 at genesis alone, too',ck(model.prove(m,[min(b.all())],('strength',)))[0]=='accepted')
-    # A335 needs a version? never held: a kernel lacking every version still answers question 7
+    # A335 the report is computed under the version in force: a checker lacking it holds
     pr2=model.prove(m,anchors,('strength',))
-    ok('A335 question 7 needs no kernel version',model.Checker(m.lid,impl={9}).check(pr2)==('accepted',pr2[5]))
-    # A352 the envelope is every answer's: a charter change in force only through a waiver shows in question 7's line's marks
+    ok('A335 question 7 held by a checker lacking the version in force',model.Checker(m.lid,impl={9}).check(pr2)==('held',1) and model.Checker(m.lid,impl={1}).check(pr2)[0]=='accepted')
+    # A352 the envelope is every answer's
     Tc=ob('charter','',None,('test',),t=3)
     r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('met',),C1),'main':C1},[Tc]),
              lambda b: b.charter(b.ch().live['s0'],[('note',None,('v',1))]))
     b2=build(r,model.Model); m2=b2.m; an2=[max(b2.all())]
     pr3=model.prove(m2,an2,('strength',)); pin=model.prove(m2,an2,('in',min(b2.all())))
     ok('A352 question 7 names the line and its marks as every answer does, and they are there',pr3[5][:2]+pr3[5][3:]==pin[5][:2]+pin[5][3:] and pr3[5][4]!=() and model.Checker(m2.lid).check(pr3)[0]=='accepted')
+    out.extend(new_scenarios(ok,checked,I,Is,sen,ch_of,alld))
     return out
+def new_scenarios(ok,checked,I,Is,sen,ch_of,alld):
+    """A354 on: each world round 1 found, with the value replay shows."""
+    vb=lambda r: build(r,V.Model)
+    NEW=lambda n: ('seat','k'+n,EVERY)
+    def lands(b,who,change,K): return b.charter(b.ch().live[who],change(b) if callable(change) else change,set(K)) is not None
+    RC=lambda b,rule: [('rule/charter',b.ch().state['rule/charter'],('rule',rule))]
+    # A354 a voice only rule/charter counts is a candidate of taking it: j0 only judges rule/ changes
+    rule=('all',('changes','seat/j','seat/k',('by','j9','approve')),('changes','rule/','rule0',cert(1,C1,('j','k'))),
+          ('changes','','rule/',C1),('changes','rule0','seat/j',C1),('changes','seat/k',None,C1))
+    r=recipe(genesis({'s0':EVERY,'j0':('verdict',)},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); gr=rep[4]
+    b2=vb(r); x=lands(b2,'s0',[('seat/n',None,NEW('n'))],{'s0'}) and lands(b2,'s0',[('root/n',None,('root',))],{'s0','n'}) and lands(b2,'s0',lambda b: RC(b,C1),{'s0','j0'})
+    ok('A354 take the charter: two, s0 and the judge j0, as replayed',gr[2]==(2,2) and gr[3]==() and x)
+    checked('A354',r)
+    # A355 subjects grow with the seats a change names: s2 bundles its own rotation
+    SUBJ=('count','approve','subjects',1,())
+    rule=('all',('changes','seat/','seat0',SUBJ),('changes','','seat/',C1),('changes','seat0',None,C1))
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); d=cell(rep,'charter','seat/s1'); d2=cell(rep,'charter','seat/x')
+    b2=vb(r); ch=b2.ch()
+    x=b2.charter(ch.live['s2'],[('seat/s1',ch.state['seat/s1'],('seat','kX',EVERY)),('seat/s2',ch.state['seat/s2'],('seat','k2b',EVERY))],{'s2'}) is not None
+    ok('A355 a seat changes "only with its own approval", yet any seat alone rotates it or admits, bundling its own seat',d[0]==(1,1) and len(d[3])==3 and d[2]==() and d2[0]==(1,1) and len(d2[3])==3 and rep[4][0]==(1,1) and x)
+    checked('A355',r)
+    # A356 a coalition sets aside its own rulings a none would count
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY},{'charter':C1,'main':('all',C2,('none','approve',('s1','s2'),()))}))
+    b,rep=rep_of(r); d=cell(rep,'main','a')
+    r2=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':('all',C1,('none','approve',ALL,()))}))
+    b2,rep2=rep_of(r2)
+    def opens(r,acts):
+        b=vb(r); ch=b.ch(); p=b.propose(ch.live['s0'],[('a',None,('v',1))]); made=[]
+        for who,a,tg in acts: made.append(b.say(ch.live[who],p,a) if tg=='p' else b.say(ch.live[who],made[tg],a))
+        return b.opens_by(p,{'s0','s1'})
+    x=opens(r,[('s0','approve','p'),('s1','approve','p'),('s0','set-aside',1)]) and opens(r2,[('s0','approve','p'),('s0','set-aside',0)])
+    ok('A356 with set-asides: A320\'s world needs nobody, and all[count 1, none(approve, *)] takes one',d[0]==(2,2) and d[2]==() and d[5]==(I(b,'s1'),) and cell(rep2,'main','a')[0]==(1,1) and x)
+    checked('A356',r); checked('A356 every approval a veto',r2)
+    # A357 a coalition vouches: w, which can only vouch, gives x a second path
+    def f357(b): b.put(b.ch().live['a'],'vouch',dict(seat=b.ch().live['x']))
+    r=recipe(genesis({'a':EVERY,'b':EVERY,'x':EVERY,'w':('vouch',)},{'charter':C2,'main':C2},roots=['a','b','w']),f357)
+    b,rep=rep_of(r); d=cell(rep,'charter','rule/charter')
+    r2=recipe(genesis({'a':EVERY,'x':EVERY,'w':('vouch',)},{'charter':C1,'main':C2},roots=['a','w']),f357)
+    b2,rep2=rep_of(r2)
+    b3=vb(r); ch=b3.ch(); b3.put(ch.live['w'],'vouch',dict(seat=ch.live['x'])); x=lands(b3,'a',lambda b: RC(b,C1),{'a','x'})
+    ok('A357 nobody is needed, so no key is a point of failure; and three carry out what two can\'t',d[2]==() and not any("this voice's key" in s for s in sen(rep)) and cell(rep2,'main','a')[0]==(3,3) and I(b2,'w') in cell(rep2,'main','a')[2] and x)
+    checked('A357',r); checked('A357 three',r2)
+    # A358 growth is a closure: admit the seat a by names, or grow in turn
+    O=('any',('by','n0','approve'),('share','approve',ALL,1,1,()))
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('changes','rule/','rule0',O),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
+    b,rep=rep_of(r)
+    b2=vb(r); x=lands(b2,'s0',[('seat/n0',None,NEW('n0'))],{'s0'}) and lands(b2,'s0',lambda b: RC(b,('by','s0','approve')),{'s0','n0'})
+    ok('A358 one seat admits the seat a by names, then takes the charter',rep[4][2]==(1,1) and I(b,'s0') in rep[4][3] and cell(rep,'charter','rule/charter')[0]==(2,2) and x)
+    checked('A358',r)
+    rule=('all',('changes','seat/a','seat/b',('by','s0','approve')),('changes','seat/b','seat/c',('count','approve',('a','b'),2,())),
+          ('changes','root/','root0',('by','s0','approve')),('changes','rule/','rule0',('count','approve',('b','c'),1,())),
+          ('changes','','root/',('by','s0','approve')),('changes','root0','rule/',('by','s0','approve')),
+          ('changes','rule0','seat/a',('by','s0','approve')),('changes','seat/c',None,('by','s0','approve')))
+    r=recipe(genesis({'s0':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); b2=vb(r); y=[]
+    for n in ('a1','a2'):
+        y.append(lands(b2,'s0',[('seat/'+n,None,NEW(n))],{'s0'})); y.append(lands(b2,'s0',[('root/'+n,None,('root',))],{'s0'}))
+    y.append(lands(b2,'s0',[('seat/b1',None,NEW('b1'))],{'s0','a1','a2'})); y.append(lands(b2,'s0',lambda b: RC(b,('by','s0','approve')),{'s0','a1','a2','b1'}))
+    ok('A358 growth in turn: two a-roots admit a b-seat, which changes the rule',rep[4][2]==(1,1) and all(y))
+    checked('A358 in turn',r)
+    # A359 a proposal's own standing obligation stalls its commons
+    nw=NO('oblige','waive')
+    main=('all',('changes','a','a\0',C1),('changes','b',None,('all',('met',),C1)))
+    r=recipe(genesis({'s0':nw,'s1':nw},{'charter':C1,'main':main}))
+    b,rep=rep_of(r)
+    b2=vb(r); ch=b2.ch(); trap=ob('main','b',None,('nobody-holds-this',),t=1,standing=True)
+    p=b2.propose(ch.live['s1'],[('a',None,('v',1))],obliges=(trap,)); b2.say(ch.live['s1'],p,'approve'); blk=b2.land(ch.live['s1'],p)
+    q=b2.propose(ch.live['s0'],[('b',None,('v',1))]); act(b2,q,{'s0','s1'})
+    ok('A359 nobody holds oblige, yet either seat alone stalls the names that read met',cell(rep,'main','b')[7]==Is(b,'s0','s1') and cell(rep,'main','a')[7]==() and dict((X,s) for X,_,s,_ in rep[0])['main']==(1,1)
+       and b2.status(blk)=='matched' and not b2.opens_by(q))
+    checked('A359',r)
+    # A360 capture by rotation: one approval rotates any seat, four change the rule
+    C4=('count','approve',ALL,4,())
+    rule=('all',('changes','seat/s','seat/t',C1),('changes','','seat/s',C4),('changes','seat/t',None,C4))
+    r=recipe(genesis({'s%d'%i:EVERY for i in range(4)},{'charter':rule,'main':C4}))
+    b,rep=rep_of(r); b2=vb(r); y=[]
+    for n in ('s1','s2','s3'): y.append(lands(b2,'s0',lambda b,n=n: [('seat/'+n,b.ch().state['seat/'+n],('seat','mine-'+n,EVERY))],{'s0'}))
+    y.append(lands(b2,'s0',lambda b: RC(b,('by','s0','approve')),{'s0','s1','s2','s3'}))
+    ok('A360 one seat alone can amend every clause, through three rotations',cell(rep,'charter','rule/charter')[0]==(4,4) and rep[4][2]==(1,1) and 'One seat alone can amend every clause.' in sen(rep) and all(y))
+    checked('A360',r)
+    # A361 a veto binds an honest orderer: without a certified term, the maker leaves it out of its reach
+    VET=('all',C1,('none','veto',ALL,('author',)))
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':VET,'main':VET}))
+    b,rep=rep_of(r); b2=vb(r); ch=b2.ch(); s0,s1=ch.live['s0'],ch.live['s1']
+    p=b2.propose(s0,[('note',None,('v',1))],X='charter'); b2.say(s0,p,'approve'); v=b2.say(s1,p,'veto')
+    blk=b2.land(s0,p,X='charter',seen=[j for j in b2.all() if j!=v])
+    ok('A361 s1 is a veto of each change of s0\'s; s0 lands one past it, leaving the veto out',cell(rep,'charter','note')[5]==Is(b,'s0','s1') and not b2.opens_by(p) and blk is not None and b2.ch().state.get('note')==('v',1))
+    checked('A361',r)
+    # A362 the maker is one of the coalition
+    r=recipe(genesis({'s0':EVERY,'s1':NO('order')},{'charter':('by','s1','approve'),'main':('by','s1','approve')}))
+    b,rep=rep_of(r); d=cell(rep,'charter','rule/charter')
+    ok('A362 s1 rules alone but can\'t make a block: two, both needed',d[0]==(2,2) and d[3]==() and d[2]==Is(b,'s0','s1') and '2 seats acting together can amend every clause.' in sen(rep))
+    checked('A362',r)
+    # A363 the kernel cell is a capture route the charter's rule may guard less
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('all',('changes','kernel','kernel\0',C1),('changes','','kernel',C2),('changes','kernel\0',None,C2)),'main':C1}))
+    b,rep=rep_of(r)
+    ok('A363 one seat can change the kernel version, two the charter',cell(rep,'charter','kernel')[0]==(1,1) and rep[4][2]==(2,2) and 'One seat alone can change the kernel version.' in sen(rep))
+    checked('A363',r)
+    # A364 signed reads the live key: s0 rotates s1 to a key that never signed
+    def f364(b):
+        b.put(b.ch().live['s1'],'vouch',dict(seat=b.ch().live['s0']))
+        b.charter(b.ch().live['s0'],[('seat/s1',b.ch().state['seat/s1'],('seat','k1-new',EVERY))],{'s0'})
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':('any',C2,('by','s0','approve')),'main':C2}),f364)
+    b,rep=rep_of(r)
+    ok('A364 s1 never signed with its live key; main rests on it',rep[2]==(I(b,'s1'),) and cell(rep,'main','a')[4] is False)
+    checked('A364',r)
+    # A365 to A368 the blind implementer's probes
+    r=recipe(genesis({'s0':EVERY,'s2':('verdict',)},{'charter':('all',('changes','rule/','rule0',cert(1,C1,('s2','s2\0'))),('changes','seat/s2','seat/s2\0',('by','s2','approve')),C1),'main':C1},roots=('s0','s2')))
+    b,rep=rep_of(r); ok('A365 a judge only rule/ names read: take the charter two',rep[4][2]==(2,2)); checked('A365',r)
+    rule=('all',('changes','seat/','seat0',('by','s0','approve')),('changes','seat/s1','seat/s1\0',('by','s1','approve')),('changes','root/','root0',('by','s0','approve')),('changes','rule/','rule0',('count','approve',('s0','s0\0'),1,('sponsors',))))
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); ok('A366 a root s0 admitted sets s0 apart as its sponsor: take the charter two, exactly',rep[4][2]==(2,2) and rep[4][3]==() and rep[4][4]==()); checked('A366',r)
+    rule=('all',('changes','rule/','rule0',('count','approve',('x','x\0'),2,())),('changes','','rule/',C1),('changes','rule0',None,C1))
+    r=recipe(genesis({'s0':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); ok('A367 a cell of one name holds one root: nobody takes the charter',rep[4][0]==(1,1) and rep[4][2] is None); checked('A367',r)
+    rule=('all',('changes','rule/','rule0',cert(1,('count','approve',('s0','s0\0'),2,()))),('changes','','rule/',C1),('changes','rule0',None,C1))
+    r=recipe(genesis({'s0':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); ok('A368 a certified term still needs its own rule after growth: never',rep[4][2] is None); checked('A368',r)
+    # A369 candidates are those a term can count: two holders of rule outside both seat ranges aren't
+    main=('all',('count','approve',('s0','s2'),2,()),('count','approve',('s2','s4'),2,()))
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY,'s2':EVERY,'s3':EVERY,'t0':('rule',),'t1':('rule',)},{'charter':C1,'main':main}))
+    got={lim:cell(rep_of(r,limit=lim)[1],'main','a')[0] for lim in (6,10,20)}
+    ok('A369 four candidates, not six: [3, 4] with 6 sets, exact with 10',got=={6:(3,4),10:(4,4),20:(4,4)})
+    checked('A369',r,limit=6,growth=False)
+    # A370 to A374 the comparison's causes
+    r=recipe(genesis({'s0':EVERY,'s1':NO('order'),'s2':NO('order')},{'charter':C1,'main':C1}))
+    b,rep=rep_of(r); ok('A370 sentence 3 in one wording, naming the voice',("If this voice's key is lost, nothing can change.",(I(b,'s0'),)) in model.sentences(rep))
+    r=recipe(genesis({'s%d'%i:EVERY for i in range(3)},{'charter':C2,'main':C1}))
+    b,rep=rep_of(r); ok('A371 k in digits: 2 seats',[s for s in sen(rep) if 'amend' in s]==['2 seats acting together can amend every clause.']); checked('A371',r)
+    r=recipe(genesis({'s0':NO('order'),'s1':NO('order')},{'charter':C1,'main':cert(1,C1)}))
+    b,rep=rep_of(r); d=cell(rep,'main','a')
+    ok('A372 no orderer: a certified term reads nobody apart as the maker, and nothing is carried out',d[1]==((5,1),(0,1)) and d[0] is None); checked('A372',r)
+    r=recipe(genesis({'s0':NO('propose'),'s1':NO('propose')},{'charter':C1,'main':('met',)},[ob('main','',None,('test',),t=1)]))
+    b,rep=rep_of(r); d=cell(rep,'main','a')
+    ok('A373 no proposer: nobody apart for an author, so both refute',d[8][0][2]==Is(b,'s0','s1') and d[0] is None); checked('A373',r)
+    r=recipe(genesis({'s0':EVERY},{'charter':('all',('changes','rule/','rule0',('share','approve',('n','o'),1,1,())),('changes','','rule/',C1),('changes','rule0',None,C1)),'main':C1}))
+    b,rep=rep_of(r); ok('A374 unanimity over an electorate only the roots it admits fill: one takes the charter',rep[4][2]==(1,1)); checked('A374',r)
+    # A376 a vouch can hurt under a share-of: y, counted through b, would free b's path to c, so a doesn't vouch
+    def f376(b):
+        for n in ('y','c'): b.charter(b.ch().live['b'],[('seat/'+n,None,('seat','k'+n,('rule',)))],{'b'})
+    r=recipe(genesis({'a':('propose','order','vouch'),'b':NO('verdict')},{'charter':C1,'main':('share','approve',('c','z'),1,1,())}),f376)
+    b,rep=rep_of(r); d=cell(rep,'main','x')
+    b2=vb(r); ch=b2.ch(); p=b2.propose(ch.live['a'],[('x',None,('v',1))]); b2.say(ch.live['y'],p,'approve'); o1=bool(b2.opens_by(p,{'a'}))
+    b3=vb(r); ch=b3.ch(); b3.put(ch.live['a'],'vouch',dict(seat=ch.live['y'])); p=b3.propose(ch.live['a'],[('x',None,('v',1))]); b3.say(ch.live['y'],p,'approve'); o2=bool(b3.opens_by(p,{'a'}))
+    ok('A376 a and y carry it out without vouching, and with a\'s vouch they can\'t: fewest 2, exact; its floor 1',d[0]==(2,2) and d[1]==((1,1),) and d[10]==() and o1 and not o2)
+    checked('A376',r,growth=False)
+    # A377 the maker is chosen so the only judge isn't apart
+    r=recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':cert(1,C1,('s0','s0\0'))}))
+    b,rep=rep_of(r); d=cell(rep,'main','a')
+    ok('A377 s0 judges and s1 makes the block: fewest 2, both needed',d[0]==(2,2) and d[2]==Is(b,'s0','s1'))
+    checked('A377',r,growth=False)
+    # A378 one bundled seat, not none or all: a subject's approval and two of the others'
+    rule=('all',('changes','seat/','seat0',('all',('count','approve','subjects',1,()),('count','approve',ALL,2,('subjects',)))),('changes','','seat/',C1),('changes','seat0',None,C1))
+    r=recipe(genesis({'s0':EVERY,'s1':NO('rule'),'s2':EVERY,'s3':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); d=cell(rep,'charter','seat/s1')
+    b2=vb(r); ch=b2.ch()
+    x=b2.charter(ch.live['s2'],[('seat/s1',ch.state['seat/s1'],('seat','kX',EVERY)),('seat/s2',ch.state['seat/s2'],('seat','k2b',EVERY))],{'s0','s2','s3'}) is not None
+    ok('A378 rotating s1 takes three, one bundling its own seat, as replayed; the readings part, so [2, 3] and the three unsure',d[0]==(2,3) and d[10]==Is(b,'s0','s2','s3') and d[2]==() and x)
+    checked('A378',r,growth=False)
+    # A379 a proposal's own obligation must be cleared where its change reads met: nobody here can pass or waive
+    nn=NO('waive','evidence/test','evidence/review','oblige')
+    r=recipe(genesis({'s0':nn,'s1':nn},{'charter':C1,'main':('all',('met',),C1)}))
+    b,rep=rep_of(r)
+    ok('A379 either seat carries out main, and neither can stall it',cell(rep,'main','a')[0]==(1,1) and cell(rep,'main','a')[7]==() and dict((X,s_) for X,_,s_,_ in rep[0])['main'] is None)
+    checked('A379',r,growth=False)
+    # A380 a seat that can only set rulings aside is a candidate, and needed
+    r=recipe(genesis({'s0':NOSA,'s1':NOSA,'w':('set-aside',)},{'charter':C1,'main':('all',C2,('none','approve',('s1','s2'),()))}))
+    b,rep=rep_of(r); d=cell(rep,'main','a')
+    ok('A380 fewest 3: s1 approves, w sets its approval aside; all three needed',d[0]==(3,3) and d[2]==Is(b,'s0','s1','w'))
+    checked('A380',r,growth=False)
+    # A381 the root's own confirmation needs its own word: by(x) for root/ names; only x counts for rule/ names, once a root
+    by=lambda n: ('by',n,'approve')
+    rule=('all',('changes','seat/','seat/x',by('nobody')),('changes','seat/x','seat/x\0',by('s0')),('changes','seat/x\0','seat0',by('nobody')),('changes','root/','root0',by('x')),('changes','root/s0','root/s0\0',by('r')),('changes','rule/','rule0',('count','approve',('x','x\0'),1,())),
+          ('changes','','root/',by('s0')),('changes','root0','rule/',by('s0')),('changes','rule0','seat/',by('s0')),('changes','seat0',None,by('s0')))
+    r=recipe(genesis({'s0':EVERY,'r':()},{'charter':rule,'main':C1},roots=['r']))
+    b,rep=rep_of(r)
+    b2=vb(r); y=[lands(b2,'s0',[('seat/x',None,NEW('x'))],{'s0'}),lands(b2,'s0',[('root/x',None,('root',))],{'s0','x'}),lands(b2,'s0',lambda b: RC(b,C1),{'s0','x'})]
+    ok('A381 s0 admits x, x confirms itself, and x then counts: one takes the charter, as replayed',rep[4][2]==(1,1) and cell(rep,'charter','rule/charter')[0] is None and all(y))
+    checked('A381',r)
+    # A382 a cell of one name is no growth
+    rule=('all',('changes','seat/','seat/x',by('nobody')),('changes','seat/x','seat/x\0',C1),('changes','seat/x\0','seat0',by('nobody')),('changes','','seat/',C1),('changes','seat0',None,C1))
+    r=recipe(genesis({'s0':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r)
+    ok('A382 only x can be admitted, and s0 admits and confirms it: s0 takes the charter but never grows',rep[4][0] is None and rep[4][2]==(1,1) and cell(rep,'charter','seat/x')[0]==(1,1) and cell(rep,'charter','seat/y')[0] is None)
+    checked('A382',r)
+    # A383 unlimited is more than two: rule/ names need three approvals from names under n
+    rule=('all',('changes','rule/','rule0',('count','approve',('n','o'),3,())),('changes','','rule/',C1),('changes','rule0',None,C1))
+    r=recipe(genesis({'s0':EVERY},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r)
+    ok('A383 one seat grows under n and takes the charter with three roots there',rep[4][2]==(1,1))
+    checked('A383',r)
+    # A384 a second generation of roots sponsors the proposer: only s0 proposes, and rule/ names count only s0, sponsors apart
+    rule=('all',('changes','rule/','rule0',('count','approve',('s0','s0\0'),1,('sponsors',))),('changes','seat/s1','seat/s1\0',by('s1')),('changes','','rule/',C1),('changes','rule0',None,C1))
+    r=recipe(genesis({'s0':EVERY,'s1':NO('propose')},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r)
+    ok('A384 s0 alone takes the charter: a seat it admitted admits another alone, which proposes, setting apart only seats it admitted',rep[4][2]==(1,1) and rep[4][3]==(I(b,'s0'),) and cell(rep,'charter','rule/charter')[0] is None)
+    checked('A384',r)
+    # A385 where no strategy the report reads is shown to work: only X proposes, rule/ names count only X with sponsors
+    # apart, and an admission is any[by(s0), by(s1)]; X is the voice of higher id, which `can` keeps as the sponsor
+    b0=build(recipe(genesis({'s0':EVERY,'s1':EVERY},{'charter':C1,'main':C1})),model.Model)
+    X,Y=sorted(('s0','s1'),key=lambda n: I(b0,n))[::-1]
+    adm=('any',by('s0'),by('s1'))
+    rule=('all',('changes','','rule/',C1),('changes','rule/','rule0',('count','approve',(X,X+'\0'),1,('sponsors',))),('changes','rule0','seat/',C1),('changes','seat/','seat0',adm),('changes','seat/'+Y,'seat/'+Y+'\0',by('nobody')),('changes','seat/nobody','seat/nobody\0',by('nobody')),('changes','seat0',None,C1))
+    r=recipe(genesis({X:EVERY,Y:NO('propose')},{'charter':rule,'main':C1}))
+    b,rep=rep_of(r); gr=rep[4]
+    b2=vb(r); ch=b2.ch(); q=b2.propose(ch.live[X],[('seat/h',None,NEW('h'))],X='charter'); b2.say(ch.live[Y],q,'approve'); y1=b2.land(ch.live[X],q,X='charter') is not None
+    y2=lands(b2,X,[('root/h',None,('root',))],{'h'})
+    ch=b2.ch(); q=b2.propose(ch.live['h'],RC(b2,C1),X='charter'); b2.say(ch.live[X],q,'approve'); y3=b2.land(ch.live['h'],q,X='charter') is not None
+    ok('A385 the two take the charter, the seat they admit sponsored by Y alone, as replayed; the report reads X as its sponsor, so [2, null]',gr[2]==(2,None) and gr[3]==() and gr[4]==() and y1 and y2 and y3)
+    checked('A385',r)
+    # A386 a veto that also carries it out isn't one: main holds by s0's approval or with no approval at all
+    r=recipe(genesis({'s0':NO('propose','set-aside'),'s1':NO('set-aside')},{'charter':C1,'main':('any',('by','s0','approve'),('none','approve',ALL,()))}))
+    b,rep=rep_of(r); d=cell(rep,'main','a')
+    ok("A386 s1's approval closes it, s0's carries it: only s1 is a veto",d[5]==(I(b,'s1'),) and d[10]==())
+    checked('A386',r,growth=False)
+    # A375 a rule counting waive is no ledger
+    g=genesis({'s0':EVERY,'s1':NO('waive')},{'charter':C1,'main':('count','waive',ALL,2,())})
+    ok('A375 a term whose action is waive: genesis refuses it, so there is no report',not V.Model(g,[]).fit and not model.Model(g,[]).fit)
+    return []
 # ---- random charters
 SC=[ALL,('s0','s2'),('s1',None),('n','o'),'subjects']
 def rrule(r,d=0,charter=False):
@@ -608,9 +1030,11 @@ def check(worlds,seed,stats=None,growth=True):
         if any(m.E[j].kind=='vouch' for j in model.bits(R)): St('worlds with a vouch')
         if any(k.startswith('oblige/') for k in st): St('worlds with an obligation in the charter')
         if any(V.has_cert(st[k][1]) for k in st if k.startswith('rule/')): St('worlds with a certified rule')
-        if out[3][0]==(1,1): St('worlds where one seat can grow')
-        if out[3][2]==(1,1): St('worlds where one seat can grow and take the charter')
-        if out[1]: St('worlds with a voice that never signed')
+        if any(has_share(st[k][1]) for k in st if k.startswith('rule/')): St('worlds with a share-of')
+        if model.mentions(st['rule/charter'][1],'subjects'): St('worlds whose charter rule reads subjects')
+        if out[4][0]==(1,1): St('worlds where one seat can grow')
+        if out[4][2]==(1,1): St('worlds where one seat can take the charter')
+        if out[2]: St('worlds with a voice that never signed')
         if os.environ.get('SLOW') and time.time()-t0>float(os.environ['SLOW']): print('world %d took %.1fs, %d live'%(w,time.time()-t0,len(ch.live)),flush=True)
     return fails
 if __name__=='__main__':
