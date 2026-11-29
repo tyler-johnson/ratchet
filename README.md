@@ -30,6 +30,7 @@ Software is the first domain.
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
 | [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 15 |
+| [docs/strength.md](docs/strength.md) | The strength report: the fewest voices that carry out each decision, who each needs and who can stop it, growth, and question 7. Draft 1 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
@@ -60,6 +61,8 @@ python3 research/verdicts/mutants.py 200     # and broken rule by rule
 EXT=1 python3 research/verdicts/nest14.py 300 1   # rulings that cancel, nested at random depth, removed one at a time
 python3 research/proofs/sim.py 100 1         # proofs, modeled on top of verdicts, attacked
 python3 research/proofs/mutants.py 100       # and broken rule by rule
+python3 research/strength/sim.py 300 1       # the strength report, against an oracle that judges every coalition
+python3 research/strength/mutants.py 20      # and broken rule by rule
 cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world, and a proof's
 scripts/equiv.sh <old-tree> <new-tree> 100 2000  # two kernels, compared on seeded worlds and every order
 ```

@@ -358,3 +358,41 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A313 | p with its own waiver; an honest charter change, a review pass set aside beside another; a fifth seat's checkpoint on genesis that doesn't see it; a checkpoint on it after | Past the change, open, closed bare, naming the set-aside through the line's closure beside the waiver; on the rival leaf, the waiver alone (P157) |
 | A314 | q on acts, with its own waiver, judged at main's height 2 open and marked by it, acts having a block at height 1; s0 reports main's block at height 2 naming q; then the report leaving out a charter block that makes main's rule certified, and a checkpoint pinning it; then under kernel version 2, offered to a kernel that implements only 1; and judging's world, without verdicts | Unmatched, not `uncertified`, bare too; no judgment made, in its own reach or at its pin; no marks and no closure; never held, so its block is unmatched both ways where it was held; q carried out by nothing (P158) |
 | A315 | An honest report in a proof, its `ledger` field changed to bytes that aren't a digest, or to a digest of another ledger, each signed again by its key | Not an event, named, at step 3; other-ledger at step 4 (P159) |
+| A316 | Solo: one seat, `by(me, approve)` on the charter and main | Every decision's fewest is 1, needs and alone are that seat; nine charter cells after merging, four null by name; the four sentences all said ([strength](strength.md) §8) |
+| A317 | A council: three of four approve everything, and `changes("seat/", "seat0", none(veto, subjects))` | Fewest 3, nobody needed; only s1 vetoes a change of `seat/s1`, its terms a count of 3 and a none of 0 |
+| A318 | Open door: every seat a root, any one approval changes the charter | One seat can admit unlimited voices and then decide anything, each seat alone; main, which needs two, two |
+| A319 | Admission by one, everything else by two, two roots of three | Admission 1, confirmation 2: growth takes two |
+| A320 | Main needs two approvals and `none(approve, s1)` | s1's approval would close it, so it counts for nothing: fewest 2, s0 and s2 both needed, s1 the veto (P165) |
+| A321 | Unanimous `share-of` over three seats, one of which never signed, vouched by the other two | Fewest 3; that founder named, needed, and the voices that signed can't carry it out (P169) |
+| A322 | One root; s0 admits n0; main counts one approval with the author and its sponsors apart | Only s1 can propose so that someone counts; n0 counts through s0, which lends its path without acting: fewest 2, needs s1 alone |
+| A323 | `certified(2, met)` on main, s0 the only orderer and a judge | Fewest 2, the maker apart but any orderer; s0 needed; its judges every seat that may sign |
+| A324 | An obligation of at-least 3 with one root, only s0 holding `rule/waive` | Its term is 1, by the waiver; s0 alone waives it and is needed |
+| A325 | s0 holds `oblige`, s1 doesn't | s0 can stall main; nobody stalls the charter |
+| A326 | Main needs two of {s0, s1} and two of {s2, s3} | The floor is 2 and the fewest 4: with a limit of 1 set, `[2, 4]`; of 6, `[3, 4]`; of 10 or more, exact (P164) |
+| A327 | Main's rule names a seat that isn't there | Never: fewest null, its term null, nobody needed |
+| A328 | A sealed charter | Every charter cell null but those under `ended/`; nobody grows |
+| A329 | `rule/` names need all four; every other name one | `rule/` cells need four, notes and admissions one; "4 seats acting together can amend every clause" |
+| A330 | Main counts one approval from s2 or s3; only s0 is a root; then s0 vouches for s2 | Never, since a voice nobody sponsored counts for nothing; with the vouch, one |
+| A331 | Only s0 holds `order`, and any one approval decides | Every decision's fewest is 1 and needs s0: "If this voice's key is lost, nothing can change" |
+| A332 | Anyone alone admits and confirms; every other charter name needs both the owner and s1 | One seat can admit unlimited voices, either alone; taking the charter takes both (P166) |
+| A333 | s1's seat rotated to a new key | One voice, named by the seat that began it; counts and votes unchanged |
+| A334 | A proof asking question 7, then the same with a report that leaves out a voice that never signed, with `[7, x]`, and at genesis alone | Accepted with the report computed again; `differs`; `malformed`; accepted (P167) |
+| A335 | The proof of A334 given to a checker that implements no version of the ledger | Accepted: the report needs no version |
+| A336 | Main holds by c alone, or by a and b together, with a limit of 1 set | `[1, k]`, k what taking voices out in rising order of id leaves, the same at every checker |
+| A337 | Only the owner admits; anyone confirms | Only the owner grows, though s1 alone can confirm a seat the owner admitted |
+| A338 | `certified(1, count(approve, *, 3))` with two seats | Never: a certified term needs its own rule; its terms a certified of 1 and a count that can't hold |
+| A339 | An obligation of at-least 2 that nobody may waive | Fewest 2, its term 2, no waivers named |
+| A340 | Main needs one approval and `none(approve, *, author)` | The author's own approval closes nothing: fewest 1, either seat alone; both can veto the other's |
+| A341 | `certified(1, met, n/)` with n0 admitted by s0, s0 and s3 orderers, s3 no judge | With s3 the maker, n0 judges alone through s0: fewest 1, n0 alone, s3 needed |
+| A342 | `none(veto, *, author)` where s0 is the only proposer; and a rule that can never hold beside a `none` | s1 is the only veto; a decision nobody can carry out has none |
+| A343 | `all[count(approve, *, 3), by(s0, approve)]`, and `certified(3, count(approve, *, 1))`, with a limit of 1 set | Floors 3 and 3, so exact though nothing is searched |
+| A344 | An obligation of at-least 3 that only w, a seat that can do nothing else, may waive | Fewest 2: s0 proposes, w waives; both needed |
+| A345 | An obligation of at-least 2 and e, a seat that can only give its passes | Fewest 2: s0 and e both needed |
+| A346 | An obligation of at-least 3 on main's names from `m`, which nobody may waive | Cells cut at `m`: below it fewest 1, from it never |
+| A347 | Only seats named under `n` may approve a `root/` change; s0, the only seat, admits one | s0 alone grows: the seat it admits counts through s0 and confirms itself |
+| A348 | s1, the only root, is forbidden to approve admissions; only seats under `n` approve a `root/` change | Nobody grows: s1 sponsors nothing it made no ruling on, so the seat s0 admits counts for nothing |
+| A349 | `rule/` names need an approval from under `n`, and a `none` forbids those seats to approve | s0 grows alone and still never takes the charter: unlimited roots forbidden to approve count for nothing |
+| A350 | `rule/` names need a unanimous `share-of` | One seat grows; taking the charter takes both: unanimity can't be outgrown |
+| A351 | A charter obligation on `rule/` names that only s1 and s2 may waive | s0 can't change `rule/charter` alone, but takes the charter alone by growth, since a root it admitted waives |
+| A352 | A charter change landed only through a waiver; question 7 asked after it | The answer's envelope, its line, version, version bare and line's marks, is that of any other answer there, and names the waiver |
+| A353 | The charter's rule is one approval and `none(approve, *, author)`; two seats | Each seat alone takes the charter by growth: the roots it admits may not approve, but it may, on its own proposal |
