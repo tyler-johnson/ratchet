@@ -1004,6 +1004,24 @@ pub fn check(t: &mut Tally, n: usize, world: &J, answers: &J, defs: &Defs) {
                 );
             }
         }
+        // The same view is first asked each proposal at other heights, landed and as a judged decision, as
+        // a proof builder may: what it keeps for one height must not answer another (round 13's probe).
+        let heights = answer["chains"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(J::as_array)
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(3);
+        for p in answer["judged"].as_object().unwrap().keys() {
+            let at: usize = p.parse().unwrap();
+            for h in 1..=heights {
+                let _ = view.judge_landing(&w.ids[at], h);
+                let _ = view.decided(&w.ids[at], Some(h));
+            }
+        }
         for (p, judged) in answer["judged"].as_object().unwrap() {
             let at: usize = p.parse().unwrap();
             compare(

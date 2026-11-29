@@ -57,6 +57,7 @@ python3 research/judging/oracle.py 1200 1    # bare, against the worlds with eve
 python3 research/judging/oracle.py 1200 1 verdicts   # the same, on worlds with verdicts
 python3 research/verdicts/sim.py 400 1       # verdicts, modeled on top of judging, attacked and raced
 python3 research/verdicts/mutants.py 200     # and broken rule by rule
+EXT=1 python3 research/verdicts/nest14.py 300 1   # rulings that cancel, nested at random depth, removed one at a time
 python3 research/proofs/sim.py 100 1         # proofs, modeled on top of verdicts, attacked
 python3 research/proofs/mutants.py 100       # and broken rule by rule
 cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world

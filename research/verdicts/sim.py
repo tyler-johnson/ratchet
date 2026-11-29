@@ -1146,6 +1146,65 @@ def scenarios(M=Model):
     m=b.m; R=b.R(); J=m.judge(p3,R,None,None,None)
     ok('A310 a block whose re-judgment on the chains its pin settles reads a verdict its report didn\'t, whose own reach holds a share\'s set-aside revoked since: closed, open bare, the set-aside named through that re-judgment\'s closure beside p3\'s own',
        None not in (b2,f,y,v3,c,pin,z) and b.status(b2)=='matched' and not (m.reach[b2]>>v3)&1 and m.level(y,R,b.ch())<2 and not J['open'] and J['bare'] is True and J['mark']=={y,z} and clean(b))
+    # ---- draft 23: what round 13 established, pinned
+    # A311 (round 13's pair, P156): two rulings that matter only together, through a rule neither the line with rulings
+    # nor the bare line holds. Main rule all[by(s0, approve), met] (R0), T on main. A waiver a1 lands R1 = all[certified(1,
+    # met), met]; on p a share's waiver b of T; a judge signs p open, true; the share revoked; a fresh pass meets T; a
+    # waiver a2 lands met. At R p is open, closed bare under R0; neither met nor R0 has a certified term, so no verdict is
+    # read either way and b is named nowhere; a1 and a2 are, the line's marks. Left out alone, b changes nothing (met reads
+    # no verdict) and a2 changes nothing (under R1 the judge signs open, b waiving T in its own reach); both together leave
+    # R1, the judge's own reach closed: p closes. The promise is single-ruling, and this pins it (judging §9)
+    T13=ob('main','',None,kinds=('test',)); R0=('all',('by','s0','approve'),('met',)); R1=('all',cert(1,('met',)),('met',))
+    b=Book(JS0.genesis(J4,{'charter':RC,'main':R0},[RV,T13]),JS0.recorded(M)); kk=share(b)
+    c1,a1=via(b,[('rule/main',('rule',R0),('rule',R1))])
+    p=b.propose(s1,[('b',None,1)]); bw=b.say(kk,p,'waive',ob=oid(T13)); v=b.verdict(s3,p); revoke(b,kk)
+    k2=b.evidence(s1,T13,'pass',p,[]); c2,a2=via(b,[('rule/main',('rule',R1),('rule',('met',)))])
+    m=b.m; R=b.R(); J=m.judge(p,R,None,None,None)
+    def left_out(ks):
+        W=JS0.ORACLE.worlds(m,M,muted=set(ks)); return None if W is None else {w.judge(p,R,w.line(R))['open'] for w in W}
+    ok('A311 two rulings that matter only together, a line ruling and a waiver in the own reach of a verdict only the rule between reads: open, closed bare, marked by the two line rulings; the waiver, which alone changes nothing, named nowhere, though left out with the second line ruling it closes the decision (P156)',
+       None not in (c1,a1,bw,v,k2,c2,a2) and m.true(v) and J['open'] and J['bare'] is False and J['mark']=={a1,a2}
+       and left_out([bw])=={True} and left_out([a2])=={True} and left_out([a2,bw])=={False} and clean(b))
+    # A312 (the port's C16, C19 and C22): p landed bare only, at a report valid only bare, which has no stored closure.
+    # Main rule all[certified(1, met), met]; a pass meets T; a share's waiver x of T for p, which changes nothing; a judge
+    # signs open, true; the share revoked. A waiver lands the removal of seat s4; s4 then reports p's block, invalid with
+    # rulings (no seat), valid and matched bare. p stands open with rulings and is landed bare, closed: its judgment names
+    # x through the verdict its bare landing's closure reads; its judged decision reads no verdict, so names only the
+    # waiver. And the same with a later honest change setting rule/main to met
+    MAINR=('all',cert(1,('met',)),('met',))
+    for after in (False,True):
+        b=Book(JS0.genesis(dict(NR,s4=EVERY+('narrow/review',)),{'charter':RC,'main':MAINR},[RV,T13]),JS0.recorded(M)); kk=share(b)
+        p=b.propose(s1,[('a',None,1)]); k1=b.evidence(s2,T13,'pass',p,[]); x=b.say(kk,p,'waive',ob=oid(T13)); v=b.verdict(s3,p); revoke(b,kk)
+        crm,wr=via(b,[('root/s4',('root',),None),('seat/s4',b.ch().state['seat/s4'],None)]); ev=b.land(S('s4'),p); ch=True
+        if after:
+            q=b.propose(s1,[('rule/main',('rule',MAINR),('rule',('met',)))],X='charter'); b.say(s1,q,'approve')
+            b.evidence(s3,RV,'pass',q,[(None,'rule/main','rule/main\0','full')]); ch=b.land(s0,q,X='charter')
+        m=b.m; R=b.R(); c=b.ch(); J=m.judge(p,R,c,None,None); D_=m.judge(p,R,c,None,None,True)
+        ok('A312 a proposal landed bare only, by a report valid only bare, a share\'s waiver that changes nothing in a verdict\'s own reach%s: open, closed bare, its judgment naming the waiver through its bare landing\'s closure, and its judged decision only the seat\'s removal'%(', then an honest change to met' if after else ''),
+           None not in (k1,x,v,crm,wr,ev,ch) and m.true(v) and ev not in m.valid and J['open'] and J['bare'] is False and J['mark']=={x,wr}
+           and D_['open'] and D_['bare'] is False and D_['mark']=={wr} and J.get('landed')==(None,ev)==D_.get('landed') and clean(b))
+    # A313 (the port's C17, round 13's nest14 fork): a rival branch of the charter line. p with its own waiver z; an
+    # honest charter change, a review pass beside one set aside (w, an own ruling that changes nothing), in force bare;
+    # a fifth seat's checkpoint on genesis, seeing nothing of that block; then a checkpoint on it, not seeing the rival.
+    # Past the change p is open, closed bare, naming w through its line's closure beside z; on the rival leaf the line
+    # holds no such block, and p names z alone
+    class HBook(Book):
+        def __init__(s,*a): super().__init__(*a); s.hide=set()
+        def all(s): return [i for i in super().all() if i not in s.hide]
+    def checkpoint(b,u,c,seen=None):
+        m=b.m; R=b.R(); pins={Y:m.chain(R,Y,c)[0][-1] for Y in c.pins} if c is m.line(R) else dict(c.pins)
+        return b.put(u,'block',dict(commons='charter',prev=c.at,change=(),root=model.root_of(c.state),proposal=None,pins=pins),seen)
+    O13=ob('main','',None,kinds=('review',),q='own')
+    b=HBook(JS0.genesis(dict(NR,s4=EVERY+('narrow/review',)),{'charter':RC,'main':('met',)},[RV,T13]),JS0.recorded(M))
+    p=b.propose(s1,[('a',None,1)],obliges=(O13,)); b.evidence(s1,T13,'pass',p,[]); z=b.say(s3,p,'waive',ob=oid(O13))
+    q=b.propose(s1,[('note',None,('note',1))],X='charter'); b.say(s1,q,'approve'); b.evidence(s3,RV,'pass',q,[(None,'note','note\0','full')])
+    k=b.evidence(s2,RV,'pass',q,[(None,'note','note\0','full')]); w=b.say(s0,k,'set-aside'); cn=b.land(s0,q,X='charter')
+    c=b.ch(); before=[i for i in b.all() if not (b.m.reach[i]>>c.at)&1 and i!=c.at]
+    f=checkpoint(b,S('s4'),b.m.path(c)[-2],seen=before); b.hide.add(f); c3=checkpoint(b,s0,b.ch())
+    m=b.m; R=b.R(); J=m.judge(p,R,None,None,None); lf=[l for l in m.leaves() if l.at==f]; Jf=m.judge(p,m.on(lf[0]),lf[0],None,None) if lf else None
+    ok('A313 a rival checkpoint on the charter block before the last, and a checkpoint on the last after it, an honest change with a set-aside that changes nothing between: past it, open, closed bare, naming the set-aside through the line\'s closure beside the own waiver; on the rival leaf, the waiver alone',
+       None not in (cn,w,f,c3,z,Jf) and b.ch().at==c3 and len(m.leaves())==2 and m.inforce(m.blocks[cn]) is True and J['open'] and J['bare'] is False and J['mark']=={w,z}
+       and Jf['open'] and Jf['bare'] is False and Jf['mark']=={z} and clean(b))
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):

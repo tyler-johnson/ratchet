@@ -159,6 +159,9 @@ M=[
 jm("        else: out|=s.verdict_marks(p,R,ch,below,x,kind)\n","        else: pass\n","a closure without the verdicts its rule reads"),
 jm("            for side in L[:2]:","            for side in ():","a landed judgment's closure without its sides' judgments"),
 jm("            if p is not None: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))","            if p is not None: out|=s.every_mark(s.judge_at(s.ctx_of(p,ch.at),()))","the line's closure of each charter block's own part alone, one deep"),
+# draft 23: the promise is single-ruling (P156): the verdict gate widened to any rule the line's charter blocks set,
+# which would name A311's waiver that matters only beside a line ruling
+("        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()","        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))) and (ch is UNKLINE or not any(cert(c) for c in s.path(ch))): return set()","verdict marks gated by any rule a charter block on the path sets"),
 ]
 # Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. Draft 20 makes every
 # verdict true but for its result add it, its states' marks included (P142).

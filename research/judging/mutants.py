@@ -257,6 +257,12 @@ M=[
 # verdict marks a part of the full kind's, and the half closures of the blocks below parts of their full closures. A
 # landed judgment's closure without its sides': no judgment the judging model reads is landed; on the verdicts model a
 # charter verdict's own reach can be, and its mutant is there.
+# Draft 18: round 13's attacker argued the kernel's counterparts of four of these equivalent too (judging section 11).
+# The closure without the charter line (C03) and the line closure without charter blocks not in force bare (C13): every
+# judgment read is on a prefix of the reader's line, and every differing decision adds its whole line closure and the
+# line's marks. The closure without its judgment with the line as it is (C05) and the overlay taking that judgment's
+# mark rather than its closure (C21): the overlay adds the half closure, each block's full closure holds its half
+# closure, and charter blocks have no blocks below.
 if __name__=='__main__':
     import os
     if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))
