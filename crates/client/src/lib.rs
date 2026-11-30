@@ -12,6 +12,7 @@
 )]
 
 pub mod constitution;
+pub mod copies;
 pub mod hex;
 pub mod hmac;
 pub mod host;

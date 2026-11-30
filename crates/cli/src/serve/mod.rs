@@ -77,12 +77,6 @@ const TICK: Duration = Duration::from_millis(200);
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// A status older than this, from a daemon that holds the lock, is from one that is busy.
 const BUSY_MS: u64 = 10_000;
-/// The purposes details are kept for: an evidence's detail, a ruling's reason, an obligation's question.
-const DETAIL_PURPOSES: [&str; 3] = [
-    crate::core::DETAIL,
-    crate::commands::REASON,
-    client::constitution::QUESTION,
-];
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -338,9 +332,9 @@ fn members_of(state: &State) -> BTreeMap<String, String> {
 }
 
 /// A digest of the paths a store holds: two stores holding the same paths hold the same content.
-fn sum_of(listing: &Listing) -> String {
+fn sum_of(listing: &Listing, broken: &BTreeSet<String>) -> String {
     let mut h = Sha256::new();
-    for path in listing.keys() {
+    for path in listing.keys().filter(|p| !broken.contains(*p)) {
         h.update(path.as_bytes());
         h.update(b"\n");
     }
@@ -481,6 +475,9 @@ struct Daemon {
     pending: Pending,
     /// Digests the stored events name, so a detail is kept only once an event names it.
     named: BTreeSet<Digest>,
+    /// Event paths whose copy here the kernel doesn't admit: treated as missing, so a peer's copy that
+    /// proves itself replaces it.
+    broken: BTreeSet<String>,
     next_merge: Instant,
     refused: u64,
     refused_last: Option<String>,
@@ -638,6 +635,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         ledger: None,
         pending: Pending::default(),
         named: BTreeSet::new(),
+        broken: BTreeSet::new(),
         next_merge: now,
         refused: 0,
         refused_last: None,
@@ -965,7 +963,11 @@ impl Daemon {
                     && c.quiet_until.is_none_or(|t| now >= t);
                 if differs && due {
                     c.last_list = Some(now);
-                    let all: Vec<&String> = self.listing.keys().collect();
+                    let all: Vec<&String> = self
+                        .listing
+                        .keys()
+                        .filter(|p| !self.broken.contains(*p))
+                        .collect();
                     let parts: Vec<&[&String]> = all.chunks(LIST_PART).collect();
                     let last = parts.len().saturating_sub(1);
                     for (n, part) in parts.iter().enumerate() {
@@ -998,7 +1000,7 @@ impl Daemon {
                 let give: Vec<String> = self
                     .listing
                     .keys()
-                    .filter(|p| kind_ok(p) && !theirs.contains(*p))
+                    .filter(|p| kind_ok(p) && !theirs.contains(*p) && !self.broken.contains(*p))
                     .cloned()
                     .collect();
                 let lack = self.lacking(theirs.into_iter().collect());
@@ -1055,10 +1057,15 @@ impl Daemon {
         Ok(())
     }
 
+    /// Whether this machine holds a path, and a copy of it the kernel admits.
+    fn holds(&self, path: &str) -> bool {
+        self.listing.contains_key(path) && !self.broken.contains(path)
+    }
+
     fn lacking(&self, paths: Vec<String>) -> Vec<String> {
         paths
             .into_iter()
-            .filter(|p| kind_ok(p) && !self.listing.contains_key(p) && !self.pending.has(p))
+            .filter(|p| kind_ok(p) && !self.holds(p) && !self.pending.has(p))
             .take(WANT_LIMIT)
             .collect()
     }
@@ -1078,6 +1085,7 @@ impl Daemon {
         let items: Vec<(String, String)> = paths
             .iter()
             .filter(|p| kind_ok(p) && !(once && c.sent.contains(*p)))
+            .filter(|p| !self.broken.contains(*p))
             .filter_map(|p| self.listing.get(p).map(|o| (p.clone(), o.clone())))
             .collect();
         let n = items.len();
@@ -1094,7 +1102,7 @@ impl Daemon {
     /// one out), or a detail whose digest is its path's under a purpose details are kept for.
     fn take(&mut self, path: &str, bytes: Vec<u8>, from: &str) -> bool {
         let n = bytes.len();
-        if self.listing.contains_key(path)
+        if self.holds(path)
             || n > ITEM_LIMIT
             || self.pending.bytes + n > PENDING_LIMIT
             || self.pending.by_peer.get(from).copied().unwrap_or(0) + n > PER_PEER
@@ -1133,10 +1141,8 @@ impl Daemon {
             if self.pending.has(path) {
                 return false;
             }
-            let ok = hex::parse_digest(name).is_some_and(|d| {
-                store::detail_path(&d) == path
-                    && DETAIL_PURPOSES.iter().any(|p| Digest::of(p, &bytes) == d)
-            });
+            let ok =
+                hex::parse_digest(name).is_some() && client::copies::detail_proves(path, &bytes);
             if ok {
                 self.pending.details.insert(path.to_string(), item(bytes));
                 self.pending.add(from, n);
@@ -1245,7 +1251,7 @@ impl Daemon {
         }
         self.head = head;
         self.listing = listing;
-        self.sum = sum_of(&self.listing);
+        self.sum = sum_of(&self.listing, &self.broken);
         if !new.is_empty() {
             let msg = json!({ "op": "new", "paths": new });
             for c in self.conns.values() {
@@ -1265,6 +1271,13 @@ impl Daemon {
                     .members
                     .write()
                     .unwrap_or_else(PoisonError::into_inner) = members;
+                self.broken = s
+                    .unadmitted
+                    .iter()
+                    .filter(|(p, _)| p.starts_with("events/"))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                self.sum = sum_of(&self.listing, &self.broken);
                 self.ledger = Some(s.ledger);
             }
             Err(e) => Self::say(core, format!("reading the ledger: {e}")),
@@ -1300,7 +1313,7 @@ impl Daemon {
         let mut done: BTreeSet<String> = self
             .listing
             .keys()
-            .filter(|p| p.starts_with("events/"))
+            .filter(|p| p.starts_with("events/") && !self.broken.contains(*p))
             .cloned()
             .collect();
         let mut refused = 0usize;
@@ -1396,7 +1409,10 @@ impl Daemon {
             let mut listing = self.store.listing(&h)?;
             let mut n = 0usize;
             for (p, o) in &ids {
-                if !listing.contains_key(p) {
+                // A new path, or a copy that replaces one the kernel didn't admit here.
+                if !listing.contains_key(p)
+                    || (self.broken.contains(p) && listing.get(p) != Some(o))
+                {
                     listing.insert(p.clone(), o.clone());
                     n += 1;
                 }
