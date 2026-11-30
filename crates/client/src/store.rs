@@ -74,8 +74,23 @@ pub trait Store {
     fn local_dir(&self) -> Result<PathBuf>;
 }
 
-/// The union of two listings. One ledger only: two different geneses are refused.
+/// The union of two listings, the lower content id where they differ at a path. One ledger only: two
+/// different geneses are refused. A store that can read content joins with [`union_with`] and a
+/// [`crate::copies::Judge`] instead, so a copy that proves itself is kept over one that doesn't.
 pub fn union(a: &Listing, b: &Listing) -> Result<Listing> {
+    union_with(a, b, &mut |_, x, y| {
+        Ok(if x <= y { x.to_string() } else { y.to_string() })
+    })
+}
+
+/// The union of two listings, with `choose` picking between two different copies at a path (path, then
+/// the two content ids). For the union not to depend on order, `choose` must pick the same copy whichever
+/// side each came from.
+pub fn union_with(
+    a: &Listing,
+    b: &Listing,
+    choose: &mut dyn FnMut(&str, &str, &str) -> Result<String>,
+) -> Result<Listing> {
     if let (Some(x), Some(y)) = (a.get(GENESIS), b.get(GENESIS))
         && x != y
     {
@@ -86,11 +101,14 @@ pub fn union(a: &Listing, b: &Listing) -> Result<Listing> {
     let mut out = a.clone();
     for (path, id) in b {
         match out.get(path) {
-            // The same event can carry another valid signature (formats §2). Keep one, the same one
-            // whichever side joins which, so the union doesn't depend on order.
-            Some(have) if have <= id => {}
-            _ => {
+            None => {
                 out.insert(path.clone(), id.clone());
+            }
+            Some(have) if have == id => {}
+            Some(have) => {
+                // The same event can carry another signature (formats §2), a valid one or not.
+                let keep = choose(path, have, id)?;
+                out.insert(path.clone(), keep);
             }
         }
     }
@@ -189,6 +207,23 @@ impl GitRefs {
             .status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    }
+
+    /// Whether a later version changes or drops anything an earlier one held: a union, which only adds and
+    /// keeps the better copy, can't be taken on trust from it.
+    fn rewrites(&self, low: &str, high: &str) -> Result<bool> {
+        let out = self.checked(
+            &[
+                "diff-tree",
+                "-r",
+                "--name-only",
+                "--diff-filter=MDT",
+                low,
+                high,
+            ],
+            None,
+        )?;
+        Ok(out.iter().any(|b| !b.is_ascii_whitespace()))
     }
 
     fn is_ancestor(&self, low: &str, high: &str) -> Result<bool> {
@@ -346,14 +381,26 @@ impl Store for GitRefs {
             (None, x) | (x, None) => Ok(x.map(str::to_string)),
             (Some(a), Some(b)) if a == b => Ok(Some(a.into())),
             (Some(a), Some(b)) => {
-                if self.is_ancestor(b, a)? {
+                // A later version is taken as it is only if it holds everything the earlier one did as
+                // it was; one that changed or dropped anything is joined like any other.
+                let b_under_a = self.is_ancestor(b, a)?;
+                if b_under_a && !self.rewrites(b, a)? {
                     return Ok(Some(a.into()));
                 }
-                if self.is_ancestor(a, b)? {
+                let a_under_b = !b_under_a && self.is_ancestor(a, b)?;
+                if a_under_b && !self.rewrites(a, b)? {
                     return Ok(Some(b.into()));
                 }
-                let joined = union(&self.listing(a)?, &self.listing(b)?)?;
-                let parents = vec![a.to_string(), b.to_string()];
+                let (la, lb) = (self.listing(a)?, self.listing(b)?);
+                let mut judge = crate::copies::Judge::new(self, &la, &lb)?;
+                let joined = union_with(&la, &lb, &mut |p, x, y| judge.choose(p, x, y))?;
+                let parents: Vec<String> = if b_under_a {
+                    vec![a.to_string()]
+                } else if a_under_b {
+                    vec![b.to_string()]
+                } else {
+                    vec![a.to_string(), b.to_string()]
+                };
                 Ok(Some(self.commit(
                     &joined,
                     &parents,

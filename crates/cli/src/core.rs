@@ -1230,7 +1230,7 @@ pub(crate) fn event_json(
     })
 }
 
-pub(crate) const DETAIL: &str = "application/vnd.ratchet.detail.v1+json";
+pub(crate) use client::copies::DETAIL;
 
 /// A kernel kind's body from what a plugin asked for: `evidence` or `share`.
 fn intent_body(

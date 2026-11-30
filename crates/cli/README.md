@@ -178,6 +178,16 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
 - **State is rebuilt on every run** by admitting every stored event into `kernel::Ledger`.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
   No server beyond the git remote.
+- **Two copies at one path.** An event's path is the digest of its signed body, so two copies can differ only in
+  the signature. Where two stores differ at a path, the join keeps the copy that proves itself: an event whose
+  signature its grant's key makes (a seat's, from genesis; a share's, from the share event), a detail whose digest
+  is its path's; only where both or neither do, the lower content id, so the result never depends on order. A
+  later version is taken as it is only when it changes and drops nothing its ancestor held; one that does, as a
+  member who can push could make it, is joined like any other, so a forged copy pushed over an honest one, or
+  events dropped from the remote, are put right by the next clone that syncs, and pushed back. A daemon treats a
+  path whose copy the kernel didn't admit as missing, so a peer's honest copy replaces it. What a member who can
+  push can still do through the remote is stop it working, by pushing another ledger or deleting the ref: syncs
+  then fail, and peers carry on.
 - **Publishing with compare-and-swap.** With `--push`, and always for `land`, an event is signed on top of what the
   remote holds and pushed atomically with whatever the domain moves with it. A refused push drops the unseen event
   and signs it again on the union, so parallel CI runs never branch a chain.
@@ -311,11 +321,6 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     `finding repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
     environment; the rest is where they run. On GitHub, the per-check split ratchet-github makes for `tests` isn't
     built yet.
-19. **Two copies of one event over git.** The union of two stores keeps, for a path both hold with different
-   content, the lower content id, so the result doesn't depend on order. A member who can push could store an
-   event's body with a signature that isn't its signer's at the event's path, ahead of the real one; the kernel
-   lists it as not an event, and the real copy can't replace it. The daemon refuses such a copy from peers, but
-   `sync` takes the remote's. The union should prefer a copy the kernel admits, which needs the store to judge.
 
 ## Tests
 
@@ -337,6 +342,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
+| `crates/cli/tests/copies.rs` | A member who can push: a forged copy ground to sort below an honest event, and an agent's, judged by the share's key; a forged detail; events dropped from the remote; each put right by the next sync and pushed back; joins in any order agreeing, and two forgeries keeping the lower; a clone that only saw the forged copy put right by a peer's daemon |
 | `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |

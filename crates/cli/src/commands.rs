@@ -644,7 +644,7 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 
 // ---- rulings
 
-pub(crate) const REASON: &str = "application/vnd.ratchet.reason.v1+text";
+pub(crate) use client::copies::REASON;
 
 fn reason(a: &Args) -> (Digest, Vec<u8>) {
     let text = a
