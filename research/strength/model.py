@@ -1,4 +1,4 @@
-"""The rules of docs/strength.md, draft 3: the strength report, and question 7 of a proof. Built on
+"""The rules of docs/strength.md, draft 4: the strength report, and question 7 of a proof. Built on
 research/proofs/model.py, loaded as it is into a private copy (which loads the verdicts, judging and blocks models the same
 way), so nothing there changes. Question 7 is taught to that copy only: its question form, its answer and its checker.
 
@@ -7,27 +7,39 @@ roots) and which live keys have signed. It reads no evidence, ruling, obligation
 decision is one change in one cell of a commons' names, and a coalition K of live voices who alone act: one of them
 proposes it, perhaps with rotations of their own seats in the same change; they make every ruling, pass, waiver and
 verdict they may, the rulings a `none` would count only where one of them can set them aside; they vouch as they choose;
-and one of them makes the block, choosing what it cites beyond what it must.
+and one of them makes the block, choosing what it cites beyond what it must, as its judges do.
 
-Where K's choices aren't monotone, the report reads them two ways (section 4): `can`, a strategy it exhibits, so whatever
-it says K can do, K can; and `might`, a relaxation every strategy fits, so whatever it says K can't do, K can't. A value
-both readings agree on is exact; one they part on is a range or `unsure`.
+Where K's choices aren't monotone, the report reads them two ways (section 4). `can` is a certificate: a strategy whose
+reading holds is replayed, its events put on a copy of the reach in the verdicts model (Book, enact), and kept only where
+the decision opens for its maker's block; the events are its witness, which the report carries. `might` is a relaxation
+by construction, every term of it monotone in the world, so whatever it says K can't do, K can't (lemma 1). A value both
+readings agree on is exact; one they part on is a range or `unsure`.
 
 Growth and capture (section 7) are a closure: K admits seats (every capability, a key it holds) in the cells it can,
 confirms roots, and rotates the seats it can into keys it holds, until nothing more opens; then it changes the charter's
-rule or not. `can` follows a few fixed orders, its vouches and citations kept from step to step, and tries the change of
-the charter's rule after every step; `might` takes every step it might and counts electorates in the reach as it was.
+rule or not. `can` follows up to nine orders, each step replayed and landed as it is taken, and tries the change of the
+charter's rule after every step; `might` takes every step it might, twice (lemma 2), and counts electorates in the reach
+as it was. Growth stops reading closures past GLIMIT carryings, and says where.
 
 The model's capabilities are the judging model's: a seat's entry lists actions, each on every name of every commons, and
 `rule` stands for every opaque `rule/<action>`. The text's regional capabilities are the same tests on ranges; the model
 can't express them, so they are listed in strength.md section 14 for the kernel's cases."""
-import itertools, math, os, types
+import copy, importlib.util, itertools, math, os, sys, types
 _p=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','proofs','model.py')
 P=types.ModuleType('proofs'); P.__file__=_p; exec(compile(open(_p).read(),_p,'exec'),P.__dict__)
 V,J,B=P.V,P.J,P.B
+def _load(name,path,as_model):
+    spec=importlib.util.spec_from_file_location(name,path); m=importlib.util.module_from_spec(spec)
+    keep=sys.modules.get('model'); sys.modules['model']=as_model
+    try: spec.loader.exec_module(m)
+    finally: sys.modules['model']=keep
+    return m
+VS=_load('strength_verdicts_sim',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','verdicts','sim.py'),V)   # its Book makes events
 G,Ev,bits,inr,D,oid,ALL=P.G,P.Ev,P.bits,J.inr,J.D,J.oid,P.ALL
 UNK,UNKLINE=P.UNK,P.UNKLINE
 LIMIT=4096                                                  # sets of voices the search tries for one decision (section 6)
+STATS={}                                                    # counts the sims read: replays of a reading that held that failed
+GLIMIT=5000                                                 # carryings growth's closures read before it stops (section 7)
 FAMILIES=('commons/','ended/','lifted/','oblige/','root/','rule/','seat/')
 EXACT=('kernel','rule/charter','sealed')
 TERMS=('count','share','by','none','obligation','certified')
@@ -125,7 +137,19 @@ class World:
         s.live=frozenset(s.at.values()); s.real=s.live; s.up=frozenset(); s.cap={}
         s.spons={v:frozenset(m.admitted(v,ch)) for v in s.live}; s.apart_spons=dict(s.spons); s.most_spons=dict(s.spons)
         s.vouched=frozenset(); s.full=False; s.persist=False; s.mustm={}
-        s.key=key_of(P.ids_of(m)); s.memo={}
+        s.I=P.ids_of(m); s.key=key_of(s.I); s.memo={}; s.bk=None
+        last={}
+        for j in bits(R):
+            if m.E[j] is not None: last[m.E[j].under]=j
+        s.chainm={v:(m.reach[last[x]] if x in last else 0) for x,v in ((ch.live[nm],v) for nm,v in s.at.items())}   # what the live key's chain reaches
+    def seats(s,v,bk):
+        """The seats on the replay book that a voice acts under, with how a witness names each: a voice of the reach by its
+        id; a seat the coalition admitted by its name, every seat of its cell for the one that stands for the rest."""
+        live=bk.ch().live
+        if is_hyp(v):
+            nms=[v[1]] if v[2]==0 else [v[1]+'\0'*i for i in range(1,s.cap.get(v,1)+1)]
+            return [(live[x],(x,)) for x in nms]
+        return [(live[s.nm[v]],s.I(v))]
     def copy(s):
         w=World.__new__(World); w.__dict__.update(s.__dict__); w.memo={}; w.at=dict(s.at); w.nm=dict(s.nm); w.cap=dict(s.cap)
         w.spons=dict(s.spons); w.apart_spons=dict(s.apart_spons); w.most_spons=dict(s.most_spons); return w
@@ -223,14 +247,24 @@ class Reading:
         vo=internal(w,s.C)
         if mode=='might':
             s.Ey=w.E|vo|w.vouched; s.Re=w.roots0
-            s.Ee=w.E0 if chg.cert else w.Esp0|w.must(chg.X)                     # the electorate on what every block must cite
+            s.Ee=w.Esp0|w.must(chg.X)                                           # the electorate on what every block must cite, certified too
         else:
             made=w.vouched|(vo if vouch else frozenset())
-            if cite=='min' and not chg.cert and not w.full:
-                s.Ey=w.Esp|w.must(chg.X)|frozenset(e for e in w.vouches if e[0] in s.C)|made
+            if cite=='min' and not w.full:                                      # what it must, and the whole reach of K's live keys' chains
+                mask=0
+                for v in s.C:
+                    if v not in w.up: mask|=w.chainm.get(v,0)
+                s.Ey=w.Esp|w.must(chg.X)|frozenset(e for j,e in w.vj.items() if (mask>>j)&1)|made
             else: s.Ey=w.E|made
             s.Ee=s.Ey; s.Re=w.roots
         s.subj=chg.subj; s.subj_plus=chg.subj|frozenset(subj_plus) if mode=='might' else chg.subj
+    def chainv(s,*vs):
+        """The vouches every strategy's block reaches through the events these voices must make: the reach of their live
+        keys' chains, where a key K holds hasn't replaced them."""
+        w=s.w; mask=0
+        for v in vs:
+            if v is not None and v not in w.up: mask|=w.chainm.get(v,0)
+        return frozenset(e for j,e in w.vj.items() if (mask>>j)&1)
     def gone(s,fl,a,most=False):
         w=s.w; out=set()
         if a is not None and ('author' in fl or 'sponsors' in fl): out.add(a)
@@ -256,7 +290,7 @@ class Reading:
         if op=='any': return any(f(x) for x in r[1:])
         if op=='changes': return not s.chg.binds(r[1],r[2]) or f(r[3])
         if op=='none':                                                          # nobody makes an unset-aside ruling of it but a veto being tried
-            v=s.veto; return not(v is not None and s.inside(v,r[2]) and v not in s.gone(r[3],a) and w.has(v,'rule/'+r[1]))
+            v=s.veto; return not(v is not None and s.inside(v,r[2]) and v not in s.gone(r[3],a,s.mode=='might') and w.has(v,'rule/'+r[1]))   # might spares a seat K could bundle
         if op=='by': v=w.at.get(r[1]); return v is not None and v in s.rulers and w.has(v,'rule/'+r[2]) and v not in s.forbid(r[2],a)
         if op=='met': return all(s.duty(d,a) for _,d in s.chg.obs) and (not s.own or s.clears())
         if op=='count':
@@ -269,7 +303,7 @@ class Reading:
             y=w.count(Y,s.gone(r[5],a),s.Ey)
             if s.mode=='might':                                                 # the reach's voices, roots and must-cite edges: no step adds less
                 El={v for v in w.real if s.inside(v,r[2]) and w.has(v,'rule/'+r[1],orig=True)}; g=s.gone(r[5],a,True)
-                e=w.count(El,g,s.Ee,s.Re)
+                e=w.count(El,g,s.Ee|s.chainv(a,mk),s.Re)                         # the proposal and the block reach their makers' chains
                 i=len({v for v in El-C-g if v in w.roots0 and v not in w.outs})     # silent roots with no edge out: a path each, never K's
                 return y>=1 and y*r[4]>=r[3]*e and y*(r[4]-r[3])>=r[3]*i
             else:
@@ -299,14 +333,25 @@ class Reading:
             if s.mode=='can' and any(w.has(v,'evidence/'+k) for v in out): continue
             if w.count({v for v in C if w.has(v,'evidence/'+k)},frozenset(),s.Ey)>=1: return True
         return False
+    def clear_kind(s):
+        """The kind of C's own obligation in its strategy: one nobody holds where C waives it or needn't clear it, else
+        the first kind C clears it by, as clears reads."""
+        w=s.w; C=s.C
+        if not s.chg.met or any(w.has(v,'waive') for v in C): return NOBODY
+        out=w.live-C; ks=set()
+        for v in C: ks|=(w.kinds(v) or set())
+        for k in sorted(ks):
+            if any(w.has(v,'evidence/'+k) for v in out): continue
+            if w.count({v for v in C if w.has(v,'evidence/'+k)},frozenset(),s.Ey)>=1: return k
+        return NOBODY
 def strategies(chg_of,X,n,C,w,mode,bundle,cite,subj0):
     """The changes a coalition may propose for a decision, and its choices: under `can`, the name alone and, where the
     charter's rule reads `subjects`, with rotations of none of C's own seats, each one, every seat of one cell it admitted,
     or all of them; no new vouches or every one, where that can hurt; and the citations, all or only what the block must,
-    where that can matter. Under `might`, the name alone, with every seat of C as a subject where that helps."""
+    where that can matter. Under `might`, the name alone, with every seat of C as a subject where bundles are read."""
     alls=sorted((v for v in C if v in w.nm and ('seat/'+w.nm[v])!=n),key=w.key) if bundle else []
     if mode=='might':
-        yield chg_of(X,(n,),subj0),True,frozenset(alls),'full'; return
+        yield chg_of(X,(n,),subj0),True,frozenset(alls),'full',(); return
     one=[v for v in alls if rep(v)]
     cells=[(v,hyp(v[1],1)) for v in one if is_hyp(v) and hyp(v[1],1) in C]
     Bs=[()]+[(v,) for v in one]+cells
@@ -316,15 +361,17 @@ def strategies(chg_of,X,n,C,w,mode,bundle,cite,subj0):
     for Bv in Bs:
         names=(n,)+tuple('seat/'+(w.nm[v]+'\0' if is_hyp(v) and v[2]==1 else w.nm[v]) for v in Bv)
         chg=chg_of(X,names,base|set(Bv))
-        vs=(False,True) if (chg.share or w.persist) else (True,)
-        cs=(cite,) if cite is not None else ('full','min') if chg.share and not chg.cert and w.droppable(X) else ('full',)
+        vs=(False,True)                                                         # no new vouch first: the witness is shortest
+        cs=(cite,) if cite is not None else ('full','min') if chg.share and w.droppable(X) else ('full',)
         for c in cs:
-            for vouch in vs: yield chg,vouch,frozenset(),c
-def carry(w,X,n,C,mode,rulers=None,veto=None,proposer=None,own=False,cite=None,subj0=None):
+            for vouch in vs: yield chg,vouch,frozenset(),c,Bv
+def carry(w,X,n,C,mode,rulers=None,veto=None,proposer=None,own=False,cite=None,subj0=None,check=True,change=None,land=False):
     """Whether C alone can carry out a change of name n of commons X in world w: one of C proposes it (perhaps bundling its
     own seats' rotations), the rule holds as C makes every ruling, pass, waiver and verdict it may, and one of C holding
-    `order` makes the block, apart from every certified term. Under `can`, the strategy that works: (vouched, cited,
-    certified), or None. subj0: the subjects the name alone has, where an admission is read in a world that holds it."""
+    `order` makes the block, apart from every certified term. Under `can`, the strategy that works and whose events, put
+    on w's replay book, open the decision (or, with land, land the block): (vouched, cited, certified, moves, the book
+    after them), or None. A strategy whose replay fails is dropped and the next tried. check: false, the reading alone,
+    with no replay. subj0: the subjects the name alone has, where an admission is read in a world that holds it."""
     st=w.state
     if 'rule/'+X not in st or refused(w,X,n): return None
     C=frozenset(C); makers=sorted((v for v in C if w.has(v,'order') and rep(v)),key=w.key)
@@ -336,13 +383,21 @@ def carry(w,X,n,C,mode,rulers=None,veto=None,proposer=None,own=False,cite=None,s
         if k not in cache: cache[k]=Change(w,X,names,subj)
         return cache[k]
     bundle=X=='charter' and mentions(st['rule/charter'][1],'subjects')
-    for chg,vouch,plus,c in strategies(chg_of,X,n,C,w,mode,bundle,cite,subj0):
+    replay=mode=='can' and check and w.bk is not None
+    for chg,vouch,plus,c,Bv in strategies(chg_of,X,n,C,w,mode,bundle,cite,subj0):
         rd=Reading(chg,C,mode,vouch,rulers,veto,plus,c,own)
-        aa=au if chg.flags&{'author','sponsors'} else au[:1]                     # the author matters only where it is set apart
-        ms=makers if chg.cert else makers[:1]                                    # the maker only where it is apart: certified
+        sh=mode=='might' and chg.share                                           # might's electorate reaches the proposer's and maker's chains
+        aa=au if chg.flags&{'author','sponsors'} or sh else au[:1]               # the author matters only where it is set apart
+        ms=makers if chg.cert or sh else makers[:1]                              # the maker only where it is apart: certified
         for a in aa:
             for mk in ms:
-                if rd.holds(chg.rule,a,mk): return (vouch,c,chg.cert)
+                if not rd.holds(chg.rule,a,mk): continue
+                if not replay: return (vouch,c,chg.cert,None,None)
+                obl=(J.ob(X,'',None,(rd.clear_kind(),),t=1,standing=True),) if own else ()
+                bk=w.bk.copy()
+                mv=enact(bk,w,X,n,C,a,mk,rulers,c,vouch,veto,obl,Bv,None if change is None else list(change),land,counted_as_read(chg))
+                if mv is not None: return (vouch,c,chg.cert,mv,bk,tuple(r for v in Bv for _,r in w.seats(v,bk)))
+                STATS['replays that failed']=STATS.get('replays that failed',0)+1   # a reading that held, and events that didn't
     return None
 def refused(w,X,n):
     """Section 3: a cell where adoption refuses every change, by its name alone."""
@@ -354,12 +409,154 @@ def refused(w,X,n):
     if n=='kernel' and len(w.m.kernels)==1: return True                        # an entry names only the one version the ledger lists
     return False
 def commons_of(st): return sorted({k[8:] for k in st if k.startswith('commons/')}|{'charter'})
-def fewest(can,might,cands,lb,key,limit=LIMIT):
+# ---- witnesses (sections 4 and 9): what `can` shows is replayed as events on the verdicts model, and kept
+NOBODY='nobody-holds-this'                                                      # an evidence kind no seat holds
+class Book(VS.Book):
+    """A replay: the reach's events on a copy of the verdicts model, and the events a strategy adds. cite: None, a new
+    event cites everything; else the live seats whose chains it cites, beside what a block of commons X must."""
+    def __init__(s,m,mask,last,vouched): s.m=m; s.mask=mask; s.last=dict(last); s.vouched=set(vouched); s.cite=None; s.X='charter'
+    def copy(s):
+        b=Book.__new__(Book); b.__dict__.update(s.__dict__); b.m=fork(s.m); b.last=dict(s.last); b.vouched=set(s.vouched); return b
+    def all(s): return list(bits(s.mask))
+    def put(s,u,kind,body,seen=None):
+        i=super().put(u,kind,body,s.heads() if seen is None else seen)
+        if i is not None: s.mask|=1<<i
+        return i
+    def heads(s):
+        """What an event cites: the last event of each key, or only the charter line's last block, X's last block and the
+        chains of the seats in cite; each left out where another holds it."""
+        m=s.m; h=s.last                                                         # the last event of each key, kept as events are put
+        if s.cite is None: out=set(h.values())
+        else:
+            ch=s.ch(); out={h[u] for u in s.cite if u in h}
+            if ch.at!=G: out.add(ch.at)
+            if s.X!='charter' and s.X in ch.pins:
+                x=s.head(s.X)
+                if x!=G: out.add(x)
+        return sorted(j for j in out if not any(k!=j and (m.reach[k]>>j)&1 for k in out))
+    def reach_of(s,seen):
+        R=0
+        for j in seen: R|=s.m.reach[j]
+        return R
+def fork(m):
+    """A copy of a verdicts model that new events can be added to without touching m. Events are only ever added, and
+    what the model remembers is keyed by reaches, so its memories hold in the copy: each container is copied, not what
+    it holds; a bare-validity table is copied onto the new model."""
+    c=object.__new__(type(m))
+    for k,v in m.__dict__.items():
+        if isinstance(v,(list,dict,set)): v=type(v)(v)
+        elif isinstance(v,J.BareValid):
+            x=object.__new__(J.BareValid); x.__dict__.update(v.__dict__); x.m=c; x.d=dict(v.d); x.busy=set(v.busy); v=x
+        c.__dict__[k]=v
+    return c
+def base_book(m,R):
+    """The reach's events, at their own indices, on a fresh verdicts model."""
+    b=V.Model(m.gen,[],kernels=m.kernels); last={}; vouched=set()
+    for j,e in enumerate(m.E):
+        if e is not None and (R>>j)&1:
+            i=b.admit(copy.copy(e)); assert i==j,(i,j)
+            last[e.under]=j
+            if e.kind=='vouch': vouched.add((e.under,e.body['seat']))
+        else: b.E.append(None); b.reach.append(0)
+    return Book(b,R,last,vouched)
+def nones_for(r,names,out=None):
+    """For the names a change changes, the (seats, apart) each action is forbidden from by the none terms that bind it."""
+    out={} if out is None else out
+    if r[0] in('all','any'): [nones_for(x,names,out) for x in r[1:]]
+    elif r[0]=='changes':
+        if any(inr(n,r[1],r[2]) for n in names): nones_for(r[3],names,out)
+    elif r[0]=='certified': nones_for(r[4],names,out)
+    elif r[0]=='none': out.setdefault(r[1],[]).append((r[2],r[3]))
+    return out
+def forbidden(m,nos,p,ch,E,v):
+    """Whether a none binding the proposal would count v's ruling: the judging model's own apart, on the real proposal."""
+    for sc,ap in nos:
+        inside=v in m.apart(('subjects',),p,ch,E) if sc=='subjects' else inr(v[2],*sc)
+        if inside and v not in m.apart(ap,p,ch,E): return True
+    return False
+def content(n,cur,kv=None,kernels=()):
+    """A change of name n from what it holds: any content will do for a decision, which reads names (section 2)."""
+    if n.startswith('root/') and cur is not None: return None
+    if n=='kernel':
+        k=[x for x in kernels if ('kernel',x)!=cur and x!=kv]
+        if k: return ('kernel',k[0])
+    return ('v',1) if cur!=('v',1) else ('v',2)
+def enact(bk,w,X,n,C,a,mk,rulers=None,cite='full',vouch=True,veto=None,obliges=(),bundle=(),change=None,land=False,counted=()):
+    """A strategy's events, put on the replay book bk: K's vouches, the proposal (the change of n, or `change`, with the
+    rotations of the bundled seats), each ruling of an action the rule counts by the rulers (those a binding none would
+    count made and set aside where one of K can, and otherwise not made), every waiver and pass of each obligation that
+    binds it, every verdict where the rule is certified, a veto's rulings, and the block by the maker, citing everything
+    or only what it must. Returns the moves, or None where the decision isn't open for that block (land: the block lands)."""
+    m=bk.m; mv=[]; C=sorted(C,key=w.key); rulers=C if rulers is None else sorted(rulers,key=w.key)
+    S=lambda v: w.seats(v,bk)
+    bk.X=X; bk.cite=None if cite=='full' else {u for v in C for u,_ in S(v)}
+    if vouch:
+        for u in C:
+            if not w.has(u,'vouch'): continue
+            for su,ru in S(u):
+                for x in C:
+                    if x==u: continue
+                    for sx,rx in S(x):
+                        if (su,sx) in bk.vouched: continue
+                        if bk.put(su,'vouch',dict(seat=sx)) is not None: bk.vouched.add((su,sx)); mv.append((0,ru,rx))
+    ch=bk.ch(); st=ch.state
+    cur=(lambda x: st.get(x)) if X=='charter' else (lambda x,M=m.manifest(m.chain(bk.R(),X,ch)[0][-1]): M.get(x))
+    if change is None: change=[(n,cur(n),content(n,cur(n),m.kv(ch),m.kernels))]
+    for v in bundle:
+        for su,_ in S(v):
+            x='seat/'+su[2]; change.append((x,st[x],('seat','k%s-b%d'%(su[2],len(m.E)),st[x][2])))
+    change=sorted(change)
+    sa=S(a)[0]; kw={'obliges':tuple(obliges)} if obliges else {}
+    p=bk.propose(sa[0],change,X=X,seen=bk.heads(),**kw)
+    if p is None: return None
+    mv.append((1,sa[1],tuple(x for x,_,_ in change if x!=n),tuple(D(d)['kinds'][0] for d in obliges)))
+    ch=bk.ch(); rule=ch.state['rule/'+X][1]; names=[x for x,_,_ in change]; nos=nones_for(rule,names); E=m.graph(bk.R(),ch)[0]
+    vs=S(veto)[0][0] if veto is not None else None
+    aside=[u for v in C if w.has(v,'set-aside') for u in S(v)]; forb=[]
+    for v in rulers:
+        for su,ru in S(v):
+            if 'rule' not in m.grants[su]['acts']: continue
+            for act in sorted(counted):
+                f=su!=vs and forbidden(m,nos.get(act,()),p,ch,E,m.vo(su))
+                if f and not aside: continue
+                j=bk.say(su,p,act)
+                if j is not None:
+                    mv.append((2,ru,act))
+                    if f: forb.append((j,ru,act))
+    for j,ru,act in forb:
+        if bk.say(aside[0][0],j,'set-aside') is not None: mv.append((3,aside[0][1],ru,act))
+    for d in sorted(m.obligations(p,bk.R(),bk.ch()).values(),key=oid):
+        for v in C:
+            for su,ru in S(v):
+                acts=m.grants[su]['acts']
+                if 'waive' in acts and bk.say(su,p,'waive',ob=oid(d)) is not None: mv.append((4,ru,oid(d)))
+                k=[k for k in D(d)['kinds'] if 'evidence/'+k in acts]
+                if k and bk.evidence(su,d,'pass',p,kind=k[0]) is not None: mv.append((5,ru,oid(d),k[0]))
+    if V.has_cert(rule) or any(t[0]=='certified' for t in terms_of(rule,[])):
+        for v in C:
+            for su,ru in S(v):
+                if 'verdict' in m.grants[su]['acts'] and bk.verdict(su,p,seen=bk.heads()) is not None: mv.append((6,ru))
+    if vs is not None and 'rule' in m.grants[vs]['acts']:
+        for act in sorted(nos):
+            if bk.say(vs,p,act) is not None: mv.append((2,S(veto)[0][1],act))
+    sm=S(mk)[0]; seen=bk.heads()
+    if land:
+        if bk.land(sm[0],p,X=X,seen=seen) is None: return None
+    else:
+        R=bk.reach_of(seen)
+        if m.judge1(p,R,m.line(R),None,False,(m.vo(sm[0]),False))['open'] is not True: return None
+    mv.append((7,sm[1],0 if cite=='full' else tuple(sorted({r for v in C for _,r in S(v)},key=repr))))   # everything, or whose chains
+    return tuple(mv)
+def acting(mv,bundled=()):
+    """A decision's witness's coalition: the voices that act in it, and those whose seats it bundles."""
+    return tuple(sorted({x[1] for x in mv}|set(bundled),key=repr))
+def fewest(can,might,cands,lb,key,limit=LIMIT,found=None):
     """Section 6: the fewest of cands for which the change is carried out. None: not even all of them might. Otherwise
     (lo, hi): hi from removing each voice in rising order of id where `can` still holds without it, None where `can` fails
     for all of them; lo the floor raised by trying every set of each size from it in turn, while the sets tried stay
     within the limit: a size is exact where `can` holds for some set of it, and passed where `might` fails for every
-    set of it. Exact where lo == hi."""
+    set of it. Exact where lo == hi. found: given a list, the coalition shown to work is put in it."""
+    found=[] if found is None else found
     C=sorted(cands,key=key)
     if not might(frozenset(C)): return None
     hi=None
@@ -368,7 +565,7 @@ def fewest(can,might,cands,lb,key,limit=LIMIT):
         for v in C:
             T=[x for x in S if x!=v]
             if can(frozenset(T)): S=T
-        hi=len(S)
+        hi=len(S); found.append(frozenset(S))
     k=max(lb,1); used=0
     assert hi is None or k<=hi,(k,hi)
     while (hi is None or k<hi) and k<=len(C):
@@ -377,7 +574,7 @@ def fewest(can,might,cands,lb,key,limit=LIMIT):
         used+=c; unsure=False
         for T in itertools.combinations(C,k):
             T=frozenset(T)
-            if can(T): return (k,k)
+            if can(T): found[:]=[T]; return (k,k)
             if might(T): unsure=True
         if unsure: return (k,hi)
         k+=1
@@ -390,8 +587,9 @@ def three(can,might):
     return True if can else False if not might else None
 # ---- the report
 class Report:
-    def __init__(s,m,R,limit=LIMIT):
-        s.m=m; s.R=R; s.limit=limit; s.w=World(m,R); s.I=P.ids_of(m); s.key=s.w.key
+    def __init__(s,m,R,limit=LIMIT,glimit=GLIMIT):
+        s.m=m; s.R=R; s.limit=limit; s.w=World(m,R); s.I=P.ids_of(m); s.key=s.w.key; s.cmemo={}; s.wgroup={}; s.glimit=glimit; s.gsteps=0
+        s.w.bk=base_book(m,R) if m.fit else None
         w=s.w; ch=w.ch; live_seats=set(ch.live.values())
         s.signed=frozenset(m.vo(m.seat_of(j)) for j in bits(R) if m.E[j] is not None and m.seat_of(j) in live_seats)&w.live
     def ids(s,vs): return tuple(sorted(s.I(v) for v in vs if not is_hyp(v)))
@@ -412,7 +610,16 @@ class Report:
             for Y in s.commons(): out|={'commons/'+Y,'commons/'+Y+'\0','rule/'+Y,'rule/'+Y+'\0'}
         return sorted(out)
     # ---- one decision
-    def can(s,X,n,K,**kw): return carry(s.w,X,n,K,'can',**kw) is not None
+    def can(s,X,n,K,**kw): return s.wit(X,n,K,**kw) is not None
+    def wit(s,X,n,K,**kw):
+        """Under `can`, the witness of a strategy of K that replays: (the voices that act, ((None, its moves),)), or None."""
+        k=(X,n,frozenset(K),tuple(sorted(kw.items()))); g=(X,n,k[3]); ids={s.I(v) for v in K}
+        hit=next((x for x in s.wgroup.get(g,()) if set(x[0])<=ids),None)       # a witness found so far serves: the rest stay silent
+        if hit is not None: return hit
+        if k not in s.cmemo:
+            r=carry(s.w,X,n,K,'can',**kw); s.cmemo[k]=None
+            if r is not None: s.cmemo[k]=(acting(r[3],r[5]),((None,r[3]),)); s.wgroup.setdefault(g,[]).append(s.cmemo[k])
+        return s.cmemo[k]
     def might(s,X,n,K,**kw): return carry(s.w,X,n,K,'might',**kw) is not None
     def proposers(s,X,n): return sorted((v for v in s.w.live if s.w.has(v,'propose')),key=s.key)
     def orderers(s,X): return sorted((v for v in s.w.live if s.w.has(v,'order')),key=s.key)
@@ -490,41 +697,46 @@ class Report:
         chg=Change(w,X,(n,)); key=s.key; L=w.live
         vals={t:s.term(chg,t) for t in chg.leaves}
         lb=None if chg.rule is None else s.floor(chg,chg.rule,vals)
-        can=lambda K: s.can(X,n,K); might=lambda K: s.might(X,n,K)
-        few=None if chg.rule is None else fewest(can,might,s.candidates(chg),1 if lb is None else max(1,lb),key,s.limit)
+        can=lambda K: s.can(X,n,K); might=lambda K: s.might(X,n,K); found=[]; wits=set()
+        few=None if chg.rule is None else fewest(can,might,s.candidates(chg),1 if lb is None else max(1,lb),key,s.limit,found)
         assert not(lb is None and few is not None),(X,n)
+        if few is not None and few[1] is not None: wits.add(s.wit(X,n,found[-1]))
         unsure=set(); needs=[]
         if few is not None:
             for v in L:
                 x=three(can(L-{v}),might(L-{v}))
                 if x is False: needs.append(v)
                 elif x is None: unsure.add(v)
+                else: wits.add(s.wit(X,n,L-{v}))
         alone=[]
         for v in L:
             x=three(can({v}),might({v}))
-            if x: alone.append(v)
+            if x: alone.append(v); wits.add(s.wit(X,n,{v}))
             elif x is None: unsure.add(v)
         signed=three(can(s.signed),might(s.signed))
+        if signed: wits.add(s.wit(X,n,s.signed))
         terms=tuple((TERMS.index(t[0]),vals[t]) for t in chg.leaves)
         vetoes=[]
         if few is not None and any(t[0]=='none' for c in s.veto_changes(X,n) for t in c.leaves):
             for v in sorted(L,key=key):
                 if not s.may_veto(X,n,v): continue
-                got=False
+                got=False; ws=set()
                 for a in s.proposers(X,n):
                     op=three(s.can(X,n,L,proposer=a),s.might(X,n,L,proposer=a))
                     if op is False: continue
                     cl=three(s.can(X,n,L,proposer=a,veto=v),s.might(X,n,L,proposer=a,veto=v))
-                    if op and cl is False: got=True; break
+                    if op and cl is False: got=True; ws={s.wit(X,n,L,proposer=a)}; break
                     if cl is not True: got=None
+                    else: ws.add(s.wit(X,n,L,proposer=a,veto=v))
                 if got: vetoes.append(v)
                 elif got is None: unsure.add(v)
+                if got is not None: wits|=ws
         aside=[v for v in L if w.has(v,'set-aside')]
         stall=[]
         if X!='charter' and chg.met:
             for v in L:
                 x=three(s.stall(X,{v},'can'),s.stall(X,{v},'might'))
-                if x: stall.append(v)
+                if x: stall.append(v); wits.add(s.stallw(X,{v}))
                 elif x is None: unsure.add(v)
         duties=[]
         au=s.proposers(X,n) or [None]
@@ -534,7 +746,8 @@ class Report:
                            s.ids(v for v in rd.evid(d,L) if any(w.count({v},rd.gone(x['apart'],a))>=1 for a in au)),
                            s.ids(v for v in L if w.has(v,'set-aside'))))
         benches=tuple((t[2],s.ids(v for v in L if rd_in(w,chg,v,t[1]) and w.has(v,'verdict'))) for t in chg.leaves if t[0]=='certified')
-        return (few,terms,s.ids(needs),s.ids(alone),signed,s.ids(vetoes),s.ids(aside),s.ids(stall),tuple(duties),benches,s.ids(unsure))
+        return (few,terms,s.ids(needs),s.ids(alone),signed,s.ids(vetoes),s.ids(aside),s.ids(stall),tuple(duties),benches,s.ids(unsure),
+                tuple(sorted(wits,key=repr)))
     def cells(s,X):
         b=s.breaks(X); out=[]
         for lo,hi in zip(b,b[1:]+[None]):
@@ -550,12 +763,29 @@ class Report:
         if k not in s.w.memo:
             s.w.memo[k]=any(carry(s.w,X,lo,K,mode,own=True) is not None for lo in s.breaks(X))
         return s.w.memo[k]
+    def stallw(s,X,K):
+        """The witness of a stall under `can`: an obligation event of a kind nobody holds, by the first of K holding
+        `oblige`, replayed; or the change K carries out with its own standing obligation listed."""
+        k=('stallw',X,frozenset(K))
+        if k in s.cmemo: return s.cmemo[k]
+        w=s.w; out=None
+        for v in sorted(K,key=s.key):
+            if w.has(v,'oblige') and w.bk is not None:
+                bk=w.bk.copy(); bk.cite=None; (u,ref),=w.seats(v,bk)
+                if bk.put(u,'obligation',{'def':J.ob(X,'',None,(NOBODY,),t=1,standing=True),'target':None}) is not None:
+                    out=((ref,),((None,((8,ref,NOBODY),)),)); break
+        if out is None:
+            for lo in s.breaks(X):
+                r=carry(w,X,lo,K,'can',own=True)
+                if r is not None: out=(acting(r[3],r[5]),((lo,r[3]),)); break
+        s.cmemo[k]=out; return out
     def stall(s,X,K,mode):
         """Whether K can bind every later proposal of X that reads `met` to an obligation no voice outside it can clear:
         nobody outside holds `rule/waive`, and K holds `oblige`, or carries out a change with a standing obligation of its
         own."""
         w=s.w; K=frozenset(K)
         if any(w.has(v,'waive') for v in w.live-K): return False
+        if mode=='can': return s.stallw(X,K) is not None
         return any(w.has(v,'oblige') for v in K) or s.trap(X,K,mode)
     def stall_fewest(s,X):
         if X=='charter': return None
@@ -572,7 +802,9 @@ class Report:
         cands=set()
         for c in chs: cands|=s.candidates(c)
         cands|={v for v in L if w.has(v,'waive') or w.has(v,'oblige') or w.kinds(v)}
-        return fewest(lambda K: s.stall(X,K,'can'),lambda K: s.stall(X,K,'might'),cands,lb,s.key,s.limit)
+        found=[]; f=fewest(lambda K: s.stall(X,K,'can'),lambda K: s.stall(X,K,'might'),cands,lb,s.key,s.limit,found)
+        if f is not None and f[1] is not None: s.sfw[X]=(s.stallw(X,found[-1]),)
+        return f
     # ---- growth and capture (section 7)
     def growth_cells(s):
         """The seat names cut where the charter's seat/ and root/ cells are, and where a counting term of rule/charter reads."""
@@ -594,107 +826,211 @@ class Report:
         for k,v in st.items():
             if k.startswith('oblige/'): T=max(T,D(v[1])['t'])
         return T+Sh+L+3
-    def run(s,K,mode,confirms,cite):
-        """One pass of the closure to a fixed point: admissions in rising order of first name, then confirmations of every
-        live seat that isn't a root, then rotations, each in rising order of id, repeated until nothing changes. Under
-        `can`, each step is one K carries out with its vouches and citations so far, vouching now only where it must, and
-        the change of rule/charter is tried after each; under `might`, at the fixed point. Gives (grows, takes)."""
-        w=s.w.copy(); st=w.state; w.persist=mode=='can' and any(t[0]=='share' for t in terms_of(st['rule/charter'][1],[]))
-        C=set(K); cs=s.growth_cells(); N=s.big(); inf=False; can=mode=='can'
-        def keep(w,res):                                                         # a vouch made and a citation of everything stay
-            if res is None or not can: return w
-            if res[0] and not internal(w,C)<=w.vouched: w=w.vouch(C)
-            if cite=='min' and res[2] and not w.full: w=w.copy(); w.full=True
-            return w
-        tk=lambda w: carry(w,'charter','rule/charter',C,mode,cite=cite if can else None) is not None
-        after=lambda w,took: took or (can and tk(w))                             # under can, the take is tried after every step
-        took=after(w,False)
+    def acts_all(s):
+        """Every action, as a seat the coalition admits or rotates into a key it holds is given: the kernel's actions, every
+        action a seat of the reach holds, and a pass of every kind an obligation of the charter names."""
+        st=s.w.state; out=set(VS.EVERY)
+        for k,v in st.items():
+            if k.startswith('seat/'): out|=set(v[2])
+            if k.startswith('oblige/'): out|={'evidence/'+x for x in D(v[1])['kinds']}
+        return tuple(sorted(out))
+    def run_might(s,K):
+        """`might`'s closure, twice: first with no sponsor of a seat K admitted set apart on K's side, reaching W0; then
+        with, for each cell, the voices of K without whose ruling its admission fails in W0 (the cell's own seats ruling
+        too), which every strategy's admission of that cell counts, and so has as sponsors."""
+        inf,took,nec=s.run_might1(K,None)
+        if not nec: return (inf,took)
+        return s.run_might1(K,nec)[:2]
+    def run_might1(s,K,nec):
+        """`might`'s closure (section 7): every step it allows, to a fixed point, with every seat K admitted holding edges
+        from every voice of K so far that may rule an action the charter's rule counts, none of them set apart for K's
+        side and all of them for an electorate; then the change of rule/charter. Gives (grows, takes)."""
+        w=s.w.copy(); st=w.state; C=set(K); cs=s.growth_cells(); N=s.big(); inf=False
         anyr=counted_anywhere(st['rule/charter'][1])
+        def go(w,n):
+            s.gsteps+=1; return carry(w,'charter',n,C,'might') is not None
+        def refresh(w):
+            R=frozenset(v for v in C if any(w.has(v,'rule/'+a) for a in anyr)); hs=[x for x in w.live if is_hyp(x)]
+            ed=frozenset((u,x) for u in R for x in hs if u!=x)
+            w.E=w.E0|ed; w.Esp=w.Esp0|ed; w.memo={}
+            for x in hs: w.spons[x]=w.most_spons[x]=R; w.apart_spons[x]=frozenset(nec.get(x[1],())) if nec else frozenset()
         changed=True
         while changed:
             changed=False
             for lo,hi in cs:
-                if lo in w.at: continue
-                res=carry(w,'charter','seat/'+lo,C,mode,cite=cite if can else None)
+                if lo in w.at or not go(w,'seat/'+lo): continue
+                w,h=w.admit(lo,finite(lo,hi) or N,(),(),()); C|=set(h); refresh(w); changed=True
+            for v in sorted(w.live,key=s.key):
+                if v in w.roots or not rep(v) or not go(w,'root/'+w.nm[v]): continue
+                w=w.confirm([x for x in w.live if is_hyp(x) and x[1]==v[1]] if is_hyp(v) else [v]); changed=True
+                if is_hyp(v) and finite(*next(c for c in cs if c[0]==v[1])) is None: inf=True
+            for v in sorted(w.real,key=s.key):
+                if v in w.up or not go(w,'seat/'+w.nm[v]): continue
+                w=w.rotate(v); C.add(v); refresh(w); changed=True
+        took=go(w,'rule/charter')
+        if nec is not None: return (inf,took,None)
+        out={}                                                                   # in W0, whose rulings each admission can't do without
+        for lo in {x[1] for x in w.live if is_hyp(x)}:
+            R=[v for v in C if any(w.has(v,'rule/'+a) for a in anyr)]
+            out[lo]=frozenset(u for u in R if carry(w,'charter','seat/'+lo,C,'might',rulers=set(C)-{u},subj0=()) is None)
+            s.gsteps+=len(R)
+        return (inf,took,{lo:v for lo,v in out.items() if v})
+    def run_can(s,K,confirms,cite,first,spons):
+        """One order of `can`'s closure (section 7), each step replayed as it is taken: passes of admissions in rising
+        order of first name, confirmations (of every live seat that isn't a root, 'all'; of K's own, 'own'; of seats K
+        admitted, 'mine'; or none) and rotations in rising order of id, rotations first where first is 'rotate', repeated
+        until a pass takes no step. An admission is sponsored by the rulers it must have (removed in rising order of id,
+        spons 'min'), in falling order ('fall'), by every voice of K whose ruling its rule counts ('all'), or by those of them
+        K took over by rotation, where they suffice, and otherwise as 'min' ('rest'). The change of rule/charter is tried at the
+        start and after every step. Gives (grew, took, flags): the steps that grow and that take, each or None, and which
+        choices the run met, so that orders that can't differ are skipped."""
+        w=s.w.copy(); st=w.state; w.persist=any(t[0]=='share' for t in terms_of(st['rule/charter'][1],[]))
+        C=set(K); cs=s.growth_cells(); N=s.big(); steps=[]; flags=set(); ACTS=s.acts_all(); got={'grew':None,'took':None}
+        def go(w,n,**kw):
+            s.gsteps+=1; return carry(w,'charter',n,C,'can',cite=cite,**kw)
+        def keep(w,res):                                                         # a vouch made stays
+            w=w.copy(); w.bk=res[4]
+            if res[0] and not internal(w,C)<=w.vouched: w=w.vouch(C)
+            return w
+        def tk(w):
+            cur=w.bk.ch().state['rule/charter']
+            res=go(w,'rule/charter',change=[('rule/charter',cur,('rule',('any',cur[1])))],land=True)
+            return None if res is None else steps+[('rule/charter',res[3])]
+        def tag(): return '-w%d'%len(steps)
+        def admit(w):
+            for lo,hi in cs:
+                if lo in w.at or go(w,'seat/'+lo,check=False) is None: continue
+                flags.add('admit')
+                n=finite(lo,hi) or N; names=[lo]+[lo+'\0'*i for i in range(1,n)]
+                rulers=sorted((v for v in C if any(w.has(v,'rule/'+a) for a in counted_as_read(Change(w,'charter',('seat/'+lo,))))),key=s.key)
+                sp=list(rulers)
+                if len(rulers)>1: flags.add('spons')
+                if [v for v in rulers if v not in K and not is_hyp(v)]: flags.add('rest')
+                took_over=[v for v in sp if v not in K and not is_hyp(v)]
+                if spons=='rest' and took_over and go(w,'seat/'+lo,rulers=took_over,check=False) is not None:
+                    sp=took_over                                                 # the voices K took over by rotation, where they suffice
+                elif spons in('min','fall','rest'):
+                    for v in (sp[::-1] if spons=='fall' else list(sp)):
+                        if go(w,'seat/'+lo,rulers=[x for x in sp if x!=v],check=False) is not None: sp.remove(v)
+                res=go(w,'seat/'+lo,rulers=sp,change=[('seat/'+x,None,('seat','k'+x+tag(),ACTS)) for x in names],land=True)
                 if res is None: continue
-                n=finite(lo,hi) or N
-                if can:
-                    rulers=sorted((v for v in C if any(w.has(v,'rule/'+a) for a in counted_as_read(Change(w,'charter',('seat/'+lo,))))),key=s.key)
-                    sp=list(rulers)
-                    for v in list(sp):
-                        if carry(w,'charter','seat/'+lo,C,mode,rulers=[x for x in sp if x!=v],cite=cite) is not None: sp.remove(v)
-                    res=carry(w,'charter','seat/'+lo,C,mode,rulers=sp,cite=cite) or res
-                    w2,h=w.admit(lo,n,sp,sp,sp); w2=keep(w2,res)
-                else:
-                    rulers=[v for v in C if any(w.has(v,'rule/'+a) for a in anyr)]
-                    w2,h=w.admit(lo,n,rulers,(),rulers)
-                    nec=[v for v in rulers if carry(w2,'charter','seat/'+lo,C|set(h),mode,rulers=(C|set(h))-{v},subj0=()) is None]
-                    for x in h: w2.apart_spons[x]=frozenset(nec)
-                w=w2; C|=set(h); changed=True
-                took=after(w,took)
-            if confirms:
-                for v in sorted(w.live,key=s.key):
-                    if v in w.roots or not rep(v) or (confirms=='mine' and not is_hyp(v)): continue
-                    res=carry(w,'charter','root/'+w.nm[v],C,mode,cite=cite if can else None)
-                    if res is None: continue
-                    grp=[x for x in w.live if is_hyp(x) and x[1]==v[1]] if is_hyp(v) else [v]
-                    w=keep(w.confirm(grp),res); changed=True
-                    if is_hyp(v) and finite(*next(c for c in cs if c[0]==v[1])) is None: inf=True
-                    took=after(w,took)
+                bk=res[4]; m=bk.m; ch=bk.ch(); hn={x:i for i,x in enumerate(names)}
+                def back(r):
+                    nm=r[2]
+                    if nm in hn: return hyp(lo,0 if hn[nm]==0 else 1)
+                    for x in w.live:
+                        if is_hyp(x) and nm.startswith(x[1]) and set(nm[len(x[1]):])<={'\0'}: return hyp(x[1],0 if nm==x[1] else 1)
+                    return r
+                spr=frozenset(back(r) for r in m.admitted(m.vo(ch.live[lo]),ch))   # the sponsors the replay gave it
+                w2,h=w.admit(lo,n,spr,spr,spr); w=keep(w2,res)
+                C.update(h); steps.append(('seat/'+lo,res[3]))
+                yield w
+        def confirm(w):
+            if not confirms: return
+            for v in sorted(w.live,key=s.key):
+                if v in w.roots or not rep(v): continue
+                if confirms=='own' and v not in C or confirms=='mine' and not is_hyp(v): continue
+                grp=[x for x in w.live if is_hyp(x) and x[1]==v[1]] if is_hyp(v) else [v]
+                rn=sorted(u[2] for x in grp for u,_ in w.seats(x,w.bk))
+                res=go(w,'root/'+w.nm[v],change=[('root/'+x,None,('root',)) for x in rn],land=True)
+                if res is None: continue
+                if v not in C: flags.add('silent')
+                elif not is_hyp(v): flags.add('reach')
+                w=keep(w.confirm(grp),res); steps.append(('root/'+w.nm[v],res[3]))
+                if is_hyp(v) and finite(*next(c for c in cs if c[0]==v[1])) is None and got['grew'] is None: got['grew']=list(steps)
+                yield w
+        def rotate(w):
             for v in sorted(w.real,key=s.key):
                 if v in w.up: continue
-                res=carry(w,'charter','seat/'+w.nm[v],C,mode,cite=cite if can else None)
+                nm=w.nm[v]
+                if go(w,'seat/'+nm,check=False) is None: continue
+                flags.add('rotate'); cur=w.bk.ch().state['seat/'+nm]
+                res=go(w,'seat/'+nm,change=[('seat/'+nm,cur,('seat','k'+nm+'-K'+tag(),ACTS))],land=True)
                 if res is None: continue
-                w=keep(w.rotate(v),res); C.add(v); changed=True
-                took=after(w,took)
-        return (inf,took or tk(w))
+                w=keep(w.rotate(v),res); C.add(v); steps.append(('seat/'+nm,res[3]))
+                yield w
+        got['took']=tk(w)
+        order=(rotate,admit,confirm) if first=='rotate' else (admit,confirm,rotate)
+        changed=True
+        while changed and not (got['took'] and got['grew']):
+            changed=False
+            for kind in order:
+                for w2 in kind(w):
+                    w=w2; changed=True
+                    if got['took'] is None: got['took']=tk(w)
+        s.last_steps=steps; return (got["grew"],got["took"],flags)
     def closure(s,K,mode):
         """K's admissions, confirmations and rotations, each where it alone can carry it out, until nothing more opens.
-        Gives (grows, takes): whether it confirmed roots in a cell of unlimited names, and whether it can then change
-        rule/charter. Under `can`, the orders it tries confirm every seat they can, only seats K admitted, or none, each citing everything and,
-        where a share-of is read and some vouch may be left out, only what it must; under `might`, one closure."""
+        Under `might`, (grows, takes). Under `can`, (grew, took): the witness of each, the voices that act and the steps,
+        or None; the orders tried cite everything, or only what they must where a share-of is read and some vouch may be
+        left out; sponsor admissions by the rulers they must have, or by every ruler; take admissions or rotations first;
+        and confirm every seat they can, K's own, those K admitted, or none: each order skipped where the runs before
+        show it can't differ."""
         w=s.w; st=w.state
-        if 'sealed' in st or 'rule/charter' not in st: return (False,False)
-        if mode=='might': return s.run(K,'might','all',None)
+        if 'sealed' in st or 'rule/charter' not in st: return (False,False) if mode=='might' else (None,None)
+        if mode=='might': return s.run_might(K)
         cites=['full']+(['min'] if any(t[0]=='share' for t in terms_of(st['rule/charter'][1],[])) and w.droppable('charter') else [])
-        g=t=False
-        for c in cites:
-            for conf in ('all','mine',None):
-                if t and (g or not conf): continue
-                x=s.run(K,'can',conf,c); g=g or x[0]; t=t or x[1]
-        return (g,t)
+        g=t=None; seen=set()
+        base=('full','min','admit','all')                                       # cite, sponsors, which first, confirmations
+        orders=[base]+[('min',)+base[1:]]*(len(cites)>1)+[(base[0],sp)+base[2:] for sp in ('fall','all')]+[base[:2]+('rotate',base[3])]+[(base[0],'rest','rotate',base[3])]+[base[:3]+(cf,) for cf in ('own','mine',None)]
+        need=({'fall':'spons','all':'spons','rest':'rest'},{'rotate':'rotate'},{'own':'silent','mine':'reach'})
+        for c,sp,first,conf in orders:
+            if any(x in nd and nd[x] not in seen for x,nd in zip((sp,first,conf),need)): continue
+            if t and (g or not conf): continue
+            if t and g: break
+            x=s.run_can(K,conf,c,first,sp); seen|=x[2]
+            g=g or x[0]; t=t or x[1]
+        wit=lambda st_: None if st_ is None else (s.ids(K),tuple(st_))          # the coalition it starts from, and its steps
+        return (wit(g),wit(t))
     def growth(s):
-        w=s.w; L=w.live; key=s.key
+        """Section 7's values, the closures run in a fixed order: for the fewest that can grow, then the fewest that can
+        take the charter, then each voice alone, each coalition's closures run once. Before a coalition's closures are run,
+        if more than glimit carryings have been read by closures, they aren't: its `can` shows nothing and its `might`
+        rules nothing out. The sixth value is null, or how many coalitions' closures were run before that; the seventh,
+        the witnesses of the values `can` gives."""
+        w=s.w; L=w.live; key=s.key; s.gsteps=0; stop=[None]; n=[0]
         cache={}
         def cl(K,mode):
-            k=(frozenset(K),mode)
-            if k not in cache: cache[k]=s.closure(K,mode)
-            return cache[k]
+            k=frozenset(K)
+            if k not in cache:
+                sub=[cache[j]['can'] for j in cache if j<k]                     # a coalition holding one that can does too
+                got=tuple(next((x[i] for x in sub if x[i] is not None),None) for i in (0,1))
+                if s.glimit is not None and s.gsteps>s.glimit:
+                    if stop[0] is None: stop[0]=n[0]
+                    cache[k]={'can':got,'might':(True,True)}
+                else:
+                    n[0]+=1; mi=s.closure(K,'might')
+                    c=got if all(got) or not any(mi) else s.closure(K,'can')
+                    cache[k]={'might':mi,'can':tuple(c[i] or got[i] for i in (0,1))}
+            return cache[k][mode]
+        ok=lambda K,i: cl(K,'can')[i] is not None
         cands=set()
         names=['seat/'+lo for lo,_ in s.growth_cells()]+['root/'+lo for lo,_ in s.growth_cells()]+['seat/'+nm for nm in w.at]+['root/'+nm for nm in w.at]+['rule/charter']
         for nm in names:
             if 'rule/charter' in w.state: cands|=s.candidates(Change(w,'charter',(nm,)))
-        a=fewest(lambda K: cl(K,'can')[0],lambda K: cl(K,'might')[0],cands,1,key,s.limit) if 'rule/charter' in w.state and 'sealed' not in w.state else None
-        b=fewest(lambda K: cl(K,'can')[1],lambda K: cl(K,'might')[1],cands,1,key,s.limit) if 'rule/charter' in w.state and 'sealed' not in w.state else None
+        live='rule/charter' in w.state and 'sealed' not in w.state; fa=[]; fb=[]; wits=set()
+        a=fewest(lambda K: ok(K,0),lambda K: cl(K,'might')[0],cands,1,key,s.limit,fa) if live else None
+        b=fewest(lambda K: ok(K,1),lambda K: cl(K,'might')[1],cands,1,key,s.limit,fb) if live else None
+        if a is not None and a[1] is not None: wits.add(cl(fa[-1],'can')[0])
+        if b is not None and b[1] is not None: wits.add(cl(fb[-1],'can')[1])
         ga=[]; ta=[]; uns=set()
-        for v in L:
-            x=three(cl({v},'can')[0],cl({v},'might')[0])
-            if x: ga.append(v)
-            elif x is None: uns.add(v)
-            y=three(cl({v},'can')[1],cl({v},'might')[1])
-            if y: ta.append(v)
-            elif y is None: uns.add(v)
-        return (a,s.ids(ga),b,s.ids(ta),s.ids(uns))
+        for v in sorted(L,key=key):
+            for i,lst in ((0,ga),(1,ta)):
+                x=three(ok({v},i),cl({v},'might')[i])
+                if x: lst.append(v); wits.add(cl({v},'can')[i])
+                elif x is None: uns.add(v)
+        return (a,s.ids(ga),b,s.ids(ta),s.ids(uns),stop[0],tuple(sorted(wits,key=repr)))
     def powers(s):
         w=s.w; return tuple((name,s.ids(v for v in w.live if w.has(v,a))) for name,a in POWERS)
     def report(s):
         w=s.w
-        cs=tuple((X,s.ids(v for v in w.live if w.has(v,'order')),s.stall_fewest(X),s.cells(X)) for X in s.commons())
+        s.sfw={}
+        cs=tuple((X,s.ids(v for v in w.live if w.has(v,'order')),s.stall_fewest(X),s.cells(X),s.sfw.get(X,())) for X in s.commons())
         return (cs,s.ids(w.live),s.ids(w.live-s.signed),s.powers(),s.growth())
 def rd_in(w,chg,v,sc):
     """Whether a live voice is in a term's `by`: the single-name change's subjects where it is `subjects`."""
     return v in chg.subj if sc=='subjects' else inr(w.name(v),*sc)
-def report(m,R,limit=LIMIT): return Report(m,R,limit).report()
+def report(m,R,limit=LIMIT,glimit=GLIMIT): return Report(m,R,limit,glimit).report()
 # ---- question 7, in the proofs model's copy only
 _answer,_qshape,_qids,_question=P.answer,P.qshape,P.question_ids,P.Checker.question
 P.QUESTIONS=P.QUESTIONS+('strength',)
@@ -711,7 +1047,8 @@ P.qshape,P.answer,P.question_ids,P.Checker.question=qshape,answer,question_ids,s
 Model,Checker,prove,reach,ids_of,sid=P.Model,P.Checker,P.prove,P.reach,P.ids_of,P.sid
 # ---- the sentences, read off a report (section 8)
 def cell_of(rep,X,n):
-    for Y,_,_,cs in rep[0]:
+    for c in rep[0]:
+        Y,cs=c[0],c[3]
         if Y==X:
             for lo,hi,d in cs:
                 if lo<=n and (hi is None or n<hi): return d
@@ -725,14 +1062,14 @@ def sentences(rep):
     tk=gr[2]
     if tk is not None and tk[0]==tk[1]:
         k=tk[0]; out.append(('One seat alone can amend every clause.' if k==1 else '%d seats acting together can amend every clause.'%k,gr[3] if k==1 else ()))
-    ds=[d for X,_,_,c in cs for lo,hi,d in c if d is not None and d[0] is not None]
+    ds=[d for x in cs for lo,hi,d in x[3] if d is not None and d[0] is not None]
     if ds:
         common=set(ds[0][2]).intersection(*[set(d[2]) for d in ds])
         for v in sorted(common): out.append(("If this voice's key is lost, nothing can change.",(v,)))
         if unsigned and all(d[4] is False for d in ds): out.append(('If the keys that never signed are lost, nothing can change.',unsigned))
     aside=dict(powers)['rule/set-aside']
     if aside: out.append(('One seat can set aside any evidence or veto.' if len(aside)==1 else '%d seats can each set aside any evidence or veto.'%len(aside),aside))
-    ch=[c for X,_,_,c in cs if X=='charter'][0]
+    ch=[x[3] for x in cs if x[0]=='charter'][0]
     if all(d is None for lo,hi,d in ch if not lo.startswith('ended/')): out.append(('The charter is sealed: of its entries, only endings of keys can change.',()))
     kd=cell_of(rep,'charter','kernel')
     if kd is not None and kd[0] is not None and kd[0][0]==kd[0][1] and (tk is None or kd[0][0]<tk[0]):

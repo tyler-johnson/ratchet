@@ -1,5 +1,5 @@
 """Breaks the report in model.py one rule at a time. The scenarios or the oracle's random worlds in sim.py must notice.
-Usage: mutants.py [worlds] [seed]"""
+Usage: mutants.py [worlds] [seed]; ONLY=i,j runs only those; ORACLE=1 runs the scenarios through the oracle too."""
 import os, sys, types
 import model, sim
 SRC=open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'model.py')).read()
@@ -25,13 +25,9 @@ M=[
 ('            if s.binds(r[1],r[2]): s.walk(r[3])','            s.walk(r[3])','every changes read as binding the names'),
 ('            made=w.vouched|(vo if vouch else frozenset())','            made=w.vouched','a coalition never vouches'),
 ("    return frozenset((u,x) for u in C if w.has(u,'vouch') for x in C if u!=x)",'    return frozenset((u,x) for u in C for x in C if u!=x)','a voice that may not vouch vouches'),
-('        vs=(False,True) if (chg.share or w.persist) else (True,)','        vs=(True,)','under a share-of, every vouch made'),
-('            s.Ee=w.E0 if chg.cert else w.Esp0|w.must(chg.X)','            s.Ee=s.Ey',"might counts the electorate with the coalition's vouches"),
 ("    bundle=X=='charter' and mentions(st['rule/charter'][1],'subjects')",'    bundle=False','no bundles'),
 ('    Bs=[()]+[(v,) for v in one]+cells','    Bs=[()]','bundles of none or all only'),
 ("    C=frozenset(C); makers=sorted((v for v in C if w.has(v,'order') and rep(v)),key=w.key)","    C=frozenset(C); makers=sorted((v for v in w.live if w.has(v,'order') and rep(v)),key=w.key)",'any orderer the maker, in the coalition or not'),
-("        aa=au if chg.flags&{'author','sponsors'} else au[:1]",'        aa=au[:1]','one author tried though it is set apart'),
-('        ms=makers if chg.cert else makers[:1]','        ms=makers[:1]','one maker tried under a certified rule'),
 ("    au=sorted((v for v in C if w.has(v,'propose') and rep(v)),key=w.key) if proposer is None else [proposer]",'    au=sorted((v for v in C if rep(v)),key=w.key) if proposer is None else [proposer]',"an author that can't propose"),
 ('                x=three(can(L-{v}),might(L-{v}))','                x=three(can(L-{v}),can(L-{v}))','needs read under can alone'),
 ('            x=three(can({v}),might({v}))\n            if x: alone.append(v)','            x=three(might({v}),might({v}))\n            if x: alone.append(v)','alone read under might'),
@@ -39,7 +35,6 @@ M=[
 ('        s.signed=frozenset(m.vo(m.seat_of(j)) for j in bits(R) if m.E[j] is not None and m.seat_of(j) in live_seats)&w.live','        s.signed=frozenset(m.vo(m.seat_of(j)) for j in bits(R) if m.E[j] is not None)&w.live','a key a rotation replaced still signs'),
 ('                    if op is False: continue\n','','a veto of what never opens'),
 ('        return frozenset(out-{s.veto})','        return frozenset(out)',"a veto's own ruling counts for nothing"),
-("            v=s.veto; return not(v is not None and s.inside(v,r[2]) and v not in s.gone(r[3],a) and w.has(v,'rule/'+r[1]))","            v=s.veto; return not(v is not None and s.inside(v,r[2]) and w.has(v,'rule/'+r[1]))",'a veto from a voice set apart'),
 ("        if X!='charter' and chg.met:\n            for v in L:","        if X!='charter':\n            for v in L:",'stall where the rule reads no met'),
 ("        return any(w.has(v,'oblige') for v in K) or s.trap(X,K,mode)","        return any(w.has(v,'oblige') for v in K)",'only oblige stalls'),
 ("        if op=='met': return all(s.duty(d,a) for _,d in s.chg.obs) and (not s.own or s.clears())","        if op=='met': return all(s.duty(d,a) for _,d in s.chg.obs)","a proposal's own obligation never needs clearing"),
@@ -66,15 +61,9 @@ M=[
 ("    if n.startswith('commons/') and n[8:] in commons_of(st): return True",'    if False: return True',"an existing commons' entry changes"),
 ("    if n.startswith('root/') and n[5:] not in w.at: return True",'    if False: return True','a root at a vacant name'),
 ('            if out and out[-1][2]==d: out[-1]=(out[-1][0],hi,d)               # equal neighbors merge\n            else: out.append((lo,hi,d))','            out.append((lo,hi,d))','neighbors never merge'),
-('                    sp=list(rulers)\n                    for v in list(sp):','                    sp=[]\n                    for v in list(sp):','an admitted seat sponsored by nobody'),
-('                    for x in h: w2.apart_spons[x]=frozenset(nec)','                    pass','under might an admitted root sets nobody apart'),
-("                    res=carry(w,'charter','root/'+w.nm[v],C,mode,cite=cite if can else None)","                    res=carry(w,'charter','root/'+w.nm[v],C-{v},mode,cite=cite if can else None)","the seat being confirmed doesn't help"),
-("                res=carry(w,'charter','seat/'+lo,C,mode,cite=cite if can else None)\n                if res is None: continue","                res=carry(w,'charter','seat/'+lo,C,mode,cite=cite if can else None) or (False,'full',False)\n                if res is None: continue",'growth without admission'),
 ('            for v in sorted(w.real,key=s.key):\n                if v in w.up: continue','            for v in []:\n                if v in w.up: continue','no rotations'),
 ('                n=finite(lo,hi) or N','                n=N','every cell unlimited'),
-('                    if is_hyp(v) and finite(*next(c for c in cs if c[0]==v[1])) is None: inf=True','                    if is_hyp(v): inf=True','growth in a cell of one name'),
 ('        return T+Sh+L+3','        return 2','unlimited read as two'),
-('        return (inf,took or tk(w))','        return (inf,took or (can and tk(w)))','might never takes the charter'),
 ("        names=['seat/'+lo for lo,_ in s.growth_cells()]+['root/'+lo for lo,_ in s.growth_cells()]+['seat/'+nm for nm in w.at]+['root/'+nm for nm in w.at]+['rule/charter']","        names=['seat/'+lo for lo,_ in s.growth_cells()]+['root/'+lo for lo,_ in s.growth_cells()]","rule/charter's candidates left out of growth"),
 ('        if r is not None: scopes(r[1],b)\n        b=sorted(b)','        b=sorted(b)',"growth cells not cut at the terms' seats"),
 ("def qshape(q): return q==('strength',) or","def qshape(q): return (isinstance(q,tuple) and q[:1]==('strength',)) or",'question 7 with anything after it'),
@@ -84,24 +73,13 @@ M=[
 ('        for v in sorted(common): out.append(("If this voice\'s key is lost, nothing can change.",(v,)))','        for v in sorted(common): out.append(("If the owner\'s key is lost, nothing can change.",(v,)))',"sentence 3 in the constitution's old words"),
 ("    one=lambda vs: 'Any one seat' if set(vs)==set(voices) else 'One seat'","    one=lambda vs: 'Any one seat'",'any one seat said of some'),
 ("                El={v for v in w.real if s.inside(v,r[2]) and w.has(v,'rule/'+r[1],orig=True)}; g=s.gone(r[5],a,True)","                El={v for v in w.live if s.inside(v,r[2]) and w.has(v,'rule/'+r[1],orig=True)}; g=s.gone(r[5],a,True)","might's electorate holds the seats the coalition admitted"),
-('                e=w.count(El,g,s.Ee,s.Re)\n','                e=w.count(El,g,s.Ee,w.roots)\n',"might's electorate counted from the roots the coalition confirmed"),
 ("                El={v for v in w.real if s.inside(v,r[2]) and w.has(v,'rule/'+r[1],orig=True)}; g=s.gone(r[5],a,True)","                El={v for v in w.real if s.inside(v,r[2]) and w.has(v,'rule/'+r[1])}; g=s.gone(r[5],a,True)","might's electorate with the capabilities its rotations give"),
 ('                return y>=1 and y*r[4]>=r[3]*e and y*(r[4]-r[3])>=r[3]*i','                return y>=1 and y*r[4]>=r[3]*e',"no bound for the electorate's silent roots"),
 ('                i=len({v for v in El-C-g if v in w.roots0 and v not in w.outs})','                i=len({v for v in El-C-g if v in w.roots0})','silent roots counted though an edge leaves them'),
 ("        if a is not None and 'sponsors' in fl: out|=set((w.most_spons if most else w.apart_spons).get(a,()))","        if a is not None and 'sponsors' in fl: out|=set(w.apart_spons.get(a,()))","might's electorate sets apart only the sponsors it must"),
-('            s.Ee=w.E0 if chg.cert else w.Esp0|w.must(chg.X)','            s.Ee=w.E0',"might counts others' vouches in an electorate a block may leave them out of"),
-("            if cite=='min' and not chg.cert and not w.full:",'            if False:','can never cites only what it must'),
-("            if cite=='min' and not chg.cert and not w.full:\n                s.Ey=w.Esp|w.must(chg.X)|frozenset(e for e in w.vouches if e[0] in s.C)|made","            if cite=='min' and not w.full:\n                s.Ey=w.Esp|w.must(chg.X)|frozenset(e for e in w.vouches if e[0] in s.C)|made",'under certified, a block that cites only what it must'),
 ('            s.mustm[X]=frozenset(e for j,e in s.vj.items() if (mask>>j)&1)','            s.mustm[X]=frozenset()',"a block must cite no vouch, not even the line's"),
 ("        cites=['full']+(['min'] if","        cites=['full']+([] if",'the closure never cites only what it must'),
-("            for conf in ('all','mine',None):","            for conf in ('all',):",'the closure confirms every seat it can, or never stops'),
-("            for conf in ('all','mine',None):","            for conf in ('all',None):",'the closure never confirms only the seats it admitted'),
-('        after=lambda w,took: took or (can and tk(w))','        after=lambda w,took: took','can tries the take only at the start and the fixed point'),
 ('            if res[0] and not internal(w,C)<=w.vouched: w=w.vouch(C)','            pass','a vouch a step made is gone at the next'),
-("                    if v in w.roots or not rep(v) or (confirms=='mine' and not is_hyp(v)): continue","                    if v in w.roots or not rep(v) or v not in C or (confirms=='mine' and not is_hyp(v)): continue","the closure confirms only the coalition's seats"),
-("                    rulers=[v for v in C if any(w.has(v,'rule/'+a) for a in anyr)]","                    rulers=[v for v in C if any(w.has(v,'rule/'+a) for a in counted_as_read(Change(w,'charter',('seat/'+lo,))))]","might's admission edges only from rulings the cell counts"),
-("                    nec=[v for v in rulers if carry(w2,'charter','seat/'+lo,C|set(h),mode,rulers=(C|set(h))-{v},subj0=()) is None]","                    nec=[v for v in rulers if carry(w,'charter','seat/'+lo,C,mode,rulers=C-{v}) is None]","might's sponsors found without the cell's own seats ruling"),
-('                    w2,h=w.admit(lo,n,rulers,(),rulers)','                    w2,h=w.admit(lo,n,rulers,(),())',"might's electorate sets apart no possible sponsor of an admitted seat"),
 ('    Bs=[()]+[(v,) for v in one]+cells','    Bs=[()]+[(v,) for v in one]','no bundle of a cell the coalition admitted'),
 ("    if n=='kernel' and len(w.m.kernels)==1: return True                        # an entry names only the one version the ledger lists\n",'',"the kernel cell ignores genesis's version list"),
 ('        if not any(c.met for c in chs): return None\n','','a commons stalls though no cell reads met'),
@@ -117,26 +95,70 @@ M=[
 ("            elif t[0]=='certified': out|={v for v in L if (t[1]=='subjects' or inr(w.name(v),*t[1])) and w.has(v,'verdict')}","            elif t[0]=='certified': out|={v for v in L if inr(w.name(v),*t[1]) and w.has(v,'verdict')}","a certified term's by read as a range where it is subjects"),
 ('        if not stops: return None','        if not lbs: return None','a stall of a commons whose cells that read met nobody carries out'),
 ('    return lambda v: (1,v[1],v[2]) if is_hyp(v) else (0,I(v))','    return lambda v: (0,v[1],v[2]) if is_hyp(v) else (1,I(v))',"admitted seats before the reach's voices"),
+('        aa=au if chg.flags&{\'author\',\'sponsors\'} or sh else au[:1]','        aa=au[:1] if not sh else au','one author tried though it is set apart'),
+('        ms=makers if chg.cert or sh else makers[:1]','        ms=makers if sh else makers[:1]','one maker tried under a certified rule'),
+('v not in s.gone(r[3],a,s.mode==\'might\') and w.has(v,\'rule/\'+r[1]))','w.has(v,\'rule/\'+r[1]))','a veto from a voice set apart'),
+('                res=go(w,\'seat/\'+lo,rulers=sp,change=','                res=go(w,\'seat/\'+lo,rulers=[],change=','an admitted seat sponsored by nobody'),
+('                if v in w.roots or not rep(v) or not go(w,\'root/\'+w.nm[v]): continue','                if v in w.roots or not rep(v) or not go(w,\'root/\'+w.nm[v]) or not is_hyp(v): continue','might confirms only the seats it admitted'),
+('                if lo in w.at or not go(w,\'seat/\'+lo): continue','                if lo in w.at: continue','might admits without carrying the admission'),
+('                if is_hyp(v) and finite(*next(c for c in cs if c[0]==v[1])) is None: inf=True','                if is_hyp(v): inf=True','growth in a cell of one name'),
+('        took=go(w,\'rule/charter\')\n','        took=False\n','might never takes the charter'),
+('                e=w.count(El,g,s.Ee|s.chainv(a,mk),s.Re)','                e=w.count(El,g,s.Ee|s.chainv(a,mk),w.roots)','might\'s electorate counted from the roots the coalition confirmed'),
+('            s.Ee=w.Esp0|w.must(chg.X)                                           # the electorate on what every block must cite, certified too','            s.Ee=w.E0 if chg.cert else w.Esp0|w.must(chg.X)','might\'s certified electorate on the whole graph (round 3\'s H3)'),
+('        cs=(cite,) if cite is not None else (\'full\',\'min\') if chg.share and w.droppable(X) else (\'full\',)','        cs=(cite,) if cite is not None else (\'full\',)','can never cites only what it must'),
+('                    if v not in w.up: mask|=w.chainm.get(v,0)','                    pass','can\'s narrow citation leaves out K\'s chains (round 3\'s H4)'),
+('+[base[:2]+(\'rotate\',base[3])]+[(base[0],\'rest\',\'rotate\',base[3])]+','+[(base[0],\'rest\',\'rotate\',base[3])]+','can never rotates before it admits, but for the voices it took over'),
+('[base[:3]+(cf,) for cf in (\'own\',\'mine\',None)]','[base[:3]+(cf,) for cf in (\'mine\',None)]','can never confirms only K\'s own seats'),
+('[(base[0],sp)+base[2:] for sp in (\'fall\',\'all\')]+[base[:2]+(\'rotate\',base[3])]+[(base[0],\'rest\',\'rotate\',base[3])]+','[base[:2]+(\'rotate\',base[3])]+','can sponsors an admission one way only'),
+('                    if got[\'took\'] is None: got[\'took\']=tk(w)','                    pass','can tries the take only at the start'),
+('                if confirms==\'own\' and v not in C or confirms==\'mine\' and not is_hyp(v): continue','                if v not in C or confirms==\'mine\' and not is_hyp(v): continue','the closure confirms only the coalition\'s seats'),
+('            R=frozenset(v for v in C if any(w.has(v,\'rule/\'+a) for a in anyr)); hs=[x for x in w.live if is_hyp(x)]','            R=frozenset(v for v in K if any(w.has(v,\'rule/\'+a) for a in anyr)); hs=[x for x in w.live if is_hyp(x)]','might\'s admission edges only from the voices K started with'),
+('            out[lo]=frozenset(u for u in R if carry(w,\'charter\',\'seat/\'+lo,C,\'might\',rulers=set(C)-{u},subj0=()) is None)','            out[lo]=frozenset(u for u in R if carry(w,\'charter\',\'seat/\'+lo,C-{x for x in C if is_hyp(x) and x[1]==lo},\'might\',rulers=set(C)-{u}-{x for x in C if is_hyp(x) and x[1]==lo},subj0=()) is None)','might\'s needed sponsors found without the cell\'s own seats ruling'),
+('            for x in hs: w.spons[x]=w.most_spons[x]=R; w.apart_spons[x]=frozenset(nec.get(x[1],())) if nec else frozenset()','            for x in hs: w.spons[x]=w.most_spons[x]=R; w.apart_spons[x]=R','might sets apart every possible sponsor of an admitted seat on K\'s side (round 3\'s H1)'),
+('        if not nec: return (inf,took)','        return (inf,took)','might\'s second run left out'),
+('        if m.judge1(p,R,m.line(R),None,False,(m.vo(sm[0]),False))[\'open\'] is not True: return None','        pass','a witness kept though its decision isn\'t open'),
+('    replay=mode==\'can\' and check and w.bk is not None','    replay=mode==\'can\' and check and w.bk is not None and X==\'charter\'','a decision off the charter shown by its reading alone'),
+('        hit=next((x for x in s.wgroup.get(g,()) if set(x[0])<=ids),None)','        hit=next((x for x in s.wgroup.get(g,()) if set(x[0])&ids),None)','a witness serves any coalition it shares a voice with'),
+('                if s.glimit is not None and s.gsteps>s.glimit:','                if s.glimit is not None and s.gsteps>=0:','growth stops before it starts'),
+('                e=w.count(El,g,s.Ee|s.chainv(a,mk),s.Re)','                e=w.count(El,g,s.Ee|s.chainv(*s.C),s.Re)','might\'s electorate reaches every chain of K\'s'),
+('        sh=mode==\'might\' and chg.share ','        sh=False and chg.share ','might reads only the first proposer and maker under a share-of'),
+('        vs=(False,True)                                                         # no new vouch first: the witness is shortest','        vs=(True,)','can always vouches'),
+('            s.Ee=w.Esp0|w.must(chg.X)                                           # the electorate on what every block must cite, certified too','            s.Ee=s.Ey','might counts the electorate with the coalition\'s vouches'),
 ]
 # Argued equivalent, and so not listed:
 # - Trying every author where no term sets one apart, or every maker where no term is certified: the rule reads neither.
 # - Merging only equal neighbors on the right: merging is a fold from the lowest name, so either side gives the same cells.
-# - Trying both vouch choices where no share-of is read and no step of a closure can read one: every count only grows.
 # - Trying every seat of an admitted cell as proposer, maker or a bundle of one: they are alike (strength section 7), and
 #   the model's second node stands for the rest of the cell, so reading it sets apart more and helps nothing.
-# Kept in the list, and not caught:
-# - "might's electorate holds the seats the coalition admitted" is equivalent: that electorate is counted from the reach's
-#   roots on its must-cite edges, where an admitted seat has no root and no edge in, so it adds no path.
-# - "a commons stalls though no cell reads met" is equivalent: where no cell reads met, no cell makes the stall stop
-#   anything, and the stall is null by that rule too.
-# - "might's electorate counted from the roots the coalition confirmed", "... with the capabilities its rotations give",
-#   "... sets apart only the sponsors it must" and "... sets apart no possible sponsor of an admitted seat" each make might
-#   stricter. A stricter might changes a value only where can fails and the truth holds; no scenario, no random world of
-#   the runs and none of 150 worlds of seed 7 is such a place for them, though none is equivalent in principle.
+# Kept in the list, not caught by a value, and why (draft 4's run: mutants.py 20 5, in shards):
+# - Caught by the model's own replay, which no value then shows: breaks of `can`'s reading or of its closure's abstract
+#   world ("share-of held by nobody where the electorate counts nothing", "the electorate only those who act", "a pass of
+#   a kind another holds clears a stall's obligation", "can's narrow citation leaves out K's chains", "a vouch a step made
+#   is gone at the next"). Under draft 4 a reading that holds is a candidate; its events are replayed on the verdicts model
+#   and a strategy that fails there is dropped (strength section 4). The model's count of replays that failed rises in
+#   their worlds and no value moves: that is S1's point. "a witness kept though its decision isn't open" removes that
+#   guard; it changes nothing while the reading is right, which no world contradicts, and with any of the breaks above it
+#   lets a false witness through, which the sim's checker then refuses.
+# - Equivalent: "might's electorate holds the seats the coalition admitted" (that electorate is counted from the reach's
+#   roots on its must-cite edges, where an admitted seat has no root and no edge in, so it adds no path); "a commons stalls
+#   though no cell reads met" (no cell then makes the stall stop anything, and the stall is null by that rule too).
+# - Not equivalent in principle, and no scenario, random world or bounded search parts them from the model: "admitted
+#   seats before the reach's voices" (moves only which ruler a removal tries first, and draft 4 removes in both orders);
+#   and three that make `might` stricter, "might's electorate with the capabilities its rotations give", "might's
+#   electorate reaches every chain of K's" and "might reads only the first proposer and maker under a share-of". A
+#   stricter `might` changes a value only where `can` fails and the truth holds; the oracle and search.py look for such
+#   places and have found none for these. Open: worlds that part them (strength section 15).
+def module(i):
+    """The i-th mutant of model.py, as a module of its own."""
+    a,b,name=M[i]; assert SRC.count(a)==1,(SRC.count(a),name)
+    mod=types.ModuleType('mutant%d'%i); mod.__file__=os.path.join(os.path.dirname(os.path.abspath(__file__)),'model.py')
+    exec(compile(SRC.replace(a,b),'mutant','exec'),mod.__dict__); mod.NAME=name; return mod
 def run(mod,n,seed):
     keep=sim.model; sim.model=mod
     try:
-        try: sc=[k for k,v in sim.scenarios(False) if not v] or [k for k,v in sim.scenarios(stop=True) if not v]   # their own values first, then the oracle on them, to the first that fails
+        try:
+            sc=[k for k,v in sim.scenarios(False,stop=True) if not v]          # their own values, to the first that fails
+            if not sc and os.environ.get('ORACLE'): sc=[k for k,v in sim.scenarios(stop=True) if not v]   # then the oracle on them
         except sim.Failed as x: sc=[str(x)]
         except Exception as x: sc=['the scenarios raised %s: %s'%(type(x).__name__,str(x)[:60])]
         f={}
