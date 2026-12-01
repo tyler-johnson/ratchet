@@ -94,7 +94,7 @@ fn describe() -> Json {
             },
         ],
         emits: vec!["work.claim".into(), "work.done".into()],
-        queries: Vec::new(),
+        queries: vec!["held".into()],
     })
 }
 
@@ -121,6 +121,10 @@ fn handle(p: &mut Plugin) -> Result<Json> {
             }
         }
         "hook" => Ok(json!({})),
+        "query" => match p.field("method") {
+            Some("held") => held(p),
+            _ => Ok(Json::Null),
+        },
         other => Err(Error::new(format!("ratchet-work doesn't answer `{other}`"))),
     }
 }
@@ -486,14 +490,37 @@ impl Claims {
     /// signer's agent or on this one's until it is asked again, or has failed too often to try again.
     /// Waiting is never a failure.
     fn closed(&self, key: &str, now: i64, max_failures: usize, me: &Retry) -> bool {
+        self.closed_since(key, now, max_failures, me, 0)
+    }
+
+    /// The same, where a person said `now` of the item at `since` (`ratchet now`): a wait that began
+    /// before it doesn't hold, and failures before it don't count.
+    fn closed_since(
+        &self,
+        key: &str,
+        now: i64,
+        max_failures: usize,
+        me: &Retry,
+        since: i64,
+    ) -> bool {
         let outcomes = self.outcomes(key);
+        let failures = self
+            .claims
+            .iter()
+            .filter(|c| s(c, "/body/item") == key)
+            .filter(|c| {
+                let id = s(c, "/id");
+                self.ended.get(id).is_some_and(|o| o == "failed")
+                    && self.ended_at.get(id).copied().unwrap_or(0) > since
+            })
+            .count();
         !self.live(key, now).is_empty()
             || outcomes.contains(&"done")
             || outcomes.contains(&"held")
-            || self
-                .waiting(key)
-                .is_some_and(|(g, t)| g != me.grant || now < t.saturating_add(me.after_ms))
-            || outcomes.iter().filter(|o| **o == "failed").count() >= max_failures
+            || self.waiting(key).is_some_and(|(g, t)| {
+                g != me.grant || (t > since && now < t.saturating_add(me.after_ms))
+            })
+            || failures >= max_failures
     }
 }
 
@@ -560,6 +587,39 @@ fn room(p: &mut Plugin, u: &Unit) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The plugin asked whether items may be taken now: `[work] admit`, else `ops`; `""` asks nobody. It
+/// answers the query `admit` with `{ paused, why, items: { <key>: { admit, why, now } } }`: a pause, an
+/// item taken by hand, skipped or review-only, and when a person last said `now` of it
+/// (`plugins/ops`). One that isn't installed admits everything.
+fn admit_plugin(p: &Plugin) -> Option<String> {
+    let name = p
+        .config()
+        .get("admit")
+        .and_then(Json::as_str)
+        .unwrap_or("ops");
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// What the admit plugin says of these units: `Err(why)` when this machine is paused, else each key's
+/// answer, by key.
+fn admitted(p: &mut Plugin, units: &[&Unit]) -> Result<std::result::Result<Json, String>> {
+    let Some(plugin) = admit_plugin(p).filter(|_| !units.is_empty()) else {
+        return Ok(Ok(json!({})));
+    };
+    let items: Vec<Json> = units
+        .iter()
+        .map(|u| json!({ "key": u.key, "action": u.action, "target": u.target }))
+        .collect();
+    let a = p.ask(
+        "query",
+        json!({ "plugin": plugin, "method": "admit", "params": { "items": items } }),
+    )?;
+    if a.get("paused").and_then(Json::as_bool) == Some(true) {
+        return Ok(Err(s(&a, "/why").to_string()));
+    }
+    Ok(Ok(a.get("items").cloned().unwrap_or(json!({}))))
+}
+
 /// The next unit this machine may take, in its order of actions, that it has room for.
 fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit, Json)>> {
     let me = p.ask("may", json!({ "action": "propose" }))?;
@@ -569,9 +629,27 @@ fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit,
     let now = now_ms();
     let max = max_failures(p);
     let retry = retry_of(p, &me);
+    let mine: Vec<&Unit> = all.iter().filter(|u| eligible(&me, u)).collect();
+    let verdicts = match admitted(p, &mine)? {
+        Ok(v) => v,
+        Err(why) => {
+            p.say(format!("work: paused: {why}"))?;
+            return Ok(None);
+        }
+    };
     for action in &order {
-        for u in all.iter().filter(|u| &u.action == action) {
-            if eligible(&me, u) && !c.closed(&u.key, now, max, &retry) {
+        for u in mine.iter().copied().filter(|u| &u.action == action) {
+            let verdict = verdicts.get(&u.key).cloned().unwrap_or(Json::Null);
+            let since = verdict.get("now").and_then(Json::as_i64).unwrap_or(0);
+            if !c.closed_since(&u.key, now, max, &retry, since) {
+                if verdict.get("admit").and_then(Json::as_bool) == Some(false) {
+                    p.say(format!(
+                        "work: {} waits: {}",
+                        describe_unit(u),
+                        s(&verdict, "/why")
+                    ))?;
+                    continue;
+                }
                 if let Some(why) = room(p, u)? {
                     p.say(format!("work: {} waits: {why}", describe_unit(u)))?;
                     continue;
@@ -676,6 +754,15 @@ fn claim_unit(
     }
 }
 
+/// Every item of the queue as `ratchet work` keys them, `{ key, action, target, item }`, for a plugin
+/// that acts on items by key (`ratchet skip`).
+pub fn queued(p: &mut Plugin) -> Result<Vec<Json>> {
+    Ok(units(p, false)?
+        .into_iter()
+        .map(|u| json!({ "key": u.key, "action": u.action, "target": u.target, "item": u.item }))
+        .collect())
+}
+
 /// Where an item stands on the ledger, for a plugin that claims items outside the queue, as
 /// `ratchet-linear`'s intake does for issues.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -750,6 +837,15 @@ pub fn claim_item(
         target: target.to_string(),
         item: json!({ "issue": target }),
     };
+    match admitted(p, &[&u])? {
+        Err(why) => return Ok(Err(format!("nobody: paused: {why}"))),
+        Ok(v) => {
+            let verdict = v.get(&u.key).cloned().unwrap_or(Json::Null);
+            if verdict.get("admit").and_then(Json::as_bool) == Some(false) {
+                return Ok(Err(format!("nobody: {}", s(&verdict, "/why"))));
+            }
+        }
+    }
     claim_unit(p, &u, &me, &BTreeMap::new())
 }
 
@@ -1078,6 +1174,81 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
         describe_unit(&u)
     ))?;
     Ok(json!({ "ran": true, "outcome": outcome, "exit": exit, "claim": id }))
+}
+
+/// The query `held`: what work holds for a person, by this plugin's own rules, for `ratchet holds`.
+/// `held`: claims whose latest outcome is `held`, on any machine; `failed`: items that failed `[work]
+/// max_failures` times since a person last said `now` of them, which no machine takes again.
+fn held(p: &mut Plugin) -> Result<Json> {
+    let c = claims(p, &[])?;
+    let mut held = Vec::new();
+    let mut tries: BTreeMap<String, (Unit, usize, i64, String)> = BTreeMap::new();
+    for cl in &c.claims {
+        let id = s(cl, "/id");
+        let key = s(cl, "/body/item").to_string();
+        let at = c.ended_at.get(id).copied().unwrap_or(0);
+        match c.ended.get(id).map(String::as_str) {
+            Some("held") => held.push(json!({
+                "claim": id, "short": s(cl, "/short"), "item": key, "action": s(cl, "/body/action"),
+                "target": s(cl, "/body/target"), "machine": s(cl, "/body/machine"),
+                "seat": s(cl, "/seat"), "grant": s(cl, "/grant"), "since": at,
+            })),
+            Some("failed") => {
+                let e = tries.entry(key.clone()).or_insert_with(|| {
+                    (
+                        Unit {
+                            key: key.clone(),
+                            action: s(cl, "/body/action").to_string(),
+                            target: s(cl, "/body/target").to_string(),
+                            item: Json::Null,
+                        },
+                        0,
+                        0,
+                        String::new(),
+                    )
+                });
+                e.1 = e.1.saturating_add(1);
+                if at >= e.2 {
+                    e.2 = at;
+                    e.3 = s(cl, "/body/machine").to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    let max = max_failures(p);
+    let many: Vec<&Unit> = tries
+        .values()
+        .filter(|(_, n, _, _)| *n >= max)
+        .map(|(u, _, _, _)| u)
+        .collect();
+    let verdicts = admitted(p, &many)?.unwrap_or_else(|_| json!({}));
+    let now = now_ms();
+    let me = p.ask("may", json!({ "action": "propose" }))?;
+    let retry = retry_of(p, &me);
+    let mut failed = Vec::new();
+    for u in many {
+        let since = verdicts
+            .get(&u.key)
+            .and_then(|v| v.get("now"))
+            .and_then(Json::as_i64)
+            .unwrap_or(0);
+        let outcomes = c.outcomes(&u.key);
+        if outcomes.contains(&"done")
+            || !c.live(&u.key, now).is_empty()
+            || !c.closed_since(&u.key, now, max, &retry, since)
+        {
+            continue;
+        }
+        let Some((_, n, at, machine)) = tries.get(&u.key) else {
+            continue;
+        };
+        failed.push(json!({
+            "item": u.key, "action": u.action, "target": u.target, "failures": n,
+            "since": at, "machine": machine,
+        }));
+    }
+    Ok(json!({ "held": held, "failed": failed, "max_failures": max }))
 }
 
 fn list(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {

@@ -522,6 +522,22 @@ enum Found {
     Draft(Json, String),
 }
 
+/// When a person last said `ratchet now` of a proposal's line, from `ratchet-ops`'s query `admit`
+/// (milliseconds; 0 for never, or where it isn't installed).
+fn expedited(p: &mut Plugin, proposal: &str) -> Result<i64> {
+    let key = format!("respond {proposal}");
+    let a = p.ask(
+        "query",
+        json!({ "plugin": "ops", "method": "admit",
+                "params": { "items": [{ "key": key, "action": "respond", "target": proposal }] } }),
+    )?;
+    Ok(a.pointer("/items")
+        .and_then(|i| i.get(&key))
+        .and_then(|v| v.get("now"))
+        .and_then(Json::as_i64)
+        .unwrap_or(0))
+}
+
 /// The pull request's reference in a signals event.
 pub(crate) fn reference(gh: &Gh<'_>, n: u64) -> String {
     format!("{}#{n}", gh.repo)
@@ -751,7 +767,10 @@ fn observe(
         )));
     }
     let newest = new.iter().map(|i| i.at).max().unwrap_or(0);
-    if now < newest.saturating_add(cfg.quiet) {
+    // A person's `ratchet now` of this line after its newest signal (`ratchet-ops`) waits for nothing.
+    let asked = expedited(p, &proposal)?;
+    let hurried = asked > 0 && asked >= newest;
+    if now < newest.saturating_add(cfg.quiet) && !hurried {
         return Ok(Found::Waits(format!(
             "{} new signal(s); quiet until {}",
             new.len(),
@@ -762,6 +781,7 @@ fn observe(
         && running > 0
         && new.iter().all(|i| i.text.starts_with("ci:"))
         && now < first_failure.saturating_add(ci.settle)
+        && !hurried
     {
         return Ok(Found::Waits(format!(
             "failed CI, and {running} other check(s) still running: waits for them until {}",
