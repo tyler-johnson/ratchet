@@ -9,6 +9,10 @@
 )]
 
 pub mod ask;
+pub mod intake;
+pub mod issues;
+pub mod key;
+pub mod render;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -55,6 +59,10 @@ fn describe() -> Json {
                 "sync",
                 "comment each linked issue's status; move landed ones",
             ),
+            c(
+                "intake",
+                "take groomed issues in: claim, start, draft their checks and plan; --once, --issue KEY, --dry-run",
+            ),
         ],
         hooks: vec![
             "after-land".into(),
@@ -75,9 +83,16 @@ fn describe() -> Json {
             requires: None,
             about: "a proposal linked to a Linear issue, by hand".into(),
         }],
-        emits: vec!["linear.link".into(), "flow.link".into()],
+        emits: vec![
+            "linear.link".into(),
+            "flow.link".into(),
+            "work.claim".into(),
+            "work.done".into(),
+        ],
         queries: vec![
             "issue".into(),
+            "intake".into(),
+            "issue-text".into(),
             "ask.post".into(),
             "ask.poll".into(),
             "ask.answered".into(),
@@ -85,14 +100,16 @@ fn describe() -> Json {
     })
 }
 
-pub(crate) struct Linear<'a> {
+/// Linear's GraphQL API, with the key this member's machine has.
+pub struct Linear<'a> {
     http: &'a dyn Http,
     key: String,
     url: String,
 }
 
 impl Linear<'_> {
-    pub(crate) fn call(&self, query: &str, variables: Json) -> Result<Json> {
+    /// One GraphQL request: its `data`, or Linear's refusal.
+    pub fn call(&self, query: &str, variables: Json) -> Result<Json> {
         let request = Request {
             method: "POST".into(),
             url: self.url.clone(),
@@ -119,10 +136,7 @@ impl Linear<'_> {
 pub(crate) fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
     Ok(Linear {
         http,
-        key: p
-            .var("LINEAR_API_KEY")
-            .ok_or_else(|| Error::new("LINEAR_API_KEY isn't set"))?
-            .to_string(),
+        key: key::api_key(p)?,
         url: p.var("LINEAR_API_URL").unwrap_or(API).to_string(),
     })
 }
@@ -138,7 +152,7 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
                 .unwrap_or("")
                 .to_string();
             match p.field("method") {
-                Some("issue") if p.var("LINEAR_API_KEY").is_some() => {
+                Some("issue") if key::configured(p) => {
                     Ok(linear(p, http)?.issue(&key)?.unwrap_or(Json::Null))
                 }
                 Some(m @ ("ask.post" | "ask.poll" | "ask.answered")) => {
@@ -146,11 +160,14 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
                     let params = p.request.get("params").cloned().unwrap_or(Json::Null);
                     crate::ask::query(p, http, &m, &params)
                 }
+                Some("intake") => intake::query_intake(p, http),
+                Some("issue-text") => intake::query_issue_text(p, http),
                 _ => Ok(Json::Null),
             }
         }
         "command" => match p.field("command").unwrap_or("") {
             "link" => link(p),
+            "intake" => intake::command(p, http),
             "sync" => {
                 let (_, opts) = plugin::flags(&p.args(), &["dry-run", "no-move"]);
                 let all = p.ask("proposals", json!({ "all": true }))?;
@@ -172,7 +189,7 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
                 hook == "status-changed" && data.get("to").and_then(Json::as_str) == Some("landed");
             match hook.as_str() {
                 _ if landed_again => Ok(json!({})),
-                "after-land" | "status-changed" if p.var("LINEAR_API_KEY").is_some() => {
+                "after-land" | "status-changed" if key::configured(p) => {
                     let s = data.get("proposal").cloned().unwrap_or(Json::Null);
                     sync(p, http, vec![s], false, false)
                 }
@@ -475,7 +492,7 @@ const SEVERITY: &[&str] = &["low", "medium", "high", "critical"];
 /// earlier signals with its key went to, or open one. Off by default.
 fn signal_added(p: &mut Plugin, http: &dyn Http, data: &Json) -> Result<Json> {
     let cfg = p.config().get("signals").cloned().unwrap_or(Json::Null);
-    if cfg.get("open").and_then(Json::as_bool) != Some(true) || p.var("LINEAR_API_KEY").is_none() {
+    if cfg.get("open").and_then(Json::as_bool) != Some(true) || !key::configured(p) {
         return Ok(json!({}));
     }
     let event = data.get("event").cloned().unwrap_or(Json::Null);

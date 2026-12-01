@@ -18,6 +18,7 @@ path = "src/main.rs"
 client.workspace = true
 serde_json = "1"
 ratchet-http.workspace = true
+toml = "0.9"
 
 [dev-dependencies]
 serde_json = "1"

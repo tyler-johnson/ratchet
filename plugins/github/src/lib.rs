@@ -10,7 +10,18 @@
     reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
 )]
 
+pub mod approvals;
+pub mod signals;
 pub mod workflow;
+
+// The review surface: a brief, update notes, inline comments, threads, labels, reviewers, contexts.
+mod brief;
+mod contexts;
+mod inline;
+mod labels;
+mod reviewers;
+mod surface;
+mod threads;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, VERSION};
@@ -61,10 +72,27 @@ fn describe() -> Json {
                 "checks",
                 "the test workflow's matrix for --sha S: a job per frozen check and reproduction",
             ),
-        ],
+            c(
+                "signals",
+                "one pass: what happened on GitHub since each pull request's last round, as work",
+            ),
+            c(
+                "approvals",
+                "one pass: mirror your own GitHub approvals, or reflect the ledger's ([github.approvals])",
+            ),
+        ]
+        .into_iter()
+        .chain(surface::commands())
+        .collect(),
         hooks: vec!["after-sync".into()],
         config: Some("github".into()),
-        emits: vec!["evidence".into()],
+        emits: vec![
+            "evidence".into(),
+            signals::KIND.into(),
+            "ruling/approve".into(),
+            "ruling/veto".into(),
+            "share".into(),
+        ],
         ..Default::default()
     })
 }
@@ -75,8 +103,8 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
         "hook" if p.field("hook") == Some("after-sync") => after_sync(p, http),
         "hook" => Ok(json!({})),
         "command" => {
-            let (pos, opts) = plugin::flags(&p.args(), &["force", "checks", "no-checks"]);
-            let _ = pos;
+            let (pos, opts) =
+                plugin::flags(&p.args(), &["force", "checks", "no-checks", "once", "mark"]);
             match p.field("command").unwrap_or("") {
                 "status" => status(p, http, &opts),
                 "comment" => comment(p, http, &opts),
@@ -84,6 +112,12 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
                 "init-workflow" => init_workflow(p, &opts),
                 "sign" => sign(p, http, &opts),
                 "checks" => checks(p, &opts),
+                "signals" => signals::run(p, http, &opts),
+                "approvals" => approvals::run(p, http, &pos, &opts),
+                c if surface::COMMANDS.contains(&c) => {
+                    let c = c.to_string();
+                    surface::run(&c, p, http)
+                }
                 other => Err(Error::new(format!("no `github {other}`"))),
             }
         }
@@ -93,10 +127,10 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
     }
 }
 
-struct Gh<'a> {
+pub(crate) struct Gh<'a> {
     http: &'a dyn Http,
     api: String,
-    repo: String,
+    pub(crate) repo: String,
     token: String,
 }
 
@@ -126,7 +160,11 @@ fn remote_url(p: &Plugin) -> Option<String> {
 }
 
 impl<'a> Gh<'a> {
-    fn new(p: &Plugin, http: &'a dyn Http, opts: &BTreeMap<String, String>) -> Result<Gh<'a>> {
+    pub(crate) fn new(
+        p: &Plugin,
+        http: &'a dyn Http,
+        opts: &BTreeMap<String, String>,
+    ) -> Result<Gh<'a>> {
         let slug = opts
             .get("repo")
             .cloned()
@@ -182,7 +220,7 @@ impl<'a> Gh<'a> {
         }
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<Json>) -> Result<Json> {
+    pub(crate) fn call(&self, method: &str, path: &str, body: Option<Json>) -> Result<Json> {
         ratchet_http::json(self.http, &self.req(method, path, body)).map_err(Error::new)
     }
 
@@ -198,7 +236,7 @@ impl<'a> Gh<'a> {
         }
     }
 
-    fn set_status(
+    pub(crate) fn set_status(
         &self,
         sha: &str,
         state: &str,
@@ -258,7 +296,7 @@ fn run_url(p: &Plugin) -> Option<String> {
     ))
 }
 
-fn short(s: &str) -> &str {
+pub(crate) fn short(s: &str) -> &str {
     s.get(..10).unwrap_or(s)
 }
 
@@ -479,16 +517,37 @@ fn verdict_for(
         _ if s.get("blocked").and_then(Json::as_bool) == Some(true) => "failure",
         _ => "pending",
     };
+    let mut head = headline(&s);
+    if state == "success"
+        && s.get("state").and_then(Json::as_str) == Some("open")
+        && land(p)? == "github"
+    {
+        head = head.replacen("open: may land", "open: merge on GitHub", 1);
+    }
     let intent = intent_line(p, &s)?;
     let comment = markdown(
         &s,
         intent.as_deref(),
         opts.get("proof-url").map(String::as_str),
     );
-    Ok((state, headline(&s), comment))
+    Ok((state, head, comment))
 }
 
-fn context(p: &Plugin) -> String {
+/// How the team lands (`[github] land`): `ratchet` (the default), where `ratchet land` makes the block
+/// and pushes the branch, which GitHub reads as the pull request merged; or `github`, where people merge
+/// there once `ratchet` is `success`, and CI's `observe` records the push as the landing where the kernel
+/// matches it.
+pub(crate) fn land(p: &Plugin) -> Result<&'static str> {
+    match p.config().get("land").and_then(Json::as_str) {
+        None | Some("ratchet") => Ok("ratchet"),
+        Some("github") => Ok("github"),
+        Some(other) => Err(Error::new(format!(
+            "[github] land is `ratchet` or `github`, not `{other}`"
+        ))),
+    }
+}
+
+pub(crate) fn context(p: &Plugin) -> String {
     p.config()
         .get("context")
         .and_then(Json::as_str)
@@ -540,6 +599,16 @@ fn branch(p: &mut Plugin) -> Result<String> {
         .to_string())
 }
 
+/// The numbers of the open pull requests into the commons' branch.
+pub(crate) fn open_prs(p: &mut Plugin, gh: &Gh<'_>) -> Result<Vec<u64>> {
+    let branch = branch(p)?;
+    Ok(signals::pages(gh, "/pulls?state=open", None)?
+        .iter()
+        .filter(|pr| pr.pointer("/base/ref").and_then(Json::as_str) == Some(branch.as_str()))
+        .filter_map(|pr| pr.get("number").and_then(Json::as_u64))
+        .collect())
+}
+
 fn refresh(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
     let opts = BTreeMap::new();
     let gh = Gh::new(p, http, &opts)?;
@@ -576,6 +645,53 @@ fn refresh(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
 /// After a sync that brought or sent something new: start the `ratchet` workflow, so its `refresh` job
 /// sets each pull request's status now, rather than at the next scheduled run.
 fn after_sync(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
+    let polled = poll_on_sync(p, http)?;
+    let mut out = dispatch_on_sync(p, http)?;
+    if let Some(o) = out.as_object_mut()
+        && !polled.is_empty()
+    {
+        o.insert("drafts".into(), Json::Array(polled));
+    }
+    Ok(out)
+}
+
+/// The polls a team runs after each sync, so `ratchet serve`, which syncs its remote every minute, runs
+/// them: `[github.signals] on_sync = true` and `[github.approvals] on_sync = true`, each at most every
+/// `every` seconds (120). Their drafts are signed with the user's key, as any hook's are. A poll that
+/// fails is said and passed over.
+fn poll_on_sync(p: &mut Plugin, http: &dyn Http) -> Result<Vec<Json>> {
+    if p.var("GITHUB_TOKEN").is_none() || p.var("GITHUB_ACTIONS").is_some() {
+        return Ok(Vec::new());
+    }
+    let none = BTreeMap::new();
+    let now = signals::now(&none)?;
+    let mut drafts = Vec::new();
+    if signals::due(p, "signals", now)? {
+        match signals::run(p, http, &none) {
+            Ok(r) => drafts.extend(
+                r.get("drafts")
+                    .and_then(Json::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            Err(e) => p.say(format!("github: signals: {e}"))?,
+        }
+    }
+    if signals::due(p, "approvals", now)? {
+        match approvals::run(p, http, &[], &none) {
+            Ok(r) => drafts.extend(
+                r.get("drafts")
+                    .and_then(Json::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            Err(e) => p.say(format!("github: approvals: {e}"))?,
+        }
+    }
+    Ok(drafts)
+}
+
+fn dispatch_on_sync(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
     let data = p.request.get("data").cloned().unwrap_or(Json::Null);
     // Only a sync that sent the remote something new: what others haven't seen yet.
     let sent = data.get("sent").and_then(Json::as_bool) == Some(true);

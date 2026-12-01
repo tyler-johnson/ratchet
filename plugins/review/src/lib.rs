@@ -74,7 +74,38 @@ fn round_schema() -> Json {
             "findings": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "blocking": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "reviewers": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
-            "cost": { "type": "string", "maxLength": 64 }
+            "cost": { "type": "string", "maxLength": 64 },
+            "cause": { "type": "array", "maxItems": 6, "items": { "enum": CAUSES }, "description": "why the round happened" }
+        }
+    })
+}
+
+/// What a signals event asks of its proposal's author: a round, a sweep of the whole change, only a
+/// reply with no push, or a mechanical round that applies suggested edits as they are.
+pub const ACTIONS: [&str; 4] = ["respond", "recheck", "reply", "mechanical"];
+
+/// Why a round happens, on its signals event and its `round` record: a person's review, an agent's
+/// finding, a failed check, a conflict with the base, the author's own push, a request for a sweep.
+pub const CAUSES: [&str; 6] = ["review", "finding", "ci", "conflict", "push", "request"];
+
+/// What `review.signals` holds: outside events since a pull request's (or a forge's equivalent's) last
+/// round, which give its proposal's author work. Any service plugin may draft it; the queue reads it
+/// only to make work, and nothing judges by it. No text and no names: an item is a type and an opaque
+/// id, as `ci:<head>:<check>`, `conflict:<base>`, `comment:<id>`, `thread:<id>`.
+fn signals_schema() -> Json {
+    json!({
+        "type": "object",
+        "required": ["proposal", "source", "ref", "action", "items", "read_to"],
+        "additionalProperties": false,
+        "properties": {
+            "proposal": { "type": "string", "maxLength": 66 },
+            "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "the plugin that read them, as github" },
+            "ref": { "type": "string", "minLength": 1, "maxLength": 200, "description": "what they are about in the source, as owner/name#12" },
+            "action": { "enum": ACTIONS },
+            "causes": { "type": "array", "maxItems": 6, "items": { "enum": CAUSES }, "description": "why the round happens" },
+            "items": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 160 } },
+            "read_to": { "type": "integer", "minimum": 0, "maximum": 100_000_000_000_000_i64, "description": "the watermark: milliseconds since the epoch the source was read up to" },
+            "base": { "type": "string", "maxLength": 64, "description": "the base's revision when read" }
         }
     })
 }
@@ -96,7 +127,7 @@ fn describe() -> Json {
             ),
             c(
                 "review",
-                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical; review queue [--json]",
+                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical [--cause C]; review queue [--json]",
             ),
         ],
         hooks: vec!["status-changed".into()],
@@ -111,6 +142,14 @@ fn describe() -> Json {
                     .into(),
             },
             KindDef {
+                name: "review.signals".into(),
+                schema: signals_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "outside events since the last round that give a proposal's author work; none judges anything"
+                    .into(),
+            },
+            KindDef {
                 name: "round".into(),
                 schema: round_schema(),
                 trust: Some("member".into()),
@@ -121,11 +160,12 @@ fn describe() -> Json {
         emits: vec![
             "finding".into(),
             "round".into(),
+            "review.signals".into(),
             "obligation".into(),
             "evidence".into(),
             "share".into(),
         ],
-        queries: vec!["queue".into(), "repros".into(), "history".into()],
+        queries: vec!["queue".into(), "repros".into(), "findings".into()],
     })
 }
 
@@ -154,7 +194,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
         "query" if p.field("method") == Some("repros") => query_repros(p),
-        "query" if p.field("method") == Some("history") => query_history(p),
+        "query" if p.field("method") == Some("findings") => query_findings(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"
@@ -620,10 +660,10 @@ fn query_repros(p: &mut Plugin) -> Result<Json> {
     Ok(json!({ "repros": repros_of(p, &top)? }))
 }
 
-/// The query `history`, for `{ "proposal": <id> }`: the line of work it belongs to, every finding on
-/// that line with its obligation's state on the latest proposal, and every round: what a session that
-/// starts another round needs to know so it doesn't try again what failed.
-fn query_history(p: &mut Plugin) -> Result<Json> {
+/// The query `findings`, for `{ "proposal": <id> }`: every finding on its line of work, each with its
+/// state on the line's latest proposal, and the line's rounds, for a service to show, as
+/// `ratchet-github`'s brief does. Null for a proposal that isn't here.
+fn query_findings(p: &mut Plugin) -> Result<Json> {
     let given = p
         .request
         .pointer("/params/proposal")
@@ -631,38 +671,36 @@ fn query_history(p: &mut Plugin) -> Result<Json> {
         .unwrap_or("")
         .to_string();
     if given.is_empty() {
-        return Ok(json!({ "line": [], "findings": [], "rounds": [] }));
+        return Ok(Json::Null);
     }
-    let top = proposal(p, &given)?;
+    let Ok(top) = proposal(p, &given) else {
+        return Ok(Json::Null);
+    };
     let line = line_of(p, &top)?;
-    let latest = line.last().cloned().unwrap_or(top);
-    let mut findings = Vec::new();
+    let latest = line.last().cloned().unwrap_or_else(|| top.clone());
+    let mut out = Vec::new();
     for f in findings_of(p, &line)? {
-        let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
-        let found_on = line
-            .iter()
-            .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
-            .map(|x| s(x, "/short").to_string())
-            .unwrap_or_default();
-        findings.push(json!({
-            "name": s(&f, "/body/name"), "severity": s(&f, "/body/severity"),
-            "verdict": s(&f, "/body/verdict"), "blocking": blocking(&f),
-            "summary": s(&f, "/body/summary"), "path": s(&f, "/body/path"),
-            "lines": s(&f, "/body/lines"), "found_on": found_on, "by": s(&f, "/seat"),
-            "state": if blocking(&f) { state_by_id(&latest, &ob).unwrap_or("") } else { "" },
+        let state = finding_state(p, &latest, &f)?;
+        out.push(json!({
+            "name": s(&f, "/body/name"), "found_on": s(&f, "/body/proposal"),
+            "severity": s(&f, "/body/severity"), "verdict": s(&f, "/body/verdict"),
+            "blocking": blocking(&f), "state": state, "summary": s(&f, "/body/summary"),
+            "path": s(&f, "/body/path"), "lines": s(&f, "/body/lines"),
+            "category": s(&f, "/body/category"), "reviewer": s(&f, "/body/reviewer"),
+            "clears": clears(&f), "by": s(&f, "/seat"), "event": s(&f, "/id"),
         }));
     }
-    let ids: Vec<&str> = line.iter().map(|x| s(x, "/id")).collect();
-    let rounds: Vec<Json> = events(p, "round")?
-        .into_iter()
-        .filter(|r| ids.contains(&s(r, "/body/proposal")))
-        .map(|r| json!({ "by": s(&r, "/seat"), "body": r.get("body") }))
+    let rounds: Vec<Json> = queue::rounds_of(p, &line)?
+        .iter()
+        .map(|r| {
+            let mut body = r.get("body").cloned().unwrap_or(Json::Null);
+            if let Some(o) = body.as_object_mut() {
+                o.insert("by".into(), json!(s(r, "/seat")));
+            }
+            body
+        })
         .collect();
-    Ok(json!({
-        "line": line.iter().map(|x| json!({ "id": s(x, "/id"), "short": s(x, "/short"), "state": s(x, "/state") })).collect::<Vec<_>>(),
-        "latest": s(&latest, "/id"), "obligations": latest.get("obligations"), "missing": latest.get("missing"),
-        "findings": findings, "rounds": rounds,
-    }))
+    Ok(json!({ "latest": s(&latest, "/id"), "findings": out, "rounds": rounds }))
 }
 
 /// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`
@@ -824,6 +862,19 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
         }
         if let Some(c) = opts.get("cost") {
             o.insert("cost".into(), json!(c));
+        }
+        if let Some(c) = opts.get("cause") {
+            let causes: Vec<&str> = c
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            if let Some(bad) = causes.iter().find(|x| !CAUSES.contains(x)) {
+                return Err(Error::new(format!(
+                    "--cause is some of {CAUSES:?}, not `{bad}`"
+                )));
+            }
+            o.insert("cause".into(), json!(causes));
         }
     }
     p.say(format!(
