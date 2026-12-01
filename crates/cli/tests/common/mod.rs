@@ -75,6 +75,7 @@ pub fn plugins(github: Arc<dyn Http>, linear: Arc<dyn Http>) -> InProcess {
         .serve("flow", Arc::new(ratchet_flow::serve))
         .serve("review", Arc::new(ratchet_review::serve))
         .serve("work", Arc::new(ratchet_work::serve))
+        .serve("ops", Arc::new(ratchet_ops::serve))
         .serve("gate", Arc::new(ratchet_gate::serve))
         .serve("live", live)
         .serve("github", gh)

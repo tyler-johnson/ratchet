@@ -33,6 +33,13 @@ Before claiming, a machine asks `[work] capacity` (the plugin `session` by defau
 `capacity` with the item: one that answers `{ "free": false, "why": ... }` has no room or no agent for it, and the
 item is left for another machine or a person (`work next` says `waits: ...`).
 
+It asks `[work] admit` (the plugin `ops` by default; `""` asks none) the query `admit` with the items it may take
+([`ratchet-ops`](../ops/README.md)): a pause of this machine or the fleet takes nothing (`work: paused: ...`); an
+item skipped, taken by hand, or an author's round on a review-only line isn't taken; and a person's `ratchet now`
+of an item lets it past the `wait_retry` wait and forgets failures before it, so one that failed `max_failures`
+times is tried again. The query `held` answers, by these rules, the claims held for a person and the items that
+failed too often, for `ratchet holds`; `queued(p)` gives every queue item's key to a plugin that acts on items.
+
 | Command | Does |
 | --- | --- |
 | `work next [--actions a,b] [--json]` | The next item this machine may take |
