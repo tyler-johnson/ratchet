@@ -12,6 +12,7 @@ mod args;
 mod commands;
 mod core;
 mod intake;
+mod onto;
 mod scaffold;
 pub mod serve;
 
