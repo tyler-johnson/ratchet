@@ -459,6 +459,7 @@ fn report_revision(
         ))
     })?;
     let mut said = String::new();
+    let ff_only = crate::onto::fast_forward_only(&core.toml, commons);
     core.publish(me, to, |state, signer| {
         let view = state.view()?;
         let chain = state.chain(&view, commons)?;
@@ -479,6 +480,41 @@ fn report_revision(
             let body = report_body(commons, head, &change, &target, Some(&canonical), Some(p));
             let id = signer.sign("block", body, &[])?;
             said = format!("block {} naming {}", hex::short(&id), hex::short(&p));
+            return Ok(Vec::new());
+        }
+        // A merge on the host onto a head that moved since a proposal's base: named only when the tree
+        // is exactly the head with that proposal's change, and its decision is open there, so the
+        // kernel matches the block, as `land` onto a moved head would have made it.
+        let onto = (!ff_only)
+            .then(|| {
+                state.proposals(commons).into_iter().find(|(id, p, _)| {
+                    p.base != head_root
+                        && state.landing(&view, &chain, id).is_none()
+                        && head
+                            .manifest
+                            .apply(&p.change)
+                            .is_some_and(|m| m.root(Root::Full) == target.root(Root::Full))
+                        && view
+                            .judge_made(id, Some(head.height + 1), &me.grant)
+                            .is_some_and(|j| j.open)
+                })
+            })
+            .flatten();
+        if let Some((p, proposal, _)) = onto {
+            let body = report_body(
+                commons,
+                head,
+                &proposal.change,
+                &target,
+                Some(&canonical),
+                Some(p),
+            );
+            let id = signer.sign("block", body, &[p])?;
+            said = format!(
+                "block {} naming {}, onto a head that moved since its base",
+                hex::short(&id),
+                hex::short(&p)
+            );
             return Ok(Vec::new());
         }
         let chunks = chunked(&change);

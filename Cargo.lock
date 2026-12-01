@@ -323,10 +323,12 @@ dependencies = [
  "iroh",
  "kernel",
  "ratchet-flow",
+ "ratchet-gate",
  "ratchet-git",
  "ratchet-github",
  "ratchet-http",
  "ratchet-linear",
+ "ratchet-live",
  "ratchet-mux",
  "ratchet-review",
  "ratchet-session",
@@ -2502,6 +2504,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratchet-gate"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "ratchet-git"
 version = "0.0.0"
 dependencies = [
@@ -2518,6 +2531,7 @@ dependencies = [
  "client",
  "ratchet-http",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -2534,7 +2548,20 @@ version = "0.0.0"
 dependencies = [
  "client",
  "ratchet-http",
+ "ratchet-work",
  "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "ratchet-live"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "ratchet-gate",
+ "ratchet-http",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

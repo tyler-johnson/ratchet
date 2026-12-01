@@ -108,11 +108,15 @@ A plugin never signs. To make an event it returns a draft, in `done` or by the `
 signer already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body
 may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Three
 drafts name kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`,
-`proposal`, `note`, `reason`), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
+`proposal`, `note`, `reason`, `reads` for a signer holding `narrow/<kind>`, and `extra`, an object of at most 8 KiB
+kept in the detail, as a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
 and `obligation`: `names`, `kinds`, `by`, `apart`, `at_least`, `question`, `keep_question`, as an `[obligation.*]`
 table has them). An `obligation` draft needs `oblige` over its whole region; the core skips one whose definition the
 proposal already has, and signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can
-call it by its name. A name counts only from the grant that added that definition.
+call it by its name. A name counts only from the grant that added that definition. A fourth, `ruling`
+(`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares `ruling/approve` or
+`ruling/veto` in `emits`, never with a source's key, and only where the signer holds `rule/<action>`: `ratchet-github`
+mirrors a member's own GitHub approval with it, and a signer that confirms rulings asks the person first.
 
 Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
 
@@ -307,6 +311,10 @@ it.
   room on the machine, worktrees per role, settings the session can't edit, re-prompts and restarts, questions
   to a person and back, gates, holds and teardown ([its README](../plugins/session/README.md)). Agents are
   plugins (section 8a).
+- `ratchet gate run <names> -- <command...>` (`ratchet-gate`) takes a slot of per-machine resources before a
+  command runs, and `ratchet lease up <name>` brings a heavier one up once and shares it; both exit 75 when a
+  resource won't open in time, which a runner reads as deferral. `ratchet live check` (`ratchet-live`) runs the
+  frozen criteria marked `live:<tool>` under them and signs each one's evidence ([its README](../plugins/live/README.md)).
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
   plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
   nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by
@@ -341,6 +349,13 @@ landing. Each step names who signs.
    member and named in the intent: its method (test, analysis, inspection or demonstration, from the tag), a digest of
    its text and its first 140 characters, the command if it names one, and the obligation it becomes, read once from
    `[flow.methods]`. The agent can add nothing to them and drop nothing: the examinee doesn't write the exam.
+
+   Or an agent drafts them and a member freezes them. `ratchet linear intake` finds groomed issues by a configured
+   query, claims one (`work.claim`), starts it in Linear, and has the `drafter` role draft its checks and plan and
+   the `plan-reviewer` role review them, which may add and tighten checks but never drop or edit one. Each version is
+   a `flow.draft` and each answer a `flow.review`, signed by the member's machine and binding nothing. `ratchet
+   intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
+   intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
    its names before signing, and links the proposal to its revision. The first clone with `oblige main` that sees the
    proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
@@ -355,7 +370,10 @@ landing. Each step names who signs.
    obligation that only a member other than the author (`answer` evidence), CI running its reproduction (`repro`
    evidence) or a marked waiver gets past. `ratchet review done` records the round. When the agent revises, the new
    proposal is bound again to each blocking finding still open, and `ratchet review queue` sizes the next round by
-   the delta since the last one. Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
+   the delta since the last one. On GitHub, `ratchet github surface` renders it for the human reviewers, from
+   `ratchet-review`'s `findings` query: a brief, inline comments on blocking findings, threads resolved as findings
+   are met, labels and reviewer requests ([its README](../plugins/github/README.md#the-review-surface)); none of it
+   clears anything. Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
    ([counting](counting.md), [foundations](foundations.md) §3: "A seat is one voice, however many keys share it"), so
    the agent's proposal is the granting member's voice, and `count(approve, dev/*, 1, author)` sets that member apart:
    their approval doesn't count, another member's does. This is the kernel's rule, not a client check: the trial's

@@ -6,7 +6,7 @@
 //! the line, every finding with its severity, whether it blocks and its obligation's state now, the
 //! rounds reviewers recorded, the obligations and what is missing, and what earlier sessions on the same
 //! work did: how each ended and why, what they asked and were told, which self-checks failed. It comes
-//! from `ratchet-review`'s query `history` and this machine's kept results, so a new session doesn't
+//! from `ratchet-review`'s query `findings` and the proposal's status and this machine's kept results, so a new session doesn't
 //! try again what failed.
 //!
 //! **Self-check.** Before a `ready` from a role that pushes (author and responder by default;
@@ -83,21 +83,23 @@ pub fn render(p: &mut Plugin, values: &Values, dir: &Path) -> Result<String> {
     let h = if proposal.is_empty() {
         Json::Null
     } else {
-        query(p, "review", "history", json!({ "proposal": proposal }))
+        query(p, "review", "findings", json!({ "proposal": proposal }))
     };
-    let line: Vec<String> = h
-        .get("line")
-        .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .map(|x| format!("`{}` ({})", s(x, "/short"), s(x, "/state")))
-                .collect()
-        })
-        .unwrap_or_default();
-    if !line.is_empty() {
+    let latest = match s(&h, "/latest") {
+        "" => proposal.clone(),
+        l => l.to_string(),
+    };
+    let summary = if latest.is_empty() {
+        Json::Null
+    } else {
+        p.ask("status", json!({ "proposal": latest }))
+            .unwrap_or(Json::Null)
+    };
+    if !s(&summary, "/short").is_empty() {
         md.push(format!(
-            "Proposals of this work, oldest first: {}.\n",
-            line.join(", ")
+            "The latest proposal of this work is `{}`, {}.\n",
+            s(&summary, "/short"),
+            s(&summary, "/state")
         ));
     }
     md.push("## Findings\n".into());
@@ -125,7 +127,7 @@ pub fn render(p: &mut Plugin, values: &Values, dir: &Path) -> Result<String> {
             } else {
                 ""
             },
-            s(f, "/found_on"),
+            s(f, "/found_on").chars().take(10).collect::<String>(),
             s(f, "/by"),
             s(f, "/summary"),
             match s(f, "/state") {
@@ -145,17 +147,13 @@ pub fn render(p: &mut Plugin, values: &Values, dir: &Path) -> Result<String> {
             md.push(format!(
                 "- by {}: {} scope, {} finding(s), {} blocking",
                 s(r, "/by"),
-                s(r, "/body/scope"),
-                r.pointer("/body/findings")
-                    .and_then(Json::as_u64)
-                    .unwrap_or(0),
-                r.pointer("/body/blocking")
-                    .and_then(Json::as_u64)
-                    .unwrap_or(0)
+                s(r, "/scope"),
+                r.get("findings").and_then(Json::as_u64).unwrap_or(0),
+                r.get("blocking").and_then(Json::as_u64).unwrap_or(0)
             ));
         }
     }
-    let obligations = h
+    let obligations = summary
         .get("obligations")
         .and_then(Json::as_array)
         .cloned()
@@ -165,7 +163,7 @@ pub fn render(p: &mut Plugin, values: &Values, dir: &Path) -> Result<String> {
         for o in &obligations {
             md.push(format!("- `{}`: {}", s(o, "/name"), s(o, "/state")));
         }
-        for m in crate::strs(h.get("missing")) {
+        for m in crate::strs(summary.get("missing")) {
             md.push(format!("- missing: {m}"));
         }
     }

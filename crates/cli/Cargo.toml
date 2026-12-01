@@ -42,6 +42,8 @@ ratchet-review = { path = "../../plugins/review" }
 ratchet-work = { path = "../../plugins/work" }
 ratchet-mux = { path = "../../plugins/mux" }
 ratchet-session = { path = "../../plugins/session" }
+ratchet-gate = { path = "../../plugins/gate" }
+ratchet-live = { path = "../../plugins/live" }
 # A stranger's iroh node for the tests: on loopback, with no relay and no discovery.
 iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }

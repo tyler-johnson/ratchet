@@ -168,9 +168,9 @@ removes the worktree, and gives the claim back (`work.done released`), so the it
 
 ## Rounds
 
-- **Memory.** A responder's session (or any role with `memory = true`) gets `memory.md`: the line's proposals,
+- **Memory.** A responder's session (or any role with `memory = true`) gets `memory.md`: the latest proposal of the line,
   every finding with its severity, whether it blocks and its obligation's state, the review rounds, the
-  obligations and what is missing (`ratchet-review`'s query `history`), and what earlier sessions on the same work
+  obligations and what is missing (`ratchet-review`'s query `findings` and the proposal's status), and what earlier sessions on the same work
   did on this machine: how each ended and why, what they asked and were told, which self-checks failed.
 - **Self-check.** Before an author's or responder's `ready` is taken, the runner runs the frozen checks of the
   intent the proposal works under (`ratchet-flow`'s `checks`, what `intent check` runs) and each open blocking

@@ -27,8 +27,18 @@ pub fn serve(io: &mut dyn Io, env: &BTreeMap<String, String>) {
     plugin::serve(io, env, handle);
 }
 
-/// What a machine can take.
-pub const ACTIONS: [&str; 4] = ["review", "respond", "implement", "evidence"];
+/// What a machine can take. `intake` is an issue a tracker's plugin offers (`[work] intake_from`, its
+/// `intake` query): the claim keeps two machines from starting one issue.
+pub const ACTIONS: [&str; 8] = [
+    "review",
+    "respond",
+    "implement",
+    "evidence",
+    "intake",
+    "recheck",
+    "reply",
+    "mechanical",
+];
 
 fn describe() -> Json {
     plugin::describe(&Describe {
@@ -207,7 +217,8 @@ struct Unit {
     item: Json,
 }
 
-fn units(p: &mut Plugin) -> Result<Vec<Unit>> {
+fn units(p: &mut Plugin, intake: bool) -> Result<Vec<Unit>> {
+    let mut out = if intake { intake_units(p)? } else { Vec::new() };
     let q = p.ask(
         "query",
         json!({ "plugin": "review", "method": "queue", "params": {} }),
@@ -217,7 +228,6 @@ fn units(p: &mut Plugin) -> Result<Vec<Unit>> {
             "the queue comes from ratchet-review: install it and list it in [plugins]",
         ));
     }
-    let mut out = Vec::new();
     for item in q
         .get("items")
         .and_then(Json::as_array)
@@ -242,6 +252,9 @@ fn units(p: &mut Plugin) -> Result<Vec<Unit>> {
                     s(&item, "/size").to_string(),
                 ),
                 "respond" => (s(&item, "/proposal").to_string(), list_of(&item, "respond")),
+                "recheck" | "reply" | "mechanical" => {
+                    (s(&item, "/proposal").to_string(), list_of(&item, "signals"))
+                }
                 "evidence" => (
                     s(&item, "/proposal").to_string(),
                     list_of(&item, "evidence"),
@@ -264,6 +277,40 @@ fn units(p: &mut Plugin) -> Result<Vec<Unit>> {
                 item: item.clone(),
             });
         }
+    }
+    Ok(out)
+}
+
+/// Issues offered for intake by the plugin `[work] intake_from` names (`linear` by default), through
+/// its `intake` query: `{ items: [{ issue, title }] }`. None when it isn't installed.
+fn intake_units(p: &mut Plugin) -> Result<Vec<Unit>> {
+    let from = p
+        .config()
+        .get("intake_from")
+        .and_then(Json::as_str)
+        .unwrap_or("linear")
+        .to_string();
+    let q = p.ask(
+        "query",
+        json!({ "plugin": from, "method": "intake", "params": {} }),
+    )?;
+    let mut out = Vec::new();
+    for item in q
+        .get("items")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let issue = s(&item, "/issue").to_string();
+        if issue.is_empty() {
+            continue;
+        }
+        out.push(Unit {
+            key: format!("intake {issue}"),
+            action: "intake".into(),
+            target: issue,
+            item,
+        });
     }
     Ok(out)
 }
@@ -298,7 +345,7 @@ fn eligible_signer(who: &Json, u: &Unit) -> bool {
     match u.action.as_str() {
         "implement" => s(who, "/grant") == s(&u.item, "/share"),
         "review" => s(&u.item, "/author") != seat,
-        "respond" => s(&u.item, "/author") == seat,
+        "respond" | "recheck" | "reply" | "mechanical" => s(&u.item, "/author") == seat,
         _ => true,
     }
 }
@@ -462,7 +509,7 @@ fn room(p: &mut Plugin, u: &Unit) -> Result<Option<String>> {
 fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit, Json)>> {
     let me = p.ask("may", json!({ "action": "propose" }))?;
     let order = actions(p, opts);
-    let all = units(p)?;
+    let all = units(p, order.iter().any(|a| a == "intake"))?;
     let c = claims(p, &all)?;
     let now = now_ms();
     let max = max_failures(p);
@@ -506,6 +553,10 @@ fn describe_unit(u: &Unit) -> String {
         ),
         "respond" => format!("respond on {short} ({})", list_of(&u.item, "respond")),
         "evidence" => format!("evidence on {short} ({})", list_of(&u.item, "evidence")),
+        "intake" => format!("intake {}", u.target),
+        "recheck" | "reply" | "mechanical" => {
+            format!("{} {short} ({})", u.action, list_of(&u.item, "signals"))
+        }
         _ => u.key.clone(),
     }
 }
@@ -516,6 +567,17 @@ fn claim(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit
         p.say("work: nothing this machine may take")?;
         return Ok(None);
     };
+    Ok(claim_unit(p, &u, &me, opts)?.ok().map(|id| (u, id)))
+}
+
+/// Signs a claim of a unit, waits `settle`, and reads the claims back: `Ok(claim)` when this machine
+/// holds it, else `Err(holder's machine)`, the claim given back.
+fn claim_unit(
+    p: &mut Plugin,
+    u: &Unit,
+    me: &Json,
+    opts: &BTreeMap<String, String>,
+) -> Result<std::result::Result<String, String>> {
     let body = json!({
         "item": u.key, "action": u.action, "target": u.target,
         "machine": machine(p, opts), "lease": lease(p),
@@ -531,17 +593,17 @@ fn claim(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit
     if wait > 0 {
         std::thread::sleep(std::time::Duration::from_secs(wait));
     }
-    let queued = units(p)?;
+    let queued = units(p, false)?;
     let c = claims(p, &queued)?;
     let winner = c.winner(&u.key, now_ms()).map(|w| s(w, "/id").to_string());
     if winner.as_deref() == Some(id.as_str()) {
         p.say(format!(
             "work: claimed {} as {} on {}",
-            describe_unit(&u),
-            s(&me, "/seat"),
+            describe_unit(u),
+            s(me, "/seat"),
             machine(p, opts)
         ))?;
-        Ok(Some((u, id)))
+        Ok(Ok(id))
     } else {
         let holder = winner
             .and_then(|w| c.claims.iter().find(|x| s(x, "/id") == w).cloned())
@@ -552,10 +614,86 @@ fn claim(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit
         ])?;
         p.say(format!(
             "work: {} went to {holder} first; given back",
-            describe_unit(&u)
+            describe_unit(u)
         ))?;
-        Ok(None)
+        Ok(Err(holder))
     }
+}
+
+/// Where an item stands on the ledger, for a plugin that claims items outside the queue, as
+/// `ratchet-linear`'s intake does for issues.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// No live claim, never done, and not failed too often: free to claim.
+    Free,
+    /// A live claim holds it: this signer's grant's (true) or another's.
+    Held(bool),
+    /// Done, or failed `[work] max_failures` times: not taken again.
+    Closed,
+}
+
+/// Where the item with this key stands.
+pub fn standing(p: &mut Plugin, key: &str) -> Result<Standing> {
+    let me = p.ask("may", json!({ "action": "propose" }))?;
+    let c = claims(p, &[])?;
+    let now = now_ms();
+    if let Some(w) = c.winner(key, now) {
+        return Ok(Standing::Held(s(w, "/grant") == s(&me, "/grant")));
+    }
+    if c.closed(key, now, max_failures(p)) {
+        return Ok(Standing::Closed);
+    }
+    Ok(Standing::Free)
+}
+
+/// Targets of an action this signer's grant claimed and that nobody finished: failed, released or
+/// lapsed, and not done. A start left half done looks like this, for its signer to finish.
+pub fn unfinished(p: &mut Plugin, action: &str) -> Result<Vec<String>> {
+    let me = p.ask("may", json!({ "action": "propose" }))?;
+    let c = claims(p, &[])?;
+    let mut out: Vec<String> = Vec::new();
+    for cl in &c.claims {
+        let key = s(cl, "/body/item");
+        let target = s(cl, "/body/target").to_string();
+        if s(cl, "/body/action") != action
+            || s(cl, "/grant") != s(&me, "/grant")
+            || c.outcomes(key).contains(&"done")
+            || out.contains(&target)
+        {
+            continue;
+        }
+        out.push(target);
+    }
+    Ok(out)
+}
+
+/// Claims an item outside the queue by its key (`intake ENG-9`), action and target, as `work claim`
+/// claims a queued one: `Ok(claim)` when this machine holds it, else `Err(holder's machine)`.
+pub fn claim_item(
+    p: &mut Plugin,
+    key: &str,
+    action: &str,
+    target: &str,
+) -> Result<std::result::Result<String, String>> {
+    if !ACTIONS.contains(&action) {
+        return Err(Error::new(format!("no work action `{action}`")));
+    }
+    let me = p.ask("may", json!({ "action": "propose" }))?;
+    let u = Unit {
+        key: key.to_string(),
+        action: action.to_string(),
+        target: target.to_string(),
+        item: json!({ "issue": target }),
+    };
+    claim_unit(p, &u, &me, &BTreeMap::new())
+}
+
+/// Ends a claim of this signer's: `done`, `failed` or `released`.
+pub fn end_claim(p: &mut Plugin, claim: &str, outcome: &str) -> Result<()> {
+    p.sign(vec![
+        json!({ "kind": "work.done", "body": { "claim": claim, "outcome": outcome } }),
+    ])?;
+    Ok(())
 }
 
 fn claim_cmd(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
@@ -613,6 +751,16 @@ fn command_for(p: &Plugin, u: &Unit) -> Result<Vec<String>> {
         ("issue", issue_of(&u.item)),
         ("respond", list_of(&u.item, "respond")),
         ("evidence", list_of(&u.item, "evidence")),
+        ("signals", list_of(&u.item, "signals")),
+        // Why the round happens, for `review done --cause`: a review is the author's push.
+        (
+            "cause",
+            if u.action == "review" {
+                "push".to_string()
+            } else {
+                list_of(&u.item, "cause")
+            },
+        ),
     ]
     .into_iter()
     .collect();
@@ -825,7 +973,7 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
 }
 
 fn list(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
-    let queued = units(p)?;
+    let queued = units(p, false)?;
     let c = claims(p, &queued)?;
     let now = now_ms();
     let mut rows = Vec::new();
@@ -876,7 +1024,7 @@ fn release(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     let given = given
         .ok_or_else(|| Error::new("work release <claim>"))?
         .to_ascii_lowercase();
-    let queued = units(p)?;
+    let queued = units(p, false)?;
     let c = claims(p, &queued)?;
     let mine = p.ask("may", json!({ "action": "propose" }))?;
     let hit: Vec<&Json> = c

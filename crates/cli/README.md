@@ -25,6 +25,8 @@ git, cargo and gh extensions work.
 | `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
 | `plugins/session` | `ratchet-session`: runs a claimed item's agents unattended, from room on the machine and a worktree per role to holds and teardown; agents are plugins of the `agent` role |
 | `plugins/agent-claude` | `ratchet-agent-claude`: one agent plugin, Claude Code, through the same interface as any other |
+| `plugins/gate` | `ratchet-gate`: per-machine resources a process takes a slot of (gates), and heavier ones brought up, shared and brought down when idle (leases), with a library a runner calls |
+| `plugins/live` | `ratchet-live`: runs the frozen criteria marked `live:<tool>` under their gates and leases, signs one evidence event per criterion, and keeps their artifacts in a store |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -43,6 +45,8 @@ cargo install --path plugins/work        # optional: a machine that takes work f
 cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
 cargo install --path plugins/session     # optional: a role's agents run unattended, held and torn down
 cargo install --path plugins/agent-claude   # optional: one agent plugin among any; none is built in
+cargo install --path plugins/gate        # optional: per-machine resource gates and leases
+cargo install --path plugins/live        # optional: live checks of frozen criteria, and their artifacts
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -140,6 +144,28 @@ remote something new starts the `ratchet` workflow (`workflow_dispatch`), so app
 the pull request right away, not at the next 15-minute run. A GitHub review is not a signature: approvals are
 `ratchet approve` events.
 
+**What a human reviewer works from.** `ratchet github surface --pr N` renders the ledger for people: a brief comment
+edited in place (blocking findings, questions, what to look hard at above the fold; intent and checks, a risk map,
+the other findings and cost per round collapsed), a short update note after each meaningful edit with earlier notes
+minimized, one `COMMENT` review with an inline comment per blocking finding on the diff (never `APPROVE` or
+`REQUEST_CHANGES`, and never on a head that moved), threads resolved once their finding is met, labels by state,
+human reviewers requested by code area, and more status contexts than `ratchet`. Sections, markers, labels,
+contexts, areas and people all come from `[github.*]` and a reviewers file; every write is keyed by a hidden marker,
+so a rerun edits and never duplicates, and `--dry-run` says each write and makes none. The
+[plugin's README](../../plugins/github/README.md#the-review-surface) has the commands and the configuration.
+
+**Signals, approvals and landing.** `ratchet github signals --once` turns what happened on a pull request since its
+last round (failed checks, a conflict after the base moved, people's reviews and comments, unanswered blocking
+threads, a label asking for a sweep) into `review.signals` events, which `review queue` makes `respond`, `recheck`,
+`reply` or `mechanical` work for the author; each records its watermark and why the round happens, and none
+changes a ruling. `[github.approvals] mode` is `off` by default; with `mirror`, `ratchet github approvals --once` on
+each member's own machine signs that member's own GitHub approval of the exact head with their own key, the GitHub
+login set in a file of their own, never in `ratchet.toml`; with `reflect`, ledger approvals show on GitHub as a status
+or a COMMENT review. `[github] land` is `ratchet` (the default: `ratchet land` pushes the branch and GitHub marks the
+pull request merged) or `github` (people merge there, and CI's `observe` records the landing where the kernel matches
+it, onto a moved head too). Both polls run after each sync with `on_sync = true`, so `ratchet serve` runs them. The
+[plugin's README](../../plugins/github/README.md) has the settings and the trust argument.
+
 ### 5. Linear
 
 `[git] issue_prefixes = ["ENG"]` finds keys in branch names and commit messages; `ratchet linear link <p> ENG-123`
@@ -147,6 +173,16 @@ links one by hand. With `LINEAR_API_KEY`, `ratchet linear sync` keeps one commen
 issue to `[linear] landed_state` once its proposal lands; its hooks do the same as states change. With
 `[linear] signals = { open = true, team_id = "..." }`, each new signal opens an issue, or gathers on the issue an
 earlier signal with the same `key` went to. Linear is context: nothing in it changes a ruling.
+
+**Intake.** With `[linear.intake]` (labels, an assignee rule, state types, a team or a project), `ratchet linear
+intake --once` finds groomed issues no open issue blocks, claims one on the ledger (`work.claim`), moves it to its
+started state with a "picked up" comment, and has the configured `drafter` agent draft its acceptance checks and plan
+and the `plan-reviewer` agents review the plan, which may add and tighten checks but never drop or edit one. The
+draft is a `flow.draft`, frozen only when a member holding `refine` runs `ratchet intent accept <draft>`, or, if the
+team turns it on, by the owner's own comment in Linear, mirrored by their own machine with their own key. `ratchet
+serve` runs it as the work action `intake`. The API key comes from `LINEAR_API_KEY`, a `key_command` or the macOS
+keychain, never `ratchet.toml` ([ratchet-linear](../../plugins/linear/README.md#intake-from-a-groomed-issue-to-a-draft-a-member-freezes),
+[ratchet-flow](../../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 
 ### 6. Signals, intents and agents
 
@@ -262,6 +298,9 @@ branch = "main"
 - **Default.** On. Nothing lands that the kernel wouldn't match, an overlap is refused before anything is signed, and
   for a team landing many changes a day, re-proposing and re-approving every open proposal after each landing costs
   more than the semantic conflicts it catches, which the check after landing catches too, a landing later.
+- **A merge made elsewhere.** `observe` names a proposal in the block it reports when the branch's tree is the
+  proposal's own, or exactly a moved head with the proposal's change and the decision open there (unless
+  `fast_forward_only`), so a merge button's commit onto a moved `main` is matched as `land` would have made it.
 - **`status <p>`** says, for a proposal off the head, whether it lands there, overlaps (with the names), or is
   closed on the landed tree, and why.
 
@@ -474,6 +513,24 @@ key behind the signer helps where agents and checks run in a sandbox or containe
 file; for the rest, `stdin` now, and a hardware key later. A Secure Enclave, a security key or a phone signer is
 another `KeyHolder`, named by another field of `[key.<name>]`, behind the same policy and socket; none is built.
 
+## Live checks and machine resources
+
+Some checks need a machine rather than a clean checkout: a running stack, a browser, a device. Two plugins:
+
+- [`ratchet-gate`](../../plugins/gate/README.md) keeps named per-machine resources: gates with a number of slots
+  (`[gate.browser] slots = 2`), each slot with a value such as a port, and conditions (a command that must succeed,
+  memory use under a threshold, a pool kept free); and leases, a resource with `up`, `ready` and `down` commands,
+  brought up once, shared, and brought down after an idle time, the slot's name handed to the team's cleanup. The
+  counts come from `ratchet.toml` with a machine's own `gate.toml` over them. A slot whose process is gone is
+  reclaimed. `ratchet gate run <names> -- <cmd>` and the library a runner calls defer with exit 75 when a resource
+  won't open in time.
+- [`ratchet-live`](../../plugins/live/README.md) runs the frozen criteria whose command starts `live:<tool>`, which
+  CI and `intent check` leave alone, under the tool's gates and lease, and signs one evidence event per criterion:
+  retried before a fail is called one, compared with the commons' head, narrowed to what it read so a later
+  revision that didn't touch those names carries it, and naming its screenshots by digest and by links pinned to
+  their content in an artifact store (a repository pushed to, a forge's API, a directory, or a command). Criteria
+  that need a person are listed for the user and left open. Gaps 34 to 36.
+
 ## What is deliberately simplified
 
 - **File keys** are person-signing at its lowest grade, K0 ([person-signing](../../docs/person-signing.md)), whether
@@ -570,16 +627,76 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
     divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
     in the order of claimed time and path, and readers that take the first of something depend on it.
-22. **A session is not a grant.** Every session an agent's machine runs signs under the one share its key holds, on
+28. **A finding doesn't say what it asks of a person.** A question for the human, something to look hard at, or
+    something out of the ordinary is a free-text `category` on a finding, which the GitHub brief maps to its
+    sections by configuration; nothing checks that reviewers use the words the configuration names, so a finding
+    can fall to a collapsed section. A closed list in the finding's schema, as `severity` is, would make it
+    checkable.
+29. **A finding's lines don't follow the work.** `path` and `lines` are as they were on the proposal it was found
+    on, and are carried unchanged to every later proposal of the line it binds, so an inline comment on a revised
+    head can point at a moved line. An anchor that survives a revision (the blob and its lines, or a digest of the
+    lines' text) would let a reader find them again or say they changed.
+30. **A seat has no outside identity.** Asking a person to review, excluding the author and naming an owner need
+    GitHub logins, which the ledger neither holds nor signs: they come from a `logins` table in a configuration
+    file, which anyone who can edit it can point elsewhere. Requesting a reviewer decides nothing, so this is safe,
+    but a signed binding of a seat to an account would let a reader trust it.
+31. **A member's machine signing on an outside trigger looks like the member.** Mirroring an approval made in
+    Linear, a member's machine signs the intent with the member's key because their Linear user commented; the
+    kernel sees the member's signature either way. Nothing in the formats says "signed by this member's machine on a
+    rule" apart from "signed by the person", and no grant narrower than `refine` on a commons can be given to that
+    rule: a share holding `refine` for one intent, or a mark on a signature naming the policy that made it
+    (person-signing's grades), would let a reader weigh such a freeze for what it is.
+32. **A freeze isn't held to its draft.** The kernel admits an intent whatever criteria it names. That a freeze keeps
+    every check of the reviewed draft, or names in `dropped` what it left out, and that a review only added and
+    tightened checks, are the client's rules; a reader can recheck them from the drafts' digests, but a constitution
+    can't require them. A kernel rule over unknown kinds (gap 15) could.
+33. **A plugin's kind can't carry a detail.** The store keeps content behind digests only for the kernel's own
+    purposes (an evidence's detail, a ruling's reason, an obligation's question). A draft's checks and plan are held
+    by digest, their text in the clone that drafted them and in the tracker, so a member on another machine freezes
+    a draft only with its checks file in hand. A detail purpose for plugin kinds, opted into in the constitution as
+    `store_content` is, would let the text travel with the draft.
+
+25. **An approval can't be withdrawn.** A set-aside of a ruling counts for nothing in `none` and changes no count
+    or `by` (judging §4), and nothing undoes a set-aside, so a member who approved and changed their mind can only
+    veto, which only a member who may set it aside clears. GitHub lets a reviewer move from approving to requesting
+    changes and back; mirrored, the first move is a veto and the move back can't be. A ruling that withdraws its own
+    maker's earlier ruling on a proposal (counting for nothing from then on, for that voice only, and itself
+    withdrawable) would mirror it.
+26. **A rule can't tell how an approval was signed.** A mirror key is a share under the member's seat, so its
+    approvals are the member's voice, as they must be; but a rule can't ask for one approval a person confirmed
+    beside mirrored ones, since it reads seats, not grants. And a signer can't know which program asks it: a
+    policy that let "the mirror" sign unconfirmed would let any process of the user. A share that holds a ruling
+    only with a confirmation the kernel can check (a person-signing grade, person-signing §3), or rule terms over a
+    grant's kind, would let a team say "mirrored approvals count, but not alone".
+27. **Outside time.** A quiet window, a settle wait and a signals event's watermark (`read_to`) are the poller's
+    clock and GitHub's timestamps, which the kernel never reads; a member's poller could claim any watermark. They
+    only make work, so a wrong one costs a round or delays one; a watermark the kernel could check waits on attested
+    time (O11), as gap 14 does.
+
+34. **A live check reads what no commons holds.** It reads the running system: the stack's images and data, a
+    browser's version, the accounts it signs in as. Formats §8 can say that only by `unpinned`, which never
+    carries, so `ratchet live` names only the tree's slices it read and treats the environment as outside them, as
+    CI's evidence treats its toolchain. A slice of a named outside input, as a digest of the stack's images and
+    lockfiles, would let a change of environment stop a pass carrying the way a change of the tree does.
+35. **A fail can't say it isn't the change's.** A fail on a proposal counts the same whether the commons' head fails
+    too. `ratchet live` runs the head and records "pre-existing" or "regression" in the detail, then signs `fail`,
+    current until what it read changes or a marked set-aside, or, configured, `unable`, which counts for nothing
+    and leaves the obligation unmet. Evidence relative to a base, judged as "not a regression", needs the kernel to
+    compare two versions' results.
+36. **Retries and deferral leave nothing the kernel reads.** One event per criterion: the attempts before a pass, a
+    flaky pass, and a run deferred for want of a slot are in the detail or nowhere, and a pass after a failed
+    attempt counts as fully as a clean one. Gap 12 is the other half: a fail, once signed, stays. A result a rule
+    could weigh, or an outcome for "passed on a retry", isn't in the formats.
+37. **A session is not a grant.** Every session an agent's machine runs signs under the one share its key holds, on
     one chain, so two sessions at once contend for it (gap 4) and nothing on the ledger says which session signed
     what. Claims and questions carry the session's id in their bodies, which anyone can write. A share made per
     session, scoped to its item and ending when it does, would say it, if making one weren't itself an event on the
     granting member's chain for every session.
-23. **The ledger can't forget.** A blocked session's question, on the default channel, is text in an event that
+38. **The ledger can't forget.** A blocked session's question, on the default channel, is text in an event that
     every clone keeps for good, as is its answer: conversation, which [building on](../../docs/building-on.md)
     keeps out. The trial bounds it (2,000 characters) and lets a team send questions elsewhere (Linear); a detail
     that may be dropped once answered, its digest kept, would let a question travel by the ledger and not stay in it.
-24. **A hosted agent has no key.** A hosted agent's work arrives as a branch the runner fetches; the runner's key
+39. **A hosted agent has no key.** A hosted agent's work arrives as a branch the runner fetches; the runner's key
     (the agent's share on that machine) proposes it, so the ledger says the share's voice made work that someone
     else wrote. That is "on behalf of" again (gap 10), from the other side: the agent that wrote it can't sign, and
     nothing binds the branch to the hand-over.
@@ -599,9 +716,13 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/client/src/tests.rs` | Rules and capabilities as the kernel reads them, the default constitution as a genesis, schemas, JSON and CBOR, HMAC against RFC 4231, namespaces, union in either order |
 | `crates/cli/tests/e2e.rs` | Init, propose, failing and passing CI, approvals that count and don't, land and fast-forward, proofs; sync in both orders; two CI clones at once |
 | `crates/cli/tests/cli.rs` | A merge on the host observed `matched`, a push past the process `uncertified`, a flaky fail set aside, keys out of repositories, a refused constitution, a large tree |
+| `crates/cli/tests/signals.rs` | GitHub signals through a fake: a failed check waiting for the quiet window and the head's other checks, advisory and ignored checks, the author's machine taking the work and another's not, an item counted once; people's comments and a review's lines as one round, never a bot's, the agent's or marked output; a conflict once per base; an unanswered blocking thread; a label's sweep; a question's reply, by marker or a team's classifier; suggested edits as a mechanical round and the next review sized so; causes on the event and the round; a watermark answering what came before; sources turned off reading nothing; no text or login in the ledger, and no decision changed |
+| `crates/cli/tests/approvals.rs` | GitHub approvals per team: a member's own approval of the exact head mirrored as their voice, and not one of an older commit, someone unmapped's, or the member's own work's; landing by `ratchet land` as a fast-forward to the head; a later request for changes a veto that approving again can't undo, a dismissal only said; `off` reading nothing; `reflect` posting one COMMENT review and never an approval; through the signer, the member's key refused without their yes and a mirror key's grant signing approvals unasked and refused a proposal; a merge on GitHub onto a moved main recorded as the landing only where the kernel matches it |
 | `crates/cli/tests/github.rs` | Status and comment request shapes, the guard, a run from another path or head, after-sync dispatch |
+| `crates/cli/tests/github_surface.rs` | The review surface through a fake GitHub: a dry run writing nothing; the brief's sections from real findings and a round, one COMMENT review with the blocking finding on the diff's right side and the head read again before it, the lineless one only in the brief, labels added and removed, contexts, a covered area asked again after new commits; a rerun writing nothing; a moved head getting no review; a finding answered, so the brief edited, a note posted and the earlier one minimized, the thread replied to and resolved; marked replies kept to one; reviewers picked the same way twice, the away skipped for a backup; labels checked and created |
 | `crates/cli/tests/ci_jobs.rs` | A job per check on GitHub: the plan's matrix for an intent's checks and a finding's reproduction; CI signing each from a fake run's jobs, passing, failing, missing, named twice, impostors named like a check, another run's, cancelled; a reproduction that never reproduced; a run of another workflow or head signing nothing; a changed test workflow, or one without check jobs, signing `unable` |
 | `crates/cli/tests/linear.rs` | Keys from branches and by hand, the exact GraphQL requests, Done on a landing |
+| `crates/cli/tests/intake.rs` | Intake against a fake Linear that keeps state and Python stand-ins for agents: the configured query, a blocked issue passed over, a start cut short finished and not redone, another machine not taking it again, the drafter reading the rendered issue, a reviewer tightening and one that drops a check refused, a seat without `refine` refused, a member's removal needing `--allow-removal`, the freeze; the owner's own comment naming the draft freezing on their machine and others' or a stale one's not; the key from a command; no drafter leaving it to a person; parallel reviewers folded; a drafter answering later |
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
@@ -621,5 +742,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
+| `crates/cli/tests/live.rs` | Live checks through `ratchet`, against stand-in scripts for a stack and a browser runner: CI's `intent check` skipping a live criterion and `live check` refusing a key in the environment; the plan; deferred (75) while another process holds the only browser, run once it is gone and its slot reclaimed, under the gate's port and the lease's slot; one event for the one criterion run, naming its reads and its screenshot's digest and link, kept in a local bare repository; a docs-only revision carrying it with no run; a regression failing twice and passing on main, then not run again; a flaky pass on its retry; the lease down with its cleanup told the slot's name; `gate run` passing on its command's status and deferring when full |
+| `plugins/gate/tests/gates.rs`, `plugins/live/tests/store.rs` | Gates and leases through the library (`plugins/gate/README.md`); artifact stores: a directory, a local bare repository, a forge's API through the HTTP fake, a command |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
 | `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |
