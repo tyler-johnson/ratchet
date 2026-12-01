@@ -146,6 +146,8 @@ fn panels_come_from_the_core_and_plugins_checked_in_order() {
         [
             "fakeui.things",
             "ratchet.lines",
+            "review.findings",
+            "review.queue",
             "ratchet.machines",
             "ratchet.history"
         ],
@@ -256,8 +258,9 @@ fn panels_come_from_the_core_and_plugins_checked_in_order() {
 
 #[test]
 fn order_and_visibility_are_the_teams() {
-    let (t, _) =
-        board_team("order = [\"ratchet.history\", \"fakeui\"]\nhide = [\"ratchet.machines\"]");
+    let (t, _) = board_team(
+        "order = [\"ratchet.history\", \"fakeui\"]\nhide = [\"ratchet.machines\", \"review\"]",
+    );
     let b = data(&t.dev_a, &t.a, &[]);
     let ids: Vec<&str> = b["panels"]
         .as_array()
@@ -265,6 +268,8 @@ fn order_and_visibility_are_the_teams() {
         .iter()
         .map(|p| p["id"].as_str().unwrap())
         .collect();
+    // First what `order` names, a panel or all of a plugin's; then the rest by their own order; none of
+    // what `hide` names, a panel or all of a plugin's.
     assert_eq!(ids, ["ratchet.history", "fakeui.things", "ratchet.lines"]);
 }
 
@@ -655,4 +660,154 @@ fn the_daemon_serves_the_board_with_serve_board() {
             .contains("no daemon"),
         "gone with the daemon"
     );
+}
+
+// ---- the shipped plugins' panels
+
+#[test]
+fn the_shipped_plugins_add_their_panels() {
+    let t = Team::new(|s| {
+        s.replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nflow = \"\"\nreview = \"\"\nwork = \"\"\nsession = \"\"\ngithub = \"\"\nlinear = \"\"\n",
+        )
+        .replace("[github]\n", "[github]\nrepo = \"owner/name\"\n")
+        .replace("[linear]\n", "[linear]\nweb = \"https://tracker.example/team\"\n")
+    });
+    let (p, sha) = t.propose_branch("feature", "src/new.txt");
+    let (a, b) = (&t.a, &t.b);
+    t.dev_a
+        .ok(a, &["--push", "origin", "linear", "link", &p, "ENG-9"]);
+    t.dev_b.ok(b, &["sync"]);
+    let reviewer = t
+        .dev_b
+        .with("RATCHET_MACHINE", "box-b")
+        .with("GITHUB_TOKEN", "t");
+    reviewer.ok(
+        b,
+        &["--push", "origin", "work", "claim", "--actions", "review"],
+    );
+    reviewer.ok(
+        b,
+        &[
+            "--push",
+            "origin",
+            "finding",
+            "add",
+            &p,
+            "--severity",
+            "high",
+            "--verdict",
+            "confirmed",
+            "--summary",
+            "a check is missing",
+        ],
+    );
+    // A session held on this machine, as the runner leaves one.
+    let held = b.join(".git/ratchet/session/s-1");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(
+        held.join("record.json"),
+        json!({ "id": "s-1", "state": "held", "role": "author", "agent": "some-agent", "kind": "local",
+                "item": { "item": "respond" }, "hold": { "why": "uncommitted work" },
+                "usage": { "input_tokens": 1200, "output_tokens": 300, "cost": "0.04" } })
+        .to_string(),
+    )
+    .unwrap();
+    let head = sha.clone();
+    let (gh, _) = common::fake(move |r: &ratchet_http::Request| {
+        let pr = json!({ "number": 7, "title": "Add a file", "html_url": "https://forge.example/owner/name/pull/7",
+                         "head": { "sha": head, "ref": "feature" }, "base": { "ref": "main" } });
+        let body = if r.url.contains("/pulls?state=open") {
+            json!([pr]).to_string()
+        } else if r.url.contains("/status") {
+            json!({ "state": "pending", "statuses": [{ "context": "ratchet", "state": "pending" }] }).to_string()
+        } else {
+            "{}".into()
+        };
+        ratchet_http::Response { status: 200, body }
+    });
+    let launcher = move || {
+        let f: Serve = Arc::new(fake);
+        plugins(gh.clone(), refusing())
+            .serve("session", Arc::new(ratchet_session::serve))
+            .serve("fakeui", f)
+    };
+    let out = reviewer
+        .run_with(b, &["board", "data", "--json"], Box::new(launcher()))
+        .unwrap();
+    let board: Json = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    let notes = board["notes"].to_string();
+    let get = |id: &str| {
+        panel(&board, id)
+            .unwrap_or_else(|| panic!("no {id}: {notes}"))
+            .clone()
+    };
+
+    let findings = get("review.findings");
+    let f = &findings["items"][0];
+    assert_eq!(f["cells"]["summary"]["text"], "a check is missing");
+    assert_eq!(
+        f["tone"], "person",
+        "a blocking finding waits on a person: {f}"
+    );
+    assert!(!get("review.queue")["items"].as_array().unwrap().is_empty());
+
+    let claims = get("work.claims");
+    let c = &claims["items"][0];
+    assert_eq!(c["cells"]["machine"]["text"], "box-b");
+    assert_eq!(c["cells"]["state"]["text"], "holds");
+    assert_eq!(c["actions"][0]["action"], "release");
+
+    let pulls = get("github.pulls");
+    let pr = &pulls["items"][0];
+    assert_eq!(
+        pr["cells"]["pr"]["url"],
+        "https://forge.example/owner/name/pull/7"
+    );
+    assert_eq!(pr["cells"]["proposal"]["text"], p.as_str());
+    assert_eq!(pr["cells"]["statuses"]["text"], "ratchet pending");
+    assert_eq!(pr["people"], json!(["dev/a"]));
+
+    let issues = get("linear.issues");
+    assert_eq!(
+        issues["items"][0]["cells"]["issue"]["url"],
+        "https://tracker.example/team/issue/ENG-9"
+    );
+
+    let holds = get("session.holds");
+    assert_eq!(holds["items"][0]["detail"], "held: uncommitted work");
+    let argv = cli::board::panel::resolve(
+        &holds,
+        "release",
+        json!({ "session": "s-1" }).as_object().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(argv, ["session", "release", "s-1"]);
+    assert_eq!(
+        get("session.usage")["items"][0]["cells"]["input"]["text"],
+        "1200"
+    );
+    assert!(get("session.questions")["actions"]["answer"]["args"]["text"]["input"] == true);
+
+    // A claim given back from the board: through the core, as its own signer.
+    let claim = c["actions"][0]["values"]["claim"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let argv = cli::board::panel::resolve(
+        &claims,
+        "release",
+        json!({ "claim": claim }).as_object().unwrap(),
+    )
+    .unwrap();
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    reviewer.run_with(b, &args, Box::new(launcher())).unwrap();
+    let out = reviewer
+        .run_with(b, &["board", "data", "--json"], Box::new(launcher()))
+        .unwrap();
+    let board: Json = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    let c = &panel(&board, "work.claims").unwrap()["items"][0];
+    assert_eq!(c["cells"]["state"]["text"], "released");
+    assert!(c["actions"].as_array().unwrap().is_empty());
 }

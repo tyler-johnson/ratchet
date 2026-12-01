@@ -25,6 +25,7 @@ pub mod report;
 pub mod resources;
 pub mod rounds;
 pub mod runner;
+mod ui;
 pub mod values;
 pub mod worktree;
 
@@ -104,7 +105,7 @@ fn describe() -> Json {
             "session.answer".into(),
             "work.done".into(),
         ],
-        queries: vec!["capacity".into(), "roles".into()],
+        queries: vec!["capacity".into(), "roles".into(), "ui".into()],
     })
 }
 
@@ -123,6 +124,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 let role = s(&p.request, "/params/role").to_string();
                 Ok(json!({ "role": role, "agents": cfg.role(&role).agents() }))
             }
+            Some("ui") => ui::panels(p),
             _ => Ok(Json::Null),
         },
         "command" => {
