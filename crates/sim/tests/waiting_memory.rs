@@ -32,6 +32,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// The heap is counted for the whole process, so one test measures at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn ghost(n: u64) -> Digest {
     Digest::of("ghost", &n.to_be_bytes())
 }
@@ -91,8 +94,59 @@ fn fill(per: u64, total: usize) {
 
 #[test]
 fn memory_stays_under_the_charge() {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     fill(1_800, 8 << 20);
     fill(40, 4 << 20);
     fill(2, 2 << 20);
     fill(0, 2 << 20);
+}
+
+/// Round 2's F6: accounts of 2 KiB, each copy its own. The charge counts the account's length, and the kernel
+/// keeps each account once, with its copy.
+#[test]
+fn long_accounts_stay_under_the_charge() {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let all = vec![cap(("", ""), ("", ""))];
+    let a = share(&Signer::new(100).public(), all, true, None);
+    let genesis = Genesis::read(&sim::genesis(&[("a", a)])).unwrap();
+    let mut l = Ledger::new(genesis);
+    l.set_bounds(Bounds::default());
+    let lid = l.genesis().id;
+    let wires: Vec<Vec<u8>> = (0..2_000u64)
+        .map(|k| {
+            Draft {
+                ledger: lid,
+                kind: "note",
+                under: ghost(k),
+                seq: 0,
+                prev: None,
+                seen: vec![],
+                body: kernel::cbor::Value::Int(0),
+                time: 0,
+            }
+            .wire(&Signer::new(999))
+        })
+        .collect();
+    let accounts: Vec<Vec<u8>> = (0..2_000u64)
+        .map(|k| {
+            let mut v = vec![b'x'; 2_048];
+            v[..8].copy_from_slice(&k.to_be_bytes());
+            v
+        })
+        .collect();
+    let before = LIVE.load(Ordering::Relaxed);
+    for (w, acc) in wires.iter().zip(&accounts) {
+        assert!(matches!(l.offer(w, acc, 0), Offered::Waiting(_)));
+    }
+    let grew = (LIVE.load(Ordering::Relaxed) - before) as f64;
+    let charge = l.waiting_bytes() as f64;
+    eprintln!(
+        "2 KiB accounts: heap {grew}, charge {charge}, {:.2} of it",
+        grew / charge
+    );
+    assert!(grew <= charge, "heap {grew}, charge {charge}");
 }

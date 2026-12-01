@@ -27,9 +27,12 @@ PROMISES = {
     'P16': 'release takes out exactly what the test refuses',
     'P17': 'the same calls give the same answers',
     'P18': 'not kept for a bound only where keeping it would pass that bound, the first in order',
-    'P19': 'a copy is tried by drains at most five times while it waits',
+    'P19': 'a copy is tried by drains at most four times while it waits',
     'P20': 'after a drain a copy is signed exactly where its grant is held',
-    'P21': 'a move keeps every copy, its arrival, account, stamp, list and charge, in order',
+    'P21': 'a move keeps every copy, its arrival, account, stamp, list and charge, in order, the bytes here kept',
+    'P22': 'a move into a ledger that lacks an event the other holds is refused, moving nothing',
+    'P23': 'after a move each ledger gives arrivals no copy it holds has',
+    'P24': 'a precheck answers as trying would up to check 6, and admits nothing',
 }
 
 
@@ -148,7 +151,7 @@ def early_ok(L, c):
 
 def bound_due(K, c, account, lst):
     """The first bound keeping `c` would pass, from what waits, written apart from the model's."""
-    charge = c.size + 1024 + 160 * len(lst)
+    charge = c.size + len(account) + 1280 + 160 * len(lst)
     share = max(2, K.bounds['share'])
     same = [w for w in K.waiting if w.copy.body.id == c.body.id]
     mine = [w for w in K.waiting if w.account == account]
@@ -220,14 +223,23 @@ def one(rng, check, n, bounded):
         if rng.random() < 0.3:
             drain_step(K, check, E, kept, done)
             calls.append(('drain',))
+        if rng.random() < 0.08:
+            # The caller rebuilds its ledger and moves what waits: into one that holds the same, more, or less, with
+            # the same or tighter bounds, and where the same bytes may wait already.
+            kind = rng.choice(('same', 'tight', 'more', 'less', 'dup', 'ahead'))
+            data = move_data(rng, K, kind, E)
+            K, ok = do_move(K, kind, data, bounds, check, copies)
+            calls.append(('move', kind, data))
         if rng.random() < 0.05:
-            # The caller rebuilds its ledger and moves what waits.
-            K2 = M.Kernel(SEATS, bounds); K2.L = copying.deepcopy(K.L)
-            was = [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.charge) for w in K.listing()]
-            K2.move(K); K = K2
-            now = [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.charge) for w in K.listing()]
-            check('P21', was == now, (was, now))
-            calls.append(('move',))
+            # A precheck: what trying would say up to check 6; nothing admitted.
+            c2 = rng.choice(copies)
+            held = (len(K.L.events), len(K.L.grants))
+            p = K.precheck(c2)
+            t = copying.deepcopy(K.L).try_(c2)
+            want = t if t[0] in ('never', 'missing') else None
+            if t[0] in ('never',) and K.L.early(c2) is None: want = ('complete', c2.body.id)
+            if t[0] in ('admitted', 'held'): want = ('complete', c2.body.id)
+            check('P24', p == want and held == (len(K.L.events), len(K.L.grants)), (c2, p, t))
         if bounded and rng.random() < 0.1:
             cut = rng.randrange(step + 1)
             keep = lambda w, cut=cut: w.stamp >= cut
@@ -263,15 +275,13 @@ def one(rng, check, n, bounded):
     for call in calls:
         if call[0] == 'offer': K2.offer(byw[call[1]], call[2], call[3])
         elif call[0] == 'drain': K2.drain()
-        elif call[0] == 'move':
-            fresh = M.Kernel(SEATS, bounds); fresh.L = copying.deepcopy(K2.L); fresh.move(K2); K2 = fresh
+        elif call[0] == 'move': K2, _ = do_move(K2, call[1], call[2], bounds, None, copies)
         else: K2.release(lambda w, cut=call[1]: w.stamp >= cut)
     K3 = M.Kernel(SEATS, bounds)
     for call in calls:
         if call[0] == 'offer': K3.offer(byw[call[1]], call[2], call[3])
         elif call[0] == 'drain': K3.drain()
-        elif call[0] == 'move':
-            fresh = M.Kernel(SEATS, bounds); fresh.L = copying.deepcopy(K3.L); fresh.move(K3); K3 = fresh
+        elif call[0] == 'move': K3, _ = do_move(K3, call[1], call[2], bounds, None, copies)
         else: K3.release(lambda w, cut=call[1]: w.stamp >= cut)
     sig = lambda K: (K.L.order, [(w.copy.wire, w.arrival, sorted(w.list)) for w in K.listing()])
     check('P17', sig(K2) == sig(K3))
@@ -295,6 +305,70 @@ def one(rng, check, n, bounded):
                 check('P6', ra == rb, (c, ra, rb))
 
 
+def move_data(rng, K, kind, E):
+    """What a move of a kind needs, drawn: events to admit first, one to leave out, or bytes waiting already."""
+    if kind == 'more':
+        return [c.body.id for c in E.values() if c.body.id not in K.L.events][:rng.randrange(1, 4)]
+    if kind == 'less':
+        held = [x for x in K.L.order]
+        return rng.choice(held) if held else None
+    if kind == 'dup':
+        return rng.choice(K.listing()).copy.wire if K.waiting else None
+    return None
+
+
+def do_move(K, kind, data, bounds, check, copies):
+    """A rebuilt ledger takes K's waiting copies. Returns the kernel to go on with."""
+    tight = dict(bounds)
+    if kind == 'tight':
+        tight = {'copies': 1, 'share': 2, 'events': 2, 'bytes': 4000}
+    K2 = M.Kernel(SEATS, tight); K2.L = copying.deepcopy(K.L)
+    byw = {c.wire: c for c in copies}
+    byid = {c.body.id: c for c in copies}
+    if kind == 'more':
+        for x in data:
+            for c in copies:
+                if c.body.id == x: K2.L.try_(c)
+    if kind == 'less' and data is not None:
+        K2.L.events.pop(data, None); K2.L.grants.pop(data, None)
+        if data in K2.L.order: K2.L.order.remove(data)
+    if kind == 'ahead':
+        # This ledger kept and released copies before: its next arrival is ahead of the other's.
+        for j in range(K.next + 3):
+            K2.offer(M.Copy(M.Body('ahead-%d' % j, 'nobody-ahead', 0, None), 'x'), 'ahead%d' % j)
+        K2.release(lambda w: False)
+    if kind == 'dup' and data is not None:
+        K2.bounds = {'copies': M.NONE, 'share': 2, 'events': M.NONE, 'bytes': M.NONE}
+        K2.offer(byw[data], 'here', 0)
+        K2.bounds = tight
+    here = [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.charge) for w in K2.listing()]
+    was = [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.charge) for w in K.listing()]
+    source_next = K.next
+    own_next = K2.next
+    ok = K2.move(K)
+    if check is not None:
+        if kind == 'less' and data is not None:
+            now = [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.charge) for w in K.listing()]
+            check('P22', ok is False and now == was, (kind, ok))
+        else:
+            check('P22', ok is True, kind)
+            got = [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.charge) for w in K2.listing()]
+            if not here:
+                check('P21', got == was, (kind, was, got))
+            else:
+                hw = {h[0] for h in here}
+                rest = [x for x in was if x[0] not in hw]
+                want = here + [(x[0], here[-1][1] + 1 + i) + x[2:] for i, x in enumerate(rest)]
+                check('P21', got == want, (kind, want, got))
+            check('P23', K.next == source_next and K2.next >= own_next and
+                  all(w.arrival < K2.next for w in K2.waiting), kind)
+    if kind == 'less' and data is not None and not ok:
+        return K, ok
+    K2.bounds = dict(bounds)
+    K2.moved = True          # a move checks no bound, so what waits may be over one now
+    return K2, ok
+
+
 def drain_step(K, check, E, kept, done):
     want = drain_ref(K)
     arrivals = {w.copy.wire: (w.arrival, w.account, w.stamp, w.charge) for w in K.waiting}
@@ -302,7 +376,7 @@ def drain_step(K, check, E, kept, done):
     lists = sorted((w.copy.wire, sorted(w.list)) for w in K.waiting)
     check('P8', (admitted, [(w.copy.wire, r) for w, r in refused], lists) == want, (admitted, want))
     for w in K.waiting + [w for w, _ in refused]:
-        check('P19', getattr(w, 'tried', 0) <= 5, (w.copy, getattr(w, 'tried', 0)))
+        check('P19', getattr(w, 'tried', 0) <= 4, (w.copy, getattr(w, 'tried', 0)))
     for w in K.waiting:
         check('P20', w.signed == (w.copy.body.under in K.L.grants), w.copy)
     for w, r in refused:
@@ -320,6 +394,8 @@ def drain_step(K, check, E, kept, done):
 
 def bound_check(K, check):
     b = K.bounds
+    check('P7', len({w.copy.wire for w in K.waiting}) == len(K.waiting), 'the same bytes twice')
+    if getattr(K, 'moved', False): return
     share = max(2, b['share'])
     ids, accts, counts = {}, {}, {}
     for w in K.waiting:
@@ -374,7 +450,7 @@ def scenarios():
     K = k(); K.offer(M.Copy(x, 'k1'), 'p')
     out['A705'] = K.offer(M.Copy(M.Body('g', 'x', 0, None, ['ghost']), 'k1'), 'p') == ('never', 'grant')
     # A707
-    # Each copy waits for one reference: a charge of its size, 1,024 and 160. A share of 2 of 4,000: 2,000 an account.
+    # Each copy waits for one reference: a charge of its size, 1,280 and 160. A share of 2 of 4,000: 2,000 an account.
     K = k({'copies': 4, 'share': 2, 'events': 100, 'bytes': 4000})
     y1, y2 = M.Copy(M.Body('y1', 's0', 1, 'gh'), 'k0', 200), M.Copy(M.Body('y2', 's1', 1, 'gh'), 'k1', 100)
     y3 = M.Copy(M.Body('y3', 's1', 2, 'gh2'), 'k1', 50)
@@ -425,6 +501,42 @@ def scenarios():
     K.offer(M.Copy(chain[0], 'k0'), 'e'); K.tries = 0; ad, _ = K.drain()
     out['A717'] = len(ad) == 59 and K.tries == 59 and all(w.list == {'nobody-%s' % w.copy.body.id[1:]}
                                                          for w in K.waiting if w.copy.body.id.startswith('j'))
+    # A717, the tries bound reached: a verdict under a share, before its share, prev, proposal and what it names.
+    sh = M.Body('sh', 's0', 0, None, share='ks'); n1 = M.Body('n1', 'sh', 0, None)
+    cp = M.Body('cp', 's0', 1, 'sh', proposal='charter'); x3 = M.Body('x3', 's1', 0, None); x4 = M.Body('x4', 's1', 1, 'x3')
+    vv = M.Body('vv', 'sh', 1, 'n1', ['x3'], verdict=('cp', 'x4'))
+    K = k(); K.offer(M.Copy(vv, 'ks'), 'a')
+    w = K.waiting[0]
+    for b, key in ((sh, 'k0'), (n1, 'ks'), (cp, 'k0')):
+        K.offer(M.Copy(b, key), 'a'); K.drain()
+    K.offer(M.Copy(x3, 'k1'), 'a'); K.offer(M.Copy(x4, 'k1'), 'a'); ad, _ = K.drain()
+    out['A717'] = out['A717'] and ad == ['vv'] and w.tried == 4
+    # A726: a catch-up from one peer under a share of 8, the batch offered each after what it names: one pass.
+    H, last = [], {}
+    for i in range(300):
+        for me, other in (('s0', 's1'), ('s1', 's0')):
+            prev = last.get(me)
+            b = M.Body('%s-%05d' % (me, i), me, i, prev.id if prev else None, [last[other].id] if other in last else [])
+            last[me] = b; H.append(M.Copy(b, SEATS[me], 200))
+    K = k({'copies': 3, 'share': 8, 'events': 800, 'bytes': 512 << 20})
+    batch = sorted(H, key=lambda c: (c.body.under, c.body.seq))
+    for i in M.arrange(batch): K.offer(batch[i], 'peer')
+    K.drain()
+    out['A726'] = len(K.L.events) == 600 and not K.waiting
+    # A728: the same bytes wait in both ledgers at a move: the one here keeps waiting.
+    h = M.Copy(M.Body('h', 's0', 1, 'ghost-p'), 'k0')
+    new, old = k(), k(); new.offer(h, 'b'); old.offer(h, 'a'); ok = new.move(old)
+    new.release(lambda w: w.account != 'a'); r = new.offer(h, 'c')
+    out['A728'] = ok and [(w.copy.body.id, w.account) for w in new.listing()] == [('h', 'b')] and r[0] == 'waiting'
+    # A729: refused into a ledger that lacks an event; the other ledger's next arrival goes on from its own.
+    old = k(); old.offer(M.Copy(M.Body('p0', 's1', 0, None), 'k1'), 'a'); old.offer(h, 'a')
+    new = k(); r1 = new.move(old); w_before = [w.arrival for w in old.listing()]
+    new.L.try_(M.Copy(M.Body('p0', 's1', 0, None), 'k1')); r2 = new.move(old)
+    old.offer(M.Copy(M.Body('q', 's0', 1, 'ghost-q'), 'k0'), 'a')
+    out['A729'] = r1 is False and w_before == [0] and r2 is True and [w.arrival for w in old.listing()] == [1]
+    # A721: the charge is the bytes, the account's length, 1,280 and 160 for each reference.
+    K = k(); K.offer(M.Copy(M.Body('cg', 's0', 1, 'gx', ['gy']), 'k0', 300), 'account7')
+    out['A721'] = K.waiting[0].charge == 300 + len('account7') + 1280 + 160 * 2
     # A718: one account stops at its share; another's copies are still kept.
     K = k({'copies': 4, 'share': 4, 'events': 40, 'bytes': 10 ** 9})
     n = 0

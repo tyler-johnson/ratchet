@@ -705,8 +705,9 @@ impl Ledger {
         Ok((event, names))
     }
 
-    /// Checks 1 to 6 of §3 without admitting anything: the id once every reference is held, which isn't to
-    /// say the bytes are an event; or not an event, or missing, as trying would answer. For a caller that
+    /// Checks 1 to 6 of §3 without admitting anything: complete, the id, once nothing so far refuses the bytes
+    /// and every reference is held, which isn't to say they are an event, since checks 7 to 13 still run; or
+    /// not an event, or missing, as trying would answer. For a caller that
     /// wants to know whether bytes are worth keeping before it keeps them.
     pub fn precheck(&self, wire: &[u8]) -> Result<Digest, Refused> {
         self.early(wire).map(|(event, _)| event.id)
@@ -910,7 +911,8 @@ impl Ledger {
             .len()
             .saturating_mul(REFERENCE_CHARGE)
             .saturating_add(COPY_CHARGE)
-            .saturating_add(wire.len());
+            .saturating_add(wire.len())
+            .saturating_add(account.len());
         if let Some(bound) = self.pool.full(&event.id, account, charge) {
             return Offer::Unkept(bound, list);
         }
@@ -1011,16 +1013,27 @@ impl Ledger {
     }
 
     /// Moves every copy that waits in another ledger of the same genesis here, in its arrival order, with
-    /// its account, stamp, charge and list, checking no bound: for a caller that rebuilt its ledger. Where
-    /// none waits here, each keeps its arrival; otherwise they are numbered on from this ledger's. What is
-    /// held here and some list waits for is taken out of lists at the next drain. False, moving nothing, if
-    /// the genesis differs.
+    /// its account, stamp, charge and list, checking no bound: for a caller that rebuilt its ledger (§3,
+    /// Move). A copy whose bytes wait here already isn't moved. Where none waits here, each keeps its
+    /// arrival, and the next is the larger of the two ledgers' next; otherwise they are numbered on from
+    /// this ledger's. The other ledger's next arrival stays as it was. What is held here and some list waits
+    /// for is taken out of lists at the next drain. False, moving nothing, if the genesis differs or this
+    /// ledger lacks an event the other holds.
     pub fn take_waiting(&mut self, from: &mut Ledger) -> bool {
         if from.genesis.id != self.genesis.id {
             return false;
         }
-        let bounds = from.pool.bounds;
-        let pool = std::mem::replace(&mut from.pool, Pool::new(bounds));
+        // This ledger holds everything the other does, as one rebuilt from a store holding it does: else a
+        // list would lack what is held there and missing here.
+        if !from
+            .records
+            .iter()
+            .all(|r| self.index.contains_key(&r.event.id))
+        {
+            return false;
+        }
+        let emptied = from.pool.emptied();
+        let pool = std::mem::replace(&mut from.pool, emptied);
         self.pool.absorb(pool);
         for r in self.pool.references() {
             if self.index.contains_key(&r) || self.grants.contains_key(&r) {

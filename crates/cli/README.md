@@ -233,8 +233,10 @@ respond = 1
   nothing already held is replaced, bytes a grant held here didn't sign are never taken, and a forged copy of an
   event waiting beside the honest one can't keep the honest one out, nor stop the daemon asking peers for it: only a
   copy whose signature was checked counts as had. What waits is bounded in all (512 MiB of charge, 10,000 copies)
-  and for each member's key (an eighth of each), so one member can't fill the daemon for the rest; a reload of the
-  ledger moves what waits, oldest first. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
+  and for each member's seat, whatever keys it signs with (an eighth of each), so one member can't fill the daemon for
+  the rest; what would be admitted at once is never refused for them. A peer's batch is offered each item after what
+  it names, so a catch-up never waits. A reload of the ledger moves what waits, oldest first, and a charter block
+  held for a version this kernel lacks is kept in the store. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
   a list goes in parts, and one key may hold four connections. Each connection's writer has a queue of its own
   and says `ping` when quiet, so a peer that stops reading is dropped rather than holding the daemon up, and a
   daemon busy with a long hook keeps its peers.

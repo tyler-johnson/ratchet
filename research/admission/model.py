@@ -12,7 +12,7 @@ DEEP = ('lines', 'seat', 'honor', 'target', 'version', 'charter', 'held')
 BOUNDS = ('copies', 'share', 'events', 'bytes')
 NONE = float('inf')
 REFERENCE_CHARGE = 160
-COPY_CHARGE = 1024
+COPY_CHARGE = 1280
 
 
 class Body:
@@ -142,7 +142,7 @@ class Kernel:
             w.list = set(r[1]); w.signed = signed
             return ('waiting', r[1])
         if LEDGER in r[1]: return ('unkept', 'ledger', r[1])
-        charge = c.size + COPY_CHARGE + REFERENCE_CHARGE * len(r[1])
+        charge = c.size + len(account) + COPY_CHARGE + REFERENCE_CHARGE * len(r[1])
         bound = s.full(c, account, charge)
         if bound: return ('unkept', bound, r[1])
         s.waiting.append(W(c, account, stamp, s.next, r[1], signed, charge)); s.next += 1
@@ -186,9 +186,14 @@ class Kernel:
         return out
 
     def move(s, other):
-        """Takes another kernel's waiting copies, in arrival order, checking no bound."""
+        """Takes another kernel's waiting copies, in arrival order, checking no bound. Refused (False, nothing moved)
+        unless this ledger holds every event the other does. A copy whose bytes wait here already isn't moved. The
+        other keeps its next arrival."""
+        if not all(x in s.L.events for x in other.L.events): return False
         moved = sorted(other.waiting, key=lambda w: w.arrival)
         other.waiting = []
+        here = {w.copy.wire for w in s.waiting}
+        moved = [w for w in moved if w.copy.wire not in here]
         if not s.waiting:
             s.next = max(s.next, other.next)
             s.waiting = moved
@@ -196,8 +201,40 @@ class Kernel:
             for w in moved:
                 w.arrival = s.next; s.next += 1
                 s.waiting.append(w)
+        return True
+
+    def precheck(s, c):
+        """Checks 1 to 6, admitting nothing: ('never', reason), ('missing', list) or ('complete', id)."""
+        why = s.L.early(c)
+        if why: return ('never', why)
+        missing = sorted(x for x in s.L.references(c.body) if not s.L.held(x))
+        if missing: return ('missing', missing)
+        return ('complete', c.body.id)
 
     def listing(s): return sorted(s.waiting, key=lambda w: w.arrival)
+
+
+def arrange(copies):
+    """A batch's order: each after what it names in the batch, then by `under` and `seq`, then as given."""
+    ids = {}
+    for i, c in enumerate(copies): ids.setdefault(c.body.id, []).append(i)
+    names = lambda c: ({c.body.under} | set(c.body.refs) | ({c.body.prev} if c.body.prev is not None else set())
+                       | (set(c.body.verdict) if c.body.verdict else set()))
+    waits = [sum(1 for r in names(c) for j in ids.get(r, []) if j != i) for i, c in enumerate(copies)]
+    users = [[] for _ in copies]
+    for i, c in enumerate(copies):
+        for r in names(c):
+            for j in ids.get(r, []):
+                if j != i: users[j].append(i)
+    key = lambda i: (str(copies[i].body.under), copies[i].body.seq, i)
+    ready = sorted((i for i in range(len(copies)) if waits[i] == 0), key=key)
+    out = []
+    while ready:
+        i = ready.pop(0); out.append(i)
+        for u in users[i]:
+            waits[u] -= 1
+            if waits[u] == 0: ready.append(u); ready.sort(key=key)
+    return out + sorted((i for i in range(len(copies)) if i not in set(out)), key=key)
 
 
 def drain_draft1(K):

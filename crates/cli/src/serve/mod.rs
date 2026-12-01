@@ -59,15 +59,17 @@ const HELD_LIMIT: usize = 10_000;
 const HELD_FOR: Duration = Duration::from_secs(3600);
 /// Copies of one event kept waiting at once, as an honest one beside a forged one.
 const COPIES: usize = 3;
-/// What the kernel keeps waiting for the events it refers to, by the member key that sent it (formats §3,
-/// Waiting): one key holds at most its share, `PER_PEER` of the charge and an eighth of the copies; the
-/// oldest are kept, and what has waited `HELD_FOR` is released.
+/// What the kernel keeps waiting for the events it refers to, by the seat of the member key that sent it
+/// (formats §3, Waiting): one seat holds at most its share, `PER_PEER` of the charge and an eighth of the
+/// copies; the oldest are kept, and what has waited `HELD_FOR` is released.
 const WAITING: Bounds = Bounds {
     copies: COPIES,
     share: PENDING_LIMIT / PER_PEER,
     events: HELD_LIMIT,
     bytes: PENDING_LIMIT,
 };
+/// Charter blocks held for a version this kernel lacks that the daemon keeps in the store (P306).
+const HELD_BLOCKS: usize = 1_024;
 /// Connections from one member's key.
 const PER_KEY: usize = 4;
 /// Paths in one `list` message, and in all of a peer's list.
@@ -476,6 +478,8 @@ struct Daemon {
     next_merge: Instant,
     /// Whether a drain is due though nothing new came: the ledger was rebuilt under what waits.
     drain_due: bool,
+    /// Charter blocks held for a version kept in the store since the daemon started.
+    held_blocks: usize,
     refused: u64,
     refused_last: Option<String>,
     next_refusals: Instant,
@@ -634,6 +638,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         named: BTreeSet::new(),
         next_merge: now,
         drain_due: false,
+        held_blocks: 0,
         refused: 0,
         refused_last: None,
         next_refusals: now + REFUSALS_EVERY,
@@ -1014,11 +1019,21 @@ impl Daemon {
                 self.give(conn, &asked, false);
             }
             "items" => {
-                let from = self
+                let key = self
                     .conns
                     .get(&conn)
                     .map(|c| c.key.clone())
                     .unwrap_or_default();
+                // The account is the member's seat, not its key: a member mints keys with shares, and
+                // every key of one seat is one account (formats §3, Bounds; P316).
+                let from = self
+                    .local
+                    .members
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(key);
                 let items = msg
                     .get("items")
                     .and_then(Json::as_array)
@@ -1117,10 +1132,11 @@ impl Daemon {
     /// kept for.
     fn take(&mut self, path: &str, bytes: Vec<u8>, from: &str) -> bool {
         let n = bytes.len();
-        let waiting = self.ledger.as_ref().map_or(0, Ledger::waiting_bytes);
+        // Only what waits to be tried counts here, at most one merge's worth: what waits in the kernel has
+        // the kernel's bounds, so it never keeps out bytes that would be admitted at once (P316).
         if self.listing.contains_key(path)
             || n > ITEM_LIMIT
-            || self.pending.bytes + waiting + n > PENDING_LIMIT
+            || self.pending.bytes + n > PENDING_LIMIT
             || self.pending.by_peer.get(from).copied().unwrap_or(0) + n > PER_PEER
         {
             return false;
@@ -1294,7 +1310,21 @@ impl Daemon {
                 // still first; the next merge drains what the move made admissible.
                 s.ledger.set_bounds(WAITING);
                 if let Some(old) = self.ledger.as_mut() {
-                    s.ledger.take_waiting(old);
+                    if !s.ledger.take_waiting(old) {
+                        // The store lost an event this machine admitted (a keep that failed): what waits is
+                        // offered again at the next merge, oldest first.
+                        for w in old.release(|_| false) {
+                            let item = Item {
+                                bytes: w.wire,
+                                from: String::from_utf8_lossy(&w.account).into_owned(),
+                                since: w.stamp,
+                                signed: w.signed,
+                            };
+                            let path = store::event_path(&w.id);
+                            self.pending.events.entry(path).or_default().push(item);
+                        }
+                        self.pending.recount();
+                    }
                     self.drain_due = true;
                 }
                 let members = members_of(&s);
@@ -1330,12 +1360,16 @@ impl Daemon {
         for (path, copies) in std::mem::take(&mut self.pending.events) {
             trying.extend(copies.into_iter().map(|i| (path.clone(), i)));
         }
-        let order = |i: &Item| {
-            kernel::Event::open(&i.bytes)
-                .and_then(|(b, _)| kernel::Event::read(&b))
-                .map(|e| (e.under, e.seq))
-        };
-        trying.sort_by_cached_key(|(_, i)| (order(i), i.since));
+        // Each after what it names in the batch, then by chain, then the oldest first: a batch that holds all
+        // it names is admitted by its offers and never waits (P315).
+        trying.sort_by_key(|(_, i)| i.since);
+        let batch: Vec<&[u8]> = trying.iter().map(|(_, i)| i.bytes.as_slice()).collect();
+        let order = kernel::arrange(&batch);
+        let mut slots: Vec<Option<(String, Item)>> = trying.into_iter().map(Some).collect();
+        let trying: Vec<(String, Item)> = order
+            .into_iter()
+            .filter_map(|i| slots.get_mut(i).and_then(Option::take))
+            .collect();
         let mut done: BTreeSet<String> = self
             .listing
             .keys()
@@ -1345,18 +1379,35 @@ impl Daemon {
         // Admitted here, or before and not kept yet.
         let mut admitted: Vec<Digest> = Vec::new();
         let mut refused = 0usize;
-        for (_, item) in trying {
+        // Charter blocks held for a version this kernel lacks: kept in the store, as P306 asks, so peers aren't
+        // asked for them again; a kernel that has the version admits them.
+        let mut held: Vec<(String, Vec<u8>)> = Vec::new();
+        for (path, item) in trying {
             match ledger.offer(&item.bytes, item.from.as_bytes(), item.since) {
                 Offered::Admitted(id) => admitted.push(id),
                 // It waits in the kernel, or a bound keeps it out and a peer sends it again.
                 Offered::Waiting(_) | Offered::Unkept(..) => {}
+                Offered::Refused(kernel::Refused::Held(_)) => held.push((path, item.bytes)),
                 Offered::Refused(_) => refused += 1,
             }
         }
+        // Then a drain, so what waits is signed, or not, as the ledger now stands.
         let drained = ledger.drain();
         admitted.extend(drained.admitted);
-        refused += drained.refused.len();
+        for (copy, why) in drained.refused {
+            match why {
+                kernel::Refused::Held(_) => held.push((store::event_path(&copy.id), copy.wire)),
+                _ => refused += 1,
+            }
+        }
         let mut events: Vec<(String, Vec<u8>)> = Vec::new();
+        let room = HELD_BLOCKS.saturating_sub(self.held_blocks);
+        for (path, wire) in held.into_iter().take(room) {
+            if !self.listing.contains_key(&path) && done.insert(path.clone()) {
+                self.held_blocks += 1;
+                events.push((path, wire));
+            }
+        }
         for id in admitted {
             let path = store::event_path(&id);
             if let Some(wire) = ledger.wire(&id)

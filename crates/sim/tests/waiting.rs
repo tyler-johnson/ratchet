@@ -253,11 +253,11 @@ fn bounds_keep_the_oldest_and_say_which() {
     let y = b
         .draft(seat_b, 1, Some(ghost(1)), &[])
         .wire(&Signer::new(OTHER));
-    // Each waits for one reference: its charge is its length, 1,024 and 160. An account's share holds one, not
+    // Each waits for one reference: its charge is its length, its account's (1), 1,280 and 160. An account's share holds one, not
     // both.
     let (cx, cy) = (
-        x.len() + COPY_CHARGE + REFERENCE_CHARGE,
-        y.len() + COPY_CHARGE + REFERENCE_CHARGE,
+        x.len() + 1 + COPY_CHARGE + REFERENCE_CHARGE,
+        y.len() + 1 + COPY_CHARGE + REFERENCE_CHARGE,
     );
     let per = cx.max(cy) + 1;
     b.ledger.set_bounds(Bounds {
