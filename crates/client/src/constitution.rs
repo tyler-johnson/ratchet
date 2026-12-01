@@ -1,11 +1,11 @@
 //! `ratchet.toml`: a small constitution turned into a genesis (formats §9), the settings the core reads
 //! on every run, and each plugin's own section, passed to it as JSON. And the other way: what a genesis
-//! says, read back from its bytes.
+//! says, read back through the kernel.
 
 use crate::keys::{self, public_text};
 use crate::{Error, Result, hex, rules};
 use kernel::cbor::{self, Map, Value};
-use kernel::id::{Digest, ENTRY};
+use kernel::id::Digest;
 use kernel::scope::Range;
 use kernel::{Genesis, Manifest, Obligation, PublicKey, Root, Rule};
 use serde::Deserialize;
@@ -474,90 +474,60 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn read_cap(value: &Value) -> Option<CapInfo> {
-    let Value::Array(parts) = value else {
-        return None;
-    };
-    let b = |v: Option<&Value>| match v {
-        Some(Value::Bytes(b)) => Some(b.clone()),
-        _ => None,
-    };
-    let range =
-        |from: Option<&Value>, to: Option<&Value>| Range::new(b(from).unwrap_or_default(), b(to));
-    Some(CapInfo {
-        actions: range(parts.first(), parts.get(1))?,
-        commons: b(parts.get(2)),
-        names: range(parts.get(3), parts.get(4))?,
-    })
+/// The order of names in genesis's map: shorter first, then as bytes (formats §1).
+fn map_order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 impl Charter {
-    /// Reads a genesis back.
+    /// What a genesis says, as the kernel reads it: seats, rules, obligations and commons in the order its
+    /// map holds their entries.
     pub fn read(genesis: &Genesis) -> Result<Charter> {
-        let bad = || Error::new("genesis can't be read back");
-        let Value::Map(mut map) = cbor::decode(genesis.bytes()).map_err(|_| bad())? else {
-            return Err(bad());
-        };
-        let Some(Value::Map(entries)) = map.take(3) else {
-            return Err(bad());
-        };
-        let mut seats = Vec::new();
-        let mut rules_map = BTreeMap::new();
-        let mut obligations = Vec::new();
-        let mut commons = Vec::new();
-        let mut manifest = Manifest::new();
-        let ids: BTreeMap<Vec<u8>, Digest> = genesis.seats().into_iter().collect();
-        for (name, content) in entries.into_entries() {
-            let (Value::Bytes(name), Value::Bytes(content)) = (name, content) else {
-                return Err(bad());
+        let mut seats: Vec<(Vec<u8>, SeatInfo)> = Vec::new();
+        for (name, id) in genesis.seats() {
+            let seat = genesis
+                .seat(&name)
+                .ok_or_else(|| Error::new("genesis can't be read back"))?;
+            let info = SeatInfo {
+                name: text(&name),
+                id,
+                key: seat.key,
+                caps: seat.caps.iter().map(CapInfo::of).collect(),
+                may_share: seat.may_share,
             };
-            manifest = manifest.with(&name, Some(Digest::of(ENTRY, &content)));
-            let value = cbor::decode(&content).map_err(|_| bad())?;
-            if let Some(seat) = name.strip_prefix(b"seat/") {
-                let Value::Map(mut m) = value else {
-                    return Err(bad());
-                };
-                let key = match m.take(0) {
-                    Some(Value::Array(parts)) => match parts.as_slice() {
-                        [Value::Int(alg), Value::Bytes(public)] => {
-                            PublicKey::from_parts(*alg, public)
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                }
-                .ok_or_else(bad)?;
-                let caps = match m.take(1) {
-                    Some(Value::Array(caps)) => caps.iter().filter_map(read_cap).collect(),
-                    _ => Vec::new(),
-                };
-                let may_share = matches!(m.take(2), Some(Value::Bool(true)));
-                let id = *ids.get(seat).ok_or_else(bad)?;
-                seats.push(SeatInfo {
-                    name: text(seat),
-                    id,
-                    key,
-                    caps,
-                    may_share,
-                });
-            } else if let Some(c) = name.strip_prefix(b"rule/") {
-                if let Some(rule) = Rule::read(value) {
-                    rules_map.insert(text(c), rule);
-                }
-            } else if let Some(o) = name.strip_prefix(b"oblige/") {
-                if let Some(ob) = Obligation::read(value) {
-                    obligations.push((text(o), ob));
-                }
-            } else if let Some(c) = name.strip_prefix(b"commons/") {
-                commons.push(text(c));
-            }
+            seats.push(([b"seat/", name.as_slice()].concat(), info));
         }
+        seats.sort_by(|(a, _), (b, _)| map_order(a, b));
+        let rules = genesis
+            .rules()
+            .iter()
+            .map(|(commons, rule)| (text(commons), rule.clone()))
+            .collect();
+        let mut obligations: Vec<(&Vec<u8>, &Obligation)> = genesis.obligations().iter().collect();
+        obligations.sort_by(|(a, _), (b, _)| map_order(a, b));
+        let mut commons: Vec<Vec<u8>> = genesis
+            .commons()
+            .iter()
+            .map(|c| [b"commons/", c.as_slice()].concat())
+            .collect();
+        commons.sort_by(|a, b| map_order(a, b));
         Ok(Charter {
-            seats,
-            rules: rules_map,
-            obligations,
-            commons,
-            manifest,
+            seats: seats.into_iter().map(|(_, s)| s).collect(),
+            rules,
+            obligations: obligations
+                .into_iter()
+                .map(|(name, o)| {
+                    (
+                        text(name.strip_prefix(b"oblige/").unwrap_or(name)),
+                        o.clone(),
+                    )
+                })
+                .collect(),
+            commons: commons
+                .iter()
+                .map(|c| text(c.strip_prefix(b"commons/").unwrap_or(c)))
+                .collect(),
+            manifest: genesis.manifest().clone(),
         })
     }
 

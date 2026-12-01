@@ -14,6 +14,7 @@ use crate::manifest::Manifest;
 use crate::rule::{Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
 use crate::view::{Chain, Kind, Mode, View};
+use crate::waiting::{Bounds, Drained, Offered as Offer, Pool, Unkept, Waiting};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -343,6 +344,31 @@ pub struct Ledger {
     /// Evidence whose own line differs bare: the commons other than the charter whose block, not
     /// genesis, its `at` names isn't one bare in its own reach (judging §4).
     pub(crate) unbare: BTreeMap<usize, BTreeSet<Vec<u8>>>,
+    /// Copies that wait for what they refer to (§3, Waiting). Nothing in it is an event, or changes what is.
+    pool: Pool,
+}
+
+/// A grant as the kernel reads it: a seat, or a share (§4, §9 Reading grants).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Granted {
+    /// The key that signs under it.
+    pub key: PublicKey,
+    /// What it may do, as granted.
+    pub caps: Vec<Cap>,
+    /// Whether it may make shares.
+    pub may_share: bool,
+    /// A share's `max-events` ending.
+    pub max_events: Option<u64>,
+    /// A share's block endings: a commons and a height.
+    pub at_blocks: Vec<(Vec<u8>, u64)>,
+    /// The seat it is or is under.
+    pub seat: Digest,
+    /// That seat's name.
+    pub seat_name: Vec<u8>,
+    /// The seat, then each share down to this one.
+    pub path: Vec<Digest>,
+    /// Whether each share on the path lies within the grant above it.
+    pub sound: bool,
 }
 
 impl Ledger {
@@ -394,6 +420,7 @@ impl Ledger {
             bare_valid: BTreeMap::new(),
             bare_reports: BTreeMap::new(),
             unbare: BTreeMap::new(),
+            pool: Pool::new(Bounds::default()),
             genesis: genesis.clone(),
         };
         let mut first = Charter {
@@ -631,7 +658,9 @@ impl Ledger {
     /// Admits an event from the wire. Admitting one twice changes nothing.
     ///
     /// Whether bytes are an event depends only on them and on what they refer to, never on what else is
-    /// held or when they came.
+    /// held or when they came. The checks run in §3's order (Trying bytes), so what the bytes, their grant
+    /// and their `prev` show is said before anything is called missing, and the answer depends only on the
+    /// bytes and which of their references are held. It keeps nothing that is missing: see [`Ledger::offer`].
     pub fn admit(&mut self, wire: &[u8]) -> Result<Digest, Refused> {
         let never = |why| Err(Refused::NotAnEvent(why));
         let Some((bytes, signature)) = Event::open(wire) else {
@@ -655,21 +684,30 @@ impl Ledger {
         if !names_ledger_elsewhere(&event, &self.genesis.id) {
             names.remove(&self.genesis.id);
         }
+        // Checks 3 to 5: as far as `under` and `prev` are held, before anything is called missing.
         let known = |id: &Digest| self.index.contains_key(id) || self.grants.contains_key(id);
+        let grant = self.grants.get(&event.under);
+        if grant.is_none() && self.index.contains_key(&event.under) {
+            return never(Why::Grant);
+        }
+        if event.prev.is_none() != (event.seq == 0) {
+            return never(Why::Chain);
+        }
+        let prev = event.prev.and_then(|id| self.position(&id));
+        if event.prev.as_ref().is_some_and(known) && !self.follows(&event, prev) {
+            return never(Why::Chain);
+        }
+        if grant.is_some_and(|grant| !grant.key.verify(EVENT, &bytes, &signature)) {
+            return never(Why::Signature);
+        }
         let missing: Vec<Digest> = names.iter().filter(|id| !known(id)).copied().collect();
         if !missing.is_empty() {
             return Err(Refused::Missing(missing));
         }
-        let Some(grant) = self.grants.get(&event.under) else {
+        // `under` is a reference, so it is held: a grant, by check 3.
+        let Some(grant) = grant else {
             return never(Why::Grant);
         };
-        let prev = event.prev.and_then(|id| self.position(&id));
-        if !self.follows(&event, prev) {
-            return never(Why::Chain);
-        }
-        if !grant.key.verify(EVENT, &bytes, &signature) {
-            return never(Why::Signature);
-        }
         let id = event.id;
         if self.index.contains_key(&id) {
             return Ok(id);
@@ -817,6 +855,162 @@ impl Ledger {
             _ => {}
         }
         Ok(id)
+    }
+
+    /// Offers bytes (§3, Waiting): tries them, and keeps a copy that is missing something, for an account
+    /// the caller names and with a stamp the kernel never reads. It doesn't drain.
+    pub fn offer(&mut self, wire: &[u8], account: &[u8], stamp: u64) -> Offer {
+        let opened =
+            Event::open(wire).map(|(body, signature)| (Digest::of(EVENT, &body), signature));
+        let same = opened.and_then(|(id, signature)| self.pool.same(&id, &signature));
+        match self.admit(wire) {
+            Err(Refused::Missing(list)) => {
+                let Some((id, signature)) = opened else {
+                    return Offer::Refused(Refused::NotAnEvent(Why::Bytes));
+                };
+                if let Some((copy, signature)) = same.and_then(|a| self.pool.take(a)) {
+                    self.pool.again(copy, signature, list.clone());
+                    return Offer::Waiting(list);
+                }
+                if list.contains(&self.genesis.id) {
+                    return Offer::Unkept(Unkept::Ledger, list);
+                }
+                if let Some(bound) = self.pool.full(&id, account, wire.len()) {
+                    return Offer::Unkept(bound, list);
+                }
+                let copy = Waiting {
+                    id,
+                    wire: wire.to_vec(),
+                    account: account.to_vec(),
+                    stamp,
+                    arrival: 0,
+                    list: list.clone(),
+                };
+                self.pool.put(copy, signature);
+                Offer::Waiting(list)
+            }
+            answer => {
+                if let Some(a) = same {
+                    self.pool.take(a);
+                }
+                match answer {
+                    Ok(id) => Offer::Admitted(id),
+                    Err(refused) => Offer::Refused(refused),
+                }
+            }
+        }
+    }
+
+    /// Admits what waits and can be, and refuses what now can be (§3, Waiting): again and again, of the
+    /// copies whose list holds something held now, the one of lowest arrival is tried.
+    pub fn drain(&mut self) -> Drained {
+        let mut out = Drained::default();
+        let mut ready: BTreeSet<u64> = BTreeSet::new();
+        for (r, arrivals) in &self.pool.by_ref {
+            if self.index.contains_key(r) || self.grants.contains_key(r) {
+                ready.extend(arrivals);
+            }
+        }
+        while let Some(arrival) = ready.pop_first() {
+            let Some((copy, signature)) = self.pool.take(arrival) else {
+                continue;
+            };
+            let was = self.index.contains_key(&copy.id);
+            let from = self.records.len();
+            match self.admit(&copy.wire) {
+                Ok(id) => {
+                    if !was {
+                        out.admitted.push(id);
+                    }
+                }
+                Err(Refused::Missing(list)) => self.pool.again(copy, signature, list),
+                Err(refused) => out.refused.push((copy, refused)),
+            }
+            for at in from..self.records.len() {
+                for held in self.made_held(at) {
+                    ready.extend(self.pool.by_ref.get(&held).into_iter().flatten());
+                }
+            }
+        }
+        out
+    }
+
+    /// What admitting the event at a place made held: it, and the seats a charter block set.
+    fn made_held(&self, at: usize) -> Vec<Digest> {
+        let Some(record) = self.record(at) else {
+            return Vec::new();
+        };
+        let id = record.event.id;
+        let mut out = vec![id];
+        if let Some(charter) = self.charter_of.get(&at).and_then(|c| self.charter(*c)) {
+            out.extend(
+                charter_seats(self, charter, at)
+                    .into_iter()
+                    .map(|(name, _)| seat_id(&id, &name)),
+            );
+        }
+        out
+    }
+
+    /// Takes out every copy that waits for which `keep` is false, and gives them back, by arrival.
+    pub fn release(&mut self, mut keep: impl FnMut(&Waiting) -> bool) -> Vec<Waiting> {
+        let out: Vec<u64> = self
+            .pool
+            .arrivals()
+            .into_iter()
+            .filter(|a| self.pool.get(*a).is_some_and(|w| !keep(w)))
+            .collect();
+        out.into_iter()
+            .filter_map(|a| self.pool.take(a).map(|(copy, _)| copy))
+            .collect()
+    }
+
+    /// The copies that wait, by arrival.
+    pub fn waiting(&self) -> impl Iterator<Item = &Waiting> {
+        self.pool.iter()
+    }
+
+    /// The copies of one id that wait.
+    pub fn waiting_of(&self, id: &Digest) -> impl Iterator<Item = &Waiting> {
+        self.pool.of(id)
+    }
+
+    /// The bytes of every copy that waits.
+    pub fn waiting_bytes(&self) -> usize {
+        self.pool.bytes()
+    }
+
+    /// The bounds on what waits.
+    pub fn bounds(&self) -> Bounds {
+        self.pool.bounds
+    }
+
+    /// Sets the bounds on what waits. Lowering one puts nothing out.
+    pub fn set_bounds(&mut self, bounds: Bounds) {
+        self.pool.bounds = bounds;
+    }
+
+    /// A grant this ledger holds, a seat or a share, as the kernel reads it.
+    pub fn grant(&self, id: &Digest) -> Option<Granted> {
+        let grant = self.grants.get(id)?;
+        Some(Granted {
+            key: grant.key,
+            caps: grant.caps.clone(),
+            may_share: grant.may_share,
+            max_events: grant.max_events,
+            at_blocks: grant.at_blocks.clone(),
+            seat: grant.path.first().copied().unwrap_or(*id),
+            seat_name: grant.seat_name.clone(),
+            path: grant.path.clone(),
+            sound: grant.sound,
+        })
+    }
+
+    /// An event's bytes as admitted, with the signature it was found with.
+    pub fn wire(&self, id: &Digest) -> Option<&[u8]> {
+        self.position(id)
+            .and_then(|at| self.records.get(at))
+            .map(|r| r.wire.as_slice())
     }
 
     /// Whether an event is next after the one it names in its own chain, or starts it.

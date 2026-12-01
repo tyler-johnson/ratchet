@@ -13,7 +13,7 @@ use client::summary::Summary;
 use client::{Error, Result, hex};
 use kernel::cbor::Value;
 use kernel::proof::{self, Checker, Outcome as Checked, Question, Said, Side};
-use kernel::{Digest, Genesis, Root};
+use kernel::{Digest, Genesis, NotGenesis, Root};
 use serde_json::{Value as Json, json};
 use std::path::Path;
 
@@ -217,38 +217,49 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 
 // ---- init
 
-fn explain_refused(toml: &Toml) -> String {
-    let mut why = vec![
-        "the kernel refuses this genesis: it couldn't be adopted (judging §7). Common reasons:"
-            .to_string(),
-    ];
-    for (name, ob) in toml
-        .obligation
-        .iter()
-        .filter(|(_, o)| o.commons == "charter")
-    {
-        let waivers = toml
-            .seat
-            .iter()
-            .filter(|s| {
-                s.caps
-                    .iter()
-                    .any(|c| c.starts_with("rule/waive charter") || c.starts_with("rule/* "))
-            })
-            .count();
-        if waivers < 2 {
-            why.push(format!(
-                "  - obligation `{name}` on {}: {waivers} seat(s) may waive it; it takes two",
-                ob.commons
-            ));
+/// The kernel's reason a genesis isn't one (formats §9), said for whoever wrote `ratchet.toml`.
+fn explain_refused(why: &NotGenesis) -> String {
+    let entry = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
+    let adopted = |what: String| format!("it couldn't be adopted (judging §7): {what}");
+    let what = match why {
+        NotGenesis::Bytes => "its bytes aren't one encoding of a genesis".to_string(),
+        NotGenesis::Parent => "it names a parent ledger, and forks aren't built yet".to_string(),
+        NotGenesis::Protocol => "its protocol isn't 1".to_string(),
+        NotGenesis::Hash => "its hash isn't 1, SHA-256".to_string(),
+        NotGenesis::Versions => {
+            "its kernel versions must be at least one, rising, each above 0".to_string()
         }
-    }
-    why.push("  - some seat must hold `order charter` and `propose charter`, and the charter's rule must be able to open".into());
-    why.push(
-        "  - every seat that votes or gives evidence must reach a root: leave `root` unset or true"
-            .into(),
-    );
-    why.join("\n")
+        NotGenesis::Nonce => "its nonce is shorter than 16 bytes".to_string(),
+        NotGenesis::Entry(n) => format!("the entry `{}` doesn't read", entry(n)),
+        NotGenesis::Ended(n) => format!(
+            "the entry `{}` ends a seat, and nothing has ended yet",
+            entry(n)
+        ),
+        NotGenesis::Kernel => "its `kernel` entry names a version it doesn't list".to_string(),
+        NotGenesis::Root(n) => adopted(format!("`{}` names no seat", entry(n))),
+        NotGenesis::Reads(n) => adopted(format!(
+            "`{}` reads a commons the constitution doesn't have",
+            entry(n)
+        )),
+        NotGenesis::Rule => adopted("there is no rule for the charter: set `[charter] rule`".into()),
+        NotGenesis::Order => adopted(
+            "no seat holds `order charter` on every name of the charter, so nobody could make a charter block"
+                .into(),
+        ),
+        NotGenesis::Propose => adopted(
+            "no seat holds `propose charter` on every name of the charter, so nobody could amend it".into(),
+        ),
+        NotGenesis::Waive(n) => adopted(format!(
+            "obligation `{}` is on the charter, and fewer than two seats may waive it (`rule/waive charter`); it takes two",
+            entry(n)
+        )),
+        NotGenesis::Open => adopted(
+            "the charter's rule could open no change: some seat must be able to propose and the rule be met by \
+             seats that may rule, each reaching a root (leave `root` unset or true)"
+                .into(),
+        ),
+    };
+    format!("the kernel refuses this genesis ({}): {what}", why.name())
 }
 
 fn nonce() -> Result<String> {
@@ -297,7 +308,7 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
     }
     let mut core = Core::open(ctx, &a)?;
     let (bytes, questions) = core.toml.genesis()?;
-    let genesis = Genesis::read(&bytes).ok_or_else(|| Error::new(explain_refused(&core.toml)))?;
+    let genesis = Genesis::parse(&bytes).map_err(|why| Error::new(explain_refused(&why)))?;
     if let Some(head) = core.store.local()? {
         let state = State::load(&core.store, Some(&head))?;
         if state.genesis.id == genesis.id {

@@ -460,3 +460,20 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A415 | Main needs one approval and `none(approve, s1, apart subjects)`; nobody can set rulings aside | s0 needed and alone, exact; s1 a veto: off the charter nothing is bundled, so nothing spares s1 (P194, P195) |
 | A416 | The charter's rule is A415's main | s1 is neither a veto of a note nor unsure: with s1's approval made, a change that bundles s1's rotation still lands, as replayed (P195) |
 | A417 | Main is unanimity over `a` to `d`; q, a silent root, vouched for c, and o, who orders and approves the charter, then landed a charter block that saw it | a alone can't: every block cites the charter line's last block, which reaches q's vouch, though no chain of a's does; a and c can, as replayed: fewest 2, both needed (P197) |
+| A700 | Bytes under a held seat, signed by another key, naming an event nobody holds | Not an event, `signature`, at once: never missing, never kept (P300) |
+| A701 | The same bytes signed by the seat's key, offered | Waiting for that event; once it is offered, drain admits them |
+| A702 | An honest copy and a forged copy of one event under a share nobody holds, offered in either order | Both wait. Once the share is offered, drain refuses the forged copy `signature` and admits the honest one, whichever came first (P302) |
+| A703 | Bytes under a held seat with a null `prev` and `seq` 3, or a `prev` and `seq` 0, naming an event nobody holds | `chain` at once |
+| A704 | Bytes whose held `prev` is on another grant's chain, with a bad signature and a `seen` nobody holds | `chain` where the grant and `prev` are held; `signature` where only the grant is; missing where neither is. Never admitted, at any kernel (P301) |
+| A705 | Bytes whose `under` is a held proposal, naming an event nobody holds | `grant` at once |
+| A706 | Every reference held, for every refusal of the kernel's own tests and the model's worlds | The reason draft 11's kernel gave |
+| A707 | An account at its bound offers another copy | Not kept, `account`; another account's copy of the same bytes is kept; once the first account's copies are released, its copy is kept (P303) |
+| A708 | A chain of 50 events offered last first, then its first | Each waits; one drain admits all 50, in the chain's order (P304) |
+| A709 | A copy whose `seen` names the ledger id | Not kept, `ledger` (P305) |
+| A710 | A charter block that a kernel lacking its version holds, offered | Held for that version; nothing waits (P306) |
+| A711 | A charter verdict whose proposal nobody holds, offered | Waits for the proposal; when it arrives, drain tries the verdict, which waits again for its `at`; when that arrives, drain admits it |
+| A712 | The same calls, with the same bounds, on two kernels | The same answers, the same copies waiting with the same arrivals, and the same events admitted in the same order |
+| A713 | A genesis with a charter obligation only one seat may waive; one with a 4; one with an 8-byte nonce and protocol 2 | `waive` naming the entry; `parent`; `protocol` (P308) |
+| A714 | The client's seats, keys and capabilities, read through the kernel | What its own decoding of genesis gave (P309) |
+| A715 | A forged copy under a share nobody holds that also names an event nobody holds; then the share is offered and drained | Refused `signature` by that drain, though the other event never arrives (P304) |
+| A716 | The same bytes offered again, by another account, once what they named arrived through admit | Admitted by the offer, and the waiting copy taken out |
