@@ -695,6 +695,11 @@ branch = "main"
 # Every obligation met, one approval from a member other than the author, and no member's veto.
 # An agent working under a member's grant is that member's voice, so the grantor is the author too.
 rule = "all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]"
+# A proposal lands onto a head that moved since it was made where no file it changes moved there, and
+# its decision is open on the tree that makes; `fast_forward_only = true` keeps to the block it was based
+# on. `check_after_land` runs an obligation's command on that tree once it lands, and records the outcome.
+# fast_forward_only = false
+# check_after_land = "tests"
 
 [charter]
 rule = "all[count(approve, dev/*, 2), none(veto, dev/*)]"
