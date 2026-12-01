@@ -1,11 +1,13 @@
 # Formats
 
-Status: draft 11. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 12. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
 slices always inline, and which events a body names (section 3); and a charter verdict's `at` that is the ledger id,
-which is no reference (section 6).
+which is no reference (section 6). Draft 12 changes no bytes and nothing about what is an event: it fixes the order
+in which a kernel finds that bytes aren't one, and the reason it gives (section 3, Trying bytes); what a kernel keeps
+while bytes wait for what they refer to, and its bounds (section 3, Waiting); and why a genesis isn't one (section 9).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -101,9 +103,89 @@ kept and have no effect.
 7. A charter block is valid ([blocks](blocks.md) §3).
 
 Anything else isn't an event, and **neither is whatever cites it.** A kernel holds bytes with a missing
-reference until it arrives, and a charter block that fails only for want of a judgment under a kernel version
+reference until it arrives (Waiting, below), and a charter block that fails only for want of a judgment under a kernel version
 it doesn't implement ([verdicts](verdicts.md) §2). The other failures are final. None of this depends on what else is held, so
 kernels can't disagree about it.
+
+**Trying bytes.** A kernel tries bytes against what it holds: the events it has admitted, and the seats of genesis and
+of the charter blocks among them. A reference is **held** if it is one of those. The references are those of
+[proofs](proofs.md) §8 step 6: `under`, `prev`, `seen`, every event the body names, and a charter verdict's `at`, which
+is one only once its proposal is held and is a charter proposal; the ledger id is none where an `at`, a base or a
+charter block's `prev` names it, and anywhere else it is one that is never held. Trying gives one of four answers:
+**admitted**, **missing** with a list, **not an event** with one reason, or **held for a version** with the version.
+The checks run in this order, and the first that fails gives the answer:
+
+| # | Check | Needs held | Fails as |
+| --- | --- | --- | --- |
+| 1 | The bytes are `[1, body, signature]` and the body is the one encoding of an event: rule 1 but the ledger | Nothing | `bytes` |
+| 2 | Its `ledger` is this ledger's id | Nothing | `ledger` |
+| 3 | `under` is a grant (rule 3). Checked only if `under` is held; a held id that is an event but not a share is no grant | `under` | `grant` |
+| 4 | `prev` is null and `seq` is 0, or `prev` isn't null and `seq` isn't 0. If `prev` is held, it is an event under the same grant at `seq - 1` (rule 4); a held `prev` that is a seat fails | `prev`, for its second half | `chain` |
+| 5 | The grant's key signed the bytes (rule 3). Checked only if `under` is held, and is a grant by 3 | `under` | `signature` |
+| 6 | Every reference is held (rule 2) | | **missing**, listing every reference not held, rising, as byte strings, none twice |
+| 7 | An event already held, the same id, is **admitted** again and nothing changes | All | |
+| 8 | Its reach holds one line of charter blocks (rule 5) | All | `lines` |
+| 9 | If it is under a seat a charter block made, that block is in its reach (rule 5) | All | `seat` |
+| 10 | An `unshare` names, for each chain, an event on that chain (rule 6) | All | `honor` |
+| 11 | What a ruling, obligation, vouch or verdict names is the kind section 6 says | All | `target` |
+| 12 | Evidence's version can be made, and each slice's root is that version's (section 8) | All | `version` |
+| 13 | A charter block is valid (rule 7, [blocks](blocks.md) §3): otherwise `charter`, or **held for a version** where it fails only for want of a judgment under a version the kernel doesn't implement | All | `charter` |
+
+Then it is **admitted**. So:
+
+- **The answer depends only on the bytes and on which of their references are held**, and what those are: never on the
+  order anything came, or on anything else held. Two kernels holding the same references give the same answer, the
+  same reason or the same list.
+- **Not an event is final.** Checks 1 to 5 read only the bytes and what can't change once held: a grant's key, an
+  event's grant and place. Checks 8 to 13 run only once every reference is held. The reason can differ with what is
+  held: bytes with a bad signature and a `prev` on another chain are `signature` to a kernel that holds their grant but
+  not their `prev`, and `chain` to one that holds both. Never between not an event and another answer.
+- **Missing only where nothing held already refuses them.** So bytes under a held grant whose key didn't sign them are
+  `signature`, whatever they name: anyone can make bytes that name what nobody holds, and only a grant's key can make
+  them wait. Bytes under a grant that isn't held can't be checked further, and wait.
+- **With every reference held, the order is draft 11's kernel's,** so the reason is too. Only bytes with a missing
+  reference may now be refused before they are missing.
+
+**Waiting.** A kernel keeps bytes that are missing something, with bounds the caller sets, so a caller never retries
+admission itself. What waits is a **copy**: exact bytes, since two copies of one id can differ in their signature. A
+copy waits with its id; its **account**, bytes the caller names it by, as the peer that sent it, which the kernel only
+compares; its **stamp**, a number the caller gives, which the kernel never reads, for the caller's own expiry; its
+**arrival**, a number the kernel gives, one more than the last it gave; and its **list**, what trying it last found
+missing. What waits changes no answer of trying, and nothing about what is an event.
+
+- **Offer** (bytes, account, stamp) tries the bytes. Admitted, not an event and held for a version are answered as
+  trying answers them, and nothing waits: the same bytes, if they waited, are taken out, and a charter block held for a
+  version is the caller's to keep, since nothing this kernel admits can change it. Missing is answered **waiting**,
+  with the list, and the copy waits, unless:
+  - the same bytes wait already: they keep waiting with the new list, and their account, stamp and arrival stay;
+  - the list holds the ledger id, which no event is: **not kept**, `ledger`;
+  - keeping it would pass a bound: **not kept**, naming the first of `copies`, `account`, `events`, `bytes` it would
+    pass.
+
+  Nothing that waits is put out to make room for it: the oldest are kept. Offering doesn't drain.
+- **Drain** admits what can be, and refuses what now can be. Again and again, of the copies that wait whose list
+  holds a reference that is held now, it takes the one of lowest arrival out and tries it. Admitted: its id joins the
+  ids admitted, in order, unless the event was held already, when the copy is dropped. Missing: it waits again with
+  its new list, keeping its account, stamp and arrival, and no bound is checked (a list can grow: a charter verdict's
+  `at` becomes a reference once its proposal is held). Not an event, or held for a version: it joins the copies
+  refused, with its answer. Drain ends when no list holds a reference that is held, and answers with the ids admitted
+  and the copies refused. After it, each copy that waits would be found missing exactly its list.
+- **Release** (a test) takes out every copy that waits for which the caller's test is false, and gives them back.
+  How long a copy may wait is the caller's: a kernel has no clock.
+- **Waiting** lists the copies that wait, by arrival, each with its id, bytes, account, stamp, arrival and list.
+- **Bounds** are four numbers: `copies`, of one id; `account`, the bytes of one account's copies; `events`, the copies
+  that wait; and `bytes`, theirs in all. A copy's bytes are its length as offered. The caller sets them when it makes
+  the ledger, and may change them at any time; lowering one puts nothing out, and refuses new copies until what waits
+  is under it. Any may be none, for a caller that holds everything it offers already, as a reader of its own store.
+  Without the caller's, a kernel's are 4 copies, 16 MiB an account, 100,000 copies and 64 MiB in all.
+- **Copies of one id.** A copy under a grant that isn't held may be forged; up to `copies` copies of one id wait,
+  whoever sent them, and once the grant is held drain tries each: the forged ones are `signature` then, whatever
+  else they wait for, and the first honest one is admitted once all it names is held, whichever came first. A caller that sends copies again on its own schedule, as peers do, recovers
+  the rest.
+- **Trying alone keeps nothing.** A kernel's admit tries, and neither keeps a copy nor drains.
+
+Given the same bounds and the same calls in the same order, two kernels give the same answers, keep the same copies
+with the same arrivals, and admit the same events in the same order.
 
 Rule 4 is what makes equivocation visible. With gaps allowed, one chain could have two branches and no two
 events at one `seq`, and a share with a `max-events` ending could count backwards forever.
@@ -319,6 +401,39 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
   history. Evidence from them counts only as the new charter says. Equivocation is judged per ledger.
   Not built yet: a genesis with a parent is refused.
 
+**Why a genesis isn't one.** Reading genesis bytes gives a genesis, or one reason. The checks run in this order, and
+the first that fails gives it; an entry's name comes with the reasons that name one, and of several entries that would
+fail one check, the one whose name is lowest as a byte string (section 8's lowest id compares the same way):
+
+| # | Fails as | When |
+| --- | --- | --- |
+| 1 | `bytes` | Not one strict encoding of a map whose 0 and 1 are integers, 2 a list of uints, 3 a map of byte strings to byte strings, 5, if present, a digest, and 6 bytes; or with a key other than 0 to 6 |
+| 2 | `parent` | It has a 4, of any value: a fork, not built yet |
+| 3 | `protocol` | 0 isn't 1 |
+| 4 | `hash` | 1 isn't 1 |
+| 5 | `versions` | 2 is empty, not rising, has one twice, or starts at 0 |
+| 6 | `nonce` | 6 is shorter than 16 bytes |
+| 7 | `entry`, a name | An entry whose name the kernel reads doesn't read (section 5) |
+| 8 | `ended`, a name | An `ended/` entry |
+| 9 | `kernel` | The `kernel` entry names a version 2 doesn't list |
+| 10 | `root`, a name | A `root/` entry with no seat at its name |
+| 11 | `reads`, a name | An `oblige/` entry that reads a commons other than `charter` the entries don't have |
+| 12 | `rule` | Unless `sealed` is an entry: there is no `rule/charter` |
+| 13 | `order` | Unless sealed: no seat holds `order` on every name of the charter in one capability |
+| 14 | `propose` | Unless sealed: no seat holds `propose` likewise |
+| 15 | `waive`, a name | Unless sealed: an `oblige/` entry on the charter that fewer than two voices may waive ([judging](judging.md) §7) |
+| 16 | `open` | Unless sealed: the charter's rule could open no change ([judging](judging.md) §7) |
+
+Checks 7 and 8 run together, entry by entry, lowest name first, so the first entry that fails either names the reason. Checks 10 to 16
+are what makes a text one a charter block could adopt ([judging](judging.md) §7) for a charter with nothing before
+it, split so that each failure has its own reason. An entry's name is given whole, as `oblige/tests`. Which bytes are a
+genesis is unchanged: the reasons only say why some aren't.
+
+**Reading grants.** A kernel answers, for any grant it holds, a seat or a share: its key, its capabilities, whether it
+may share, its `max-events` and block endings, its seat and that seat's name, its path, the seat and then each share
+down to it, and whether each share on that path lies within the grant above it (section 4). For genesis, without a ledger: each seat's name, id, key, capabilities and whether it may share,
+and the rules, obligations, commons and manifest of the first charter. Reading changes nothing.
+
 ## 10. Checked, and not
 
 | | Checks |
@@ -327,6 +442,7 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | `research/judging/model.py` | The rules of [judging](judging.md), on top of the blocks model. The same three files, `oracle.py`, which checks bare against the worlds with every ruling inert, worlds with verdicts included, and `dump.py`, which writes its scenarios, random worlds and worlds for rulings on the charter, and its answers, as JSON. A bare value the record can't say is `"unknown"` there |
 | `research/verdicts/model.py` | The rules of [verdicts](verdicts.md), on top of the judging model. The same four files; `dump.py` adds race worlds for what a pin sees, worlds for marks at a pin, worlds for rulings on the charter, and kernels that lack a version |
 | `research/proofs/model.py` | The rules of [proofs](proofs.md), on top of the verdicts model: a proof's bytes as Python values, the checker step by step, and every answer. `sim.py` attacks it, `mutants.py` breaks it rule by rule, and `dump.py` writes `vectors/proofs.json` and its answers, the contract for a port: worlds as the verdicts model's dump gives them, forged events as recipes, and each proof's outcome. `crates/sim/tests/proofs.rs` reads them |
+| `research/admission/model.py` | Section 3's trying and waiting, and section 9's reasons, small enough to read, beside draft 11's order for comparison. `sim.py` grows random sets of bytes (events, bad signatures, unknown grants, missing references and both, broken chains, the ledger id, charter verdicts, forged copies of shares' events), offers them in random orders under random bounds, and checks 18 promises and the scenarios A700 to A716; `mutants.py` breaks it rule by rule |
 | A second model | Written from the text alone by someone who never saw the first, four times over as the text changed |
 | `crates/kernel` | Must give the models' answers on their worlds, with real keys, encodings, signatures, tries and ids. `crates/sim/tests/judging.rs`, `verdicts.rs` and `proofs.rs` compare them; `judging_cases.rs`, `verdicts_cases.rs` and `proofs_cases.rs` cover what the models can't express |
 | `vectors/check.py` | Reads what the Rust writes with its own CBOR, hashing, curve arithmetic and tries: every kind, definitions and their ids, rules, and slice roots |
@@ -354,6 +470,9 @@ genesis = { 0: protocol, 1: hash, 2: [+ kernel-version], 3: { * name => content 
 | Values damaged at random, 160,000 | Nothing accepted had a second encoding |
 | Ed25519 with every torsion component on key and `R`, 64 pairs | All accepted, as ZIP-215 says |
 | Manifest roots against their definition, built in any order | Equal |
+| The admission model's promises, `sim.py 2000` with seeds 1 and 2 | 0 failures: with no bounds, offering in any order and draining admits exactly the events, as draft 11's kernel retried to a fixpoint does; every reason, with every reference held, draft 11's; nothing refused that is an event; missing only where nothing held refuses; every bound kept, and nothing kept lost. The 14 scenarios the model expresses hold |
+| Deliberately broken admission models caught | 27 of 27, among them draft 11's order, the signature before the chain, a drain that waits for all of a list, takes the newest first or puts a copy back by the bounds, and a bound off by one |
+| Kernel against admission in order: `crates/sim/tests/waiting.rs`, 64 generated worlds of about 240 bytes each, offered shuffled with a drain every 7, then with tight bounds and offered again with none | The same events as admitting each after what it refers to, each admitted once; nothing refused that is an event there; after every drain each copy waits for exactly what trying it finds missing; the same calls, the same admissions and copies; a charter block held for a version never waits. Scenarios A700 to A716 as cases |
 
 The first round of this, on draft 3 of this document, found that a gap in a chain hid a second branch, that
 counting `seq` backwards escaped a cap, and that a P-256 key was accepted in two encodings. The rounds on

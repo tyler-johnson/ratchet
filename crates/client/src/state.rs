@@ -8,7 +8,8 @@ use crate::{Error, Result, hex, json};
 use kernel::cbor::{self, Value};
 use kernel::event::Change;
 use kernel::{
-    Body, Digest, Event, Genesis, Ledger, Manifest, Proposal, Refused, Report, Root, View,
+    Body, Bounds, Digest, Event, Genesis, Ledger, Manifest, Offered, Proposal, Refused, Report,
+    Root, View,
 };
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +79,20 @@ pub struct State {
     pub details: BTreeMap<Digest, Vec<u8>>,
     /// Stored bytes that aren't events here, with why.
     pub unadmitted: Vec<(String, String)>,
+}
+
+/// Why stored bytes wait: what they name isn't in the store.
+const LACKS: &str = "held: it refers to events this store lacks";
+/// Why stored bytes that name the ledger id as an event never will be one here.
+const NEVER_HELD: &str = "held: it refers to the ledger id as an event, which no event is";
+
+/// The kernel's refusal, said.
+fn refusal(r: &Refused) -> String {
+    match r {
+        Refused::NotAnEvent(why) => format!("not an event: {why:?}"),
+        Refused::Held(v) => format!("held for kernel version {v}"),
+        Refused::Missing(_) => LACKS.into(),
+    }
 }
 
 fn claimed_time(body: &[u8]) -> i64 {
@@ -152,34 +167,35 @@ impl State {
             }
         }
         pending.sort_by_key(|(p, _, t)| (*t, p.clone()));
+        // The kernel keeps what waits for what it refers to, and admits it once that is held (formats §3,
+        // Waiting). Everything offered is in memory already, so nothing bounds what waits.
+        ledger.set_bounds(Bounds::NONE);
         let mut unadmitted = unadmitted_paths;
-        let mut admitted: Vec<(Digest, i64)> = Vec::new();
-        loop {
-            let mut progress = false;
-            let mut waiting = Vec::new();
-            for (path, wire, time) in pending {
-                match ledger.admit(&wire) {
-                    Ok(id) => {
-                        admitted.push((id, time));
-                        progress = true;
-                    }
-                    Err(Refused::Missing(_)) => waiting.push((path, wire, time)),
-                    Err(Refused::NotAnEvent(why)) => {
-                        unadmitted.push((path, format!("not an event: {why:?}")));
-                    }
-                    Err(Refused::Held(v)) => {
-                        unadmitted.push((path, format!("held for kernel version {v}")));
-                    }
-                }
+        let mut admitted: Vec<Digest> = Vec::new();
+        let mut times: BTreeMap<Digest, i64> = BTreeMap::new();
+        for (path, wire, time) in pending {
+            if let Some((body, _)) = Event::open(&wire) {
+                times.insert(Digest::of(kernel::id::EVENT, &body), time);
             }
-            pending = waiting;
-            if pending.is_empty() || !progress {
-                break;
+            match ledger.offer(&wire, b"", 0) {
+                Offered::Admitted(id) => admitted.push(id),
+                Offered::Waiting(_) => {}
+                Offered::Unkept(..) => unadmitted.push((path, NEVER_HELD.into())),
+                Offered::Refused(r) => unadmitted.push((path, refusal(&r))),
             }
         }
-        for (path, _, _) in pending {
-            unadmitted.push((path, "held: it refers to events this store lacks".into()));
+        let drained = ledger.drain();
+        admitted.extend(drained.admitted);
+        for (copy, r) in drained.refused {
+            unadmitted.push((store::event_path(&copy.id), refusal(&r)));
         }
+        for copy in ledger.release(|_| false) {
+            unadmitted.push((store::event_path(&copy.id), LACKS.into()));
+        }
+        let admitted: Vec<(Digest, i64)> = admitted
+            .into_iter()
+            .map(|id| (id, times.get(&id).copied().unwrap_or(0)))
+            .collect();
         let mut events = Vec::new();
         let mut index = BTreeMap::new();
         for (id, time) in admitted {

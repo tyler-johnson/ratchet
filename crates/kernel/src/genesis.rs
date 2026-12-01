@@ -2,10 +2,13 @@
 
 use crate::adopt::{self, Elector, Electorate};
 use crate::cbor::{self, Value};
-use crate::charter::{Entry, Text, read_entry};
+use crate::charter::{Entry, Seat, Text, Unfit, read_entry};
 use crate::event::Change;
 use crate::id::{Digest, ENTRY, GENESIS, SEAT};
+use crate::manifest::Manifest;
+use crate::rule::{Obligation, Rule};
 use crate::shape;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The protocol this kernel reads.
 pub const PROTOCOL: i64 = 1;
@@ -23,46 +26,161 @@ pub struct Genesis {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// Why bytes aren't a genesis this kernel can judge under (§9): the first check that fails, in a fixed
+/// order. Those about an entry name it whole, the lowest name as a byte string where several fail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotGenesis {
+    /// Not the one encoding of a genesis map, or with a key it doesn't have.
+    Bytes,
+    /// It names a parent: a fork, not built yet.
+    Parent,
+    /// The protocol isn't 1.
+    Protocol,
+    /// The hash isn't 1, SHA-256.
+    Hash,
+    /// The kernel versions are empty, not rising, or start at 0.
+    Versions,
+    /// The nonce is shorter than 16 bytes.
+    Nonce,
+    /// An entry whose name the kernel reads doesn't read.
+    Entry(Vec<u8>),
+    /// An `ended/` entry: nothing has ended yet.
+    Ended(Vec<u8>),
+    /// The `kernel` entry names a version the list lacks.
+    Kernel,
+    /// A `root/` entry with no seat at its name.
+    Root(Vec<u8>),
+    /// An `oblige/` entry that reads a commons the entries don't have.
+    Reads(Vec<u8>),
+    /// No `rule/charter`, and not sealed.
+    Rule,
+    /// No seat holds `order` on every name of the charter, and not sealed.
+    Order,
+    /// No seat holds `propose` on every name of the charter, and not sealed.
+    Propose,
+    /// A charter obligation fewer than two voices may waive, and not sealed.
+    Waive(Vec<u8>),
+    /// The charter's rule could open no change, and not sealed.
+    Open,
+}
+
+impl NotGenesis {
+    /// Its name in formats §9.
+    pub fn name(&self) -> &'static str {
+        match self {
+            NotGenesis::Bytes => "bytes",
+            NotGenesis::Parent => "parent",
+            NotGenesis::Protocol => "protocol",
+            NotGenesis::Hash => "hash",
+            NotGenesis::Versions => "versions",
+            NotGenesis::Nonce => "nonce",
+            NotGenesis::Entry(_) => "entry",
+            NotGenesis::Ended(_) => "ended",
+            NotGenesis::Kernel => "kernel",
+            NotGenesis::Root(_) => "root",
+            NotGenesis::Reads(_) => "reads",
+            NotGenesis::Rule => "rule",
+            NotGenesis::Order => "order",
+            NotGenesis::Propose => "propose",
+            NotGenesis::Waive(_) => "waive",
+            NotGenesis::Open => "open",
+        }
+    }
+
+    /// The entry it names, if it names one.
+    pub fn entry(&self) -> Option<&[u8]> {
+        match self {
+            NotGenesis::Entry(name)
+            | NotGenesis::Ended(name)
+            | NotGenesis::Root(name)
+            | NotGenesis::Reads(name)
+            | NotGenesis::Waive(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
 impl Genesis {
-    /// Reads genesis bytes. `None` if they aren't one this kernel can judge under.
+    /// Reads genesis bytes. `None` if they aren't one this kernel can judge under; [`Genesis::parse`]
+    /// says why.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let mut map = shape::map(cbor::decode(bytes).ok()?)?;
-        let protocol = shape::int(map.take(0)?)?;
-        let hash = shape::int(map.take(1)?)?;
-        let versions = shape::list(map.take(2)?, shape::natural)?;
-        let entries = shape::map(map.take(3)?)?;
-        let _purpose = shape::optional(map.take(5), shape::digest)?;
-        let nonce = shape::bytes(map.take(6)?)?;
-        // A fork's parent isn't read yet, so a genesis with one is refused like any unknown key.
-        let known = map.is_empty() && protocol == PROTOCOL && hash == 1;
-        // At least one version, rising, none twice, each above 0.
-        let listed = versions.first().is_some_and(|v| *v > 0) && shape::rising(&versions);
-        if !known || !listed || nonce.len() < 16 {
-            return None;
+        Self::parse(bytes).ok()
+    }
+
+    /// Reads genesis bytes, or says why they aren't one this kernel can judge under (§9).
+    pub fn parse(bytes: &[u8]) -> Result<Self, NotGenesis> {
+        use NotGenesis as No;
+        let bad = || No::Bytes;
+        let mut map = cbor::decode(bytes)
+            .ok()
+            .and_then(shape::map)
+            .ok_or_else(bad)?;
+        let protocol = map.take(0).and_then(shape::int).ok_or_else(bad)?;
+        let hash = map.take(1).and_then(shape::int).ok_or_else(bad)?;
+        let versions = map
+            .take(2)
+            .and_then(|v| shape::list(v, shape::natural))
+            .ok_or_else(bad)?;
+        let entries = map.take(3).and_then(shape::map).ok_or_else(bad)?;
+        let _purpose = shape::optional(map.take(5), shape::digest).ok_or_else(bad)?;
+        let nonce = map.take(6).and_then(shape::bytes).ok_or_else(bad)?;
+        // A fork's parent isn't read yet.
+        let parent = map.take(4).is_some();
+        if !map.is_empty() {
+            return Err(No::Bytes);
         }
         let mut set: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         for (name, content) in entries.into_entries() {
-            let (name, content) = (shape::bytes(name)?, shape::bytes(content)?);
-            // Nothing has ended yet.
-            if matches!(read_entry(&name, &content)?, Entry::Ended(_)) {
-                return None;
-            }
-            set.push((name, content));
+            let name = shape::bytes(name).ok_or_else(bad)?;
+            set.push((name, shape::bytes(content).ok_or_else(bad)?));
+        }
+        if parent {
+            return Err(No::Parent);
+        }
+        if protocol != PROTOCOL {
+            return Err(No::Protocol);
+        }
+        if hash != 1 {
+            return Err(No::Hash);
+        }
+        // At least one version, rising, none twice, each above 0.
+        if !(versions.first().is_some_and(|v| *v > 0) && shape::rising(&versions)) {
+            return Err(No::Versions);
+        }
+        if nonce.len() < 16 {
+            return Err(No::Nonce);
         }
         set.sort();
+        for (name, content) in &set {
+            match read_entry(name, content) {
+                None => return Err(No::Entry(name.clone())),
+                // Nothing has ended yet.
+                Some(Entry::Ended(_)) => return Err(No::Ended(name.clone())),
+                Some(_) => {}
+            }
+        }
         let entry = |(name, content): &(Vec<u8>, Vec<u8>)| -> Change {
             (name.clone(), None, Some(Digest::of(ENTRY, content)))
         };
         let change: Vec<Change> = set.iter().map(entry).collect();
         let contents: Vec<Vec<u8>> = set.into_iter().map(|(_, content)| content).collect();
         let id = Digest::of(GENESIS, bytes);
-        let text = Text::default().with(&change, &contents)?;
+        // Every entry read above, and their names are distinct, so this is made.
+        let text = Text::default().with(&change, &contents).ok_or_else(bad)?;
         // A `kernel` entry names a version the list holds (verdicts §2).
-        text.version(&versions)?;
+        text.version(&versions).ok_or(No::Kernel)?;
         // Judged as a charter block with nothing before it: if it couldn't be adopted, nothing is an
         // event on it.
-        if !text.can_follow(None, &change) {
-            return None;
+        if let Some(unfit) = text.unfit(None, &change) {
+            return Err(match unfit {
+                Unfit::Root(name) => No::Root(name),
+                Unfit::Reads(name) => No::Reads(name),
+                Unfit::Rule => No::Rule,
+                Unfit::Order => No::Order,
+                Unfit::Propose => No::Propose,
+                // Only with a text before.
+                Unfit::Commons | Unfit::Sealed => No::Open,
+            });
         }
         if !text.sealed {
             let mut electorate = Electorate::default();
@@ -77,16 +195,48 @@ impl Genesis {
                     caps: seat.caps.clone(),
                 });
             }
-            if !adopt::could_open(&text, &electorate) {
-                return None;
+            match adopt::closed(&text, &electorate) {
+                Some(Some(name)) => return Err(No::Waive(name)),
+                Some(None) => return Err(No::Open),
+                None => {}
             }
         }
-        Some(Genesis {
+        Ok(Genesis {
             id,
             text,
             versions,
             bytes: bytes.to_vec(),
         })
+    }
+
+    /// A first seat, by name: its key, capabilities, and whether it may share.
+    pub fn seat(&self, name: &[u8]) -> Option<&Seat> {
+        self.text.seats.get(name)
+    }
+
+    /// The first charter's rules, by commons.
+    pub fn rules(&self) -> &BTreeMap<Vec<u8>, Rule> {
+        &self.text.rules
+    }
+
+    /// The first charter's `oblige/` entries, by name, whole.
+    pub fn obligations(&self) -> &BTreeMap<Vec<u8>, Obligation> {
+        &self.text.obliges
+    }
+
+    /// The commons the first charter has, the charter left out.
+    pub fn commons(&self) -> &BTreeSet<Vec<u8>> {
+        &self.text.commons
+    }
+
+    /// The first charter's manifest: each entry's name and its content's digest.
+    pub fn manifest(&self) -> &Manifest {
+        &self.text.manifest
+    }
+
+    /// Whether the first charter is sealed.
+    pub fn sealed(&self) -> bool {
+        self.text.sealed
     }
 
     /// Every kernel version the ledger may name.

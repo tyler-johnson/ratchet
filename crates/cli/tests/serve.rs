@@ -457,10 +457,14 @@ fn fake_tailscale(root: &Path) -> PathBuf {
     script
 }
 
+#[cfg(unix)]
 fn chmod(p: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+#[cfg(not(unix))]
+fn chmod(_: &Path) {}
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")

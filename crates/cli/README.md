@@ -13,7 +13,7 @@ git, cargo and gh extensions work.
 
 | Crate | Is |
 | --- | --- |
-| `crates/kernel` | The reference kernel. Unchanged |
+| `crates/kernel` | The reference kernel |
 | `crates/client` | The library every tool shares: keys and signing, `ratchet.toml` to genesis, the store behind a trait (its default keeps events in a git repository's objects), state, summaries, proofs, and the protocol: its types, the host that runs plugins, and the plugin's end in Rust |
 | `crates/cli` | The `ratchet` binary: the core commands, and `ratchet <name> ...` for every other |
 | `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards, issue keys, a pre-push hook |
@@ -227,8 +227,8 @@ respond = 1
 - **What peers swap.** `new` announces paths as soon as they are stored, `want` asks for them and `items` carries
   them; every `compare_every`, a `sum` (a digest of the paths held) that differs brings the full `list`, and each
   side sends what the other lacks. An item is kept only at its own path: an event whose digest is its path's and
-  which the kernel admits on a copy of this machine's ledger (one that refers to events not here yet waits, up to an
-  hour, the oldest kept); a detail whose digest is its path's under a purpose details are kept for (an evidence's
+  which the kernel admits on this machine's ledger (one that refers to events not here yet waits in the kernel, up
+  to an hour, the oldest kept); a detail whose digest is its path's under a purpose details are kept for (an evidence's
   detail, a ruling's reason, an obligation's question), once a stored event names it. A genesis is never taken,
   nothing already held is replaced, and a forged copy of an event waiting beside the honest one can't keep the
   honest one out. What waits is bounded in all (512 MiB) and for each member's key (64 MiB), so one member can't
@@ -276,7 +276,7 @@ respond = 1
 
 ## Gaps the trial found
 
-What a domain needed that the kernel or the text doesn't give. None is fixed here: the kernel is unchanged.
+What a domain needed that the kernel or the text doesn't give. Those closed since say how.
 
 1. **A commons can't start from an existing state.** Genesis gives every commons an empty manifest, so adopting
    Ratchet on a living repository takes an `uncertified` import block at the bottom of every chain.
@@ -287,11 +287,16 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
 4. **One key, several machines.** A grant has one chain; parallel signing branches it unless the transport
    serializes. Making a share is itself an event on the parent's chain, so shares contend the same way.
 5. **"Missing" isn't something the kernel says.** A `Judgment` gives the decision and states, not which term failed.
-6. **Genesis refusal has no reason.** `Genesis::read` returns `None`; the client guesses why.
+6. **Genesis refusal has no reason.** `Genesis::read` returns `None`; the client guesses why. Closed in the kernel by
+   `Genesis::parse`, which gives one of formats §9's typed reasons; `init` says it.
 7. **Judging §7's two-waiver rule reads wider than it is**: the kernel applies it only to obligations on the charter
    commons.
-8. **Seats' keys and capabilities aren't readable from the kernel**; the client decodes genesis bytes itself.
-9. **The kernel doesn't hold what is missing; the caller does**, though formats §3 says a kernel holds it.
+8. **Seats' keys and capabilities aren't readable from the kernel**; the client decodes genesis bytes itself. Closed in
+   the kernel by `Genesis::seat`, `rules`, `obligations`, `commons` and `manifest`, and `Ledger::grant` for any seat or
+   share; `Charter::read` decodes nothing now.
+9. **The kernel doesn't hold what is missing; the caller does**, though formats §3 says a kernel holds it. Closed in
+   the kernel by formats §3's order of checks (a bad signature under a known grant is refused at once, never missing)
+   and `Ledger::offer`, `drain` and `release`, with bounds the caller sets; `State::load` and the daemon retry nothing.
 10. **The author is the signer's voice.** The trial found this is half of "on behalf of": a share is its grantor's
     voice, so an agent working under a member's grant is that member for `apart: author`, enforced by the kernel. What
     stays missing is a human author whose work someone else, or another member's agent, proposes.
