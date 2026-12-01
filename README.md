@@ -3,7 +3,7 @@
 > Design stage, with the kernel built: bytes, keys, events, authority, the charter, blocks,
 > judging: obligations, evidence, rulings, who counts, and the rule language, and verdicts: judges who stand
 > between an orderer and a landing, kernel versions, and what a pin sees, and proofs: what one can say, its bytes, and
-> the checker that verifies one without the ledger. The strength report is designed and modeled, in a fourth draft, and
+> the checker that verifies one without the ledger. The strength report is designed and modeled, in a fifth draft, and
 > forks of a ledger are designed to fit later.
 
 Ratchet is software that connects agents and people so they can work together on anything, across
@@ -31,7 +31,7 @@ Software is the first domain.
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
 | [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 15 |
-| [docs/strength.md](docs/strength.md) | The strength report: the fewest voices that carry out each decision with everything they can do on their own, who each needs and who can stop or stall it, growth and capture, and question 7, each value it shows with a witness that replays. Draft 4 |
+| [docs/strength.md](docs/strength.md) | The strength report: the fewest voices that carry out each decision with everything they can do on their own, who each needs and who can stop or stall it, growth and capture, and question 7, each value it shows with a witness that replays, under every charter a maker may still cite. Draft 5 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |

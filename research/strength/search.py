@@ -25,7 +25,7 @@ def moves(R,w,C,cite):
             for v in order:
                 if model.carry(w,'charter','seat/'+lo,C,'can',rulers=[x for x in sp if x!=v],cite=cite,check=False) is not None: sp.remove(v)
             opts.add(tuple(sp))
-        for sp in sorted(opts):
+        for sp in sorted(opts,key=lambda t: [R.key(v) for v in t]):
             res=model.carry(w,'charter','seat/'+lo,C,'can',rulers=list(sp),cite=cite,change=[('seat/'+x,None,('seat','k'+x+'-s%d'%len(w.bk.m.E),ACTS)) for x in names],land=True)
             if res is None: continue
             bk=res[4]; m=bk.m; ch=bk.ch(); hn={x:i for i,x in enumerate(names)}
