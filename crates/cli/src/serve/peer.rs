@@ -1,5 +1,5 @@
-//! The peer protocol of `ratchet serve`, between two member machines over one duplex byte stream: TCP
-//! today, or any [`Transport`].
+//! The peer protocol of `ratchet serve`, between two member machines over one duplex byte stream: TCP,
+//! iroh's QUIC, or any [`Transport`].
 //!
 //! 1. **An encrypted channel.** A Noise `NNpsk0` handshake (X25519, ChaCha20-Poly1305, SHA-256) whose
 //!    pre-shared key is derived from the ledger's id gives the two ends keys nobody else holds, and a hash of
@@ -22,7 +22,7 @@
 //! from peers still to read, and a writer with a queue of its own, so a peer that stops reading is dropped
 //! rather than holding the daemon up.
 
-use super::transport::{Closer, Duplex, Tcp, Transport};
+use super::transport::{Closer, Duplex, Tcp, Transport, Via};
 use client::keys::{self, KeyHolder};
 use client::store::{GitRefs, Store};
 use client::{Error, Result, hex};
@@ -110,7 +110,7 @@ pub(crate) struct Local {
     /// Bytes of messages read and not yet handled; the daemon takes each message's off once handled.
     pub(crate) in_flight: AtomicUsize,
     /// Connections turned away before they could start, as too many were proving themselves.
-    pub(crate) turned_away: AtomicU64,
+    pub(crate) turned_away: Arc<AtomicU64>,
     /// How peers are dialed and listened for.
     pub(crate) transport: Arc<dyn Transport>,
     proving_in: Mutex<BTreeMap<String, usize>>,
@@ -134,7 +134,7 @@ impl Local {
             idle,
             store,
             in_flight: AtomicUsize::new(0),
-            turned_away: AtomicU64::new(0),
+            turned_away: Arc::new(AtomicU64::new(0)),
             transport: Arc::new(Tcp),
             proving_in: Mutex::new(BTreeMap::new()),
             proving_out: AtomicUsize::new(0),
@@ -226,6 +226,8 @@ pub(crate) enum Ev {
         session: Vec<u8>,
         addr: String,
         dialed: bool,
+        /// What carries it.
+        via: Via,
         writer: Writer,
     },
     /// A message from a peer that proved itself, and its size, to take off what is in flight.
@@ -616,6 +618,7 @@ fn prove(
     };
     s.set_read_timeout(Some(local.idle))?;
     s.set_write_timeout(Some(WRITE))?;
+    s.proven();
     Ok(Proved {
         key,
         instance,
@@ -636,13 +639,14 @@ pub(crate) fn run(
     tx: &SyncSender<Ev>,
     slot: Slot,
 ) {
+    // Told first: closing may wait a moment for what was written to arrive.
     let fail = |stream: &mut Box<dyn Duplex>, why: String| {
-        stream.close();
         let _ = tx.send(Ev::Failed {
             addr: addr.clone(),
             dialed,
             why,
         });
+        stream.close();
     };
     let proved = prove(&mut *stream, dialed, local, &|k| local.is_member(k));
     drop(slot);
@@ -683,6 +687,7 @@ pub(crate) fn run(
             session,
             addr: addr.clone(),
             dialed,
+            via: stream.via(),
             writer: writer.clone(),
         })
         .is_err()
@@ -794,6 +799,25 @@ pub(crate) fn dial(addr: String, conn: u64, local: &Arc<Local>, tx: &SyncSender<
     }
 }
 
+/// An iroh endpoint of its own for a connection by hand, with a key made for it.
+#[cfg(feature = "iroh")]
+fn by_hand(addr: &str) -> Result<Arc<dyn Transport>> {
+    let to = super::ticket::Ticket::parse(addr).map_err(Error::new)?;
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|e| Error::new(format!("no randomness: {e}")))?;
+    Ok(Arc::new(super::iroh_net::Iroh::start(
+        &super::ticket::Settings::dialing(&to),
+        0,
+        secret,
+        Arc::new(AtomicU64::new(0)),
+    )?))
+}
+
+#[cfg(not(feature = "iroh"))]
+fn by_hand(_addr: &str) -> Result<Arc<dyn Transport>> {
+    Err(Error::new("this ratchet was built without iroh"))
+}
+
 /// A connection to a daemon by hand, as a member: for tools, and for tests that speak the protocol. It
 /// proves this end with `key`, checks the daemon's signature (not its membership: the caller has no ledger),
 /// and then sends and receives messages as they are.
@@ -803,12 +827,27 @@ pub struct Session {
     opener: Opener,
     /// The daemon's key, as text.
     pub peer: String,
+    /// What carries the stream, as it says.
+    pub via: String,
+    /// The iroh endpoint the stream runs on, for an iroh ticket: one of its own, on any port, with no relay
+    /// but the ticket's and no discovery.
+    _transport: Option<Arc<dyn Transport>>,
 }
 
 impl Session {
-    /// Dials `addr` for the ledger with id `ledger` (hex).
+    /// Dials `addr` (TCP's `host:port`, or an iroh ticket) for the ledger with id `ledger` (hex).
     pub fn connect(addr: &str, key: impl KeyHolder + 'static, ledger: &str) -> Result<Session> {
-        let mut stream = Tcp.dial(addr, CONNECT).map_err(Error::new)?;
+        let transport: Option<Arc<dyn Transport>> = if super::ticket::is_iroh(addr) {
+            Some(by_hand(addr)?)
+        } else {
+            None
+        };
+        let mut stream = match &transport {
+            Some(t) => t.dial(addr, CONNECT),
+            None => Tcp.dial(addr, CONNECT),
+        }
+        .map_err(Error::new)?;
+        let via = stream.via();
         let local = Local::new(
             ledger.to_string(),
             Box::new(key),
@@ -822,6 +861,11 @@ impl Session {
             sealer: p.sealer,
             opener: p.opener,
             peer: p.key,
+            via: match via.node {
+                Some(n) => format!("{} {n}", via.transport),
+                None => via.transport.to_string(),
+            },
+            _transport: transport,
         })
     }
 

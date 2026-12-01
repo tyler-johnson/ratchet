@@ -250,7 +250,10 @@ it.
   or a Herdr workspace and exits with its status, so a `[work.run]` command can be an agent's session a person
   watches and types into ([its README](../plugins/mux/README.md)).
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
-  plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it.
+  plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
+  nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by
+  hand and no relay or discovery unless configured), both under the same encrypted channel and membership check
+  ([the daemon](../crates/cli/README.md#the-daemon-ratchet-serve)).
 
 ## 12. The team's flow, as a worked example
 
