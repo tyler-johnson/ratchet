@@ -52,3 +52,132 @@ What this closes is the key beside the code: no job that runs a proposal's code 
 prints, names or writes decides which obligation its conclusion counts toward. What it doesn't close: a check still
 runs the pull request's code, which can make its own check pass, as it can make `tests` pass. Keep the plan and check
 jobs' lines as `init-workflow` writes them; steps that set up a toolchain may go before the check's command.
+
+## The review surface
+
+What a human reviewer works from on a pull request, rendered from the ledger: `ratchet-review`'s findings and rounds
+(its `findings` query), the proposal's summary and its intent. Every write is keyed by a hidden marker
+(`<!-- ratchet:... -->`, the prefix `[github.surface] marker`), so a rerun edits what it posted before and never
+posts it twice, and Ratchet's output is told apart from people's. Every command takes `--dry-run`, which reads, says
+each write it would make with its body, and makes none.
+
+| Command | Does |
+| --- | --- |
+| `github brief --pr N` | One comment, marked `<!-- ratchet:brief -->`, posted once and edited in place. After an edit that changes what it shows (`[github.notes] on`), a short update note, since GitHub notifies nobody of an edit, and every earlier note minimized as outdated (GraphQL `minimizeComment`) |
+| `github inline --pr N` | One review, always `COMMENT`, never `APPROVE` or `REQUEST_CHANGES`, with an inline comment for each open blocking finding whose lines are on the diff's right side: the whole span when it is in one hunk, else one line of it. A comment posted before is edited, not posted again. The head is read again right before the review is posted, and nothing is posted to a head that moved. A finding with no line on the diff is only in the brief |
+| `github threads --pr N` | Each unresolved thread that a finding's comment starts, once the ledger shows that finding `met` (`[github.threads] resolve_on`): a marked reply (`reply`, `""` for none), then `resolveReviewThread` |
+| `github reply --pr N --body T [--to ID \| --finding F] [--key K]` | A marked reply on a thread (a review comment's, or finding F's) or on the pull request. Its key, a digest of where it goes and what it says unless `--key` names one, makes a rerun edit it |
+| `github labels --pr N` | Each `[[github.labels]]` added when its `when` holds and removed when it doesn't; no other label is touched |
+| `github labels --check \| --create` | Whether the repository has every configured label, or create the missing ones |
+| `github reviewers <pr>` | Human reviewers by code area (below), and one request for them |
+| `github contexts --pr N` | Each `[[github.contexts]]` on the head; a context already showing the same state and description is left alone |
+| `github surface [--pr N]` | All of them, for one pull request or every open one into the commons' branch, in the order of `[github.surface] parts` |
+
+**The brief.** Above the fold: blocking findings, questions for the human, what to look hard at, what's worth a
+look, what's out of the ordinary. Collapsed: the intent and its checks, a risk map (the changed files by area, with
+lines changed and findings by severity), verified and unverified findings, low ones, cost per round where a round
+recorded one, and dropped (refuted) ones. Each finding goes to the first section, in order, whose `match` takes it,
+and one that no section takes goes to "Other findings". A `match` is a list of tables, any of which may take a
+finding, each requiring every one of `blocking`, `open` (not settled by the ledger), `severity`, `verdict`,
+`category` and `reviewer` it names. Findings reach the human sections by `category` (`question`, `look-hard`,
+`worth-a-look`, `unusual`) or by severity, so a team's reviewers mark what they mean with `finding add --category`.
+
+```toml
+[github.surface]
+marker = "ratchet"                 # the prefix of every hidden marker
+parts = ["inline", "brief", "threads", "labels", "contexts", "reviewers"]
+
+[github.brief]
+title = "Ratchet brief"
+marker = "ratchet:brief"
+above = ["blocking", "questions", "look-hard", "worth-a-look", "unusual"]
+collapsed = ["intent", "risk", "verified", "unverified", "low", "cost", "dropped"]
+risk_depth = 1                     # directories that make an area, where no reviewer areas are set
+# footer = "..."
+
+[github.brief.sections.questions]  # any section: its title, what it takes, what it says when empty
+title = "Questions for you"
+match = [{ category = ["question"], open = true }]
+# empty = "Nothing to ask."
+
+[github.brief.sections.security]   # a section of the team's own, named in `above` or `collapsed`
+title = "Security"
+match = [{ reviewer = ["security"], verdict = ["confirmed", "unverified"] }]
+
+[github.notes]
+enabled = true
+minimize = true
+on = ["blocking", "above", "state"]  # and "head", for every new head
+
+[github.inline]
+max_chars = 600                    # visible characters of each inline comment
+# body = "{count} blocking finding(s) from the ledger, inline."
+# footer = "... {name} ... {repro} ..."
+
+[github.threads]
+resolve_on = ["met"]               # add "waived" to resolve a waived finding's thread too
+# reply = "`{name}` is {state} in the ledger, so this thread is resolved."
+
+[[github.labels]]
+name = "agent wrote this"
+when = ["agent"]                   # proposal, agent, human, intent, blocking, blocked, open, closed, landed,
+color = "5319e7"                   # reviewed, findings; `!` negates, and every one must hold
+description = "An agent's change, under a member's grant"
+
+[[github.labels]]
+name = "review only"
+when = ["human", "!intent"]
+
+[[github.contexts]]                # without any, one: ratchet/brief from `brief`
+context = "ratchet/brief"
+source = "brief"                   # failure while a blocking finding is open, pending before any round
+[[github.contexts]]
+context = "ratchet/second-pass"
+source = "reviewer"                # one reviewer's pass: its round on this proposal, its open blocking findings
+reviewer = "second-model"
+[[github.contexts]]
+context = "ratchet/round"
+source = "round"                   # a round recorded on this proposal; `decision` is the `ratchet` context's
+```
+
+**Reviewers by area.** From `[github.reviewers]`, then `file` (`.github/ratchet-reviewers.toml`, committed), then
+`local` (`.ratchet/reviewers.local.toml`, kept out of the repository), each TOML or JSON, a later one's top-level
+keys replacing an earlier one's. A changed file belongs to the area with the longest path prefix it is under, else
+the first whose keyword its path contains, else the catch-all, unless `ignore` takes it (`*` matches anything); an
+area whose keyword is in the title is touched too. An area that one of its people is already asked for, or has
+reviewed, is covered. Otherwise its pick is random but fixed for the pull request, a digest of `seed` (the
+repository and the number by default), the area and the login, so a rerun asks the same people: primaries before
+backups, never the author (the pull request's, or the login of the proposal's seat), never anyone away. With
+`rerequest`, someone who reviewed an older head is asked again. `owner` adds the intent's refining member
+(`"intent"`, through `logins`) or the assignee of its issue when that is one of the repository's (`"issue"`, `#12`).
+
+```toml
+count = 1                          # reviewers per area
+rerequest = true
+owner = "intent"                   # or "issue", or "" for none
+ignore = ["*.lock", "docs/"]
+away = { file = ".ratchet/away.txt", github_status = true }   # a login a line, `login until 2026-12-24`;
+                                                              # and GitHub's "busy" status
+# seed = "..."
+
+[logins]                           # a seat's GitHub login, for the author and the owner
+"dev/a" = "a-login"
+
+[[area]]
+name = "server"
+paths = ["src/server/", "crates/api"]
+keywords = ["endpoint"]
+primary = ["login-one", "login-two"]
+backup = ["login-three"]
+# count = 2
+
+[catch_all]
+primary = ["login-four"]
+```
+
+`ratchet github reviewers 7 --dry-run` shows each area, the files in it, who was picked and as what, who was skipped
+and why, and the request it would make.
+
+**Permissions.** The token needs `pull-requests: write` and `issues: write` for comments, reviews, threads, labels
+and requests, and `statuses: write` for contexts. Minimizing and resolving go through GraphQL with the same token.
+`init-workflow`'s `refresh` job doesn't run `surface` yet; add `ratchet github surface` to a job of your own.

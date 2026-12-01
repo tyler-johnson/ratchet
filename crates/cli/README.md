@@ -136,6 +136,16 @@ remote something new starts the `ratchet` workflow (`workflow_dispatch`), so app
 the pull request right away, not at the next 15-minute run. A GitHub review is not a signature: approvals are
 `ratchet approve` events.
 
+**What a human reviewer works from.** `ratchet github surface --pr N` renders the ledger for people: a brief comment
+edited in place (blocking findings, questions, what to look hard at above the fold; intent and checks, a risk map,
+the other findings and cost per round collapsed), a short update note after each meaningful edit with earlier notes
+minimized, one `COMMENT` review with an inline comment per blocking finding on the diff (never `APPROVE` or
+`REQUEST_CHANGES`, and never on a head that moved), threads resolved once their finding is met, labels by state,
+human reviewers requested by code area, and more status contexts than `ratchet`. Sections, markers, labels,
+contexts, areas and people all come from `[github.*]` and a reviewers file; every write is keyed by a hidden marker,
+so a rerun edits and never duplicates, and `--dry-run` says each write and makes none. The
+[plugin's README](../../plugins/github/README.md#the-review-surface) has the commands and the configuration.
+
 ### 5. Linear
 
 `[git] issue_prefixes = ["ENG"]` finds keys in branch names and commit messages; `ratchet linear link <p> ENG-123`
@@ -576,6 +586,19 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
     divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
     in the order of claimed time and path, and readers that take the first of something depend on it.
+28. **A finding doesn't say what it asks of a person.** A question for the human, something to look hard at, or
+    something out of the ordinary is a free-text `category` on a finding, which the GitHub brief maps to its
+    sections by configuration; nothing checks that reviewers use the words the configuration names, so a finding
+    can fall to a collapsed section. A closed list in the finding's schema, as `severity` is, would make it
+    checkable.
+29. **A finding's lines don't follow the work.** `path` and `lines` are as they were on the proposal it was found
+    on, and are carried unchanged to every later proposal of the line it binds, so an inline comment on a revised
+    head can point at a moved line. An anchor that survives a revision (the blob and its lines, or a digest of the
+    lines' text) would let a reader find them again or say they changed.
+30. **A seat has no outside identity.** Asking a person to review, excluding the author and naming an owner need
+    GitHub logins, which the ledger neither holds nor signs: they come from a `logins` table in a configuration
+    file, which anyone who can edit it can point elsewhere. Requesting a reviewer decides nothing, so this is safe,
+    but a signed binding of a seat to an account would let a reader trust it.
 31. **A member's machine signing on an outside trigger looks like the member.** Mirroring an approval made in
     Linear, a member's machine signs the intent with the member's key because their Linear user commented; the
     kernel sees the member's signature either way. Nothing in the formats says "signed by this member's machine on a
@@ -608,6 +631,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/e2e.rs` | Init, propose, failing and passing CI, approvals that count and don't, land and fast-forward, proofs; sync in both orders; two CI clones at once |
 | `crates/cli/tests/cli.rs` | A merge on the host observed `matched`, a push past the process `uncertified`, a flaky fail set aside, keys out of repositories, a refused constitution, a large tree |
 | `crates/cli/tests/github.rs` | Status and comment request shapes, the guard, a run from another path or head, after-sync dispatch |
+| `crates/cli/tests/github_surface.rs` | The review surface through a fake GitHub: a dry run writing nothing; the brief's sections from real findings and a round, one COMMENT review with the blocking finding on the diff's right side and the head read again before it, the lineless one only in the brief, labels added and removed, contexts, a covered area asked again after new commits; a rerun writing nothing; a moved head getting no review; a finding answered, so the brief edited, a note posted and the earlier one minimized, the thread replied to and resolved; marked replies kept to one; reviewers picked the same way twice, the away skipped for a backup; labels checked and created |
 | `crates/cli/tests/ci_jobs.rs` | A job per check on GitHub: the plan's matrix for an intent's checks and a finding's reproduction; CI signing each from a fake run's jobs, passing, failing, missing, named twice, impostors named like a check, another run's, cancelled; a reproduction that never reproduced; a run of another workflow or head signing nothing; a changed test workflow, or one without check jobs, signing `unable` |
 | `crates/cli/tests/linear.rs` | Keys from branches and by hand, the exact GraphQL requests, Done on a landing |
 | `crates/cli/tests/intake.rs` | Intake against a fake Linear that keeps state and Python stand-ins for agents: the configured query, a blocked issue passed over, a start cut short finished and not redone, another machine not taking it again, the drafter reading the rendered issue, a reviewer tightening and one that drops a check refused, a seat without `refine` refused, a member's removal needing `--allow-removal`, the freeze; the owner's own comment naming the draft freezing on their machine and others' or a stale one's not; the key from a command; no drafter leaving it to a person; parallel reviewers folded; a drafter answering later |
