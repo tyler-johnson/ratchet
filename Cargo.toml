@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/sim", "crates/client", "crates/cli", "plugins/http", "plugins/git", "plugins/github", "plugins/linear", "plugins/flow", "plugins/review", "plugins/work", "plugins/mux", "plugins/gate", "plugins/live", "plugins/session", "plugins/agent-claude", "plugins/agent-codex", "plugins/agent-command", "plugins/agent-linear"]
+members = ["crates/kernel", "crates/sim", "crates/client", "crates/cli", "plugins/http", "plugins/git", "plugins/github", "plugins/linear", "plugins/flow", "plugins/review", "plugins/work", "plugins/mux", "plugins/gate", "plugins/live", "plugins/session", "plugins/agent-claude", "plugins/agent-codex", "plugins/agent-command", "plugins/agent-linear", "plugins/pipeline"]
 
 [workspace.package]
 version = "0.0.0"

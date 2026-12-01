@@ -2603,6 +2603,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratchet-pipeline"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "serde_json",
+]
+
+[[package]]
 name = "ratchet-review"
 version = "0.0.0"
 dependencies = [

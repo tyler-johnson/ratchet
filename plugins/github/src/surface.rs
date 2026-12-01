@@ -157,7 +157,9 @@ fn every(p: &mut Plugin, w: &mut Writer<'_>) -> Result<Json> {
 /// One pull request: the parts named, in the order given.
 fn one(p: &mut Plugin, w: &mut Writer<'_>, n: u64, parts: &[String]) -> Result<Json> {
     let pr = Pr::read(w.gh, n)?;
-    let rec = brief::Record::gather(p, &pr.head)?;
+    let mut rec = brief::Record::gather(p, &pr.head)?;
+    rec.pre_existing =
+        brief::Record::pre_existing(p, &crate::signals::reference(w.gh, n), &pr.head);
     let marks = Marks::of(p)?;
     let placed = inline::placements(&rec, &pr.files);
     let mut out = json!({ "pr": n, "head": pr.head });

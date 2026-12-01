@@ -101,9 +101,20 @@ nudge = "Nothing has moved for a while."
 self_check = "These fail at {head}: {failures}"
 ```
 
+A role's name may have dots, as `reviewer.code`: `[session.role."reviewer.code"]`, or the nested table TOML makes of
+`[session.role.reviewer.code]`. Roles named `reviewer`, `plan-reviewer`, `verifier`, `reviewer.<any>` and
+`verifier.<any>` read a detached checkout by default; any other says `worktree = "detached"` to.
+
+**A pipeline's step** ([`ratchet-pipeline`](../pipeline/README.md)) runs `session run --role <role>` with the values
+`task` (what it is asked, put after the role's prompt unless the prompt places `{task}` itself), `input` and
+`output` (files, also `RATCHET_INPUT` and `RATCHET_OUTPUT` in the session's environment; a hosted agent's text
+result is written to `output`), and `result_file`, where the runner writes the kept result, the head a `ready`
+reported included. The query `capacity` takes a `role` as well as an `action`, so a pipeline asks for each role it
+starts.
+
 Template values (`{name}`) in branch patterns, prompts, settings and charter files and cleanup commands: `item` (a
 word: `implement-ENG-9`), `item_key`, `action`, `target`, `claim`, the queue item's `proposal`, `short`,
-`revision`, `size`, `since`, `share`, `issue`, `respond`, `evidence`; the session's `role`, `agent`, `session`,
+`revision`, `size`, `since`, `share`, `pass`, `issue`, `respond`, `evidence`; the session's `role`, `agent`, `session`,
 `machine`, `repo`, `run_dir`; its worktree's `worktree`, `branch`, `base`, `remote`, `push_ref`, `push` (the command
 that pushes it); `prompt`, `settings`, `charter`, `memory`; and in the runner's prompts `answer`, `gate`,
 `failures`, `head`.
