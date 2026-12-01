@@ -131,7 +131,7 @@ class World:
                 s.put(u,'unshare',dict(of=t,honor=honor))
         elif bad: s.naughty()
         if r.random()<.04 and bad: s.rival()
-    def offer(s,A,c,gs):
+    def offer(s,A,c,gs,stand=False):
         """A proposal on main, from A, approved by every live grant that may: an open decision to land."""
         r,m=s.r,s.m; ch=m.line(A); cur=m.manifest(m.chain(A,'main',ch)[0][-1]); n=r.choice('abc')
         change=((n,cur.get(n),r.choice([q for q in (1,2,3,4) if q!=cur.get(n)])),)
@@ -157,18 +157,25 @@ class World:
     def stale(s):
         """An orderer whose chain predates a charter change (P250): it reports an open proposal of main from the line as
         it stands; a charter change, most often of main's rule, lands without seeing that report; perhaps a second orderer
-        reports the same block, from the same reach or synced; then a checkpoint pins it."""
+        reports the same block, from the same reach or synced; perhaps the orderer's throwaway share reports it naming
+        nothing, and is revoked (round 1's A1); perhaps another proposal lands above it from a synced reach (A2); then a
+        checkpoint pins it. The proposal may carry a standing obligation, which binds the one above only where the
+        block below is matched (P256)."""
         r,m=s.r,s.m; c=s.main(); A=m.on(c); gs,seats=s.live(c)
         ords=[g for g in gs if 'order' in m.grants[g]['acts']]
         if 'main' not in c.pins or len(ords)<2: return
         P=[p for p in bits(A) if m.E[p].kind=='proposal' and m.E[p].body['commons']=='main' and m.open(p,A,c)]
-        if not P or r.random()<.7: P=[s.offer(A,c,gs)]                          # most often a fresh proposal, approved
+        if not P or r.random()<.7: P=[s.offer(A,c,gs,True)]                     # most often a fresh proposal, approved
         p=P[0] if P[0] is None else r.choice(P)
         if p is None: return
         A=m.on(s.main()); o=r.choice(ords); seat=m.grants[o]['path'][0]; b=s.body('main',A,p,m.E[p].body['change'])
         if b is None: return
         j=s.put(o,'block',b,A)
         if j is None or j not in m.valid: return
+        g=None
+        if r.random()<.3:                                                    # a throwaway share's report naming nothing
+            g=s.put(o,'share',dict(acts=tuple(sorted(m.grants[o]['acts'])),may=False,max=None,at=None),A)
+            if g is not None: s.put(g,'block',dict(b,proposal=None),A)
         others=[g for g in ords if m.grants[g]['path'][0]!=seat]
         if not others: return
         v=r.choice(others); ch=m.line(A); change=s.tighten(ch) if r.random()<.6 else s.charter_change(ch,A)
@@ -182,6 +189,12 @@ class World:
         if r.random()<.4:                                                    # a second report of the same block
             w=r.choice(ords)
             if w!=o: s.put(w,'block',b,A if r.random()<.5 else s.all_on(w,s.main()))
+        if r.random()<.5:                                                    # another proposal lands above, synced
+            c2=s.main(); A2=m.on(c2); q2=s.offer(A2,c2,s.live(c2)[0])
+            if q2 is not None:
+                w=r.choice(ords); K=s.all_on(w,s.main()); b2=s.body('main',K,q2,m.E[q2].body['change'])
+                if b2: s.put(w,'block',b2,K)
+        if g is not None: s.put(o,'unshare',dict(of=g,honor={}),A)
         if r.random()<.85:                                                   # a pin, after the change
             z=r.choice(others); c2=s.main(); Z=m.on(c2); cb=s.body('charter',Z,None,())
             if cb: cb['pins']={x:m.chain(Z,x,c2)[0][-1] for x in c2.pins}; s.put(z,'block',cb,Z)
@@ -242,40 +255,54 @@ def plain_open(m,p,R,ch,h):
         if e.body['say']=='approve' and l==2 and ch.live.get(g[2])==g: yes.add(g)
     return all(len(yes)>=x[1] for x in rs)
 def statuses(m,R,c,S,bad,w,judge=None):
-    """Every block's status read again off the text: by its first reports' own judgments, and at its first pin each first
-    report naming a proposal of its commons that left out a charter block changing an entry, judged again as if its maker
-    had also cited the last of them, whatever the rule (P250)."""
+    """Every block's status read again off the text: by its first reports' own judgments; at its first pin, each first
+    report naming a proposal of its commons judged again in its own reach with the blocks below read by their statuses
+    as pinned, where one of them reads otherwise there (P256), and, where it left out a charter block changing an entry,
+    judged again as if its maker had also cited the last of them, the blocks below as pinned too, whatever the rule (P250)."""
     judge=judge or (lambda p,Rs,lR,h,j: plain_open(m,p,Rs,lR,h))
+    def at(fz,f):
+        keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz
+        try: return f()
+        finally: m.forced,m.memo=keepf,keep_
+    def differs(j,X,h,pin):
+        """A block below the report reads otherwise in its own reach than at its pin: status, first reports, bare status."""
+        r=m.reach[j]&~(1<<j); cr=m.line(r); Rp=pin.reach
+        for k,x in enumerate(m.back(pin.pins[X])[1:h],1):
+            if m.status(r,X,x,cr)!=m.status(Rp,X,x,pin) or set(m.reports(x,k,r,X,cr))!=set(m.reports(x,k,Rp,X,pin)): return True
+            if hasattr(m,'bstatus') and any(m.bstatus(r,X,x,cr,q)!=m.bstatus(Rp,X,x,pin,q) for q in ('full','half')): return True
+        return False
     for X in c.pins:
         for h,bid in enumerate(m.chain(R,X,c)[0][1:],1):
-            base=Model.own_status(m,R,X,bid,c); line=m.path(c); pin=next((x for x in line[1:] if X in x.pins and bid in m.back(x.pins[X])),None); out=False
-            if pin is not None:
-                for j in m.reports(bid,h,R,X,c):
-                    p=m.E[j].body['proposal']
-                    if p is None or m.E[p].kind!='proposal' or m.E[p].body['commons']!=X: continue
-                    cj=m.line(m.reach[j]&~(1<<j))
+            line=m.path(c); pin=next((x for x in line[1:] if X in x.pins and bid in m.back(x.pins[X])),None); out=False
+            evs=m.reports(bid,h,R,X,c); own=[]
+            for j in evs:
+                p=m.E[j].body['proposal']; o=m.valid[j][1]
+                if pin is not None and p is not None and m.E[p].kind=='proposal' and m.E[p].body['commons']==X:
+                    r=m.reach[j]&~(1<<j); cj=m.line(r)
+                    if differs(j,X,h,pin):
+                        S('pinned reports read with the blocks below as pinned')
+                        o=m.E[p].body['change']==m.E[j].body['change'] and at({('below',r,X):(h,pin.at)},lambda: judge(p,r,cj,h,j))
+                        S('pinned reports whose own judgment changes at the pin',o!=m.valid[j][1])
                     left=[x for x in line[line.index(cj)+1:line.index(pin)] if not (x.reach>>j)&1]
-                    if not any(m.E[x.at].body['change'] for x in left): continue
-                    Rs=m.reach[j]&~(1<<j)
-                    for x in left:
-                        if m.E[x.at].body['change']: Rs|=x.reach
-                    S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={}
-                    S('pinned reports judged again under another rule',lR.state.get('rule/'+X)!=cj.state.get('rule/'+X))
-                    for Y in pin.pins:                                     # the chains the pin settles, read off the pins
-                        if Y not in lR.pins: continue
-                        cY=m.chain(Rs,Y,lR)[0]; stY=m.back(pin.pins[Y])
-                        if Y==X:
-                            if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
-                        elif cY[:len(stY)]!=stY:
-                            top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
-                    if fz: S('pinned reports judged on chains the pin settles')
-                    keep_,keepf=m.memo,m.forced
-                    if fz: m.memo={}; m.forced=fz
-                    try:
-                        if not judge(p,Rs,lR,h,j): out=True
-                    finally: m.forced,m.memo=keepf,keep_
-            S('pinned blocks unmatched on being judged again',out and base=='matched')
-            if m.status(R,X,bid,c)!=('unmatched' if base=='matched' and out else base): bad('a status differs from the text',w)
+                    if any(m.E[x.at].body['change'] for x in left):
+                        Rs=r
+                        for x in left:
+                            if m.E[x.at].body['change']: Rs|=x.reach
+                        S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={('below',Rs,X):(h,pin.at)}
+                        S('pinned reports judged again under another rule',lR.state.get('rule/'+X)!=cj.state.get('rule/'+X))
+                        for Y in pin.pins:                                     # the chains the pin settles, read off the pins
+                            if Y not in lR.pins: continue
+                            cY=m.chain(Rs,Y,lR)[0]; stY=m.back(pin.pins[Y])
+                            if Y==X:
+                                if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
+                            elif cY[:len(stY)]!=stY:
+                                top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
+                        if len(fz)>1: S('pinned reports judged on chains the pin settles')
+                        if not at(fz,lambda: judge(p,Rs,lR,h,j)): out=True
+                own.append(o)
+            want='unmatched' if not evs else 'uncertified' if not any(m.valid[j][2] for j in evs) else 'matched' if all(own) and not out else 'unmatched'
+            S('pinned blocks unmatched on being judged again',bool(evs) and want=='unmatched' and all(m.valid[j][1] for j in evs))
+            if m.status(R,X,bid,c)!=want: bad('a status differs from the text',w)
 def ended(m,c,R):
     """Grants that were ended or revoked, read off the events with no help from the model's cuts."""
     out=set()

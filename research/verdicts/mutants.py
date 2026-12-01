@@ -66,7 +66,7 @@ M=[
 ("        if v and v[2] and not s.cross(n) and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)","        pass","a report a kernel cannot judge is unmatched, not held"),
 ('s.truth[j]=None; return None         # unknown here','s.truth[j]=False; return False         # unknown here','a verdict a kernel cannot judge is false'),
 # draft 4
-jm('        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)\n','        lo=False\n','a pin forgives a left-out change of the rule or version'),
+jm('        lo=s.left_out(evs,X,h,ch)\n        if a is False','        lo=False\n        if a is False','a pin forgives a left-out change of the rule or version'),
 jm("        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)",'        c=OR(True if J is None else False for _,J in js)','a pin forgives what it knew'),
 # draft 25 (P250): retired, a pin judges again whatever the rule: 'a pin judges again only under a rule certified at the report'
 bm('            changed=[c for c in left if s.cchange(c)]','            changed=left','a pin judges again past a checkpoint'),
@@ -81,9 +81,9 @@ bm('            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,h,j,kind)',' 
 ('            if s.impl is not None and s.kv(ch) not in s.impl: s.truth[j]=None; return None','            pass','truth under a version a kernel lacks is decided anyway'),
 bm('            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)','            Rs=sum(1<<e_ for e_ in bits(pin.reach&~(1<<pin.at)) if not (s.reach[e_]>>j)&1); ch_=s.line(Rs)',"a pin judges again over all it knew that didn't reach the report"),
 bm('            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)','            Rs=(s.reach[j]&~(1<<j))|changed[0].reach; ch_=s.line(Rs)','a pin judges again as if synced with the first left-out block only'),
-jm("        return 'held' if lo=='held' else 'unmatched' if lo is True else","        return 'unmatched' if lo=='held' or lo is True else",'a re-judgment a kernel cannot make unmatches'),
+jm("        return 'held' if lo=='held' else UNK if lo is UNK else 'matched'","        return 'unmatched' if lo=='held' else UNK if lo is UNK else 'matched'",'a re-judgment a kernel cannot make unmatches'),
 bm('            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)','            Rs=(s.reach[j]&~(1<<j))|left[-1].reach; ch_=s.line(Rs)','a pin judges again as if synced with trailing checkpoints too'),
-("            if lo is True or any(not s.valid[j][2] or s.valid[j][1] is False for j in evs if j not in s.unknown): return 'unmatched'\n",'','held comes before unmatched'),
+jm("        if a is False or lo is True: return 'unmatched'\n        if held: return UNK if lo is UNK or a is UNK else 'held'\n","        if held: return UNK if lo is UNK or a is UNK else 'held'\n        if a is False or lo is True: return 'unmatched'\n",'held comes before unmatched'),
 bm('if not (c.reach>>j)&1]\n            changed=','if not any((c.reach>>e)&1 for e in evs)]\n            changed=','a block holding another report shields it'),
 jm("            if J not in (None,'held'): out|=marks(J)\n",'            pass\n',"a block's marks leave out its pin judgments"),
 bm('if not (c.reach>>j)&1]\n            changed=',']\n            changed=','every charter block before the pin is left out'),
@@ -91,9 +91,14 @@ bm('                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)','           
 bm('        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)','        return next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>len(s.back(b))-1),None)','the first pin of any block at that height'),
 bm("            if c[:len(st)]==st: continue                                                  # Rs's own chain goes past the pin\n",'            continue\n','other commons at their heads in the synced set'),
 bm('            out[(Rs,Y)]=(st[:held[-1]+1],False)','            out[(Rs,Y)]=(st,False)','other commons settled past what the set holds'),
-jm('            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep','            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep; s.forced={}',"a nested re-judgment drops the outer one's settled chains"),
+# Deleted for draft 26 as equivalent: "a nested re-judgment drops the outer one's settled chains". Since P256 and P258 a
+# report's judgments at its pin are made only after its own-reach check (below_differs) has read every block below it as
+# pinned, with rulings, bare and with the line as it is, and each of those statuses is kept once fixed; so a block below
+# is never first judged inside the report's forced judgment, no judgment at a pin nests in another's forced memory, and
+# what the outer one's chains would lose is never read. A143's second check replays its world on a fresh model, the
+# upper block first, to keep the case built.
 # draft 12: bare, the blocks below are read bare too
-jm('        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)\n','        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch) if not s.BARE else False\n',"a bare status forgives the pin's re-judgments"),
+jm('        lo=s.left_out(evs,X,h,ch)\n        if a is False','        lo=s.left_out(evs,X,h,ch) if not s.BARE else False\n        if a is False',"a bare status forgives the pin's re-judgments"),
 ('        keep=s.ord; s.ord=s.vo(s.seat_of(n)); r=s.reach[n]&~(1<<n)','        keep=s.ord; s.ord=s.vo(s.seat_of(n)) if not s.BARE else None; r=s.reach[n]&~(1<<n)','a report matched bare with its maker among the judges'),
 ("def need(e): return 'verdict' if e.kind=='verdict' else _need(e)","def need(e): return 'rule' if e.kind=='verdict' else _need(e)","verdicts need only rule"),
 # draft 13: verdicts, versions, pins and makers on the bare line. Retired: standing obligations from blocks above a
@@ -112,13 +117,13 @@ bm('            changed=[c for c in left if s.cchange(c)]',"            changed=
 ("        else: out=any(cv.state.get(k)!=t.state.get(k) for k in ('rule/'+X,'kernel')) or",'        else: out=False and','bare, a verdict under a rule or version a ruling changed is known'),
 ('        else: n=UNK if Vu and s.count(*E,V|Vu,gone)>=r[2] else False','        else: n=False','bare, a verdict whose currency is unknown counts for nothing'),
 ('        else: n=UNK if Vu and s.count(*E,V|Vu,gone)>=r[2] else False','        else: n=UNK if Vu else False','bare, an unknown verdict leaves a count unknown though all of them would fall short'),
-jm("        return 'held' if lo=='held' else 'unmatched' if lo is True else UNK if lo is UNK else st","        return 'held' if lo=='held' else 'unmatched' if lo is True or lo is UNK else st",'bare, a re-judgment at a pin whose result is unknown unmatches'),
+jm("        return 'held' if lo=='held' else UNK if lo is UNK else 'matched'","        return 'held' if lo=='held' else 'unmatched' if lo is UNK else 'matched'",'bare, a re-judgment at a pin whose result is unknown unmatches'),
 ("                if js: return s.lowest(js) if st=='matched' else st","                if js and st!='held': return s.lowest(js) if st=='matched' else st",'a kernel lacking a version passes over a held block naming the proposal'),
 # draft 16: unknown is exact
 ("s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK","s.ownbare[j]=jd['bare']","bare, a verdict's judged decision read onto a block bare isn't on its chain"),
 ("(s.inforce(s.blocks[a]) is not True or bool(s.differs(a,'full')))","(s.inforce(s.blocks[a]) is not True and bool(s.differs(a,'full')))",'bare, a charter verdict naming a change in force bare is known, whatever its charter there'),
 ("            if st in('matched','held') or st is UNK:\n","            if st=='matched' or st is UNK or st=='held' and not s.BARE:\n",'a kernel lacking a version passes over a block held only bare'),
-jm('        for _,J in s.pin_judgments(evs,X,h,ch,kind):\n','        for _,J in s.pin_judgments(evs,X,h,ch):\n',"a block's marks with the line as it is take its pin's re-judgment bare"),
+jm('        for _,J in s.own_pinned(evs,X,h,ch,kind)+s.pin_judgments(evs,X,h,ch,kind):\n','        for _,J in s.own_pinned(evs,X,h,ch)+s.pin_judgments(evs,X,h,ch):\n',"a block's marks with the line as it is take its pin's re-judgment bare"),
 # draft 17: the judgment against which marks are found, and the listed known tests
 ("        own=s.ownhalf if s.HALF else s.ownbare\n","        own=s.ownbare\n",'half mode reads a verdict\'s judged decision on the bare line'),
 ("                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue","                if v in gone or not inside(v) or s.level(j,R,ch)!=2 or (ruled or not(s.vunknown(j) or own.get(j) is UNK or jd['open'] is UNK)) and v not in L: continue",'bare, an unknown verdict from a voice not live where the proposal was made counts as unknown'),
@@ -177,6 +182,8 @@ jm("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\
 bm("            if not changed: continue","            if not changed or not any(c.state.get('rule/'+X) is not None and 'certified' in repr(c.state['rule/'+X][1]) for c in [cj]+left): continue","a pin judges again only under a certified rule (round 4's H2)"),
 jm("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[-1:]]","only the rule in force where judged"),
 ("        cert=lambda c,f=s.rules: c is UNKLINE or any(has_cert(r[1]) for r in f(p,c) or ())","        cert=lambda c,f=s.rules: c is UNKLINE or any(has_cert(r[1]) for r in (f(p,c) or ())[-1:])","verdict marks gated by the rule in force alone"),
+# draft 26, from round 1: unmatched first, from whatever is known (P257)
+jm("        if a is False or lo is True: return 'unmatched'","        if a is False or lo is True and a is not UNK: return 'unmatched'","bare, a report unknown in its own reach never sunk at its pin (round 1's D1)"),
 ]
 # Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. Draft 20 makes every
 # verdict true but for its result add it, its states' marks included (P142).

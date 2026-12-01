@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 16. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
+Status: draft 17. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
 gives the model's outcome on every proof of the vectors (section 15). The model is `research/proofs/model.py`, on top
 of the verdicts model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
@@ -51,8 +51,11 @@ have it (section 7), and an event whose `ledger` field isn't a digest isn't one,
 blocks draft 6, judging draft 20 and verdicts draft 25 (P250, P251): a first pin judges again every first report that
 left out a change of an entry, whatever the rule (section 4), and a certificate is over the `certified` terms of every
 rule on the proposal's span (section 3). A proof needs nothing more for either: every charter block of a span, and every
-left-out block a pin syncs with, is on the line its reach holds (A640, A641). Section 14 lists what broke, and section
-15 what the model checked.
+left-out block a pin syncs with, is on the line its reach holds (A640, A641). Draft 17 follows blocks draft 7, judging
+draft 21 and verdicts draft 26 (P256 to P258): a report at its first pin reads the blocks below as pinned, so a status
+answer's report gains a third judgment, its own made again with the blocks below as pinned, null where none reads
+otherwise (sections 3 and 7, A670); and a checker keeps each judgment at a pin once made (section 4). Section 14 lists
+what broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
 (section 10, O29); the strength report (section 11); forks of a ledger.
@@ -184,11 +187,13 @@ stands and a verdict's judged decision, nobody. A verdict's judged decision has 
 its certificate is empty, and setting anyone apart would change nothing (A197).
 
 - **First reports.** One that names no proposal, by null or by naming an event that isn't one, has null for its proposal
-  and both judgments. One that names a proposal of another commons names it, and has null for both judgments: it is
+  and all three judgments. One that names a proposal of another commons names it, and has null for all three: it is
   unmatched, no judgment of it is made, here or at the pin, and it needs no kernel version (verdicts §6, section 13).
-  Otherwise its first judgment is its own, made in its own reach, and its second is the first pin's where verdicts §6
-  judged it again with rulings, null where it didn't. Each is a whole judgment, both halves made in the
-  same set. Where the pin judged it again only bare, or the bare line's re-judgment differs, that shows in the bare
+  Otherwise its first judgment is its own, made in its own reach; its second is the first pin's in its synced set where
+  verdicts §6 judged it again there with rulings, null where it didn't; and its third is the first pin's in its own
+  reach with the blocks below as pinned, where blocks §5 made it, a block below reading otherwise there, null where it
+  didn't (P256). Where the third is given, it stands for the first in the status. Each is a whole judgment, both halves
+  made in the same set. Where the pin judged it again only bare, or the bare line's re-judgment differs, that shows in the bare
   status alone, which reads the bare line's re-judgment.
 - **Bare status.** A first report is matched bare when it names a proposal of that commons whose change is exactly the
   report's, the decision in its own judgment is open bare, and, where its first pin judged it again, open bare there
@@ -278,14 +283,17 @@ rule in force at the report or at any block it left out", the gate P250 removed)
 > computes which; a proof can't say.
 
 - **A proof of a final status** needs that charter block in its reach. Any anchor whose reach holds it will do; the
-  block itself is the smallest. The re-judgment at the first pin reads the report's own reach and the reach of the last
-  left-out charter block that changed an entry, and the chains that pin settles. All of them are inside the pin's reach,
-  so the proof covers it, with nothing more.
+  block itself is the smallest. The judgments at the first pin read the report's own reach and the reach of the last
+  left-out charter block that changed an entry, the chains that pin settles, and the blocks below as pinned, each fixed
+  at its own first pin, at or before this one. All of them are inside the pin's reach, so the proof covers it, with
+  nothing more. A checker keeps each judgment at a pin and each status fixed at a pin once made, as a kernel does
+  ([blocks](blocks.md) §5, P258); otherwise checking nests, exponentially in stacked stale landings.
 - **A provisional status can still change**, both ways: another first report appears, and any that isn't matched sinks
-  the block (verdicts A137, A151 here); a revocation drops a first report; a rival halts the commons below it; or the
-  first pin judges a report again under a change it left out (A149). A provisional answer claims what it shows: these
-  first reports, each with its own judgment, which never changes because it is made in the report's own reach. It
-  doesn't claim the set is complete.
+  the block (verdicts A137, A151 here); a revocation drops a first report; a rival halts the commons below it; the
+  first pin judges a report again under a change it left out (A149); or a block below ends otherwise at its own pin
+  than the report read it, and the pin judges the report again with it as pinned (A670). A provisional answer claims
+  what it shows: these first reports, each with its own judgment, which never changes because it is made in the
+  report's own reach. It doesn't claim the set is complete.
 - **A provisional landing can turn out never to have happened.** From the report, a proposal landed, open; from the
   pin, its block is unmatched, the proposal was never carried out, and it is judged where it stands, closed, with its
   change already applied (A171). Once its block is final, the landing is the same from every later reach: the blocks
@@ -383,7 +391,8 @@ takes away only what the two reaches share. The results:
 ```
 status     = [ status-code, status-code / null, final, on-chain, [* report], [* ruling-id] ]   the status, bare, the block's marks
 status-code = 0 matched / 1 unmatched / 2 uncertified
-report     = [ report-id, proposal-id / null, judgment / null, judgment / null ]   its own judgment, and at its first pin
+report     = [ report-id, proposal-id / null, judgment / null, judgment / null, judgment / null ]   its own judgment; at
+                                                its first pin, synced; at its first pin, its own with the blocks below as pinned
 decision   = [ side, side / null, [* ruling-id] ]                                   with rulings, bare, and what makes them differ
 side       = [ 0, null, false, judgment ] / [ 1, event-id, final, judgment ]       where it stands / landed, by that event
 truth      = [ bool, judgment / null ]                                              true, and the judged decision it states
@@ -1061,7 +1070,9 @@ rule is verdicts', and changes nothing in these worlds, and no mutation here cha
 below: all 107 scenarios hold (105 before, A640 and A641 new), nothing fails, and every figure of the 291 worlds comes
 out as before but four: statuses judged again at a pin 54 (51), statuses with marks 164 (163), and provisional
 landings 50 (51), 20 of them changed on the whole line (21). Mutants: 90 of 90 caught (89 of 89), the new one, a
-certificate over the rule in force alone, by A641.
+certificate over the rule in force alone, by A641. Draft 17's, on the same machine: all 108 scenarios hold (107 before, A670 new), nothing
+fails, and every figure of the 291 worlds comes out as draft 16's. Mutants: 91 of 91 caught (90 of 90), the new one,
+a status without its own judgment as pinned, by A670.
 
 | Test | Result |
 | --- | --- |

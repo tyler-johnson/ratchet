@@ -2,6 +2,12 @@
 import sys, types
 import sim
 SRC=open(__file__.replace('mutants.py','model.py')).read()
+BSRC=open(__file__.replace('judging','blocks').replace('mutants.py','model.py')).read()
+LOADB="exec(compile(open(_p).read(),_p,'exec'),B.__dict__)"
+def bm(a,b,name):
+    """A mutant of the blocks model's code, as this model loads it."""
+    assert BSRC.count(a)==1,(BSRC.count(a),name)
+    return (LOADB,"exec(compile(open(_p).read().replace(%r,%r),_p,'exec'),B.__dict__)"%(a,b),name)
 M=[
 # evidence: carry, contradiction, floors, narrowing
 ("return A is not None and all(s.get(V,of) is not None and s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v) for of,lo,hi,v in sl)","return True","carry ignores slices"),
@@ -167,7 +173,7 @@ M=[
 ('            if i in U: st=bare=UNK;','            if i in U: continue;',"bare, an obligation from a block below whose bare status is unknown doesn't bind"),
 ("            if st=='matched' or st is UNK:\n","            if st=='matched':\n",'bare, a landing passes over a block below whose bare status is unknown'),
 ("def ISM(st): return UNK if st is UNK else st=='matched'","def ISM(st): return st=='matched'",'bare, carried out passes over a block whose bare status is unknown'),
-("        return UNK if a is UNK else 'unmatched'","        return 'unmatched'",'bare, a block with a report whose match is unknown is unmatched'),
+("        if a is UNK: return UNK\n","        if a is UNK: return 'unmatched'\n",'bare, a block with a report whose match is unknown is unmatched'),
 # draft 11: unknown is exact; evidence known bare is read on the bare line; half mode never reads it
 ("        if s.BARE and not s.HALF: return s.bare_at(j)\n        return s.ats[j]","        return s.ats[j]",'bare, evidence known bare keeps the version it was made on'),
 ("        return t is not UNKLINE and ('commons/'+Y in t.state or 'commons/'+Y not in c.state)","        return True",'bare, a commons only a ruling added has a genesis'),
@@ -237,7 +243,13 @@ M=[
 # whatever the rule, now judging's. Draft 19's two cross mutants are one, block_marks and full_marks being one function
 ("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[-1:]]","only the rule in force where judged"),
 ("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[:1]]","only the rule in force where the proposal was made"),
-("        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)\n","        lo=False\n","a pin judges nothing again (round 4's H2)"),
+('        lo=s.left_out(evs,X,h,ch)\n        if a is False','        lo=False\n        if a is False',"a pin judges nothing again (round 4's H2)"),
+# draft 21, from round 1: the blocks below read as pinned (P256), mutants of the blocks code as this model loads it
+bm("            if not s.can_judge(cr) or not s.below_differs(j,X,h,pin.at): continue","            continue","a report's own judgment never read with the blocks below as pinned (round 1's A1, A2)"),
+bm("            forced[('below',Rs,X)]=(h,pin.at)                                                # the blocks below, as pinned (P256)","            pass","a synced judgment reads the blocks below as its set has them"),
+bm("            if s.status(r,X,x,cr)!=s.status(Rp,X,x,cp) or ","            if ","a block below whose status alone differs leaves the judgment as made"),
+bm("        return None if P0 is None else ('st',X,b,P0.at)+s.mode_key()","        return None if P0 is None else ('st',X,b,P0.at)","a fixed status kept across modes"),
+("        mk=None if key is None else key+s.mode_key()\n        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]\n        def call(f):","        mk=key\n        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]\n        def call(f):","a judgment at a pin kept across modes"),
 ("        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)","        c=OR(True if J is None else False for _,J in js)","a pin forgives what it knew"),
 ("            if J not in (None,'held'): out|=marks(J)\n",'            pass\n',"a block's marks leave out its pin judgments"),
 ]

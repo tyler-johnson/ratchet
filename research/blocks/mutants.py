@@ -83,7 +83,7 @@ M=[
 ("if X in c.pins and len(s.back(c.pins[X]))>h: R,ch=c.reach&~(1<<c.at),c.up; break","pass","pinned status changes"),
 ("        return [j for j in evs if not any(o!=j and (s.reach[j]>>o)&1 for o in evs)]","        return evs","late reports count as first"),
 ("and s.full(j,R,ch,True)]","and s.full(j,R,ch)]","a former key takes back its report's status"),
-("if evs and all(s.valid[j][1] for j in evs): return 'matched'","if any(s.valid[j][1] for j in evs): return 'matched'","one matched report is enough"),
+("        if not all(s.own_ok(j,own[j]) if j in own else s.valid[j][1] for j in evs): return 'unmatched'","        if not any(s.own_ok(j,own[j]) if j in own else s.valid[j][1] for j in evs): return 'unmatched'","one matched report is enough"),
 ("or s.level(p,R,ch)!=2 or","or","dead proposals open"),
 ("or s.done(p,X,R,ch,below): return False",": return False","carried out twice"),
 ("s.E[c.at].body['change']==q and not (s.reach[p]>>c.at)&1","s.E[c.at].body['change']==q","a change can never be made again"),
@@ -92,7 +92,7 @@ M=[
 ("and l==2 and ch.live.get(seat[2])==seat: yes","and l>=1 and ch.live.get(seat[2])==seat: yes","closing approvals count"),
 ("yes.add(seat)","yes.add(e.under)","every share is a voice"),
 # draft 6: a report judged again at its block's first pin, under every rule on its proposal's span (P250, P251)
-("        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)\n","        lo=False\n","a pin judges nothing again (round 4's H2)"),
+("        lo=s.left_out(evs,X,h,ch)\n        return 'unmatched' if lo is True","        lo=False\n        return 'unmatched' if lo is True","a pin judges nothing again (round 4's H2)"),
 ("            if v not in out: out.append(v)\n        return out","            if v not in out: out.append(v)\n        return out[-1:]","only the rule in force where judged"),
 ("            if v is None: return None\n","            if v is None: continue\n","a rule removed on the span is passed over"),
 ("        return len(yes)>=max(r[1] for r in rules)","        return len(yes)>=min(r[1] for r in rules)","the easiest rule on the span"),

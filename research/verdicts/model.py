@@ -115,14 +115,10 @@ class Model(J.Model):
         if v and v[2] and not s.cross(n) and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)   # held: its status can't be judged here; one naming another commons' proposal needs no judgment
         return v
     def rjudge(s,p,r,ch,h,j,kind='full'): return s.jd(p,r,ch,h,False,(s.vo(s.seat_of(j)),False),kind)
-    def status(s,R,X,b,ch=None):
-        """Judging's, its pin's re-judgments included, and held where a report can't be judged in its own reach."""
-        ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch)
-        if s.unknown and any(j in s.unknown for j in evs):                         # unmatched first, from what can be judged
-            lo=s.left_out(evs,X,h,ch)
-            if lo is True or any(not s.valid[j][2] or s.valid[j][1] is False for j in evs if j not in s.unknown): return 'unmatched'
-            return UNK if lo is UNK or any(s.valid[j][1] is UNK for j in evs if j not in s.unknown) else 'held'
-        return super().status(R,X,b,ch)
+    def held_own(s,j):
+        """A report this kernel can't judge in its own reach (judging's status: unmatched first, from what can be judged,
+        then held)."""
+        return j in s.unknown
     def landed_at(s,p,R,ch):
         """Judging's, and for a kernel lacking a version: a block held on the walk, whose first reports name the proposal,
         may be where it landed, so 'held': the kernel judges none, as a proof holds (proofs A169)."""
