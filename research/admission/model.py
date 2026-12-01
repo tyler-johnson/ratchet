@@ -1,22 +1,27 @@
-"""The rules of docs/formats.md section 3, draft 12: trying bytes (the order of checks and the reason), and copies that
-wait (offer, drain, release, bounds); and section 9's reasons a genesis isn't one.
+"""The rules of docs/formats.md section 3, draft 12 as revised: trying bytes (the order of checks and the reason), and
+copies that wait (offer, drain, release, move, bounds); and section 9's reasons a genesis isn't one.
 
 Abstract, as the rules allow. An event's body is the fields the early checks read (`under`, `seq`, `prev`), its other
 references, and `deep`: what checks 8 to 13 find once every reference is held. Those read only the bytes and what they
-refer to (formats section 3), so a body fixes them. A copy is a body and the key that signed it. Ids are names; the
-ledger id is LEDGER, which no event is. Seats are genesis's, by id, with their keys."""
+refer to (formats section 3), so a body fixes them. A copy is a body and the key that signed it, and its size. Ids are
+names; the ledger id is LEDGER, which no event is. Seats are genesis's, by id, with their keys. A body that is a
+proposal says so, and whether it is the charter's; a verdict names its proposal and its `at`."""
 LEDGER = 'ledger-id'
 # Checks 8 to 13, in their order; 'held' stands for held for a version.
 DEEP = ('lines', 'seat', 'honor', 'target', 'version', 'charter', 'held')
-BOUNDS = ('copies', 'account', 'events', 'bytes')
+BOUNDS = ('copies', 'share', 'events', 'bytes')
 NONE = float('inf')
+REFERENCE_CHARGE = 160
+COPY_CHARGE = 1024
 
 
 class Body:
-    def __init__(s, id, under, seq, prev, refs=(), deep=None, share=None, verdict=None, bytes_ok=True, ledger_ok=True):
+    def __init__(s, id, under, seq, prev, refs=(), deep=None, share=None, verdict=None, bytes_ok=True, ledger_ok=True,
+                 proposal=None):
         s.id = id; s.under = under; s.seq = seq; s.prev = prev; s.refs = tuple(refs); s.deep = deep
         s.share = share            # a share: the key its grant has
-        s.verdict = verdict        # a verdict: (proposal, at); `at` is a reference once the proposal is held
+        s.verdict = verdict        # a verdict: (proposal, at)
+        s.proposal = proposal      # a proposal: 'charter', or the commons it is of; None for anything else
         s.bytes_ok = bytes_ok; s.ledger_ok = ledger_ok
 
     def __repr__(s): return 'Body(%s)' % s.id
@@ -39,11 +44,17 @@ class Ledger:
 
     def held(s, x): return x in s.events or x in s.grants
 
+    def charter_proposal(s, x):
+        return x in s.events and s.events[x].body.proposal == 'charter'
+
     def references(s, b):
         out = {b.under} | set(b.refs) | ({b.prev} if b.prev is not None else set())
         if b.verdict is not None:
-            out.add(b.verdict[0])
-            if b.verdict[0] in s.events: out.add(b.verdict[1])
+            p, at = b.verdict
+            out.add(p)
+            # A charter verdict's `at` is one once its proposal is held and is a charter proposal, and never the
+            # ledger id.
+            if s.charter_proposal(p) and at != LEDGER: out.add(at)
         return out
 
     def keep(s, c):
@@ -63,6 +74,14 @@ class Ledger:
         if b.under in s.grants and s.grants[b.under] != c.signer: return 'signature'
         return None
 
+    def deep(s, b):
+        """Checks 8 to 13: the body's own, and a verdict's 0 that is held and no proposal is `target`."""
+        if b.deep and DEEP.index(b.deep) < DEEP.index('target'): return b.deep
+        if b.verdict is not None and b.verdict[0] in s.events and s.events[b.verdict[0]].body.proposal is None:
+            return 'target'
+        if b.verdict is not None and b.verdict[0] in s.grants: return 'target'
+        return b.deep
+
     def try_(s, c):
         """Trying bytes (formats section 3): ('admitted', id) / ('missing', list) / ('never', reason) / ('held',)."""
         why = s.early(c)
@@ -70,33 +89,46 @@ class Ledger:
         missing = sorted(x for x in s.references(c.body) if not s.held(x))
         if missing: return ('missing', missing)
         if c.body.id in s.events: return ('admitted', c.body.id)
-        if c.body.deep == 'held': return ('held',)
-        if c.body.deep: return ('never', c.body.deep)
+        deep = s.deep(c.body)
+        if deep == 'held': return ('held',)
+        if deep: return ('never', deep)
         s.keep(c)
         return ('admitted', c.body.id)
 
 
 class W:
     """A copy that waits."""
-    def __init__(s, copy, account, stamp, arrival, lst):
-        s.copy = copy; s.account = account; s.stamp = stamp; s.arrival = arrival; s.list = lst
+    def __init__(s, copy, account, stamp, arrival, lst, signed, charge):
+        s.copy = copy; s.account = account; s.stamp = stamp; s.arrival = arrival; s.list = set(lst)
+        s.signed = signed; s.charge = charge
+
+    def triggers(s):
+        b = s.copy.body
+        return {b.under} | ({b.prev} if b.prev is not None else set()) | ({b.verdict[0]} if b.verdict else set())
 
 
 class Kernel:
     def __init__(s, seats, bounds=None):
         s.L = Ledger(seats); s.waiting = []; s.next = 0
-        s.bounds = dict(bounds or {'copies': 4, 'account': 16 << 20, 'events': 100000, 'bytes': 64 << 20})
+        s.bounds = dict(bounds or {'copies': 4, 'share': 4, 'events': 100000, 'bytes': 64 << 20})
+        s.tries = 0             # tries a drain made, for its cost
 
     def admit(s, c): return s.L.try_(c)
 
     def same(s, c): return next((w for w in s.waiting if w.copy.wire == c.wire), None)
 
-    def full(s, c, account):
+    def per_account(s):
+        share = max(s.bounds['share'], 2)
+        return s.bounds['events'] / share, s.bounds['bytes'] / share
+
+    def full(s, c, account, charge):
         n = lambda f: sum(f(w) for w in s.waiting)
+        count, most = s.per_account()
         if n(lambda w: w.copy.body.id == c.body.id) + 1 > s.bounds['copies']: return 'copies'
-        if n(lambda w: w.copy.size if w.account == account else 0) + c.size > s.bounds['account']: return 'account'
+        if (n(lambda w: w.account == account) + 1 > count or
+                n(lambda w: w.charge if w.account == account else 0) + charge > most): return 'account'
         if len(s.waiting) + 1 > s.bounds['events']: return 'events'
-        if n(lambda w: w.copy.size) + c.size > s.bounds['bytes']: return 'bytes'
+        if n(lambda w: w.charge) + charge > s.bounds['bytes']: return 'bytes'
         return None
 
     def offer(s, c, account, stamp=0):
@@ -105,41 +137,87 @@ class Kernel:
         if r[0] != 'missing':
             if w: s.waiting.remove(w)
             return r
+        signed = c.body.under in s.L.grants
         if w:
-            w.list = r[1]
+            w.list = set(r[1]); w.signed = signed
             return ('waiting', r[1])
         if LEDGER in r[1]: return ('unkept', 'ledger', r[1])
-        bound = s.full(c, account)
+        charge = c.size + COPY_CHARGE + REFERENCE_CHARGE * len(r[1])
+        bound = s.full(c, account, charge)
         if bound: return ('unkept', bound, r[1])
-        s.waiting.append(W(c, account, stamp, s.next, r[1])); s.next += 1
+        s.waiting.append(W(c, account, stamp, s.next, r[1], signed, charge)); s.next += 1
         return ('waiting', r[1])
 
     def drain(s):
+        """Held references leave every list; a copy that lost a trigger, or whose list emptied, is ready; the ready
+        copy of lowest arrival is tried, again and again."""
         admitted, refused = [], []
+        ready = set()
+        def settle():
+            for w in s.waiting:
+                gone = {x for x in w.list if s.L.held(x)}
+                if gone:
+                    w.list = w.list - gone
+                    if not w.list or gone & w.triggers(): ready.add(id(w))
+        settle()
         steps = 0
         while True:
-            ready = [w for w in s.waiting if any(s.L.held(x) for x in w.list)]
-            if not ready: return admitted, refused
-            # It ends: a copy is tried again only once something it waits for is admitted.
+            pick = [w for w in s.waiting if id(w) in ready]
+            if not pick: return admitted, refused
+            # It ends: a copy is ready again only once something it waits for is admitted.
             steps += 1
-            if steps > 100000: raise RuntimeError('drain does not end')
-            w = min(ready, key=lambda w: w.arrival)
-            s.waiting.remove(w)
+            if steps > 20000: raise RuntimeError('drain does not end')
+            w = min(pick, key=lambda w: w.arrival)
+            ready.discard(id(w)); s.waiting.remove(w)
+            s.tries += 1; w.tried = getattr(w, 'tried', 0) + 1
             was = w.copy.body.id in s.L.events
             r = s.L.try_(w.copy)
             if r[0] == 'admitted':
                 if not was: admitted.append(r[1])
             elif r[0] == 'missing':
-                w.list = r[1]; s.waiting.append(w)
+                w.list = set(r[1]); w.signed = w.copy.body.under in s.L.grants; s.waiting.append(w)
             else:
                 refused.append((w, r))
+            settle()
 
     def release(s, keep):
-        out = [w for w in s.waiting if not keep(w)]
+        out = sorted((w for w in s.waiting if not keep(w)), key=lambda w: w.arrival)
         s.waiting = [w for w in s.waiting if keep(w)]
         return out
 
+    def move(s, other):
+        """Takes another kernel's waiting copies, in arrival order, checking no bound."""
+        moved = sorted(other.waiting, key=lambda w: w.arrival)
+        other.waiting = []
+        if not s.waiting:
+            s.next = max(s.next, other.next)
+            s.waiting = moved
+        else:
+            for w in moved:
+                w.arrival = s.next; s.next += 1
+                s.waiting.append(w)
+
     def listing(s): return sorted(s.waiting, key=lambda w: w.arrival)
+
+
+def drain_draft1(K):
+    """Draft 1's drain: every copy whose list holds something held now is tried, lowest arrival first. Kept to show
+    draft 2's admits and refuses the same, in the same order."""
+    admitted, refused = [], []
+    while True:
+        ready = [w for w in K.waiting if any(K.L.held(x) for x in w.list)]
+        if not ready: return admitted, refused
+        w = min(ready, key=lambda w: w.arrival)
+        K.waiting.remove(w)
+        K.tries += 1
+        was = w.copy.body.id in K.L.events
+        r = K.L.try_(w.copy)
+        if r[0] == 'admitted':
+            if not was: admitted.append(r[1])
+        elif r[0] == 'missing':
+            w.list = set(r[1]); w.signed = w.copy.body.under in K.L.grants; K.waiting.append(w)
+        else:
+            refused.append((w, r))
 
 
 # ---- draft 11's kernel, for comparison: missing first, then grant, chain and signature.
@@ -156,8 +234,9 @@ def try_old(L, c):
     elif p is None or p.body.under != b.under or p.body.seq + 1 != b.seq: return ('never', 'chain')
     if L.grants[b.under] != c.signer: return ('never', 'signature')
     if b.id in L.events: return ('admitted', b.id)
-    if b.deep == 'held': return ('held',)
-    if b.deep: return ('never', b.deep)
+    deep = L.deep(b)
+    if deep == 'held': return ('held',)
+    if deep: return ('never', deep)
     L.keep(c)
     return ('admitted', b.id)
 
@@ -172,8 +251,12 @@ def events_of(seats, copies):
             if b.id in E or not (b.bytes_ok and b.ledger_ok) or b.deep: continue
             if grants.get(b.under) != c.signer: continue
             refs = {b.under} | set(b.refs) | ({b.prev} if b.prev is not None else set())
-            if b.verdict is not None: refs |= {b.verdict[0], b.verdict[1]}
+            if b.verdict is not None:
+                p, at = b.verdict
+                refs.add(p)
+                if p in E and E[p].body.proposal == 'charter' and at != LEDGER: refs.add(at)
             if not all(r in E or r in seats for r in refs): continue
+            if b.verdict is not None and (b.verdict[0] in seats or E[b.verdict[0]].body.proposal is None): continue
             if b.prev is None and b.seq != 0: continue
             if b.prev is not None:
                 p = E.get(b.prev)
@@ -184,23 +267,25 @@ def events_of(seats, copies):
 
 
 # ---- section 9: why a genesis isn't one. A genesis here is the set of checks it fails, each with the entries it
-# fails on in the map's order; the reason is the first check's, with its first entry.
+# fails on; the reason is the first check's, with its lowest entry name as bytes.
 GENESIS = ('bytes', 'parent', 'protocol', 'hash', 'versions', 'nonce', 'entry', 'kernel', 'root', 'reads',
            'rule', 'order', 'propose', 'waive', 'open')
 SEALED_SKIPS = ('rule', 'order', 'propose', 'waive', 'open')
 
 
-def genesis_reason(fails, entries_order, sealed=False):
-    """`fails`: check -> entry names failing it (empty for checks without one). 'entry' covers formats' 7 and 8, by
-    entry: each entry fails as 'entry' or 'ended', and the first in the map's order names the reason."""
+def genesis_reason(fails, sealed=False):
+    """`fails`: check -> entry names failing it (empty for checks without one), names as bytes. 'entry' covers
+    formats' 7 and 8, by entry: each entry fails as 'entry' or 'ended' (7 first within one entry), and the lowest
+    name as bytes names the reason."""
     for check in GENESIS:
         if sealed and check in SEALED_SKIPS: continue
         if check not in fails: continue
         names = fails[check]
         if check == 'entry':
-            first = min(names, key=lambda n: entries_order.index(n[1]))
-            return first
+            low = min(n for _, n in names)
+            why = [w for w, n in names if n == low]
+            return ('entry' if 'entry' in why else 'ended', low)
         if names:
-            return (check, min(names, key=entries_order.index))
+            return (check, min(names))
         return (check,)
     return None

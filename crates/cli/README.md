@@ -230,9 +230,11 @@ respond = 1
   which the kernel admits on this machine's ledger (one that refers to events not here yet waits in the kernel, up
   to an hour, the oldest kept); a detail whose digest is its path's under a purpose details are kept for (an evidence's
   detail, a ruling's reason, an obligation's question), once a stored event names it. A genesis is never taken,
-  nothing already held is replaced, and a forged copy of an event waiting beside the honest one can't keep the
-  honest one out. What waits is bounded in all (512 MiB) and for each member's key (64 MiB), so one member can't
-  fill the daemon for the rest. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
+  nothing already held is replaced, bytes a grant held here didn't sign are never taken, and a forged copy of an
+  event waiting beside the honest one can't keep the honest one out, nor stop the daemon asking peers for it: only a
+  copy whose signature was checked counts as had. What waits is bounded in all (512 MiB of charge, 10,000 copies)
+  and for each member's key (an eighth of each), so one member can't fill the daemon for the rest; a reload of the
+  ledger moves what waits, oldest first. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
   a list goes in parts, and one key may hold four connections. Each connection's writer has a queue of its own
   and says `ping` when quiet, so a peer that stops reading is dropped rather than holding the daemon up, and a
   daemon busy with a long hook keeps its peers.
@@ -296,7 +298,8 @@ What a domain needed that the kernel or the text doesn't give. Those closed sinc
    share; `Charter::read` decodes nothing now.
 9. **The kernel doesn't hold what is missing; the caller does**, though formats §3 says a kernel holds it. Closed in
    the kernel by formats §3's order of checks (a bad signature under a known grant is refused at once, never missing)
-   and `Ledger::offer`, `drain` and `release`, with bounds the caller sets; `State::load` and the daemon retry nothing.
+   and `Ledger::offer`, `drain`, `release` and `take_waiting`, with bounds the caller sets (each account a share of
+   the totals); `State::load` and the daemon retry nothing.
 10. **The author is the signer's voice.** The trial found this is half of "on behalf of": a share is its grantor's
     voice, so an agent working under a member's grant is that member for `apart: author`, enforced by the kernel. What
     stays missing is a human author whose work someone else, or another member's agent, proposes.
@@ -342,7 +345,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
-| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers |
+| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; a copy under a grant nobody here holds not stopping the daemon asking another peer for that event; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |

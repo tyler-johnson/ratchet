@@ -14,7 +14,9 @@ use crate::manifest::Manifest;
 use crate::rule::{Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
 use crate::view::{Chain, Kind, Mode, View};
-use crate::waiting::{Bounds, Drained, Offered as Offer, Pool, Unkept, Waiting};
+use crate::waiting::{
+    Bounds, COPY_CHARGE, Drained, Entry, Offered as Offer, Pool, REFERENCE_CHARGE, Unkept, Waiting,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -655,13 +657,9 @@ impl Ledger {
         at == low
     }
 
-    /// Admits an event from the wire. Admitting one twice changes nothing.
-    ///
-    /// Whether bytes are an event depends only on them and on what they refer to, never on what else is
-    /// held or when they came. The checks run in §3's order (Trying bytes), so what the bytes, their grant
-    /// and their `prev` show is said before anything is called missing, and the answer depends only on the
-    /// bytes and which of their references are held. It keeps nothing that is missing: see [`Ledger::offer`].
-    pub fn admit(&mut self, wire: &[u8]) -> Result<Digest, Refused> {
+    /// Checks 1 to 6 of §3 (Trying bytes): the event and its references, once nothing held refuses it and
+    /// every reference is held.
+    fn early(&self, wire: &[u8]) -> Result<(Event, BTreeSet<Digest>), Refused> {
         let never = |why| Err(Refused::NotAnEvent(why));
         let Some((bytes, signature)) = Event::open(wire) else {
             return never(Why::Bytes);
@@ -704,8 +702,28 @@ impl Ledger {
         if !missing.is_empty() {
             return Err(Refused::Missing(missing));
         }
+        Ok((event, names))
+    }
+
+    /// Checks 1 to 6 of §3 without admitting anything: the id once every reference is held, which isn't to
+    /// say the bytes are an event; or not an event, or missing, as trying would answer. For a caller that
+    /// wants to know whether bytes are worth keeping before it keeps them.
+    pub fn precheck(&self, wire: &[u8]) -> Result<Digest, Refused> {
+        self.early(wire).map(|(event, _)| event.id)
+    }
+
+    /// Admits an event from the wire. Admitting one twice changes nothing.
+    ///
+    /// Whether bytes are an event depends only on them and on what they refer to, never on what else is
+    /// held or when they came. The checks run in §3's order (Trying bytes), so what the bytes, their grant
+    /// and their `prev` show is said before anything is called missing, and the answer depends only on the
+    /// bytes and which of their references are held. It keeps nothing that is missing: see [`Ledger::offer`].
+    pub fn admit(&mut self, wire: &[u8]) -> Result<Digest, Refused> {
+        let never = |why| Err(Refused::NotAnEvent(why));
+        let (event, names) = self.early(wire)?;
+        let prev = event.prev.and_then(|id| self.position(&id));
         // `under` is a reference, so it is held: a grant, by check 3.
-        let Some(grant) = grant else {
+        let Some(grant) = self.grants.get(&event.under) else {
             return never(Why::Grant);
         };
         let id = event.id;
@@ -854,102 +872,129 @@ impl Ledger {
             Some(Body::Verdict(verdict)) => self.verdict(at, &verdict),
             _ => {}
         }
+        self.wake(at);
         Ok(id)
     }
 
     /// Offers bytes (§3, Waiting): tries them, and keeps a copy that is missing something, for an account
     /// the caller names and with a stamp the kernel never reads. It doesn't drain.
     pub fn offer(&mut self, wire: &[u8], account: &[u8], stamp: u64) -> Offer {
-        let opened =
-            Event::open(wire).map(|(body, signature)| (Digest::of(EVENT, &body), signature));
-        let same = opened.and_then(|(id, signature)| self.pool.same(&id, &signature));
-        match self.admit(wire) {
-            Err(Refused::Missing(list)) => {
-                let Some((id, signature)) = opened else {
-                    return Offer::Refused(Refused::NotAnEvent(Why::Bytes));
-                };
-                if let Some((copy, signature)) = same.and_then(|a| self.pool.take(a)) {
-                    self.pool.again(copy, signature, list.clone());
-                    return Offer::Waiting(list);
-                }
-                if list.contains(&self.genesis.id) {
-                    return Offer::Unkept(Unkept::Ledger, list);
-                }
-                if let Some(bound) = self.pool.full(&id, account, wire.len()) {
-                    return Offer::Unkept(bound, list);
-                }
-                let copy = Waiting {
-                    id,
-                    wire: wire.to_vec(),
-                    account: account.to_vec(),
-                    stamp,
-                    arrival: 0,
-                    list: list.clone(),
-                };
-                self.pool.put(copy, signature);
-                Offer::Waiting(list)
+        let opened = Event::open(wire);
+        let event = opened.as_ref().and_then(|(body, _)| Event::read(body));
+        let same = match (&opened, &event) {
+            (Some((_, signature)), Some(event)) => self.pool.same(&event.id, signature),
+            _ => None,
+        };
+        let answer = self.admit(wire);
+        let (Err(Refused::Missing(list)), Some((_, signature)), Some(event)) =
+            (&answer, opened, event)
+        else {
+            if let Some(a) = same {
+                self.pool.take(a);
             }
-            answer => {
-                if let Some(a) = same {
-                    self.pool.take(a);
-                }
-                match answer {
-                    Ok(id) => Offer::Admitted(id),
-                    Err(refused) => Offer::Refused(refused),
-                }
-            }
+            return match answer {
+                Ok(id) => Offer::Admitted(id),
+                Err(refused) => Offer::Refused(refused),
+            };
+        };
+        let list = list.clone();
+        let signed = self.grants.contains_key(&event.under);
+        if let Some(entry) = same.and_then(|a| self.pool.take(a)) {
+            self.pool.again(entry, list.clone(), signed);
+            return Offer::Waiting(list);
         }
+        if list.contains(&self.genesis.id) {
+            return Offer::Unkept(Unkept::Ledger, list);
+        }
+        let charge = list
+            .len()
+            .saturating_mul(REFERENCE_CHARGE)
+            .saturating_add(COPY_CHARGE)
+            .saturating_add(wire.len());
+        if let Some(bound) = self.pool.full(&event.id, account, charge) {
+            return Offer::Unkept(bound, list);
+        }
+        let mut triggers: Vec<Digest> = vec![event.under];
+        triggers.extend(event.prev);
+        if let Body::Verdict(verdict) = &event.body {
+            triggers.push(verdict.proposal);
+        }
+        let copy = Waiting {
+            id: event.id,
+            wire: wire.to_vec(),
+            account: account.to_vec(),
+            stamp,
+            arrival: 0,
+            list: list.iter().copied().collect(),
+            signed,
+            charge,
+        };
+        self.pool.put(Entry {
+            copy,
+            signature,
+            triggers,
+        });
+        Offer::Waiting(list)
     }
 
-    /// Admits what waits and can be, and refuses what now can be (§3, Waiting): again and again, of the
-    /// copies whose list holds something held now, the one of lowest arrival is tried.
+    /// Admits what waits and can be, and refuses what now can be (§3, Waiting). A reference held since a
+    /// list named it leaves every list; a copy whose `under`, `prev` or verdict's proposal is held now, or
+    /// whose list is empty, may answer otherwise, and of those the one of lowest arrival is tried, again and
+    /// again. Each copy is tried at most a few times in all, so a drain costs about what its copies'
+    /// references and the events it admits add up to.
     pub fn drain(&mut self) -> Drained {
         let mut out = Drained::default();
         let mut ready: BTreeSet<u64> = BTreeSet::new();
-        for (r, arrivals) in &self.pool.by_ref {
-            if self.index.contains_key(r) || self.grants.contains_key(r) {
-                ready.extend(arrivals);
+        loop {
+            while let Some(held) = self.pool.woken.pop_first() {
+                ready.extend(self.pool.held(&held));
             }
-        }
-        while let Some(arrival) = ready.pop_first() {
-            let Some((copy, signature)) = self.pool.take(arrival) else {
+            let Some(arrival) = ready.pop_first() else {
+                break;
+            };
+            let Some(entry) = self.pool.take(arrival) else {
                 continue;
             };
-            let was = self.index.contains_key(&copy.id);
-            let from = self.records.len();
-            match self.admit(&copy.wire) {
+            let was = self.index.contains_key(&entry.copy.id);
+            match self.admit(&entry.copy.wire) {
                 Ok(id) => {
                     if !was {
                         out.admitted.push(id);
                     }
                 }
-                Err(Refused::Missing(list)) => self.pool.again(copy, signature, list),
-                Err(refused) => out.refused.push((copy, refused)),
-            }
-            for at in from..self.records.len() {
-                for held in self.made_held(at) {
-                    ready.extend(self.pool.by_ref.get(&held).into_iter().flatten());
+                Err(Refused::Missing(list)) => {
+                    let signed = entry
+                        .triggers
+                        .first()
+                        .is_some_and(|g| self.grants.contains_key(g));
+                    self.pool.again(entry, list, signed);
                 }
+                Err(refused) => out.refused.push((entry.copy, refused)),
             }
         }
         out
     }
 
-    /// What admitting the event at a place made held: it, and the seats a charter block set.
-    fn made_held(&self, at: usize) -> Vec<Digest> {
+    /// Marks what admitting the event at a place made held, where some list waits for it: it, and the
+    /// seats a charter block set.
+    fn wake(&mut self, at: usize) {
         let Some(record) = self.record(at) else {
-            return Vec::new();
+            return;
         };
         let id = record.event.id;
-        let mut out = vec![id];
+        let mut held = vec![id];
         if let Some(charter) = self.charter_of.get(&at).and_then(|c| self.charter(*c)) {
-            out.extend(
+            held.extend(
                 charter_seats(self, charter, at)
                     .into_iter()
                     .map(|(name, _)| seat_id(&id, &name)),
             );
         }
-        out
+        for d in held {
+            if self.pool.listed(&d) {
+                self.pool.woken.insert(d);
+            }
+        }
     }
 
     /// Takes out every copy that waits for which `keep` is false, and gives them back, by arrival.
@@ -961,8 +1006,28 @@ impl Ledger {
             .filter(|a| self.pool.get(*a).is_some_and(|w| !keep(w)))
             .collect();
         out.into_iter()
-            .filter_map(|a| self.pool.take(a).map(|(copy, _)| copy))
+            .filter_map(|a| self.pool.take(a).map(|e| e.copy))
             .collect()
+    }
+
+    /// Moves every copy that waits in another ledger of the same genesis here, in its arrival order, with
+    /// its account, stamp, charge and list, checking no bound: for a caller that rebuilt its ledger. Where
+    /// none waits here, each keeps its arrival; otherwise they are numbered on from this ledger's. What is
+    /// held here and some list waits for is taken out of lists at the next drain. False, moving nothing, if
+    /// the genesis differs.
+    pub fn take_waiting(&mut self, from: &mut Ledger) -> bool {
+        if from.genesis.id != self.genesis.id {
+            return false;
+        }
+        let bounds = from.pool.bounds;
+        let pool = std::mem::replace(&mut from.pool, Pool::new(bounds));
+        self.pool.absorb(pool);
+        for r in self.pool.references() {
+            if self.index.contains_key(&r) || self.grants.contains_key(&r) {
+                self.pool.woken.insert(r);
+            }
+        }
+        true
     }
 
     /// The copies that wait, by arrival.
@@ -975,9 +1040,9 @@ impl Ledger {
         self.pool.of(id)
     }
 
-    /// The bytes of every copy that waits.
+    /// The charge of every copy that waits: their bytes, and [`REFERENCE_CHARGE`] for each reference.
     pub fn waiting_bytes(&self) -> usize {
-        self.pool.bytes()
+        self.pool.charge()
     }
 
     /// The bounds on what waits.
