@@ -38,6 +38,8 @@ Core commands:
   plugins [list]                           the plugins this repository can run, with their protocol version
   plugins new <name> --lang python|typescript|rust   write a working plugin to start from
   intake serve --source S --listen ADDR --secret-env VAR   receive signed pushes for a source
+  serve [--listen ADDR|tailscale] [--peer ADDR]... [--work review=2,...]   the daemon: peers, sync, work
+  serve status [--json] | serve stop       what the daemon is doing; stop it
 
 Anything else runs a plugin: `ratchet <name> ...` starts ratchet-<name> (or [plugins] in ratchet.toml),
 or the plugin that declares the command, as `ratchet signal list` from ratchet-flow.
@@ -65,6 +67,7 @@ const CORE: &[&str] = &[
     "sync",
     "plugins",
     "intake",
+    "serve",
 ];
 
 pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
@@ -127,6 +130,7 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
         "sync" => sync(ctx, a),
         "plugins" => crate::scaffold::plugins(ctx, a),
         "intake" => crate::intake::run(ctx, a),
+        "serve" => crate::serve::run(ctx, a),
         other => Err(Error::new(format!("no command `{other}`"))),
     }
 }
@@ -640,7 +644,7 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 
 // ---- rulings
 
-const REASON: &str = "application/vnd.ratchet.reason.v1+text";
+pub(crate) const REASON: &str = "application/vnd.ratchet.reason.v1+text";
 
 fn reason(a: &Args) -> (Digest, Vec<u8>) {
     let text = a

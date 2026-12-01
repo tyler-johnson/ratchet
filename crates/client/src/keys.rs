@@ -51,6 +51,16 @@ impl Key {
         self.signing().sign(&pae(EVENT, body)).to_bytes()
     }
 
+    /// Signs bytes for another purpose than an event, as a peer's handshake, so neither can stand for
+    /// the other. [`PublicKey::verify`] checks it with the same purpose. Refuses the event purpose: events
+    /// are signed with [`Key::sign`].
+    pub fn sign_for(&self, purpose: &str, body: &[u8]) -> Result<Signature> {
+        if purpose == EVENT {
+            return Err(Error::new("events are signed with `sign`, not `sign_for`"));
+        }
+        Ok(self.signing().sign(&pae(purpose, body)).to_bytes())
+    }
+
     /// Its file's text.
     pub fn file_text(&self) -> Result<String> {
         Ok(format!(

@@ -246,6 +246,8 @@ it.
 - `ratchet plugins` lists what this repository can run, each with its protocol version, roles, commands and hooks, or
   why it can't be used.
 - `ratchet plugins new <name> --lang python|typescript|rust [--role source]` writes a working plugin to start from.
+- `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
+  plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it.
 
 ## 12. The team's flow, as a worked example
 
@@ -349,5 +351,11 @@ feedback --lang python --role source`, then:
   [the trial's README](../crates/cli/README.md)).
 - **Plugins run as the user.** Keys stay out of a plugin's environment and messages, but a plugin could read a key
   file. A signer process, or keys only in an agent of the OS, would close that.
+- **A UI that plugins add to.** Ratchet's UI would have to be assembled from plugins, since
+  every process lives in one. The seams there are: `ratchet serve status --json` for the daemon, `status --json` for
+  a proposal's decision, and plugins' queries (as `ratchet-review`'s `queue`) for the rest. A plugin could declare
+  views in `describe`, naming a query and how to show its rows (a list, a board by a field, a detail), so a generic
+  UI renders them with no code of the plugin's own; actions would be the plugin's commands, signed by the core as
+  always. Not built.
 - **Atomic landings.** A domain names refs the store moves with the block (`prepare-landing`); that works because the
   default store is git. Another store would need its own way, or landings would lose atomicity.
