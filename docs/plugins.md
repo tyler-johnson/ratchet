@@ -44,7 +44,7 @@ The plugin may then write any number of these, and must end with `done` or `erro
 | --- | --- |
 | `{"say": text}` | A line for the user |
 | `{"ask": method, "id": n, "params": {...}}` | A call into the core (section 6). The core answers on stdin with `{"id": n, "result": ...}` or `{"id": n, "error": text}` |
-| `{"done": result}` | The answer. A result may hold `"drafts": [...]`, which the core checks and signs (section 5) |
+| `{"done": result}` | The answer. A result may hold `"drafts": [...]`, which the core checks and signs (section 5), and a command's `"exit_status": n` (0 to 255), which `ratchet` exits with once hooks have run, as `ratchet mux run` passes on its command's |
 | `{"error": text}` | A failure, shown to the user |
 
 - **Versions.** A plugin whose `describe` names another protocol version is refused with both versions named. A
@@ -246,6 +246,9 @@ it.
 - `ratchet plugins` lists what this repository can run, each with its protocol version, roles, commands and hooks, or
   why it can't be used.
 - `ratchet plugins new <name> --lang python|typescript|rust [--role source]` writes a working plugin to start from.
+- `ratchet mux run --label <label> -- <command...>` (`ratchet-mux`) runs a command in a tmux session, a Rex session
+  or a Herdr workspace and exits with its status, so a `[work.run]` command can be an agent's session a person
+  watches and types into ([its README](../plugins/mux/README.md)).
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
   plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it.
 
@@ -307,7 +310,9 @@ person to decide, a landing. `ratchet-work` turns that into a daemon: a machine 
 (`work.claim`), runs the team's command for it, and records the outcome (`work.done`). Claims are events like any
 other, so every machine agrees who holds what with no server: a claim that saw another defers to it, and of claims
 that didn't see each other the lowest id holds. An agent implements only the intent that granted its key, nobody
-reviews their own voice's work, and only the author's voice responds.
+reviews their own voice's work, and only the author's voice responds. With `ratchet mux run` as the command, each
+run is a session in the multiplexer the machine's person uses, which they can attach to and type into, and its
+outcome is still the command's exit status; a person closing the session is a failure that says so.
 
 ## 13. Write a source plugin
 

@@ -28,6 +28,7 @@ ratchet-linear = { path = "../../plugins/linear" }
 ratchet-flow = { path = "../../plugins/flow" }
 ratchet-review = { path = "../../plugins/review" }
 ratchet-work = { path = "../../plugins/work" }
+ratchet-mux = { path = "../../plugins/mux" }
 
 [lints]
 workspace = true

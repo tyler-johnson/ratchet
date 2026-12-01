@@ -178,6 +178,7 @@ dependencies = [
  "ratchet-github",
  "ratchet-http",
  "ratchet-linear",
+ "ratchet-mux",
  "ratchet-review",
  "ratchet-work",
  "serde_json",
@@ -798,6 +799,14 @@ version = "0.0.0"
 dependencies = [
  "client",
  "ratchet-http",
+ "serde_json",
+]
+
+[[package]]
+name = "ratchet-mux"
+version = "0.0.0"
+dependencies = [
+ "client",
  "serde_json",
 ]
 
