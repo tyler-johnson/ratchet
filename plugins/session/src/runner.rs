@@ -212,6 +212,14 @@ fn prompt_text(p: &Plugin, role: &Role, values: &Values) -> Result<String> {
              report `ratchet session report deferred <gate>` and stop."
         )
     };
+    // A step of a pipeline (`ratchet-pipeline`) gives its task as a value: it follows the role's
+    // prompt, unless the prompt places it itself.
+    let template = match values.get("task") {
+        Some(t) if !t.is_empty() && !template.contains("{task}") => {
+            format!("{template}\n\n{{task}}")
+        }
+        _ => template,
+    };
     Ok(render(&template, values).trim().to_string())
 }
 
@@ -541,6 +549,13 @@ impl<'a> Drive<'a> {
             "RATCHET_SESSION_DIR".into(),
             self.rec.dir.to_string_lossy().into_owned(),
         );
+        // A pipeline's step: where its input is, and where it writes its answer.
+        let v = self.values();
+        for (key, var) in [("input", "RATCHET_INPUT"), ("output", "RATCHET_OUTPUT")] {
+            if let Some(path) = v.get(key).filter(|x| !x.is_empty()) {
+                env.insert(var.into(), path.clone());
+            }
+        }
         env
     }
 
@@ -759,6 +774,9 @@ impl<'a> Drive<'a> {
             }
             "ready" => {
                 self.rec.set("summary", json!(text));
+                if !s(r, "/head").is_empty() {
+                    self.rec.set("head", json!(s(r, "/head")));
+                }
                 self.self_check(p, r)?
             }
             "blocked" if phase != Phase::Blocked => {
@@ -1321,6 +1339,12 @@ impl<'a> Drive<'a> {
                         self.agent.name
                     )));
                 }
+                // A pipeline's step reads a hosted agent's answer where a local one writes it.
+                if let Some(out) = self.values().get("output").filter(|o| !o.is_empty())
+                    && !Path::new(out).exists()
+                {
+                    std::fs::write(out, &text)?;
+                }
                 self.rec.set("text", json!(text));
             }
             _ => {}
@@ -1344,19 +1368,26 @@ fn keep_result(p: &Plugin, rec: &Record, outcome: &Outcome) -> Result<()> {
     if let Some(o) = values.as_object_mut() {
         o.remove("prompt");
     }
-    write_atomic(
-        &dir.join(format!("{}.json", rec.id())),
-        &json!({
-            "id": rec.id(), "role": d.get("role"), "agent": d.get("agent"), "kind": d.get("kind"),
-            "values": values, "reports": reports, "answer": d.get("answer"),
-            "self_check": d.get("self_check"),
-            "item": d.pointer("/item/item"), "outcome": word, "why": why, "summary": d.get("summary"),
-            "usage": d.get("usage"), "result": d.get("result"), "text": d.get("text"),
-            "fetched": d.get("fetched"), "url": d.get("url"), "restarts": d.get("restarts"),
-            "ended": now_ms(),
-        })
-        .to_string(),
-    )
+    let kept = json!({
+        "id": rec.id(), "role": d.get("role"), "agent": d.get("agent"), "kind": d.get("kind"),
+        "values": values, "reports": reports, "answer": d.get("answer"),
+        "self_check": d.get("self_check"),
+        "item": d.pointer("/item/item"), "outcome": word, "why": why, "summary": d.get("summary"),
+        "usage": d.get("usage"), "result": d.get("result"), "text": d.get("text"),
+        "fetched": d.get("fetched"), "url": d.get("url"), "restarts": d.get("restarts"),
+        "head": d.get("head"), "ended": now_ms(),
+    })
+    .to_string();
+    write_atomic(&dir.join(format!("{}.json", rec.id())), &kept)?;
+    // A pipeline's step: the result where the pipeline that started it reads it.
+    if let Some(path) = d
+        .pointer("/values/result_file")
+        .and_then(Json::as_str)
+        .filter(|x| !x.is_empty())
+    {
+        write_atomic(Path::new(path), &kept)?;
+    }
+    Ok(())
 }
 
 /// Tears a session down: unless that would lose work (or `force`), runs the cleanup commands and
