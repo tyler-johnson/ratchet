@@ -27,7 +27,16 @@ pub fn serve(io: &mut dyn Io, env: &BTreeMap<String, String>) {
 
 /// What a machine can take. `intake` is an issue a tracker's plugin offers (`[work] intake_from`, its
 /// `intake` query): the claim keeps two machines from starting one issue.
-pub const ACTIONS: [&str; 5] = ["review", "respond", "implement", "evidence", "intake"];
+pub const ACTIONS: [&str; 8] = [
+    "review",
+    "respond",
+    "implement",
+    "evidence",
+    "intake",
+    "recheck",
+    "reply",
+    "mechanical",
+];
 
 fn describe() -> Json {
     plugin::describe(&Describe {
@@ -239,6 +248,9 @@ fn units(p: &mut Plugin, intake: bool) -> Result<Vec<Unit>> {
                     s(&item, "/size").to_string(),
                 ),
                 "respond" => (s(&item, "/proposal").to_string(), list_of(&item, "respond")),
+                "recheck" | "reply" | "mechanical" => {
+                    (s(&item, "/proposal").to_string(), list_of(&item, "signals"))
+                }
                 "evidence" => (
                     s(&item, "/proposal").to_string(),
                     list_of(&item, "evidence"),
@@ -329,7 +341,7 @@ fn eligible_signer(who: &Json, u: &Unit) -> bool {
     match u.action.as_str() {
         "implement" => s(who, "/grant") == s(&u.item, "/share"),
         "review" => s(&u.item, "/author") != seat,
-        "respond" => s(&u.item, "/author") == seat,
+        "respond" | "recheck" | "reply" | "mechanical" => s(&u.item, "/author") == seat,
         _ => true,
     }
 }
@@ -497,6 +509,9 @@ fn describe_unit(u: &Unit) -> String {
         "respond" => format!("respond on {short} ({})", list_of(&u.item, "respond")),
         "evidence" => format!("evidence on {short} ({})", list_of(&u.item, "evidence")),
         "intake" => format!("intake {}", u.target),
+        "recheck" | "reply" | "mechanical" => {
+            format!("{} {short} ({})", u.action, list_of(&u.item, "signals"))
+        }
         _ => u.key.clone(),
     }
 }
@@ -691,6 +706,16 @@ fn command_for(p: &Plugin, u: &Unit) -> Result<Vec<String>> {
         ("issue", issue_of(&u.item)),
         ("respond", list_of(&u.item, "respond")),
         ("evidence", list_of(&u.item, "evidence")),
+        ("signals", list_of(&u.item, "signals")),
+        // Why the round happens, for `review done --cause`: a review is the author's push.
+        (
+            "cause",
+            if u.action == "review" {
+                "push".to_string()
+            } else {
+                list_of(&u.item, "cause")
+            },
+        ),
     ]
     .into_iter()
     .collect();
