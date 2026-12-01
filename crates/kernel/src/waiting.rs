@@ -1,6 +1,7 @@
 //! Copies that wait for what they refer to (§3, Waiting): offered, kept within bounds the caller sets, and
 //! admitted by a drain once what they wait for is held.
 
+use crate::event::{Body, Event};
 use crate::id::Digest;
 use crate::key::Signature;
 use crate::ledger::Refused;
@@ -10,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const REFERENCE_CHARGE: usize = 160;
 
 /// What each copy adds to its charge beside its bytes and references, for the kernel's record of it.
-pub const COPY_CHARGE: usize = 1024;
+pub const COPY_CHARGE: usize = 1_280;
 
 /// How much may wait. The caller sets them; a kernel's defaults are [`Bounds::default`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +23,8 @@ pub struct Bounds {
     pub share: usize,
     /// Copies in all.
     pub events: usize,
-    /// Charge in all: each copy's bytes, and [`REFERENCE_CHARGE`] for each reference it waits for.
+    /// Charge in all: each copy's bytes and account's length, [`COPY_CHARGE`], and [`REFERENCE_CHARGE`] for
+    /// each reference it waits for.
     pub bytes: usize,
 }
 
@@ -114,10 +116,10 @@ pub struct Waiting {
     /// last drain.
     pub list: BTreeSet<Digest>,
     /// Whether its grant was held when it was last tried, so its key signed it. A copy under a grant
-    /// nobody holds yet may be forged.
+    /// nobody holds yet may be forged. A grant held since says so only after the next drain.
     pub signed: bool,
-    /// What it counts toward the bounds: its bytes, and [`REFERENCE_CHARGE`] for each reference it waited
-    /// for when it was kept. Fixed while it waits.
+    /// What it counts toward the bounds: its bytes, its account's length, [`COPY_CHARGE`], and
+    /// [`REFERENCE_CHARGE`] for each reference it waited for when it was kept. Fixed while it waits.
     pub charge: usize,
 }
 
@@ -152,7 +154,8 @@ pub(crate) struct Pool {
     /// costs about what the reference does.
     by_ref: BTreeSet<(Digest, u64)>,
     /// Each account's copies and charge.
-    accounts: BTreeMap<Vec<u8>, (usize, usize)>,
+    /// Each account's copies and charge, by the account's digest, so an account is kept once, with its copy.
+    accounts: BTreeMap<Digest, (usize, usize)>,
     charge: usize,
     next: u64,
     /// References some list holds that have been held since: what the next drain takes out of lists.
@@ -181,7 +184,11 @@ impl Pool {
         let b = &self.bounds;
         let (account_copies, account_charge) = b.per_account();
         let of_id = self.of_id(id).count();
-        let (held, held_charge) = self.accounts.get(account).copied().unwrap_or((0, 0));
+        let (held, held_charge) = self
+            .accounts
+            .get(&account_key(account))
+            .copied()
+            .unwrap_or((0, 0));
         if of_id.saturating_add(1) > b.copies {
             Some(Unkept::Copies)
         } else if held.saturating_add(1) > account_copies
@@ -212,7 +219,7 @@ impl Pool {
         for r in &copy.list {
             self.by_ref.insert((*r, arrival));
         }
-        let held = self.accounts.entry(copy.account.clone()).or_default();
+        let held = self.accounts.entry(account_key(&copy.account)).or_default();
         *held = (held.0.saturating_add(1), held.1.saturating_add(copy.charge));
         self.charge = self.charge.saturating_add(copy.charge);
         self.copies.insert(arrival, entry);
@@ -227,10 +234,11 @@ impl Pool {
         for r in &copy.list {
             self.by_ref.remove(&(*r, arrival));
         }
-        if let Some(held) = self.accounts.get_mut(&copy.account) {
+        let key = account_key(&copy.account);
+        if let Some(held) = self.accounts.get_mut(&key) {
             *held = (held.0.saturating_sub(1), held.1.saturating_sub(copy.charge));
             if held.0 == 0 {
-                self.accounts.remove(&copy.account);
+                self.accounts.remove(&key);
             }
         }
         self.charge = self.charge.saturating_sub(copy.charge);
@@ -284,18 +292,32 @@ impl Pool {
 
     /// Everything another pool holds, moved here after what this one holds, in its order: with its own
     /// arrivals where this pool is empty, and numbered on from this pool's otherwise. No bound is checked.
+    /// A copy whose bytes wait here already isn't moved: the one here keeps waiting. The other pool's
+    /// wake-ups stay behind: what is held there needn't be held here.
     pub(crate) fn absorb(&mut self, other: Pool) {
         let keep = self.copies.is_empty();
         if keep {
             self.next = self.next.max(other.next);
         }
-        self.woken.extend(other.woken);
         for (_, entry) in other.copies {
+            if self.by_wire.contains_key(&(entry.copy.id, entry.signature)) {
+                continue;
+            }
             if keep {
                 self.insert(entry);
             } else {
                 self.put(entry);
             }
+        }
+    }
+
+    /// An empty pool with these bounds whose next arrival is this one's: what a pool is after its copies
+    /// moved, so arrivals are never given twice.
+    pub(crate) fn emptied(&self) -> Pool {
+        Pool {
+            bounds: self.bounds,
+            next: self.next,
+            ..Pool::default()
         }
     }
 
@@ -318,4 +340,76 @@ impl Pool {
         let to = (*reference, u64::MAX);
         self.by_ref.range(from..=to).map(|(_, a)| *a)
     }
+}
+
+/// What an account is counted by.
+fn account_key(account: &[u8]) -> Digest {
+    Digest::of("application/vnd.ratchet.account.v1", account)
+}
+
+/// An order for a batch of bytes, as a caller offers it: each after every other in the batch it names, ties
+/// by `under` and `seq`, then as given; bytes that don't read first, as given. A batch that holds all it
+/// names, with what is held already, then never waits: each is admitted by its offer (§3, Waiting).
+pub fn arrange(batch: &[&[u8]]) -> Vec<usize> {
+    let events: Vec<Option<Event>> = batch
+        .iter()
+        .map(|w| Event::open(w).and_then(|(body, _)| Event::read(&body)))
+        .collect();
+    let mut by_id: BTreeMap<Digest, Vec<usize>> = BTreeMap::new();
+    for (i, e) in events.iter().enumerate() {
+        if let Some(e) = e {
+            by_id.entry(e.id).or_default().push(i);
+        }
+    }
+    let mut waits = vec![0usize; batch.len()];
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); batch.len()];
+    for (i, e) in events.iter().enumerate() {
+        let Some(e) = e else {
+            continue;
+        };
+        let mut names = e.refs();
+        if let Body::Verdict(v) = &e.body {
+            names.insert(v.at);
+        }
+        for j in names.iter().filter_map(|r| by_id.get(r)).flatten() {
+            if *j != i
+                && let (Some(w), Some(u)) = (waits.get_mut(i), users.get_mut(*j))
+            {
+                *w = w.saturating_add(1);
+                u.push(i);
+            }
+        }
+    }
+    let key = |i: usize| {
+        events
+            .get(i)
+            .and_then(|e| e.as_ref().map(|e| (e.under, e.seq)))
+    };
+    let mut ready: BTreeSet<(Option<(Digest, u64)>, usize)> = (0..batch.len())
+        .filter(|i| waits.get(*i) == Some(&0))
+        .map(|i| (key(i), i))
+        .collect();
+    let mut out = Vec::with_capacity(batch.len());
+    let mut placed = vec![false; batch.len()];
+    while let Some((_, i)) = ready.pop_first() {
+        out.push(i);
+        if let Some(p) = placed.get_mut(i) {
+            *p = true;
+        }
+        for u in users.get(i).cloned().unwrap_or_default() {
+            if let Some(w) = waits.get_mut(u) {
+                *w = w.saturating_sub(1);
+                if *w == 0 {
+                    ready.insert((key(u), u));
+                }
+            }
+        }
+    }
+    // Ids are hashes, so nothing names itself through others; whatever is left goes last, in the same order.
+    let mut rest: Vec<usize> = (0..batch.len())
+        .filter(|i| !placed.get(*i).copied().unwrap_or(true))
+        .collect();
+    rest.sort_by_key(|i| (key(*i), *i));
+    out.extend(rest);
+    out
 }

@@ -43,4 +43,6 @@ pub use manifest::{Manifest, Root};
 pub use rule::{Apart, Floor, Obligation, Rule, Seats};
 pub use scope::{Cap, Need, Region};
 pub use view::{Counted, Level, View};
-pub use waiting::{Bounds, COPY_CHARGE, Drained, Offered, REFERENCE_CHARGE, Unkept, Waiting};
+pub use waiting::{
+    Bounds, COPY_CHARGE, Drained, Offered, REFERENCE_CHARGE, Unkept, Waiting, arrange,
+};

@@ -441,7 +441,7 @@ refusal; within a step, the checks are in the order written.
    the seat id of a `seat/` entry of genesis or of a charter block among those events; one that is neither that nor
    such an event is missing (A212). Admission, not this step, resolves it for good: a seat is the event's only if that
    block is in the event's own reach (step 8). A seat is no reference (section 2), nor is the ledger id, where an `at`, a base or a
-   `prev` names it: genesis is key 1 (A192). A proposal's content names
+   charter block's `prev` names it: genesis is key 1 (A192). A proposal's content names
    events only on the charter; on any other commons a manifest entry is a digest (A196). Otherwise `missing`. Then
    every anchor is in the proof, or for a proof with a base held. Otherwise `no-anchor`.
 7. **Exactly the reach.** The proof's events are the anchors' reach less the base's reach. One outside it: `extra`. Then

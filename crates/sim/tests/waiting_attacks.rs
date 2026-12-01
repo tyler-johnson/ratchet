@@ -1,6 +1,6 @@
-//! Round 1's attacks on the waiting set, kept as tests of what draft 2 promises: a drain's cost (P311), an
-//! account's share (P310), a move that keeps the oldest (P312), signed copies (P313), and the charge (P314).
-//! Scenarios A717 to A721 and A725.
+//! Round 1's and round 2's attacks on the waiting set, kept as tests: a drain's cost (P311), an account's share
+//! (P310), a move that keeps the oldest (P312) and its rules (P317), signed copies (P313), the charge (P314), and
+//! a catch-up that never waits (P315). Scenarios A717 to A721, A725, A726 and A728 to A730.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -279,7 +279,7 @@ fn the_charge_counts_references() {
     );
     assert_eq!(
         l.waiting_bytes(),
-        w.len() + COPY_CHARGE + 1_802 * REFERENCE_CHARGE
+        w.len() + 1 + COPY_CHARGE + 1_802 * REFERENCE_CHARGE
     );
     assert_eq!(
         l.waiting().next().map(|c| c.charge),
@@ -320,4 +320,207 @@ fn a_genesis_names_the_lowest_entry() {
         Genesis::parse(&sim::genesis_of(&k)).map(|_| ()),
         Err(NotGenesis::Entry(b"kernel".to_vec()))
     );
+}
+
+/// The daemon's bounds (`crates/cli/src/serve/mod.rs`, `WAITING`).
+const WAITING: Bounds = Bounds {
+    copies: 3,
+    share: 8,
+    events: 10_000,
+    bytes: 512 << 20,
+};
+
+/// Two members talking: A_i names B_{i-1} in `seen`, B_i names A_i.
+fn talk(l: &Ledger, a: Digest, b: Digest, n: usize) -> Vec<(Digest, Vec<u8>)> {
+    let mut out = Vec::new();
+    let (mut la, mut lb): (Option<Digest>, Option<Digest>) = (None, None);
+    for i in 0..n {
+        let mut da = draft(l, a, i as i64, la, Value::Text("a".into()), i as i64);
+        da.seen = lb.into_iter().collect();
+        la = Some(da.id());
+        out.push((da.id(), da.wire(&Signer::new(SEAT))));
+        let mut db = draft(l, b, i as i64, lb, Value::Text("b".into()), i as i64);
+        db.seen = la.into_iter().collect();
+        lb = Some(db.id());
+        out.push((db.id(), db.wire(&Signer::new(OTHER))));
+    }
+    out
+}
+
+/// A726, round 2's F1: a node catching up from one peer under the daemon's bounds. The daemon asks for every
+/// path it lacks that no signed copy waits at, and offers the batch as `arrange` orders it, each after what it
+/// names; then drains. Draft 2 offered by chain and crawled at about two events a comparison.
+#[test]
+fn a_catch_up_never_waits() {
+    let (mut l, a, b) = bench();
+    l.set_bounds(WAITING);
+    let mut h = talk(&l, a, b, 1_500);
+    // As a peer lists them: by path, which is by id.
+    h.sort();
+    let mut comparisons = 0;
+    while l.len() < h.len() && comparisons < 10 {
+        comparisons += 1;
+        let signed: std::collections::BTreeSet<Digest> =
+            l.waiting().filter(|w| w.signed).map(|w| w.id).collect();
+        let want: Vec<&Vec<u8>> = h
+            .iter()
+            .filter(|(id, _)| l.event(id).is_none() && !signed.contains(id))
+            .map(|(_, w)| w)
+            .collect();
+        let batch: Vec<&[u8]> = want.iter().map(|w| w.as_slice()).collect();
+        for i in kernel::arrange(&batch) {
+            l.offer(batch[i], b"the seat of the peer", 0);
+        }
+        l.drain();
+    }
+    assert_eq!(l.len(), 3_000);
+    assert!(comparisons <= 2, "{comparisons} comparisons");
+    assert_eq!(l.waiting().count(), 0, "nothing waited");
+}
+
+/// A728, round 2's D-dup: the same bytes wait in both ledgers at a move. The copy here keeps waiting.
+#[test]
+fn a_move_leaves_the_same_bytes_once() {
+    let (mut old, a, _) = bench();
+    let (mut new, _, _) = bench();
+    let honest =
+        draft(&old, a, 1, Some(ghost(1)), Value::Text("h".into()), 1).wire(&Signer::new(SEAT));
+    assert!(matches!(new.offer(&honest, b"b", 0), Offered::Waiting(_)));
+    assert!(matches!(old.offer(&honest, b"a", 1), Offered::Waiting(_)));
+    assert!(new.take_waiting(&mut old));
+    let same = |l: &Ledger| l.waiting().filter(|w| w.wire == honest).count();
+    assert_eq!(same(&new), 1);
+    assert_eq!(
+        new.waiting().next().map(|w| w.account.clone()),
+        Some(b"b".to_vec())
+    );
+    assert_eq!(new.release(|w| w.account != b"a").len(), 0);
+    assert!(matches!(new.offer(&honest, b"c", 2), Offered::Waiting(_)));
+    assert_eq!(same(&new), 1, "offered again, still once");
+}
+
+/// A729, round 2's D-counter, D-next and the move into a ledger that holds less: refused, nothing moved; the
+/// next arrival here is the larger of the two; the other ledger goes on from its own.
+#[test]
+fn a_move_keeps_arrivals_unique_and_needs_what_the_other_holds() {
+    let (mut old, a, b) = bench();
+    let p = draft(&old, b, 0, None, Value::Text("p".into()), 0);
+    old.admit(&p.wire(&Signer::new(OTHER))).unwrap();
+    let h = draft(&old, a, 1, Some(ghost(1)), Value::Text("h".into()), 1).wire(&Signer::new(SEAT));
+    assert!(matches!(old.offer(&h, b"a", 0), Offered::Waiting(_)));
+    let (mut lacking, _, _) = bench();
+    assert!(!lacking.take_waiting(&mut old), "it lacks p");
+    assert_eq!(old.waiting().count(), 1, "nothing moved");
+    let (mut new, _, _) = bench();
+    for k in 0..5u64 {
+        let j = draft(&new, ghost(100 + k), 0, None, Value::Int(0), 0).wire(&Signer::new(9));
+        assert!(matches!(new.offer(&j, b"x", 0), Offered::Waiting(_)));
+    }
+    assert_eq!(new.release(|_| false).len(), 5);
+    new.admit(&p.wire(&Signer::new(OTHER))).unwrap();
+    assert!(new.take_waiting(&mut old));
+    let j = draft(&new, ghost(200), 0, None, Value::Int(0), 0).wire(&Signer::new(9));
+    assert!(matches!(new.offer(&j, b"x", 0), Offered::Waiting(_)));
+    let arrivals: Vec<u64> = new.waiting().map(|w| w.arrival).collect();
+    assert_eq!(arrivals, vec![0, 5], "the larger of the two next arrivals");
+    let k = draft(&old, ghost(300), 0, None, Value::Int(0), 0).wire(&Signer::new(9));
+    assert!(matches!(old.offer(&k, b"x", 0), Offered::Waiting(_)));
+    assert_eq!(
+        old.waiting().next().map(|w| w.arrival),
+        Some(1),
+        "the old ledger goes on from its own"
+    );
+}
+
+/// A730, round 2's D-wake: wake-ups pending in the other ledger stay there.
+#[test]
+fn a_move_brings_no_wake_ups() {
+    let (mut old, a, b) = bench();
+    let p = draft(&old, a, 0, None, Value::Text("p".into()), 0);
+    let x = draft(&old, b, 0, None, Value::Text("x".into()), 0);
+    let mut c = draft(&old, a, 1, Some(p.id()), Value::Text("c".into()), 0);
+    c.seen = vec![x.id()];
+    let cw = c.wire(&Signer::new(SEAT));
+    assert!(matches!(old.offer(&cw, b"a", 0), Offered::Waiting(_)));
+    // x is admitted there with no drain, so a wake-up waits there. A ledger without x refuses the move; one with
+    // x takes the copy and drains to what trying finds missing.
+    old.admit(&x.wire(&Signer::new(OTHER))).unwrap();
+    let (mut new, _, _) = bench();
+    assert!(!new.take_waiting(&mut old));
+    new.admit(&x.wire(&Signer::new(OTHER))).unwrap();
+    assert!(new.take_waiting(&mut old));
+    new.drain();
+    let list: Vec<Digest> = new.waiting().next().unwrap().list.iter().copied().collect();
+    let mut tried = new.clone();
+    assert_eq!(tried.admit(&cw), Err(Refused::Missing(list.clone())));
+    assert_eq!(list, vec![p.id()]);
+}
+
+/// Round 2's item 5: random worlds offered shuffled with re-offers, drained at random, and moved into a
+/// rebuilt ledger at random as the daemon does. After every drain each copy that waits is what trying it finds
+/// missing, and at the end the events are those admitted in order.
+#[test]
+fn moves_and_reoffers_in_random_worlds() {
+    use sim::dump;
+    use sim::{Rng, world};
+    use std::collections::BTreeSet;
+    let mut moves = 0;
+    for seed in 1_000..1_040u64 {
+        let w = world::generate(seed, 200);
+        let made = dump::read(&w);
+        let mut rng = Rng::new(seed);
+        let mut reference = dump::ledger(&w, w.lacking.as_deref());
+        let order = dump::topological(&made, &mut rng);
+        dump::admit(&mut reference, &made, &order);
+        let mut calls = dump::shuffled(&made, &mut rng);
+        let extra: Vec<usize> = (0..calls.len() / 4)
+            .map(|_| calls[rng.below(calls.len())])
+            .collect();
+        calls.extend(extra);
+        let mut l = dump::ledger(&w, w.lacking.as_deref());
+        l.set_bounds(Bounds::NONE);
+        let mut admitted: Vec<Digest> = Vec::new();
+        let check = |l: &Ledger| {
+            let mut t = l.clone();
+            for c in l.waiting() {
+                let list: Vec<Digest> = c.list.iter().copied().collect();
+                assert_eq!(t.admit(&c.wire), Err(Refused::Missing(list)), "seed {seed}");
+            }
+        };
+        for (n, i) in calls.iter().enumerate() {
+            if let Offered::Admitted(id) = l.offer(&made[*i].wire, &[(n % 5) as u8], n as u64)
+                && !admitted.contains(&id)
+            {
+                admitted.push(id);
+            }
+            if rng.below(6) == 0 {
+                admitted.extend(l.drain().admitted);
+                check(&l);
+            }
+            if rng.below(40) == 0 {
+                let mut new = dump::ledger(&w, w.lacking.as_deref());
+                for id in &admitted {
+                    new.admit(l.wire(id).unwrap()).unwrap();
+                }
+                new.set_bounds(Bounds::NONE);
+                let before: Vec<(Digest, u64)> = l.waiting().map(|c| (c.id, c.arrival)).collect();
+                assert!(new.take_waiting(&mut l));
+                let after: Vec<(Digest, u64)> = new.waiting().map(|c| (c.id, c.arrival)).collect();
+                assert_eq!(before, after);
+                l = new;
+                moves += 1;
+            }
+        }
+        admitted.extend(l.drain().admitted);
+        check(&l);
+        let ids = |l: &Ledger| -> BTreeSet<Digest> {
+            made.iter()
+                .filter_map(|m| m.event.as_ref().map(|e| e.id))
+                .filter(|id| l.event(id).is_some())
+                .collect()
+        };
+        assert_eq!(ids(&l), ids(&reference), "seed {seed}");
+        assert_eq!(admitted.len(), l.len(), "seed {seed}");
+    }
+    assert!(moves > 20, "{moves} moves");
 }
