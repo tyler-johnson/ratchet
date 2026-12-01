@@ -15,6 +15,7 @@ mod intake;
 mod onto;
 mod scaffold;
 pub mod serve;
+mod signer;
 
 use client::host::Launcher;
 use std::io::Write;

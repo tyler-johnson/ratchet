@@ -5,7 +5,7 @@ use crate::Ctx;
 use crate::args::Args;
 use client::constitution::{FILE, SourceT, Toml};
 use client::host::{self, Conn};
-use client::keys::{self, Key, Pick};
+use client::keys::{self, KeyHolder, Pick};
 use client::protocol::{self, Describe, HOOKS, KindDef};
 use client::publish::{self, Target};
 use client::sign::Me;
@@ -88,6 +88,7 @@ impl<'a> Core<'a> {
             pick: Pick {
                 key: a.opt("key").map(str::to_string),
                 env: a.opt("key-env").map(str::to_string),
+                signer: a.opt("signer").map(str::to_string),
             },
             push: a.opt("push").map(str::to_string),
             ctx,
@@ -119,7 +120,8 @@ impl<'a> Core<'a> {
         }
     }
 
-    pub(crate) fn user_key(&self) -> Result<Key> {
+    /// What holds the user's key: a key file, or the signer process with `--signer` or `RATCHET_SIGNER`.
+    pub(crate) fn user_key(&self) -> Result<Box<dyn KeyHolder>> {
         keys::load(&self.ctx.env, &self.pick)
     }
 
@@ -135,9 +137,12 @@ impl<'a> Core<'a> {
     // ---- plugins
 
     /// What plugins see of the environment: everything but keys. A key passed with `--key-env`, and each
-    /// source's, stays with the core.
+    /// source's, stays with the core, and so does the signer's socket.
     pub(crate) fn plugin_env(&self) -> BTreeMap<String, String> {
-        let mut hidden: BTreeSet<String> = ["RATCHET_KEY".to_string()].into_iter().collect();
+        let mut hidden: BTreeSet<String> = ["RATCHET_KEY", "RATCHET_SIGNER"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         hidden.extend(self.pick.env.clone());
         hidden.extend(self.toml.source.values().filter_map(|s| s.key_env.clone()));
         let mut env: BTreeMap<String, String> = self
@@ -608,14 +613,15 @@ impl<'a> Core<'a> {
 
     // ---- drafts
 
-    fn source_key(&self, name: &str, source: &SourceT) -> Result<Key> {
+    /// What holds a source's key: its variable's or file's key, or the signer that file names.
+    fn source_key(&self, name: &str, source: &SourceT) -> Result<Box<dyn KeyHolder>> {
         if let Some(var) = &source.key_env {
             let text = self.ctx.env.var(var).ok_or_else(|| {
                 Error::new(format!(
                     "source `{name}` keeps its key in {var}, which isn't set"
                 ))
             })?;
-            return Key::parse(text, name);
+            return keys::from_text(&self.ctx.env, text, name);
         }
         if let Some(file) = &source.key_file {
             let path = Path::new(file);
@@ -624,7 +630,7 @@ impl<'a> Core<'a> {
             } else {
                 self.root.join(path)
             };
-            return Key::parse(&std::fs::read_to_string(&path)?, name);
+            return keys::from_text(&self.ctx.env, &std::fs::read_to_string(&path)?, name);
         }
         Err(Error::new(format!(
             "source `{name}` has neither `key_env` nor `key_file`"

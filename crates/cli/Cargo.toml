@@ -18,6 +18,12 @@ getrandom = "0.3"
 serde_json = "1"
 toml = "0.9"
 snow = "0.10.3"
+serde = { version = "1", features = ["derive"] }
+
+# Only for the OS's peer credentials on the signer's socket, which std doesn't offer on stable: no runtime
+# runs, and nothing else uses it.
+[target.'cfg(unix)'.dependencies]
+tokio = { version = "1", default-features = false, features = ["net", "rt"] }
 
 [dev-dependencies]
 tempfile = "3"

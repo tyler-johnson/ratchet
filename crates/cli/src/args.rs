@@ -93,7 +93,7 @@ impl Args {
 
     /// Fails on options a command doesn't know.
     pub(crate) fn only(&self, known: &[&str]) -> Result<()> {
-        let global = ["C", "key", "key-env", "commons", "push"];
+        let global = ["C", "key", "key-env", "signer", "commons", "push"];
         for name in self.opts.keys() {
             if !known.contains(&name.as_str()) && !global.contains(&name.as_str()) {
                 return Err(Error::new(format!("unknown option --{name}")));

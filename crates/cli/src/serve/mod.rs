@@ -29,7 +29,7 @@ pub(crate) mod tailscale;
 use crate::Ctx;
 use crate::args::Args;
 use crate::core::Core;
-use client::keys::{self, Key};
+use client::keys;
 use client::state::State;
 use client::store::{self, GitRefs, Listing, Store};
 use client::{Error, Result, hex, publish};
@@ -542,7 +542,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         |_| "(no grant in this copy yet)".to_string(),
         |me| me.label(&state),
     );
-    let key: Key = core.user_key()?;
+    let key = core.user_key()?;
     let local = Arc::new(Local::new(
         hex::digest(&state.lid()),
         key,

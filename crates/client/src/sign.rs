@@ -2,7 +2,7 @@
 //! it has seen. A key signs under a seat, or under a share a seat made for it, as an agent's.
 
 use crate::constitution::{CapInfo, fields};
-use crate::keys::Key;
+use crate::keys::KeyHolder;
 use crate::state::State;
 use crate::{Error, Result, hex};
 use kernel::cbor::{self, Value};
@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 
 /// Who signs: a key, the grant it signs under, and the seat whose voice that is.
 pub struct Me {
-    /// The key.
-    pub key: Key,
+    /// What holds the key: a key file, or the signer process.
+    pub key: Box<dyn KeyHolder>,
     /// The grant: a seat's id, or a share's event id.
     pub grant: Digest,
     /// The voice's seat, by name.
@@ -28,7 +28,7 @@ pub struct Me {
 
 impl Me {
     /// The grant a key holds: its seat, or else the newest full share made for it that has events left.
-    pub fn find(state: &State, key: Key) -> Result<Me> {
+    pub fn find(state: &State, key: Box<dyn KeyHolder>) -> Result<Me> {
         let public = key.public()?;
         let seats = state.charter.seat_by_key(&public);
         match seats.as_slice() {
@@ -46,7 +46,7 @@ impl Me {
             _ => {
                 return Err(Error::new(format!(
                     "key `{}` holds several seats; this trial signs for one",
-                    key.name
+                    key.name()
                 )));
             }
         }
@@ -73,7 +73,7 @@ impl Me {
         let Some((_, grant, share)) = best else {
             return Err(Error::new(format!(
                 "key `{}` ({}) holds no seat in this ledger, and no grant with events left",
-                key.name,
+                key.name(),
                 key.public_text()?
             )));
         };
@@ -201,7 +201,7 @@ impl<'a> Signer<'a> {
             (6, Value::Array(vec![Value::Int(0), body])),
             (7, Value::Int(now)),
         ]));
-        let wire = Event::seal(&bytes, &self.me.key.sign(&bytes));
+        let wire = Event::seal(&bytes, &self.me.key.sign_event(&bytes)?);
         let id = Digest::of(kernel::id::EVENT, &bytes);
         self.made.push((id, wire));
         self.prev = Some(id);
