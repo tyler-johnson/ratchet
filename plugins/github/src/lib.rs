@@ -12,6 +12,15 @@
 
 pub mod workflow;
 
+// The review surface: a brief, update notes, inline comments, threads, labels, reviewers, contexts.
+mod brief;
+mod contexts;
+mod inline;
+mod labels;
+mod reviewers;
+mod surface;
+mod threads;
+
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, VERSION};
 use client::{Error, Result};
@@ -61,7 +70,10 @@ fn describe() -> Json {
                 "checks",
                 "the test workflow's matrix for --sha S: a job per frozen check and reproduction",
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(surface::commands())
+        .collect(),
         hooks: vec!["after-sync".into()],
         config: Some("github".into()),
         emits: vec!["evidence".into()],
@@ -84,6 +96,10 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
                 "init-workflow" => init_workflow(p, &opts),
                 "sign" => sign(p, http, &opts),
                 "checks" => checks(p, &opts),
+                c if surface::COMMANDS.contains(&c) => {
+                    let c = c.to_string();
+                    surface::run(&c, p, http)
+                }
                 other => Err(Error::new(format!("no `github {other}`"))),
             }
         }
