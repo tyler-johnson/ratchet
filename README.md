@@ -50,7 +50,7 @@ Software is the first domain.
 | `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs`, `tests/verdicts.rs` and `tests/proofs.rs`; `tests/*_cases.rs` cover what the models can't express |
 | `crates/client` | The trial's core library: keys, signing, the store, state and publishing, and the plugin protocol. Knows no git, GitHub or Linear |
 | `crates/cli` | `ratchet`, the trial's command line: core commands, plugin discovery, hooks, templates and pushed intake. See [its README](crates/cli/README.md) |
-| `plugins/*` | `git`, `github`, `linear`, `flow`, `review` and `work`, each its own binary, with Python and TypeScript SDKs; `examples/feedback-source` is a signal source |
+| `plugins/*` | `git`, `github`, `linear`, `flow`, `review`, `work` and `mux`, each its own binary, with Python and TypeScript SDKs; `examples/feedback-source` is a signal source |
 
 ```
 cargo test                                   # the kernel against its tests and the model's answers
