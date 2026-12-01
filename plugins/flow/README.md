@@ -22,6 +22,7 @@ Roles: `process`. Not normative.
 | `intent bind [<proposal>]` | Binds each proposal under an intent's share to its checks, by `obligation` events; needs `oblige` |
 | `intent check [<proposal>]` | Runs each check that names a command in a checkout of the proposal, and signs the result toward it |
 | Hook `status-changed` | Binds a new proposal under an intent's share to its checks, when the signer may |
+| Query `checks` | For `{ proposal }`: the checks of its intent that name a command, each with its id, its obligation's id and the command; what `intent check` runs, and `ratchet-github` runs a job for each |
 | Hook `after-land` | Asks the source of each signal linked to the landed proposal, or to its intent's issue, to report it addressed |
 
 An intent counts only if the grant that made its share signed it, holding `refine`, and of those the first: anyone
