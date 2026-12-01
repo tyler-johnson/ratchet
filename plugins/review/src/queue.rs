@@ -12,6 +12,13 @@
 //! | `respond`, `recheck`, `reply`, `mechanical` | The last `review.signals` naming the latest proposal lists items | The author |
 //! | `land` | The decision is open | Whoever lands it |
 //!
+//! A round may name a pass due next on the same proposal (`then`, as a second opinion once a brief
+//! passed): `review` waits again, with that `pass`, until a round of it is recorded. Findings a round
+//! put to the author (`asks`) and no decision answers are `ask:<name>` in what the author responds to.
+//! While a review pass on the latest proposal is due, the author's work from findings waits for it
+//! (`[review] batch`, on by default; `"all"` holds outside signals too), so every reviewer's answer on
+//! a head reaches the author in one round.
+//!
 //! A round's size comes from the delta since the last round: the names either proposal changes whose
 //! content differs between them. None reviewed yet, or a delta past `[review] scoped_max` (20), or the
 //! drift since the last full round past `[review] drift_budget` (60): full. Otherwise scoped, or `none`
@@ -227,6 +234,14 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
             detail.insert("size".into(), json!(size));
             detail.insert("since".into(), json!(since));
             detail.insert("delta".into(), json!(delta));
+        } else if let Some((pass, scope)) = pass_due(&rounds, s(&latest, "/id")) {
+            // A pass the last round on this proposal named as due next, as a second opinion once a
+            // brief passed: a review again, of the same size.
+            waits.push("review");
+            detail.insert("size".into(), json!(scope));
+            detail.insert("pass".into(), json!(pass));
+            detail.insert("since".into(), Json::Null);
+            detail.insert("delta".into(), json!(0));
         }
         let findings = findings_of(p, &line)?;
         let mut blocking: BTreeSet<String> = BTreeSet::new();
@@ -285,7 +300,30 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
                     .and_then(Json::as_array)
                     .is_some_and(|a| !a.is_empty())
             });
+        // Findings a round put to the author that no decision answers yet: the author's to decide,
+        // once each.
+        let decided = crate::decide::decisions_of(p, &line, &findings)?;
+        for name in crate::decide::pending_asks(p, &line, &findings, &decided)? {
+            respond.push(format!("ask:{name}"));
+        }
+        // Batching: while a review pass on the latest proposal is still due, the author is asked
+        // nothing its findings would give them, so every reviewer's answer on a head reaches the
+        // author in one round. With `batch = "all"`, outside signals wait for it too.
+        let batch = batching(p.config());
+        let review_due = waits.contains(&"review");
+        if review_due && batch != Batch::Off && !respond.is_empty() {
+            detail.insert("batched".into(), json!(respond));
+            respond = Vec::new();
+        }
         let mut asked: Option<&str> = None;
+        let outside = if review_due && batch == Batch::All {
+            if let Some(e) = outside {
+                detail.insert("batched_signals".into(), json!(s(e, "/id")));
+            }
+            None
+        } else {
+            outside
+        };
         if let Some(e) = outside {
             let short = s(e, "/short");
             match s(e, "/body/action") {
@@ -416,6 +454,43 @@ fn show(p: &mut Plugin, items: &[Json], as_json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The pass due next on a proposal, and the scope it reviews at: the latest round on it that names a
+/// pass `then`, when no round on it is of that pass yet.
+fn pass_due(rounds: &[Json], latest: &str) -> Option<(String, String)> {
+    let on: Vec<&Json> = rounds
+        .iter()
+        .filter(|r| s(r, "/body/proposal") == latest)
+        .collect();
+    let last = on.iter().rev().find(|r| !s(r, "/body/then").is_empty())?;
+    let then = s(last, "/body/then");
+    if on.iter().any(|r| s(r, "/body/pass") == then) {
+        return None;
+    }
+    let scope = match s(last, "/body/scope") {
+        "" => "full",
+        sc => sc,
+    };
+    Some((then.to_string(), scope.to_string()))
+}
+
+/// `[review] batch`: whether the author's work from findings waits while a review pass on the latest
+/// proposal is due (`true`, the default), and outside signals too (`"all"`), or nothing does (`false`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Batch {
+    Off,
+    Findings,
+    All,
+}
+
+fn batching(cfg: &Json) -> Batch {
+    match cfg.get("batch") {
+        Some(Json::Bool(false)) => Batch::Off,
+        Some(Json::String(t)) if t == "all" => Batch::All,
+        Some(Json::String(t)) if t == "off" || t == "none" => Batch::Off,
+        _ => Batch::Findings,
+    }
 }
 
 /// The evidence kinds an obligation takes, as its summary gives them.

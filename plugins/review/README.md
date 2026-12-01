@@ -10,8 +10,9 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 
 | Kind | Holds | Trusted from |
 | --- | --- | --- |
-| `finding` | The proposal, a name made from the finding (`F3a9c`, so two reviewers who didn't see each other never share one), `severity`, `verdict` (confirmed, unverified, refuted), whether it blocks, a `summary` of at most 140 characters, a digest of the whole claim, and optionally `category`, `path`, `lines`, `repro` (a command that fails while it holds and passes once it's fixed), which `reviewer` found it, and `clears`: the evidence kinds its obligation takes | Any member, or a share under one |
-| `round` | That a reviewer looked at a proposal: `scope` (full, scoped, mechanical), `since` (the earlier proposal of the same work), the `delta` in files, how many findings and blocking, the reviewers, a cost, and its `cause` (`review`, `finding`, `ci`, `conflict`, `push`, `request`) | The same |
+| `finding` | The proposal, a name made from the finding (`F3a9c`, so two reviewers who didn't see each other never share one), `severity`, `verdict` (confirmed, unverified, refuted), whether it blocks, a `summary` of at most 140 characters, a digest of the whole claim, and optionally `category`, `path`, `lines`, `repro` (a command that fails while it holds and passes once it's fixed), which `reviewer` found it, `clears`: the evidence kinds its obligation takes, and `where` it was found against the line's earlier rounds (`first`, `delta`, `earlier`, `miss`: code unchanged since the first round, `unplaced`) | Any member, or a share under one |
+| `round` | That a reviewer looked at a proposal: `scope` (full, scoped, mechanical), `since` (the earlier proposal of the same work), the `delta` in files, how many findings and blocking, the reviewers, a cost, its `cause` (`review`, `finding`, `ci`, `conflict`, `push`, `request`), and optionally its `pass`, the pass due next (`then`), the findings it puts to the author (`asks`) and its first-round `misses` | The same |
+| `review.decision` | The author's decision on a non-blocking finding: the finding's event and name, the proposal it was decided on, `fix`, `defer` or `wontfix`, and a `reason` of at most 140 characters. It clears nothing | The voice of the finding's line of work (its author's seat, or a share under it), the first per finding |
 | `review.signals` | Outside events since a line of work's last round that give its author work: the proposal, the `source` and its opaque `ref` (`owner/name#12`), an `action` (`respond`, `recheck`, `reply`, `mechanical`), `items` (a type and an id each, as `ci:<head>:<check>`, `comment:<id>`; never text or names), the watermark `read_to` and `base`, and the `causes`. One with no items is a watermark alone. Any forge's or CI system's plugin drafts it (`ratchet-github` does); nothing judges by it | The same |
 
 | Command | Does |
@@ -19,8 +20,9 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 | `review grant --agent <key> [--events N]` | A member's share for a reviewer agent: `oblige` on the commons and nothing else |
 | `finding add <proposal> --severity S --summary T [--verdict V] [--blocking \| --no-block] [--path P] [--lines L] [--category C] [--reviewer R] [--claim TEXT] [--repro CMD]` | Signs a finding; a confirmed high or critical, or one marked `--blocking`, also adds an obligation named like it. Refused when the signer is the proposal's own voice, unless `--own` |
 | `finding list [<proposal>] [--json]` | The findings on a line of work, with each blocking one's state on its latest proposal |
+| `finding decide <F> fix\|defer\|wontfix [--reason T] [--proposal P]` | The author's decision on a finding that doesn't block, once: refused from anyone but the line's voice, on a blocking finding, and without a reason for `defer` and `wontfix`; deciding again says what was decided |
 | `finding repro [<proposal>]` | With `[review] repro = true`, on a seat that gives `repro` evidence: runs each open blocking finding's reproduction, if `[review] repro_programs` allows its program, first on the proposal it was found on, where it must fail, then on the latest, and signs that result. Refused where the signing key is in the environment |
-| `review done <proposal> --scope S [--reviewers a,b] [--cost C] [--cause a,b]` | Records the round. Refused on the signer's own voice's work; such a round wouldn't count anyway |
+| `review done <proposal> --scope S [--reviewers a,b] [--cost C] [--cause a,b] [--pass P] [--then Q] [--asks F1,F2] [--misses N]` | Records the round: with which pass it was (`brief`, `second`), the pass due next on the same proposal, the findings it puts to the author, and how many were on code unchanged since the line's first round. Refused on the signer's own voice's work; such a round wouldn't count anyway |
 | `review queue [--json]` | What each open line of work waits on: `implement`, `review` (with the round's size), `respond`, `evidence`, `decide`, `land`, and from outside signals `respond`, `recheck`, `reply` or `mechanical` |
 | Hook `status-changed` | Binds a new proposal to each blocking finding still open on the one before it, when the signer may |
 | Query `repros` | For `{ proposal }`, with `[review] repro = true`: what `finding repro` would run there, each finding's obligation, the revision it was found on and the command; `ratchet-github` runs two jobs for each |
@@ -54,3 +56,17 @@ change), `reply` (answer, push nothing) and `mechanical` (apply suggested edits 
 The item carries the `signals`, their `cause` and `signals_ref`. A later signals event with no items, a watermark a
 round left, answers it, and so does a new proposal: its review is then due, sized `mechanical` when the round
 before was. Signals only make work; a ruling still needs a member's key.
+
+**Asking each question once.** A round's `asks` are findings put to the author. Each one no decision answers is
+`ask:<name>` in what the author responds to, until the author decides it (`finding decide`); a decided finding is
+never asked again, and the `findings` query gives each finding's `where`, its decision and reason, and the line's
+pending `asks`. A decision is a `review.decision`, not an answer: an answer is evidence on a blocking finding's
+obligation from a member other than the author, and clears it; a non-blocking finding has no obligation, and the
+author's choice about it must move nothing the kernel decides. Readers take a decision only from the voice of the
+finding's line, and only the first.
+
+**Passes and batching.** A round may name the pass due next on the same proposal (`then`, as a second opinion once a
+brief passed): `review` waits again, with `pass`, until a round of that pass is recorded. While any review pass on a
+line's latest proposal is due, the author's work from findings (blocking findings, refuted checks, asks) waits, kept
+in the item's `batched`, so every reviewer's answer on a head reaches the author in one round. `[review] batch`:
+`true` (the default), `"all"` (outside signals wait too), `false`.

@@ -247,9 +247,13 @@ fn units(p: &mut Plugin, intake: bool) -> Result<Vec<Unit>> {
         for w in waits {
             let (target, what) = match w.as_str() {
                 "implement" => (s(&item, "/share").to_string(), String::new()),
+                // A later pass on one proposal (a second opinion) is work of its own.
                 "review" => (
                     s(&item, "/proposal").to_string(),
-                    s(&item, "/size").to_string(),
+                    match s(&item, "/pass") {
+                        "" => s(&item, "/size").to_string(),
+                        pass => format!("{} {pass}", s(&item, "/size")),
+                    },
                 ),
                 "respond" => (s(&item, "/proposal").to_string(), list_of(&item, "respond")),
                 "recheck" | "reply" | "mechanical" => {
