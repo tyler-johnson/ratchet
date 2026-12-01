@@ -106,7 +106,8 @@ A plugin never signs. To make an event it returns a draft, in `done` or by the `
 signer already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body
 may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Three
 drafts name kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`,
-`proposal`, `note`, `reason`), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
+`proposal`, `note`, `reason`, `reads` for a signer holding `narrow/<kind>`, and `extra`, an object of at most 8 KiB
+kept in the detail, as a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
 and `obligation`: `names`, `kinds`, `by`, `apart`, `at_least`, `question`, `keep_question`, as an `[obligation.*]`
 table has them). An `obligation` draft needs `oblige` over its whole region; the core skips one whose definition the
 proposal already has, and signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can
@@ -249,6 +250,10 @@ it.
 - `ratchet mux run --label <label> -- <command...>` (`ratchet-mux`) runs a command in a tmux session, a Rex session
   or a Herdr workspace and exits with its status, so a `[work.run]` command can be an agent's session a person
   watches and types into ([its README](../plugins/mux/README.md)).
+- `ratchet gate run <names> -- <command...>` (`ratchet-gate`) takes a slot of per-machine resources before a
+  command runs, and `ratchet lease up <name>` brings a heavier one up once and shares it; both exit 75 when a
+  resource won't open in time, which a runner reads as deferral. `ratchet live check` (`ratchet-live`) runs the
+  frozen criteria marked `live:<tool>` under them and signs each one's evidence ([its README](../plugins/live/README.md)).
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
   plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
   nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by
