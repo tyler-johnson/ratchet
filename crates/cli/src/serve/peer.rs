@@ -1,4 +1,5 @@
-//! The peer protocol of `ratchet serve`, between two member machines over one TCP stream.
+//! The peer protocol of `ratchet serve`, between two member machines over one duplex byte stream: TCP
+//! today, or any [`Transport`].
 //!
 //! 1. **An encrypted channel.** A Noise `NNpsk0` handshake (X25519, ChaCha20-Poly1305, SHA-256) whose
 //!    pre-shared key is derived from the ledger's id gives the two ends keys nobody else holds, and a hash of
@@ -11,8 +12,9 @@
 //!    hashes, so no signature carries from one to the other. The end that was dialed answers only once the
 //!    dialer's signature holds and its key is a live member's in its own copy of the ledger; anyone else is
 //!    told `refused`. Then it sends its own `hello`, checked the same way.
-//! 3. **The store.** Messages are JSON, each sealed in frames: `sum`, `list`, `new`, `want`, `items`, and
-//!    `ping` to keep a quiet connection open.
+//! 3. **The store.** Messages are JSON, each sealed in frames: `sum`, a fingerprint of the paths held;
+//!    `ranges`, the set reconciliation that follows when two differ ([`super::recon`]); `new`, `want`,
+//!    `items`; and `ping` to keep a quiet connection open.
 //!
 //! Before a peer has proven itself it gets a few kilobytes and a few seconds, and caps hold how many may be
 //! proving themselves at once, from one address and in all, apart from this daemon's own dials. After, each
@@ -20,6 +22,7 @@
 //! from peers still to read, and a writer with a queue of its own, so a peer that stops reading is dropped
 //! rather than holding the daemon up.
 
+use super::transport::{Closer, Duplex, Tcp, Transport};
 use client::keys::{self, Key};
 use client::store::{GitRefs, Store};
 use client::{Error, Result, hex};
@@ -27,8 +30,7 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest as _, Sha256};
 use snow::{Builder, StatelessTransportState};
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -36,9 +38,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// The protocol's version.
-pub(crate) const PROTOCOL: u64 = 3;
+pub(crate) const PROTOCOL: u64 = 4;
 /// The purpose a `hello` is signed for.
-pub(crate) const PURPOSE: &str = "application/vnd.ratchet.peer-hello.v3+text";
+pub(crate) const PURPOSE: &str = "application/vnd.ratchet.peer-hello.v4+text";
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 const FRAME: usize = 65535;
 const TAG: usize = 16;
@@ -75,7 +77,7 @@ pub(crate) fn transcript(
     session: &[u8],
 ) -> Vec<u8> {
     format!(
-        "ratchet peer v3\nrole {role}\nledger {ledger}\nkey {key}\ninstance {instance}\nsession {}\n",
+        "ratchet peer v4\nrole {role}\nledger {ledger}\nkey {key}\ninstance {instance}\nsession {}\n",
         hex::encode(session)
     )
     .into_bytes()
@@ -109,7 +111,9 @@ pub(crate) struct Local {
     pub(crate) in_flight: AtomicUsize,
     /// Connections turned away before they could start, as too many were proving themselves.
     pub(crate) turned_away: AtomicU64,
-    proving_in: Mutex<BTreeMap<IpAddr, usize>>,
+    /// How peers are dialed and listened for.
+    pub(crate) transport: Arc<dyn Transport>,
+    proving_in: Mutex<BTreeMap<String, usize>>,
     proving_out: AtomicUsize,
 }
 
@@ -131,6 +135,7 @@ impl Local {
             store,
             in_flight: AtomicUsize::new(0),
             turned_away: AtomicU64::new(0),
+            transport: Arc::new(Tcp),
             proving_in: Mutex::new(BTreeMap::new()),
             proving_out: AtomicUsize::new(0),
         })
@@ -143,22 +148,23 @@ impl Local {
             .contains_key(key)
     }
 
-    /// A place for a connection that arrived from `ip` to prove itself, if one is free.
-    pub(crate) fn slot_in(self: &Arc<Self>, ip: IpAddr) -> Option<Slot> {
+    /// A place for a connection that arrived from `origin` (for TCP, an IP address) to prove itself, if
+    /// one is free.
+    pub(crate) fn slot_in(self: &Arc<Self>, origin: &str) -> Option<Slot> {
         let mut m = self
             .proving_in
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let all: usize = m.values().sum();
-        let here = m.get(&ip).copied().unwrap_or(0);
+        let here = m.get(origin).copied().unwrap_or(0);
         if all >= PROVING_IN || here >= PROVING_PER_ADDRESS {
             self.turned_away.fetch_add(1, Ordering::Relaxed);
             return None;
         }
-        m.insert(ip, here + 1);
+        m.insert(origin.to_string(), here + 1);
         Some(Slot {
             local: self.clone(),
-            ip: Some(ip),
+            origin: Some(origin.to_string()),
         })
     }
 
@@ -169,7 +175,7 @@ impl Local {
         }
         Some(Slot {
             local: self.clone(),
-            ip: None,
+            origin: None,
         })
     }
 }
@@ -177,25 +183,25 @@ impl Local {
 /// A connection's place among those proving themselves, given back when it is dropped.
 pub(crate) struct Slot {
     local: Arc<Local>,
-    ip: Option<IpAddr>,
+    origin: Option<String>,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        match self.ip {
+        match &self.origin {
             None => {
                 self.local.proving_out.fetch_sub(1, Ordering::Relaxed);
             }
-            Some(ip) => {
+            Some(origin) => {
                 let mut m = self
                     .local
                     .proving_in
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                if let Some(n) = m.get_mut(&ip) {
+                if let Some(n) = m.get_mut(origin) {
                     *n = n.saturating_sub(1);
                     if *n == 0 {
-                        m.remove(&ip);
+                        m.remove(origin);
                     }
                 }
             }
@@ -240,11 +246,47 @@ enum Out {
     Give(Vec<(String, String)>),
 }
 
+/// Bytes of messages a connection carried, each way: in all, and of comparing what each end holds
+/// (`sum` and `ranges`).
+#[derive(Default)]
+pub(crate) struct Stats {
+    pub(crate) sent: AtomicU64,
+    pub(crate) received: AtomicU64,
+    pub(crate) compare_sent: AtomicU64,
+    pub(crate) compare_received: AtomicU64,
+}
+
+impl Stats {
+    fn count(&self, msg: &Json, n: usize, sent: bool) {
+        let n = n as u64;
+        let compare = matches!(msg.get("op").and_then(Json::as_str), Some("sum" | "ranges"));
+        let (all, cmp) = if sent {
+            (&self.sent, &self.compare_sent)
+        } else {
+            (&self.received, &self.compare_received)
+        };
+        all.fetch_add(n, Ordering::Relaxed);
+        if compare {
+            cmp.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn json(&self) -> Json {
+        let n = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        json!({
+            "sent": n(&self.sent), "received": n(&self.received),
+            "compare_sent": n(&self.compare_sent), "compare_received": n(&self.compare_received),
+        })
+    }
+}
+
 /// The sending half of a connection: a queue its own thread empties.
 #[derive(Clone)]
 pub(crate) struct Writer {
     tx: SyncSender<Out>,
-    stream: Arc<TcpStream>,
+    closer: Closer,
+    /// What the connection carried.
+    pub(crate) stats: Arc<Stats>,
 }
 
 impl Writer {
@@ -271,13 +313,13 @@ impl Writer {
 
     /// Ends the connection; its reader then reports it down.
     pub(crate) fn close(&self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        self.closer.close();
     }
 }
 
 // ---- frames
 
-fn read_full(s: &mut TcpStream, buf: &mut [u8], until: Option<Instant>) -> Result<()> {
+fn read_full(s: &mut dyn Duplex, buf: &mut [u8], until: Option<Instant>) -> Result<()> {
     let mut at = 0usize;
     while at < buf.len() {
         if let Some(u) = until {
@@ -303,7 +345,7 @@ fn read_full(s: &mut TcpStream, buf: &mut [u8], until: Option<Instant>) -> Resul
     Ok(())
 }
 
-fn read_frame(s: &mut TcpStream, until: Option<Instant>) -> Result<Vec<u8>> {
+fn read_frame(s: &mut dyn Duplex, until: Option<Instant>) -> Result<Vec<u8>> {
     let mut len = [0u8; 2];
     read_full(s, &mut len, until)?;
     let mut buf = vec![0u8; usize::from(u16::from_be_bytes(len))];
@@ -311,7 +353,7 @@ fn read_frame(s: &mut TcpStream, until: Option<Instant>) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn write_frame(s: &mut TcpStream, bytes: &[u8]) -> Result<()> {
+fn write_frame(s: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     let len = u16::try_from(bytes.len()).map_err(|_| Error::new("a frame too large"))?;
     let mut out = Vec::with_capacity(bytes.len() + 2);
     out.extend_from_slice(&len.to_be_bytes());
@@ -331,7 +373,7 @@ struct Sealer {
 }
 
 impl Sealer {
-    fn seal(&mut self, s: &mut TcpStream, plain: &[u8]) -> Result<()> {
+    fn seal(&mut self, s: &mut dyn Write, plain: &[u8]) -> Result<()> {
         let mut out = vec![0u8; plain.len() + TAG];
         let n = self
             .t
@@ -341,8 +383,8 @@ impl Sealer {
         write_frame(s, out.get(..n).unwrap_or_default())
     }
 
-    /// A message: its length in one frame, then its bytes in as many as it takes.
-    fn send(&mut self, s: &mut TcpStream, msg: &Json) -> Result<()> {
+    /// A message: its length in one frame, then its bytes in as many as it takes. How many bytes it was.
+    fn send(&mut self, s: &mut dyn Write, msg: &Json) -> Result<usize> {
         let bytes = msg.to_string().into_bytes();
         let len = u32::try_from(bytes.len()).map_err(|_| Error::new("a message too large"))?;
         self.seal(s, &len.to_be_bytes())?;
@@ -350,7 +392,7 @@ impl Sealer {
             self.seal(s, chunk)?;
         }
         s.flush()?;
-        Ok(())
+        Ok(bytes.len())
     }
 }
 
@@ -360,7 +402,7 @@ struct Opener {
 }
 
 impl Opener {
-    fn open(&mut self, s: &mut TcpStream, until: Option<Instant>) -> Result<Vec<u8>> {
+    fn open(&mut self, s: &mut dyn Duplex, until: Option<Instant>) -> Result<Vec<u8>> {
         let frame = read_frame(s, until)?;
         let mut out = vec![0u8; frame.len()];
         let n = self
@@ -375,7 +417,7 @@ impl Opener {
     /// The next message's bytes, refused past `limit` before any of them is read.
     fn recv_bytes(
         &mut self,
-        s: &mut TcpStream,
+        s: &mut dyn Duplex,
         limit: usize,
         until: Option<Instant>,
     ) -> Result<Vec<u8>> {
@@ -401,7 +443,7 @@ impl Opener {
         Ok(bytes)
     }
 
-    fn recv(&mut self, s: &mut TcpStream, limit: usize, until: Option<Instant>) -> Result<Json> {
+    fn recv(&mut self, s: &mut dyn Duplex, limit: usize, until: Option<Instant>) -> Result<Json> {
         let bytes = self.recv_bytes(s, limit, until)?;
         parse(&bytes)
     }
@@ -414,7 +456,7 @@ fn parse(bytes: &[u8]) -> Result<Json> {
 /// The Noise handshake: both directions' keys, and the session's hash. The dialed end gives the first
 /// frame only a few seconds.
 fn channel(
-    s: &mut TcpStream,
+    s: &mut dyn Duplex,
     dialer: bool,
     ledger: &str,
     until: Instant,
@@ -547,14 +589,13 @@ struct Proved {
 
 /// The channel, then each end's `hello`: the dialer's first, so the dialed end says nothing to a stranger.
 fn prove(
-    s: &mut TcpStream,
+    s: &mut dyn Duplex,
     dialer: bool,
     local: &Local,
     admit: &dyn Fn(&str) -> bool,
 ) -> Result<Proved> {
     let until = Instant::now() + HANDSHAKE;
     s.set_write_timeout(Some(HANDSHAKE))?;
-    let _ = s.set_nodelay(true);
     let (mut sealer, mut opener, session) = channel(s, dialer, &local.ledger, until)?;
     let (key, instance) = if dialer {
         sealer.send(s, &hello(local, true, &session))?;
@@ -587,7 +628,7 @@ fn prove(
 /// Runs one connection to its end: proving each end in its slot, then a writer of its own and every
 /// message to the daemon.
 pub(crate) fn run(
-    mut stream: TcpStream,
+    mut stream: Box<dyn Duplex>,
     addr: String,
     dialed: bool,
     conn: u64,
@@ -595,15 +636,15 @@ pub(crate) fn run(
     tx: &SyncSender<Ev>,
     slot: Slot,
 ) {
-    let fail = |stream: &TcpStream, why: String| {
-        let _ = stream.shutdown(Shutdown::Both);
+    let fail = |stream: &mut Box<dyn Duplex>, why: String| {
+        stream.close();
         let _ = tx.send(Ev::Failed {
             addr: addr.clone(),
             dialed,
             why,
         });
     };
-    let proved = prove(&mut stream, dialed, local, &|k| local.is_member(k));
+    let proved = prove(&mut *stream, dialed, local, &|k| local.is_member(k));
     drop(slot);
     let Proved {
         key,
@@ -613,23 +654,26 @@ pub(crate) fn run(
         mut opener,
     } = match proved {
         Ok(p) => p,
-        Err(e) => return fail(&stream, e.0),
+        Err(e) => return fail(&mut stream, e.0),
     };
-    let (out, writer_stream, closer) = match (stream.try_clone(), stream.try_clone()) {
-        (Ok(w), Ok(c)) => (mpsc::sync_channel(QUEUE), w, Arc::new(c)),
-        _ => return fail(&stream, "can't split the connection".into()),
+    let (writer_stream, closer) = match stream.split_writer() {
+        Ok(w) => w,
+        Err(_) => return fail(&mut stream, "can't split the connection".into()),
     };
-    let (out_tx, out_rx) = out;
+    let (out_tx, out_rx) = mpsc::sync_channel(QUEUE);
     let store = local.store.clone();
+    let stats = Arc::new(Stats::default());
+    let (w_closer, w_stats) = (closer.clone(), stats.clone());
     let started = std::thread::Builder::new()
         .name("ratchet-peer-writer".into())
-        .spawn(move || write_loop(writer_stream, sealer, &out_rx, &store));
+        .spawn(move || write_loop(writer_stream, sealer, &out_rx, &store, &w_closer, &w_stats));
     if started.is_err() {
-        return fail(&stream, "can't start the connection's writer".into());
+        return fail(&mut stream, "can't start the connection's writer".into());
     }
     let writer = Writer {
         tx: out_tx,
-        stream: closer,
+        closer,
+        stats: stats.clone(),
     };
     if tx
         .send(Ev::Up {
@@ -646,7 +690,7 @@ pub(crate) fn run(
         return writer.close();
     }
     let why = loop {
-        let bytes = match opener.recv_bytes(&mut stream, MESSAGE_LIMIT, None) {
+        let bytes = match opener.recv_bytes(&mut *stream, MESSAGE_LIMIT, None) {
             Ok(b) => b,
             Err(e) => break e.0,
         };
@@ -661,6 +705,7 @@ pub(crate) fn run(
             Ok(m) => m,
             Err(e) => break e.0,
         };
+        stats.count(&msg, size, false);
         drop(bytes);
         local.in_flight.fetch_add(size, Ordering::Relaxed);
         if tx.send(Ev::Msg { conn, msg, size }).is_err() {
@@ -672,26 +717,35 @@ pub(crate) fn run(
     let _ = tx.send(Ev::Down { conn, why });
 }
 
-fn write_loop(mut s: TcpStream, mut sealer: Sealer, rx: &Receiver<Out>, store: &std::path::Path) {
+fn write_loop(
+    mut s: Box<dyn Write + Send>,
+    mut sealer: Sealer,
+    rx: &Receiver<Out>,
+    store: &std::path::Path,
+    closer: &Closer,
+    stats: &Stats,
+) {
     let store = GitRefs::open(store);
     loop {
+        let mut one =
+            |m: &Json, s: &mut dyn Write| sealer.send(s, m).map(|n| stats.count(m, n, true));
         let sent = match rx.recv_timeout(KEEPALIVE) {
-            Ok(Out::Msg(m)) => sealer.send(&mut s, &m),
-            Ok(Out::Give(items)) => give(&mut s, &mut sealer, &store, &items),
-            Err(RecvTimeoutError::Timeout) => sealer.send(&mut s, &json!({ "op": "ping" })),
+            Ok(Out::Msg(m)) => one(&m, &mut *s),
+            Ok(Out::Give(items)) => give(&mut *s, &mut one, &store, &items),
+            Err(RecvTimeoutError::Timeout) => one(&json!({ "op": "ping" }), &mut *s),
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if sent.is_err() {
             break;
         }
     }
-    let _ = s.shutdown(Shutdown::Both);
+    closer.close();
 }
 
 /// Reads and sends items in batches, so a large store is never held in memory at once.
 fn give(
-    s: &mut TcpStream,
-    sealer: &mut Sealer,
+    s: &mut dyn Write,
+    send: &mut dyn FnMut(&Json, &mut dyn Write) -> Result<()>,
     store: &GitRefs,
     items: &[(String, String)],
 ) -> Result<()> {
@@ -704,15 +758,15 @@ fn give(
             size += bytes.len() * 2;
             batch.push(json!({ "path": path, "data": hex::encode(&bytes) }));
             if size >= BATCH {
-                sealer.send(
-                    s,
+                send(
                     &json!({ "op": "items", "items": std::mem::take(&mut batch) }),
+                    s,
                 )?;
                 size = 0;
             }
         }
         if !batch.is_empty() {
-            sealer.send(s, &json!({ "op": "items", "items": batch }))?;
+            send(&json!({ "op": "items", "items": batch }), s)?;
         }
     }
     Ok(())
@@ -728,13 +782,7 @@ pub(crate) fn dial(addr: String, conn: u64, local: &Arc<Local>, tx: &SyncSender<
         });
         return;
     };
-    let found = addr.to_socket_addrs().map(|mut a| a.next());
-    let stream = match found {
-        Ok(Some(sa)) => TcpStream::connect_timeout(&sa, CONNECT).map_err(|e| e.to_string()),
-        Ok(None) => Err("no address".to_string()),
-        Err(e) => Err(e.to_string()),
-    };
-    match stream {
+    match local.transport.dial(&addr, CONNECT) {
         Ok(s) => run(s, addr, true, conn, local, tx, slot),
         Err(why) => {
             let _ = tx.send(Ev::Failed {
@@ -750,7 +798,7 @@ pub(crate) fn dial(addr: String, conn: u64, local: &Arc<Local>, tx: &SyncSender<
 /// proves this end with `key`, checks the daemon's signature (not its membership: the caller has no ledger),
 /// and then sends and receives messages as they are.
 pub struct Session {
-    stream: TcpStream,
+    stream: Box<dyn Duplex>,
     sealer: Sealer,
     opener: Opener,
     /// The daemon's key, as text.
@@ -760,7 +808,7 @@ pub struct Session {
 impl Session {
     /// Dials `addr` for the ledger with id `ledger` (hex).
     pub fn connect(addr: &str, key: Key, ledger: &str) -> Result<Session> {
-        let mut stream = TcpStream::connect(addr)?;
+        let mut stream = Tcp.dial(addr, CONNECT).map_err(Error::new)?;
         let local = Local::new(
             ledger.to_string(),
             key,
@@ -768,7 +816,7 @@ impl Session {
             Duration::from_secs(30),
             PathBuf::new(),
         )?;
-        let p = prove(&mut stream, true, &local, &|_| true)?;
+        let p = prove(&mut *stream, true, &local, &|_| true)?;
         Ok(Session {
             stream,
             sealer: p.sealer,
@@ -779,13 +827,13 @@ impl Session {
 
     /// Sends a message.
     pub fn send(&mut self, msg: &Json) -> Result<()> {
-        self.sealer.send(&mut self.stream, msg)
+        self.sealer.send(&mut *self.stream, msg).map(|_| ())
     }
 
     /// The next message other than a `ping`; an error when the daemon closed or stayed silent 30 seconds.
     pub fn recv(&mut self) -> Result<Json> {
         loop {
-            let m = self.opener.recv(&mut self.stream, MESSAGE_LIMIT, None)?;
+            let m = self.opener.recv(&mut *self.stream, MESSAGE_LIMIT, None)?;
             if m.get("op").and_then(Json::as_str) != Some("ping") {
                 return Ok(m);
             }
