@@ -1,6 +1,8 @@
 //! `ratchet-github`: GitHub as a mirror. A commit status named `ratchet` on a pull request's head and
 //! one summary comment, both from the core's summary; the two-file workflow; `sign`, which CI's
-//! signing job runs behind the guard; and an `after-sync` hook that starts the `ratchet` workflow so a
+//! signing job runs behind the guard, for the `tests` obligation or, with `--checks`, for each frozen
+//! check's and reproduction's job, which `checks` lists for the test workflow's matrix; and an
+//! `after-sync` hook that starts the `ratchet` workflow so a
 //! status shows approvals right away. Nothing read from GitHub changes a ruling; a review there is not a
 //! signature.
 #![allow(
@@ -53,7 +55,11 @@ fn describe() -> Json {
             c("init-workflow", "write ratchet-test.yml and ratchet.yml"),
             c(
                 "sign",
-                "CI's signing step: check the run, guard the workflow, draft the evidence",
+                "CI's signing step: check the run, guard the workflow, draft the evidence; --checks: per check",
+            ),
+            c(
+                "checks",
+                "the test workflow's matrix for --sha S: a job per frozen check and reproduction",
             ),
         ],
         hooks: vec!["after-sync".into()],
@@ -69,14 +75,15 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
         "hook" if p.field("hook") == Some("after-sync") => after_sync(p, http),
         "hook" => Ok(json!({})),
         "command" => {
-            let (pos, opts) = plugin::flags(&p.args(), &["force"]);
+            let (pos, opts) = plugin::flags(&p.args(), &["force", "checks", "no-checks"]);
             let _ = pos;
             match p.field("command").unwrap_or("") {
                 "status" => status(p, http, &opts),
                 "comment" => comment(p, http, &opts),
                 "refresh" => refresh(p, http),
                 "init-workflow" => init_workflow(p, &opts),
-                "sign" => sign(p, &opts),
+                "sign" => sign(p, http, &opts),
+                "checks" => checks(p, &opts),
                 other => Err(Error::new(format!("no `github {other}`"))),
             }
         }
@@ -588,6 +595,16 @@ fn after_sync(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
     Ok(json!({ "dispatched": true }))
 }
 
+/// Whether another plugin answers a query: null when it isn't installed.
+fn answers(p: &mut Plugin, plugin: &str, method: &str) -> Result<bool> {
+    Ok(!p
+        .ask(
+            "query",
+            json!({ "plugin": plugin, "method": method, "params": {} }),
+        )?
+        .is_null())
+}
+
 fn init_workflow(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     let ledger = p.ask("ledger", json!({}))?;
     let commons = p.field("commons").unwrap_or("main").to_string();
@@ -629,12 +646,24 @@ fn init_workflow(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json
         .and_then(Json::as_str)
         .unwrap_or("origin")
         .to_string();
+    // A job per frozen check and reproduction, when something here freezes checks or finds them, unless
+    // the flags say otherwise.
+    let checks = if opts.contains_key("no-checks") {
+        false
+    } else {
+        opts.contains_key("checks")
+            || answers(p, "flow", "checks")?
+            || answers(p, "review", "repros")?
+    };
     let root = std::path::PathBuf::from(p.field("repo").unwrap_or("."));
     let files = [
-        (workflow::TEST_FILE, workflow::render_test(&name, &command)),
+        (
+            workflow::TEST_FILE,
+            workflow::render_test(&name, &command, &branch, checks),
+        ),
         (
             workflow::MAIN_FILE,
-            workflow::render_main(&branch, &name, &remote, &environment),
+            workflow::render_main(&branch, &name, &remote, &environment, checks),
         ),
     ];
     for (file, _) in &files {
@@ -653,6 +682,13 @@ fn init_workflow(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json
         std::fs::write(&path, text)?;
         p.say(format!("wrote {}", path.display()))?;
     }
+    if checks {
+        p.say(
+            "ratchet-test.yml also runs each frozen check that names a command, and each open finding's \
+             reproduction, as a job of its own, listed by a `plan` job that runs none of the pull request's \
+             code; ratchet.yml signs each job's conclusion by a name it computes itself",
+        )?;
+    }
     p.say(format!(
         "ratchet-test.yml runs the pull request's code with no secrets; ratchet.yml runs as the default branch \
          defines it, and signs. Commit both to the default branch. Then: create the environment `{environment}` \
@@ -664,30 +700,62 @@ fn init_workflow(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json
     Ok(json!({}))
 }
 
-/// CI's signing step. It signs nothing for a run of another workflow or another commit; it signs
-/// `unable`, with the reason, if the pull request changed the test workflow or `ratchet.toml`, or the
-/// base's test workflow doesn't run the command the base's `ratchet.toml` gives; otherwise it drafts the
-/// run's conclusion as evidence, which the core signs with the CI key it was given.
-fn sign(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
-    let o = |k: &str| opts.get(k).cloned();
-    let sha = o("sha").ok_or_else(|| Error::new("--sha <head commit>"))?;
-    let obligation = o("obligation").unwrap_or_else(|| "tests".into());
-    let mut result = o("result").ok_or_else(|| Error::new("--result pass|fail|unable"))?;
-    let workflow = o("guard-workflow").unwrap_or_else(|| workflow::TEST_FILE.into());
-    if let Some(run) = o("run-path")
+/// What `--run-path` and `--pr-head` say of the run, checked before anything is read: a run of another
+/// workflow, or of another commit than the pull request's head, signs nothing.
+fn check_run(opts: &BTreeMap<String, String>, sha: &str, workflow: &str) -> Result<()> {
+    if let Some(run) = opts.get("run-path")
         && run != workflow
     {
         return Err(Error::new(format!(
             "the run came from {run}, not {workflow}: it isn't the test workflow, and nothing was signed"
         )));
     }
-    if let Some(head) = o("pr-head")
+    if let Some(head) = opts.get("pr-head")
         && head != sha
     {
         return Err(Error::new(format!(
             "the run is for {sha}, but the pull request's head is {head}: nothing was signed"
         )));
     }
+    Ok(())
+}
+
+/// Whether CI already gave evidence other than `unable` toward an obligation, by its name or its id.
+fn ci_gave(summary: &Json, obligation: &str) -> bool {
+    summary
+        .get("obligations")
+        .and_then(Json::as_array)
+        .and_then(|a| {
+            a.iter().find(|x| {
+                x.get("name").and_then(Json::as_str) == Some(obligation)
+                    || x.get("id").and_then(Json::as_str) == Some(obligation)
+            })
+        })
+        .and_then(|x| x.get("evidence"))
+        .and_then(Json::as_array)
+        .is_some_and(|evs| {
+            evs.iter().any(|e| {
+                e.get("result").and_then(Json::as_str) != Some("unable")
+                    && e.get("by").and_then(Json::as_str) == Some("ci")
+            })
+        })
+}
+
+/// CI's signing step. It signs nothing for a run of another workflow or another commit; it signs
+/// `unable`, with the reason, if the pull request changed the test workflow or `ratchet.toml`, or the
+/// base's test workflow doesn't run the command the base's `ratchet.toml` gives; otherwise it drafts the
+/// run's conclusion as evidence, which the core signs with the CI key it was given. With `--checks`, it
+/// signs each frozen check's and reproduction's job instead: see `sign_checks`.
+fn sign(p: &mut Plugin, http: &dyn Http, opts: &BTreeMap<String, String>) -> Result<Json> {
+    if opts.contains_key("checks") {
+        return sign_checks(p, http, opts);
+    }
+    let o = |k: &str| opts.get(k).cloned();
+    let sha = o("sha").ok_or_else(|| Error::new("--sha <head commit>"))?;
+    let obligation = o("obligation").unwrap_or_else(|| "tests".into());
+    let mut result = o("result").ok_or_else(|| Error::new("--result pass|fail|unable"))?;
+    let workflow = o("guard-workflow").unwrap_or_else(|| workflow::TEST_FILE.into());
+    check_run(opts, &sha, &workflow)?;
     let s = p.ask("status", json!({ "revision": sha }))?;
     let proposal = s
         .get("id")
@@ -704,22 +772,7 @@ fn sign(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
         p.say(format!("guard: {r}"))?;
         result = "unable".into();
     }
-    let have = s
-        .get("obligations")
-        .and_then(Json::as_array)
-        .and_then(|a| {
-            a.iter()
-                .find(|x| x.get("name").and_then(Json::as_str) == Some(obligation.as_str()))
-        })
-        .and_then(|x| x.get("evidence"))
-        .and_then(Json::as_array)
-        .is_some_and(|evs| {
-            evs.iter().any(|e| {
-                e.get("result").and_then(Json::as_str) != Some("unable")
-                    && e.get("by").and_then(Json::as_str) == Some("ci")
-            })
-        });
-    if have && reason.is_none() {
+    if ci_gave(&s, &obligation) && reason.is_none() {
         p.say(format!(
             "CI already gave evidence on {} toward `{obligation}`",
             short(&proposal)
@@ -733,7 +786,383 @@ fn sign(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     Ok(json!({ "drafts": [draft], "result": result }))
 }
 
-fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<Option<String>> {
+/// One job of the test workflow's matrix.
+#[derive(Clone, Debug)]
+struct Job {
+    name: String,
+    revision: String,
+    command: Vec<String>,
+}
+
+/// What one evidence event is signed from: a frozen check, by one job, or a finding's reproduction, by
+/// two, the first on the proposal it was found on, the second on the head.
+#[derive(Clone, Debug)]
+struct Target {
+    /// `C1`, or a finding's name.
+    label: String,
+    /// `check` or `repro`.
+    what: &'static str,
+    obligation: String,
+    proposal: String,
+    jobs: Vec<Job>,
+}
+
+/// A check's id or a finding's name as it may appear in a job's name.
+fn label(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        .take(16)
+        .collect()
+}
+
+/// A job's name, computed from what it must run, so a job counts toward one obligation only if its name
+/// is exactly the one this computes: `check C1 <key>`, `repro F3a9c before <key>`. The key is a digest of
+/// the proposal, the obligation, the job's role, the revision it checks out and the command it runs.
+fn job_name(what: &str, label: &str, role: &str, key_of: [&str; 4]) -> String {
+    let [proposal, obligation, revision, command] = key_of;
+    let digest = client::hmac::content_digest(
+        format!("ratchet-github job v1\n{proposal}\n{obligation}\n{role}\n{revision}\n{command}")
+            .as_bytes(),
+    );
+    let hex = digest.strip_prefix("sha256:").unwrap_or(&digest);
+    let key = hex.get(..16).unwrap_or(hex);
+    if role == "check" {
+        format!("{what} {label} {key}")
+    } else {
+        format!("{what} {label} {role} {key}")
+    }
+}
+
+fn argv(v: Option<&Json>) -> Vec<String> {
+    v.and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The checks and reproductions a proposal's head has to run, from the ledger as this ratchet reads it:
+/// `ratchet-flow`'s frozen checks that name a command, and `ratchet-review`'s open blocking findings a
+/// reproduction may clear. Nothing here comes from the pull request: the checks are the criteria its
+/// intent froze, signed by the refining member, and the reproductions are reviewers' findings.
+fn targets(p: &mut Plugin, summary: &Json, sha: &str) -> Result<Vec<Target>> {
+    let proposal = summary
+        .get("id")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut out = Vec::new();
+    let checks = p.ask(
+        "query",
+        json!({ "plugin": "flow", "method": "checks", "params": { "proposal": proposal } }),
+    )?;
+    for c in checks
+        .get("checks")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let command = argv(c.get("command"));
+        let obligation = c.get("obligation").and_then(Json::as_str).unwrap_or("");
+        if command.is_empty() || obligation.is_empty() {
+            continue;
+        }
+        let id = label(c.get("id").and_then(Json::as_str).unwrap_or(""));
+        let line = workflow::command_line(&command);
+        out.push(Target {
+            label: id.clone(),
+            what: "check",
+            obligation: obligation.to_string(),
+            proposal: proposal.clone(),
+            jobs: vec![Job {
+                name: job_name("check", &id, "check", [&proposal, obligation, sha, &line]),
+                revision: sha.to_string(),
+                command,
+            }],
+        });
+    }
+    let repros = p.ask(
+        "query",
+        json!({ "plugin": "review", "method": "repros", "params": { "proposal": proposal } }),
+    )?;
+    for r in repros
+        .get("repros")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let command = argv(r.get("command"));
+        let obligation = r.get("obligation").and_then(Json::as_str).unwrap_or("");
+        let found_on = r.get("found_on").and_then(Json::as_str).unwrap_or("");
+        if command.is_empty() || obligation.is_empty() || found_on.is_empty() {
+            continue;
+        }
+        let name = label(r.get("finding").and_then(Json::as_str).unwrap_or(""));
+        let line = workflow::command_line(&command);
+        let job = |role: &str, revision: &str| Job {
+            name: job_name(
+                "repro",
+                &name,
+                role,
+                [&proposal, obligation, revision, &line],
+            ),
+            revision: revision.to_string(),
+            command: command.clone(),
+        };
+        out.push(Target {
+            label: name.clone(),
+            what: "repro",
+            obligation: obligation.to_string(),
+            proposal: proposal.clone(),
+            jobs: vec![job("before", found_on), job("after", sha)],
+        });
+    }
+    Ok(out)
+}
+
+/// `checks --sha S [--output FILE]`: the test workflow's matrix for a head, one job per frozen check and
+/// two per reproduction, as `{"include": [{ job, revision, command }]}`, and how many. With `--output`
+/// (the plan job's `$GITHUB_OUTPUT`) it appends `matrix=` and `count=` lines there; else it prints the
+/// matrix. It signs nothing and runs nothing.
+fn checks(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let sha = opts
+        .get("sha")
+        .cloned()
+        .ok_or_else(|| Error::new("--sha <head commit>"))?;
+    let s = p.ask("status", json!({ "revision": sha }))?;
+    let found = if s.is_null() {
+        p.say(format!("no proposal for {}: no checks to run", short(&sha)))?;
+        Vec::new()
+    } else {
+        targets(p, &s, &sha)?
+    };
+    let mut include = Vec::new();
+    for t in &found {
+        for j in &t.jobs {
+            p.say(format!(
+                "{}: `{}` at {}",
+                j.name,
+                j.command.join(" "),
+                short(&j.revision)
+            ))?;
+            include.push(json!({
+                "job": j.name, "revision": j.revision, "command": workflow::command_line(&j.command),
+            }));
+        }
+    }
+    let count = include.len();
+    let matrix = json!({ "include": include });
+    match opts.get("output") {
+        Some(path) => {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
+            writeln!(f, "matrix={matrix}")?;
+            writeln!(f, "count={count}")?;
+            p.say(format!("{count} job(s) for {}", short(&sha)))?;
+        }
+        None => p.say(matrix.to_string())?,
+    }
+    Ok(json!({ "matrix": matrix, "count": count }))
+}
+
+/// A run's jobs, every page, as GitHub lists the latest attempt's.
+fn run_jobs(gh: &Gh<'_>, run: u64) -> Result<Vec<Json>> {
+    let mut all = Vec::new();
+    for page in 1..=10 {
+        let v = gh.call(
+            "GET",
+            &format!("/actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}"),
+            None,
+        )?;
+        let jobs = v
+            .get("jobs")
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let total = v.get("total_count").and_then(Json::as_u64).unwrap_or(0);
+        let empty = jobs.is_empty();
+        all.extend(jobs);
+        if empty || all.len() as u64 >= total {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// What a job of the run says, found by the name this side computed: `Ok(true)` for success,
+/// `Ok(false)` for failure, else why it says nothing. A job of that name only counts if GitHub reports
+/// it for this run and this head, and only if it is the only one.
+fn judge(jobs: &[Json], name: &str, run: u64, sha: &str) -> std::result::Result<bool, String> {
+    let named: Vec<&Json> = jobs
+        .iter()
+        .filter(|j| j.get("name").and_then(Json::as_str) == Some(name))
+        .collect();
+    let ours: Vec<&&Json> = named
+        .iter()
+        .filter(|j| {
+            j.get("run_id").and_then(Json::as_u64) == Some(run)
+                && j.get("head_sha").and_then(Json::as_str) == Some(sha)
+        })
+        .collect();
+    match ours.as_slice() {
+        [] if named.is_empty() => Err(format!(
+            "run {run} has no job named `{name}`: its plan listed other checks, or ran before this one reached \
+             the ledger; run the workflow again"
+        )),
+        [] => Err(format!(
+            "the job named `{name}` isn't this run's, for {}",
+            short(sha)
+        )),
+        [one] => {
+            let status = one.get("status").and_then(Json::as_str).unwrap_or("");
+            match one.get("conclusion").and_then(Json::as_str) {
+                _ if status != "completed" => {
+                    Err(format!("job `{name}` hasn't finished ({status})"))
+                }
+                Some("success") => Ok(true),
+                Some("failure") => Ok(false),
+                other => Err(format!(
+                    "job `{name}` concluded {}, which says nothing either way",
+                    other.unwrap_or("nothing")
+                )),
+            }
+        }
+        many => Err(format!(
+            "run {run} has {} jobs named `{name}`, so none of them counts",
+            many.len()
+        )),
+    }
+}
+
+/// `sign --checks --run-id R --sha S`: signs one evidence event per frozen check and reproduction of the
+/// head's proposal, from the jobs of the test workflow's run R. It reads the run through the API and
+/// signs nothing if the run is of another workflow, another commit or not a pull request's; it lists the
+/// checks itself, from its own ledger, and finds each one's job by the name it computes, never by
+/// anything the pull request's code printed. Each is `pass` or `fail` by its job's conclusion (a
+/// reproduction: it must fail where it was found and then pass), or `unable` with why: the pull request
+/// changed the test workflow or `ratchet.toml`, no job or more than one has that name, or it concluded
+/// neither way. An obligation not yet bound to the proposal, or one CI already gave evidence on, is
+/// passed over.
+fn sign_checks(p: &mut Plugin, http: &dyn Http, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let sha = opts
+        .get("sha")
+        .cloned()
+        .ok_or_else(|| Error::new("--sha <head commit>"))?;
+    let workflow = opts
+        .get("guard-workflow")
+        .cloned()
+        .unwrap_or_else(|| workflow::TEST_FILE.into());
+    check_run(opts, &sha, &workflow)?;
+    let run: u64 = opts
+        .get("run-id")
+        .ok_or_else(|| Error::new("--run-id <the test workflow's run>"))?
+        .parse()
+        .map_err(|_| Error::new("--run-id takes a number"))?;
+    let gh = Gh::new(p, http, opts)?;
+    let r = gh.call("GET", &format!("/actions/runs/{run}"), None)?;
+    let get = |k: &str| r.get(k).and_then(Json::as_str).unwrap_or("");
+    if get("path") != workflow {
+        return Err(Error::new(format!(
+            "run {run} came from {}, not {workflow}: it isn't the test workflow, and nothing was signed",
+            get("path")
+        )));
+    }
+    if get("head_sha") != sha || get("event") != "pull_request" {
+        return Err(Error::new(format!(
+            "run {run} is a {} run for {}, not the pull request's run for {}: nothing was signed",
+            get("event"),
+            short(get("head_sha")),
+            short(&sha)
+        )));
+    }
+    let url = get("html_url").to_string();
+    let s = p.ask("status", json!({ "revision": sha }))?;
+    if s.get("id").and_then(Json::as_str).is_none() {
+        return Err(Error::new(format!(
+            "no proposal for {}: nothing was signed",
+            short(&sha)
+        )));
+    }
+    let found = targets(p, &s, &sha)?;
+    if found.is_empty() {
+        p.say(format!(
+            "no frozen check or reproduction to sign for {}",
+            short(&sha)
+        ))?;
+        return Ok(json!({ "drafts": [] }));
+    }
+    let reason = guard_checks(p, &sha, &workflow)?;
+    let jobs = match &reason {
+        Some(r) => {
+            p.say(format!("guard: {r}"))?;
+            Vec::new()
+        }
+        None => run_jobs(&gh, run)?,
+    };
+    let bound: Vec<String> = s
+        .get("obligations")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| o.get("id").and_then(Json::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut drafts = Vec::new();
+    for t in &found {
+        let what = format!("{} {}", t.what, t.label);
+        if !bound.contains(&t.obligation) {
+            p.say(format!(
+                "{what}: its obligation isn't bound to {} yet (`ratchet intent bind`, or a member's sync): not signed",
+                short(&sha)
+            ))?;
+            continue;
+        }
+        if reason.is_none() && ci_gave(&s, &t.obligation) {
+            p.say(format!("{what}: CI already gave evidence on it"))?;
+            continue;
+        }
+        let said: std::result::Result<bool, String> = match (&reason, t.jobs.as_slice()) {
+            (Some(r), _) => Err(r.clone()),
+            (None, [one]) => judge(&jobs, &one.name, run, &sha),
+            (None, [before, after]) => match judge(&jobs, &before.name, run, &sha) {
+                Err(e) => Err(format!("where it was found: {e}")),
+                Ok(true) => Err(format!(
+                    "the reproduction passes on {}, where it was found: it shows nothing; a member answers it",
+                    short(&before.revision)
+                )),
+                Ok(false) => judge(&jobs, &after.name, run, &sha),
+            },
+            (None, _) => Err("no job to read".into()),
+        };
+        let (result, why) = match said {
+            Ok(true) => ("pass", None),
+            Ok(false) => ("fail", None),
+            Err(e) => ("unable", Some(e)),
+        };
+        let job = t.jobs.last().map_or("", |j| j.name.as_str());
+        p.say(format!(
+            "{what}: {result}{}",
+            why.as_ref().map(|w| format!(": {w}")).unwrap_or_default()
+        ))?;
+        drafts.push(json!({
+            "kind": "evidence", "obligation": t.obligation, "result": result, "proposal": t.proposal,
+            "revision": sha, "note": format!("ratchet-test run {url}, job `{job}`"), "reason": why,
+        }));
+    }
+    Ok(json!({ "drafts": drafts }))
+}
+
+/// The base branch's revision the guard compares against: the remote's tracking ref, else the local
+/// branch.
+fn base_rev(p: &mut Plugin) -> Result<(String, String)> {
     let ledger = p.ask("ledger", json!({}))?;
     let branch = branch(p)?;
     let remote = ledger
@@ -741,21 +1170,29 @@ fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<
         .and_then(Json::as_str)
         .unwrap_or("origin")
         .to_string();
-    let base = {
-        let tracking = format!("refs/remotes/{remote}/{branch}");
-        let found = p.ask(
-            "domain",
-            json!({ "method": "manifest", "params": { "revision": tracking } }),
-        )?;
-        if found.get("revision").is_some_and(|r| !r.is_null()) {
-            tracking
-        } else {
-            format!("refs/heads/{branch}")
-        }
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let found = p.ask(
+        "domain",
+        json!({ "method": "manifest", "params": { "revision": tracking } }),
+    )?;
+    let base = if found.get("revision").is_some_and(|r| !r.is_null()) {
+        tracking
+    } else {
+        format!("refs/heads/{branch}")
     };
-    let member = format!(
-        "a member must run the evidence (`ratchet evidence run --obligation {obligation} -- ...`)"
-    );
+    Ok((branch, base))
+}
+
+/// Why CI's result can't be trusted, if the pull request changes the test workflow or `ratchet.toml`,
+/// or the base has neither.
+fn guard_files(
+    p: &mut Plugin,
+    sha: &str,
+    workflow: &str,
+    branch: &str,
+    base: &str,
+    member: &str,
+) -> Result<Option<String>> {
     for path in [workflow, "ratchet.toml"] {
         let blob = |p: &mut Plugin, rev: &str| -> Result<Json> {
             Ok(p.ask(
@@ -766,7 +1203,7 @@ fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<
             .cloned()
             .unwrap_or(Json::Null))
         };
-        let at_base = blob(p, &base)?;
+        let at_base = blob(p, base)?;
         if at_base.is_null() {
             return Ok(Some(format!(
                 "{branch} has no {path}, so CI's result can't be checked: {member}"
@@ -777,6 +1214,18 @@ fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<
                 "the pull request changes {path}, so CI's result can't be trusted: {member}"
             )));
         }
+    }
+    Ok(None)
+}
+
+fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<Option<String>> {
+    let ledger = p.ask("ledger", json!({}))?;
+    let (branch, base) = base_rev(p)?;
+    let member = format!(
+        "a member must run the evidence (`ratchet evidence run --obligation {obligation} -- ...`)"
+    );
+    if let Some(r) = guard_files(p, sha, workflow, &branch, &base, &member)? {
+        return Ok(Some(r));
     }
     let command: Option<Vec<String>> = ledger
         .get("obligations")
@@ -809,6 +1258,31 @@ fn guard(p: &mut Plugin, sha: &str, obligation: &str, workflow: &str) -> Result<
             "{workflow} on {branch} doesn't run `{}`, the command ratchet.toml gives `{obligation}`; regenerate it \
              with `ratchet github init-workflow --force`. Until then {member}",
             command.join(" ")
+        )));
+    }
+    Ok(None)
+}
+
+/// The guard for per-check jobs: the pull request changes neither the test workflow nor `ratchet.toml`,
+/// and the base's test workflow has the plan and check jobs as `init-workflow` writes them.
+fn guard_checks(p: &mut Plugin, sha: &str, workflow: &str) -> Result<Option<String>> {
+    let (branch, base) = base_rev(p)?;
+    let member = "a member runs the checks where no key is (`ratchet intent check`, `ratchet finding repro`)";
+    if let Some(r) = guard_files(p, sha, workflow, &branch, &base, member)? {
+        return Ok(Some(r));
+    }
+    let yml = p.ask(
+        "domain",
+        json!({ "method": "file", "params": { "revision": base, "path": workflow } }),
+    )?;
+    let yml = yml.get("text").and_then(Json::as_str).unwrap_or("");
+    if let Some(missing) = workflow::CHECK_LINES
+        .iter()
+        .find(|want| !yml.lines().any(|l| l.trim() == **want))
+    {
+        return Ok(Some(format!(
+            "{workflow} on {branch} has no `{missing}`, so it doesn't run each check as its own job; regenerate it \
+             with `ratchet github init-workflow --force`. Until then {member}"
         )));
     }
     Ok(None)

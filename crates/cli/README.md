@@ -17,7 +17,7 @@ git, cargo and gh extensions work.
 | `crates/client` | The library every tool shares: keys and signing, `ratchet.toml` to genesis, the store behind a trait (its default keeps events in a git repository's objects), state, summaries, proofs, and the protocol: its types, the host that runs plugins, and the plugin's end in Rust |
 | `crates/cli` | The `ratchet` binary: the core commands, and `ratchet <name> ...` for every other |
 | `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards, issue keys, a pre-push hook |
-| `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow, CI's guarded signing, and a dispatch after each sync |
+| `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow with a job per frozen check, CI's guarded signing, and a dispatch after each sync |
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
 | `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent`, `criterion` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
 | `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
@@ -111,6 +111,17 @@ and signs `unable`, with the reason, when the pull request changes the test work
   workflows, one a member adds included.
 - **Variables `RATCHET_GIT` and `RATCHET_REV`**: where the workflow installs `ratchet` and its plugins from.
 - **Branch protection on `main`**: require the status check **`ratchet`**, from GitHub Actions.
+
+**A job per check.** With `ratchet-flow` or `ratchet-review` installed (or `init-workflow --checks`), the test workflow
+also runs each frozen acceptance check that names a command, and each open blocking finding's reproduction (with
+`[review] repro = true`), as a job of its own. A `plan` job, which checks out the default branch and runs none of the
+pull request's code, lists them with `ratchet github checks`, from the ledger as the default branch's ratchet reads it;
+a `check` matrix runs each with no secrets. In `ratchet.yml`, `ratchet github sign --checks --run-id ...` lists them
+again itself, computes each job's name (a digest of the proposal, the obligation, the revision and the command), reads
+that run's jobs through the API and signs one `ci` (or `repro`) evidence event per check by the job of exactly that
+name, or `unable` with why: missing, named twice, another run's, cancelled, or the pull request changed the test
+workflow or `ratchet.toml`. So `intent check` and `finding repro` never run beside the CI key. The
+[plugin's README](../../plugins/github/README.md) gives the whole argument.
 
 `ratchet github status|comment --pr N` set the status and the one summary comment from the core's summary, and
 `github refresh` does both for every open pull request. With `GITHUB_TOKEN` set, every `ratchet sync` that sends the
@@ -309,8 +320,13 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`,
     `finding repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
-    environment; the rest is where they run. On GitHub, the per-check split ratchet-github makes for `tests` isn't
-    built yet.
+    environment; the rest is where they run. On GitHub that is closed for every frozen check and reproduction, as for
+    `tests`: each runs as a job of the unprivileged workflow, listed by a job that runs none of the pull request's
+    code, and the guarded workflow signs each job's conclusion, found by a name it computes itself. What stays open
+    is that a check still runs the pull request's code, which can make its own check pass (only key exposure is
+    solved); that a check whose obligation isn't bound when the guarded job runs, or that the plan listed before
+    its intent reached the remote, is passed over or `unable` until the workflow runs again; and, off GitHub, a key
+    file the user's processes can read.
 19. **Two copies of one event over git.** The union of two stores keeps, for a path both hold with different
    content, the lower content id, so the result doesn't depend on order. A member who can push could store an
    event's body with a signature that isn't its signer's at the event's path, ahead of the real one; the kernel
@@ -333,6 +349,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/e2e.rs` | Init, propose, failing and passing CI, approvals that count and don't, land and fast-forward, proofs; sync in both orders; two CI clones at once |
 | `crates/cli/tests/cli.rs` | A merge on the host observed `matched`, a push past the process `uncertified`, a flaky fail set aside, keys out of repositories, a refused constitution, a large tree |
 | `crates/cli/tests/github.rs` | Status and comment request shapes, the guard, a run from another path or head, after-sync dispatch |
+| `crates/cli/tests/ci_jobs.rs` | A job per check on GitHub: the plan's matrix for an intent's checks and a finding's reproduction; CI signing each from a fake run's jobs, passing, failing, missing, named twice, impostors named like a check, another run's, cancelled; a reproduction that never reproduced; a run of another workflow or head signing nothing; a changed test workflow, or one without check jobs, signing `unable` |
 | `crates/cli/tests/linear.rs` | Keys from branches and by hand, the exact GraphQL requests, Done on a landing |
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
@@ -346,4 +363,4 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
-| `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows |
+| `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |

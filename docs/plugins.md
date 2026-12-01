@@ -282,7 +282,8 @@ landing. Each step names who signs.
    proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
    `status-changed` hook, or `ratchet intent bind`), and every revision the agent proposes is bound again. By
    default a test is CI's `ci` evidence and an inspection a member's `inspection` evidence apart from the author:
-   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result, and a
+   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result (on GitHub,
+   each is a job of the unprivileged workflow, and the guarded one signs its conclusion: section 14), and a
    member records what they saw with `ratchet evidence record --obligation C2 --result pass`. Its summary names the share and the member whose
    voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
 5. **Review.** A reviewer, a member or an agent under a member's `review grant` holding only `oblige`, records what
@@ -337,9 +338,15 @@ feedback --lang python --role source`, then:
   holding `refine`; a round or a claim not from the work's own author for a review, and only from the author for a
   response; an obligation's name from a seat holding `oblige` before a share's. A capability for unknown kinds
   checked by the kernel (gap 15) would let the constitution say this.
-- **Who runs a check's command.** `intent check` runs commands a refining member wrote, on the proposal's code, with
-  the signer's environment minus its keys. On GitHub that belongs in the unprivileged test workflow, whose conclusion
-  the guarded one signs, as `ratchet-github` does for `tests`; per check, that split isn't built yet.
+- **Who runs a check's command.** `intent check` runs commands a refining member wrote, and `finding repro` a
+  reviewer's reproduction, on the proposal's code, so both refuse with the signing key in the environment. On GitHub
+  neither runs beside the key: `ratchet-github` runs each as a job of the unprivileged test workflow, listed by a
+  `plan` job that checks out the default branch and reads the ledger with its ratchet, never the pull request's code,
+  and the guarded workflow lists the checks again, computes each job's name from what it must run, and signs one
+  evidence event per check from the conclusion of the job of exactly that name, or `unable` with why. Nothing a job
+  prints or names chooses the obligation it counts toward. Open: a check still runs the pull request's code, which
+  can make its own check pass; only the key's exposure is solved. Off GitHub, a key file the user's processes can
+  read is still beside the code a member's machine runs.
 
 - **Where signals live.** Signals belong to no commons here: they are events the kernel keeps and judges nothing by. A
   `signals` commons, or a charter entry for each source, would let the constitution itself say who may emit them,
