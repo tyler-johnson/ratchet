@@ -10,7 +10,10 @@
 
 use kernel::cbor::{Value, encode};
 use kernel::ledger::Why;
-use kernel::{Bounds, Digest, Genesis, Ledger, NotGenesis, Offered, Refused, Unkept};
+use kernel::{
+    Bounds, COPY_CHARGE, Digest, Genesis, Ledger, NotGenesis, Offered, REFERENCE_CHARGE, Refused,
+    Unkept,
+};
 use sim::dump::{self, Offered as Made};
 use sim::make::fields;
 use sim::{Draft, Rng, Signer, cap, share, world};
@@ -250,9 +253,16 @@ fn bounds_keep_the_oldest_and_say_which() {
     let y = b
         .draft(seat_b, 1, Some(ghost(1)), &[])
         .wire(&Signer::new(OTHER));
-    let n = x.len().max(y.len());
+    // Each waits for one reference: its charge is its length, 1,024 and 160. An account's share holds one, not
+    // both.
+    let (cx, cy) = (
+        x.len() + COPY_CHARGE + REFERENCE_CHARGE,
+        y.len() + COPY_CHARGE + REFERENCE_CHARGE,
+    );
+    let per = cx.max(cy) + 1;
     b.ledger.set_bounds(Bounds {
-        account: n + 1,
+        share: 2,
+        bytes: 2 * per,
         ..Bounds::default()
     });
     assert!(matches!(b.ledger.offer(&x, b"p", 0), Offered::Waiting(_)));
@@ -267,38 +277,48 @@ fn bounds_keep_the_oldest_and_say_which() {
         matches!(b.ledger.offer(&y, b"p", 0), Offered::Waiting(_)),
         "the same bytes, another account"
     );
+    let w: Vec<_> = b.ledger.waiting().collect();
+    assert_eq!(
+        (w.len(), w[0].account.as_slice()),
+        (1, &b"q"[..]),
+        "still q's"
+    );
+    assert_eq!(b.ledger.waiting_bytes(), cy);
     // Copies of one id, then copies and bytes in all.
     let mut b = Bench::new();
     let a = b.a;
     b.ledger.set_bounds(Bounds {
         copies: 2,
+        share: 2,
         events: 3,
         ..Bounds::default()
     });
     let d = b.draft(ghost(5), 0, None, &[]);
-    for k in 0..2 {
+    for k in 0..2u8 {
         assert!(matches!(
-            b.ledger.offer(&d.wire(&Signer::new(300 + k)), b"p", 0),
+            b.ledger
+                .offer(&d.wire(&Signer::new(300 + u64::from(k))), &[b'p', k], 0),
             Offered::Waiting(_)
         ));
     }
     assert!(matches!(
-        b.ledger.offer(&d.wire(&Signer::new(302)), b"p", 0),
+        b.ledger.offer(&d.wire(&Signer::new(302)), b"p2", 0),
         Offered::Unkept(Unkept::Copies, _)
     ));
     let e = b.draft(a, 1, Some(ghost(1)), &[]).wire(&Signer::new(SEAT));
     assert!(matches!(b.ledger.offer(&e, b"q", 0), Offered::Waiting(_)));
     let f = b.draft(a, 2, Some(ghost(2)), &[]).wire(&Signer::new(SEAT));
     assert!(matches!(
-        b.ledger.offer(&f, b"q", 0),
+        b.ledger.offer(&f, b"q2", 0),
         Offered::Unkept(Unkept::Events, _)
     ));
     b.ledger.set_bounds(Bounds {
+        share: 2,
         bytes: b.ledger.waiting_bytes() + 1,
         ..Bounds::default()
     });
     assert!(matches!(
-        b.ledger.offer(&f, b"q", 0),
+        b.ledger.offer(&f, b"q3", 0),
         Offered::Unkept(Unkept::Bytes, _)
     ));
     assert_eq!(
@@ -401,7 +421,7 @@ fn offering_in_any_order_admits_what_admission_does() {
         // The same calls again: the same order, the same copies waiting.
         let (again, admitted2, _, _) = run(Bounds::NONE, 7);
         assert_eq!(admitted, admitted2);
-        let waits = |l: &Ledger| -> Vec<(Digest, u64, Vec<Digest>)> {
+        let waits = |l: &Ledger| -> Vec<(Digest, u64, BTreeSet<Digest>)> {
             l.waiting()
                 .map(|c| (c.id, c.arrival, c.list.clone()))
                 .collect()
@@ -410,9 +430,9 @@ fn offering_in_any_order_admits_what_admission_does() {
         // Tight bounds, then none: offered again, exactly the events.
         let tight = Bounds {
             copies: 1,
-            account: 600,
-            events: 5,
-            bytes: 2_000,
+            share: 3,
+            events: 6,
+            bytes: 3_000,
         };
         let (mut small, _, _, _) = run(tight, 3);
         small.set_bounds(Bounds::NONE);
@@ -439,7 +459,8 @@ fn settled(ledger: &Ledger, tried: bool) {
         let held = |id: &Digest| ledger.event(id).is_some() || ledger.grant(id).is_some();
         assert!(!c.list.iter().any(held), "a copy waits for something held");
         if let Some(l) = again.as_mut() {
-            assert_eq!(l.admit(&c.wire), Err(Refused::Missing(c.list.clone())));
+            let list: Vec<Digest> = c.list.iter().copied().collect();
+            assert_eq!(l.admit(&c.wire), Err(Refused::Missing(list)));
         }
     }
 }

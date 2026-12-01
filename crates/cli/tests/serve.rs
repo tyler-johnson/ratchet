@@ -351,11 +351,81 @@ fn what_a_member_forges_is_not_kept() {
         honest.iter().all(|h| paths(a).contains(h))
     });
     assert!(!t.dev_a.ok(a, &["status", &p]).contains("1 more `approve`"));
+    // The unsigned copy was never taken: its grant is held here, so a precheck refused it (formats §3).
     let out = stop(&t.dev_a, a, ha);
-    assert!(
-        out.contains("refused 1 item(s) from peers that aren't events here"),
-        "{out}"
+    assert!(!out.contains("refused 1 item(s)"), "{out}");
+}
+
+/// Round 1's F4 (A720): a copy of an event under a grant the daemon doesn't hold may be forged, so it never
+/// stops the daemon asking another peer for that event.
+#[test]
+fn a_copy_nobody_can_check_doesnt_stop_the_asking() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    let ha = start(
+        &t.dev_a,
+        a,
+        &["--listen", "127.0.0.1:0", "--remote", "", "--for", "120"],
     );
+    let addr = listening(&t.dev_a, a);
+    let ledger = status(&t.dev_a, a)["ledger"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lid = client::hex::parse_digest(&ledger).unwrap();
+    // An event under a share nobody here holds, with a signature nobody made.
+    let share = kernel::Digest::of("a share not held", b"1");
+    let body = kernel::cbor::encode(&client::constitution::fields([
+        (0, lid.value()),
+        (1, kernel::cbor::Value::Text("note".into())),
+        (2, share.value()),
+        (3, kernel::cbor::Value::Int(0)),
+        (4, kernel::cbor::Value::Null),
+        (5, kernel::cbor::Value::Array(vec![])),
+        (
+            6,
+            kernel::cbor::Value::Array(vec![
+                kernel::cbor::Value::Int(0),
+                kernel::cbor::Value::Text("x".into()),
+            ]),
+        ),
+    ]));
+    let id = kernel::Digest::of(kernel::id::EVENT, &body);
+    let path = client::store::event_path(&id);
+    let forged = kernel::Event::seal(&body, &[7u8; 64]);
+    let mut s = Session::connect(
+        &addr,
+        Key::parse(&t.dev_b.key_text(), "dev-b").unwrap(),
+        &ledger,
+    )
+    .unwrap();
+    assert_eq!(s.recv().unwrap()["op"], "sum");
+    let hexed = client::hex::encode(&forged);
+    s.send(&json!({ "op": "items", "items": [{ "path": path, "data": hexed }] }))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    // Another peer says it holds the event: the daemon asks for it, though a copy waits.
+    s.send(&json!({ "op": "new", "paths": [path] })).unwrap();
+    let mut asked = false;
+    for _ in 0..20 {
+        let m = s.recv().unwrap();
+        if m["op"] == "want" {
+            asked = m["paths"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|x| x == &json!(path)));
+            break;
+        }
+    }
+    assert!(
+        asked,
+        "the daemon didn't ask for an event only a forged copy of waits"
+    );
+    let st = status(&t.dev_a, a);
+    assert_eq!(
+        st["ledger"]["held"], 1,
+        "the copy waits in the kernel: {st}"
+    );
+    stop(&t.dev_a, a, ha);
 }
 
 #[test]

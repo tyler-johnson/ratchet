@@ -60,10 +60,11 @@ const HELD_FOR: Duration = Duration::from_secs(3600);
 /// Copies of one event kept waiting at once, as an honest one beside a forged one.
 const COPIES: usize = 3;
 /// What the kernel keeps waiting for the events it refers to, by the member key that sent it (formats §3,
-/// Waiting): the oldest are kept, and what has waited `HELD_FOR` is released.
+/// Waiting): one key holds at most its share, `PER_PEER` of the charge and an eighth of the copies; the
+/// oldest are kept, and what has waited `HELD_FOR` is released.
 const WAITING: Bounds = Bounds {
     copies: COPIES,
-    account: PER_PEER,
+    share: PENDING_LIMIT / PER_PEER,
     events: HELD_LIMIT,
     bytes: PENDING_LIMIT,
 };
@@ -397,6 +398,9 @@ struct Item {
     bytes: Vec<u8>,
     from: String,
     since: u64,
+    /// Whether its grant was held when it came, so its signature was checked: a copy whose grant isn't
+    /// held may be forged, and never stops the daemon asking peers for that path.
+    signed: bool,
 }
 
 /// What peers sent, waiting to be kept. Events that refer to events not here yet wait in the kernel.
@@ -470,6 +474,8 @@ struct Daemon {
     /// Digests the stored events name, so a detail is kept only once an event names it.
     named: BTreeSet<Digest>,
     next_merge: Instant,
+    /// Whether a drain is due though nothing new came: the ledger was rebuilt under what waits.
+    drain_due: bool,
     refused: u64,
     refused_last: Option<String>,
     next_refusals: Instant,
@@ -627,6 +633,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         pending: Pending::default(),
         named: BTreeSet::new(),
         next_merge: now,
+        drain_due: false,
         refused: 0,
         refused_last: None,
         next_refusals: now + REFUSALS_EVERY,
@@ -1046,7 +1053,7 @@ impl Daemon {
     fn lacking(&self, paths: Vec<String>) -> Vec<String> {
         paths
             .into_iter()
-            .filter(|p| kind_ok(p) && !self.listing.contains_key(p) && !self.has(p))
+            .filter(|p| kind_ok(p) && !self.listing.contains_key(p) && !self.has_signed(p))
             .take(WANT_LIMIT)
             .collect()
     }
@@ -1076,9 +1083,14 @@ impl Daemon {
         n
     }
 
-    /// Whether something waits at a path: to be tried, or in the kernel for what it refers to.
-    fn has(&self, path: &str) -> bool {
-        self.pending.has(path) || !self.waiting_at(path).is_empty()
+    /// Whether a copy whose signature was checked waits at a path, to be tried or in the kernel, or a detail
+    /// does: then the daemon doesn't ask for it. A copy whose grant isn't held may be forged, so it never
+    /// stops the daemon asking honest peers for the same path.
+    fn has_signed(&self, path: &str) -> bool {
+        let tried = self.pending.events.get(path).into_iter().flatten();
+        self.pending.details.contains_key(path)
+            || tried.into_iter().any(|i| i.signed)
+            || self.waiting_at(path).iter().any(|w| w.signed)
     }
 
     /// The copies the kernel keeps waiting for what they refer to, of the event at a path.
@@ -1090,18 +1102,19 @@ impl Daemon {
         }
     }
 
-    /// Whether this copy of an event waits already, to be tried or in the kernel, or enough copies of it do.
+    /// Whether these very bytes wait already, to be tried or in the kernel. How many copies of one event may
+    /// wait is the kernel's `copies` bound, applied when they are offered.
     fn has_event(&self, path: &str, bytes: &[u8]) -> bool {
-        let tried = self.pending.events.get(path).into_iter().flatten();
-        let mut copies: Vec<&[u8]> = tried.map(|i| i.bytes.as_slice()).collect();
-        copies.extend(self.waiting_at(path).into_iter().map(|w| w.wire.as_slice()));
-        copies.len() >= COPIES || copies.contains(&bytes)
+        let mut tried = self.pending.events.get(path).into_iter().flatten();
+        tried.any(|i| i.bytes == bytes) || self.waiting_at(path).iter().any(|w| w.wire == bytes)
     }
 
     /// Takes an item a peer sent, to keep once the kernel admits it: only at its own path, not held
     /// already, within the bounds for all and for the key that sent it, an event of this ledger whose digest
-    /// is its path's (another copy of one waiting may wait beside it, so a forged copy can't keep the honest
-    /// one out), or a detail whose digest is its path's under a purpose details are kept for.
+    /// is its path's and that nothing held refuses already (formats §3, checks 1 to 5: a bad signature under
+    /// a grant held here is never taken; another copy of one waiting may wait beside it, so a forged copy
+    /// can't keep the honest one out), or a detail whose digest is its path's under a purpose details are
+    /// kept for.
     fn take(&mut self, path: &str, bytes: Vec<u8>, from: &str) -> bool {
         let n = bytes.len();
         let waiting = self.ledger.as_ref().map_or(0, Ledger::waiting_bytes);
@@ -1112,10 +1125,11 @@ impl Daemon {
         {
             return false;
         }
-        let item = |bytes| Item {
+        let item = |bytes, signed| Item {
             bytes,
             from: from.to_string(),
             since: now_ms(),
+            signed,
         };
         if let Some(name) = path.strip_prefix("events/") {
             if self.has_event(path, &bytes) {
@@ -1127,21 +1141,32 @@ impl Daemon {
             let Some((body, _)) = kernel::Event::open(&bytes) else {
                 return false;
             };
+            let event = kernel::Event::read(&body);
             let ok = store::event_path(&id) == path
                 && Digest::of(kernel::id::EVENT, &body) == id
-                && kernel::Event::read(&body).is_some_and(|e| e.ledger == self.lid);
-            if ok {
-                self.pending
-                    .events
-                    .entry(path.to_string())
-                    .or_default()
-                    .push(item(bytes));
-                self.pending.add(from, n);
+                && event.as_ref().is_some_and(|e| e.ledger == self.lid);
+            // What the bytes, their grant and their `prev` show already: never an event.
+            let refused = self
+                .ledger
+                .as_ref()
+                .is_some_and(|l| matches!(l.precheck(&bytes), Err(kernel::Refused::NotAnEvent(_))));
+            if !ok || refused {
+                return false;
             }
-            return ok;
+            let signed = match (self.ledger.as_ref(), event) {
+                (Some(l), Some(e)) => l.grant(&e.under).is_some(),
+                _ => false,
+            };
+            self.pending
+                .events
+                .entry(path.to_string())
+                .or_default()
+                .push(item(bytes, signed));
+            self.pending.add(from, n);
+            return true;
         }
         if let Some(name) = path.strip_prefix("details/") {
-            if self.has(path) {
+            if self.pending.has(path) {
                 return false;
             }
             let ok = hex::parse_digest(name).is_some_and(|d| {
@@ -1149,7 +1174,9 @@ impl Daemon {
                     && DETAIL_PURPOSES.iter().any(|p| Digest::of(p, &bytes) == d)
             });
             if ok {
-                self.pending.details.insert(path.to_string(), item(bytes));
+                self.pending
+                    .details
+                    .insert(path.to_string(), item(bytes, false));
                 self.pending.add(from, n);
             }
             return ok;
@@ -1162,7 +1189,7 @@ impl Daemon {
     fn tick(&mut self, core: &mut Core) -> Result<()> {
         let now = Instant::now();
         let waiting = !self.pending.events.is_empty() || !self.pending.details.is_empty();
-        if waiting && now >= self.next_merge {
+        if (waiting || self.drain_due) && now >= self.next_merge {
             self.next_merge = now + MERGE_GAP;
             if let Err(e) = self.merge(core) {
                 Self::say(core, format!("keeping what peers sent: {e}"));
@@ -1263,19 +1290,13 @@ impl Daemon {
         }
         match State::load(&self.store, self.head.as_deref()) {
             Ok(mut s) => {
-                // What the kernel kept waiting is offered again at the next merge, to the ledger as it now is.
+                // What the kernel kept waiting moves to the ledger as it now is, in its order, the oldest
+                // still first; the next merge drains what the move made admissible.
                 s.ledger.set_bounds(WAITING);
-                let carried = self.ledger.as_mut().map(|l| l.release(|_| false));
-                for w in carried.into_iter().flatten() {
-                    let item = Item {
-                        bytes: w.wire,
-                        from: String::from_utf8_lossy(&w.account).into_owned(),
-                        since: w.stamp,
-                    };
-                    let path = store::event_path(&w.id);
-                    self.pending.events.entry(path).or_default().push(item);
+                if let Some(old) = self.ledger.as_mut() {
+                    s.ledger.take_waiting(old);
+                    self.drain_due = true;
                 }
-                self.pending.recount();
                 let members = members_of(&s);
                 for c in self.conns.values() {
                     if !members.contains_key(&c.key) {
@@ -1304,6 +1325,7 @@ impl Daemon {
         let Some(ledger) = self.ledger.as_mut() else {
             return Ok(());
         };
+        self.drain_due = false;
         let mut trying: Vec<(String, Item)> = Vec::new();
         for (path, copies) in std::mem::take(&mut self.pending.events) {
             trying.extend(copies.into_iter().map(|i| (path.clone(), i)));
@@ -1379,6 +1401,7 @@ impl Daemon {
                     bytes,
                     from: String::new(),
                     since,
+                    signed: true,
                 };
                 if path.starts_with("events/") {
                     self.pending.events.entry(path).or_default().push(item);

@@ -467,8 +467,8 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A704 | Bytes whose held `prev` is on another grant's chain, with a bad signature and a `seen` nobody holds | `chain` where the grant and `prev` are held; `signature` where only the grant is; missing where neither is. Never admitted, at any kernel (P301) |
 | A705 | Bytes whose `under` is a held proposal, naming an event nobody holds | `grant` at once |
 | A706 | Every reference held, for every refusal of the kernel's own tests and the model's worlds | The reason draft 11's kernel gave |
-| A707 | An account at its bound offers another copy | Not kept, `account`; another account's copy of the same bytes is kept; once the first account's copies are released, its copy is kept (P303) |
-| A708 | A chain of 50 events offered last first, then its first | Each waits; one drain admits all 50, in the chain's order (P304) |
+| A707 | Account p, at its share, offers bytes y; then q offers y; then p's copies are released and p offers y again, and a copy of another event | p's y not kept, `account`, with its list; q's kept, charged to q; p's y again answers waiting and stays q's; p's other copy is kept, charged to p (P303, P310) |
+| A708 | A chain of 50 events under a held seat, offered last first, then its first | The 49 wait; the first's offer admits it, and one drain admits the other 49, in the chain's order (P304) |
 | A709 | A copy whose `seen` names the ledger id | Not kept, `ledger` (P305) |
 | A710 | A charter block that a kernel lacking its version holds, offered | Held for that version; nothing waits (P306) |
 | A711 | A charter verdict whose proposal nobody holds, offered | Waits for the proposal; when it arrives, drain tries the verdict, which waits again for its `at`; when that arrives, drain admits it |
@@ -477,3 +477,12 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A714 | The client's seats, keys and capabilities, read through the kernel | What its own decoding of genesis gave (P309) |
 | A715 | A forged copy under a share nobody holds that also names an event nobody holds; then the share is offered and drained | Refused `signature` by that drain, though the other event never arrives (P304) |
 | A716 | The same bytes offered again, by another account, once what they named arrived through admit | Admitted by the offer, and the waiting copy taken out |
+| A717 | 200 copies under grants nobody holds, each naming all 800 events of a chain, which is offered last first, then its first, and drained | The drain admits the 799 and tries no copy of the 200, since none lost a trigger or emptied its list: each reference leaves each list once (P311) |
+| A718 | One account offers copies until one isn't kept | Not kept, `account`, at its share of `events` or `bytes`; another account's copies are still kept (P310) |
+| A719 | Copies wait; the caller rebuilds its ledger and moves them; a newer copy arrives. And copies moved into a ledger with tighter bounds that holds a copy already | The moved copies keep their arrivals and order and none is put out; the newer one is numbered after them, and refused if a bound is reached. Into the other, none is put out and they are numbered on after its own, in their order (P312) |
+| A720 | A daemon holds a copy of E under a share it doesn't hold, from one peer; another peer lists E | The daemon asks for E: an unsigned copy doesn't count as had. A copy with a bad signature under a grant it holds is never taken (P313) |
+| A721 | A copy naming 1,800 references nobody holds; and copies naming 40, 2 or none | Its charge is its bytes, 1,024 and 160 for each reference, and the kernel's memory for what waits stays under the charge (P314) |
+| A722 | A charter verdict whose `at` is the ledger id, its proposal offered after it | It waits for the proposal only, and once that is held it is tried and never waits on the ledger id |
+| A723 | A verdict on a proposal of another commons whose `at` nobody holds; and one whose 0 is a held event that is no proposal | The first doesn't wait for its `at`; the second is `target` once its other references are held |
+| A724 | A release after a drain put a copy back | The copies released come back by arrival |
+| A725 | A genesis with two `seat/` entries that don't read, `seat/c` and `seat/bb` | `entry`, `seat/bb`: the lowest name as bytes, though `seat/c` comes first in the map |
