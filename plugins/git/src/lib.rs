@@ -64,6 +64,9 @@ pub fn file_digest(mode: &str, content: &[u8]) -> Digest {
     Digest::of(FILE, &body)
 }
 
+/// One file of a tree: mode, kind, object id and path.
+type Entry = (String, String, String, Vec<u8>);
+
 /// A repository, by a directory in it.
 pub struct Git {
     dir: PathBuf,
@@ -78,11 +81,21 @@ impl Git {
     }
 
     fn output(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        self.output_with(args, input, &[])
+    }
+
+    fn output_with(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        env: &[(&str, &str)],
+    ) -> Result<Output> {
         let mut c = Command::new("git");
         c.arg("-C")
             .arg(&self.dir)
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(env.iter().copied());
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
         c.stdin(if input.is_some() {
             Stdio::piped()
@@ -108,7 +121,16 @@ impl Git {
     }
 
     fn checked(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
-        let out = self.output(args, input)?;
+        self.checked_with(args, input, &[])
+    }
+
+    fn checked_with(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        env: &[(&str, &str)],
+    ) -> Result<Vec<u8>> {
+        let out = self.output_with(args, input, env)?;
         if !out.status.success() {
             return Err(Error::new(format!(
                 "git {} failed: {}",
@@ -198,8 +220,8 @@ impl Git {
         Ok(dir.join("ratchet").join("digests"))
     }
 
-    /// A commit's tree as `(name, digest)` pairs, digests cached by object id and mode.
-    pub fn manifest(&self, commit: &str) -> Result<Vec<(Vec<u8>, Digest)>> {
+    /// A commit's tree, every file: `(mode, kind, object id, path)`.
+    fn entries(&self, commit: &str) -> Result<Vec<Entry>> {
         let raw = self.checked(&["ls-tree", "-r", "-z", "--full-tree", commit], None)?;
         let mut entries = Vec::new();
         for record in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -221,6 +243,12 @@ impl Git {
                 path.get(1..).unwrap_or_default().to_vec(),
             ));
         }
+        Ok(entries)
+    }
+
+    /// A commit's tree as `(name, digest)` pairs, digests cached by object id and mode.
+    pub fn manifest(&self, commit: &str) -> Result<Vec<(Vec<u8>, Digest)>> {
+        let entries = self.entries(commit)?;
         let path = self.cache_path()?;
         let mut cache: BTreeMap<(String, String), Digest> = BTreeMap::new();
         if let Ok(text) = std::fs::read_to_string(&path) {
@@ -270,6 +298,90 @@ impl Git {
                 .write_all(fresh.as_bytes())?;
         }
         Ok(out)
+    }
+}
+
+impl Git {
+    /// The landing of a revision's change onto another commit: a commit whose tree is `onto`'s with each
+    /// of `names` as `revision` has it (or removed, where `revision` has no such file), and nothing else,
+    /// and whose parents are `onto`, first, and `revision`. So the branch moves forward from `onto`, the
+    /// proposal's own commits stay in its history, and its tree is exactly the head with the change.
+    pub fn land_onto(
+        &self,
+        onto: &str,
+        revision: &str,
+        names: &[Vec<u8>],
+        message: &str,
+    ) -> Result<String> {
+        let theirs: BTreeMap<Vec<u8>, (String, String)> = self
+            .entries(revision)?
+            .into_iter()
+            .map(|(mode, _, oid, path)| (path, (mode, oid)))
+            .collect();
+        let zero = "0".repeat(onto.len());
+        let mut input = Vec::new();
+        for name in names {
+            match theirs.get(name) {
+                Some((mode, oid)) => input.extend_from_slice(format!("{mode} {oid}\t").as_bytes()),
+                None => input.extend_from_slice(format!("0 {zero}\t").as_bytes()),
+            }
+            input.extend_from_slice(name);
+            input.push(0);
+        }
+        let mut tag = [0u8; 6];
+        getrandom_fill(&mut tag);
+        let dir = self.cache_path()?.with_file_name("landing");
+        std::fs::create_dir_all(&dir)?;
+        let index = dir.join(format!("{}.index", hex::encode(&tag)));
+        let index_text = index.to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", index_text.as_str())];
+        let tree = (|| -> Result<String> {
+            self.checked_with(&["read-tree", onto], None, &env)?;
+            self.checked_with(&["update-index", "-z", "--index-info"], Some(&input), &env)?;
+            Ok(
+                String::from_utf8(self.checked_with(&["write-tree"], None, &env)?)?
+                    .trim()
+                    .to_string(),
+            )
+        })();
+        let _ = std::fs::remove_file(&index);
+        let tree = tree?;
+        // The author is the proposal's; the committer whoever lands it, or `ratchet` where git knows no one.
+        let who = self.run(&["log", "-1", "--format=%an%x00%ae%x00%aI", revision])?;
+        let mut parts = who.split('\0');
+        let (name, email, date) = (
+            parts.next().unwrap_or("ratchet").to_string(),
+            parts.next().unwrap_or("ratchet").to_string(),
+            parts.next().unwrap_or_default().to_string(),
+        );
+        let mut env: Vec<(&str, &str)> = vec![
+            ("GIT_AUTHOR_NAME", name.as_str()),
+            ("GIT_AUTHOR_EMAIL", email.as_str()),
+        ];
+        if !date.is_empty() {
+            env.push(("GIT_AUTHOR_DATE", date.as_str()));
+        }
+        if !self.ok(&["var", "GIT_COMMITTER_IDENT"])? {
+            env.extend([
+                ("GIT_COMMITTER_NAME", "ratchet"),
+                ("GIT_COMMITTER_EMAIL", "ratchet"),
+            ]);
+        }
+        let out = self.checked_with(
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                onto,
+                "-p",
+                revision,
+                "-m",
+                message,
+            ],
+            None,
+            &env,
+        )?;
+        Ok(String::from_utf8(out)?.trim().to_string())
     }
 }
 
@@ -418,17 +530,60 @@ fn domain(p: &mut Plugin) -> Result<Json> {
         }
         "prepare-landing" => {
             let rev = s("revision").unwrap_or_default();
+            let local = params.get("local").and_then(Json::as_bool) == Some(true);
             let remote = s("remote").unwrap_or(remote);
+            let fetched = !local && git.ok(&["fetch", "--no-tags", "--quiet", &remote, &branch])?;
+            // Onto a head that moved since the proposal's base: a new commit, the head's tree with
+            // exactly the proposal's change. Otherwise the proposal's own commit fast-forwards.
+            let landing = match s("onto") {
+                None => rev.clone(),
+                Some(onto) => {
+                    let onto = git.commit(&onto)?.ok_or_else(|| {
+                        Error::new(format!(
+                            "{} (the head of `{commons}`) isn't here: fetch {branch}",
+                            short(&onto)
+                        ))
+                    })?;
+                    let names: Vec<Vec<u8>> = params
+                        .get("names")
+                        .and_then(Json::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Json::as_str)
+                                .filter_map(hex::decode)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let subject = git
+                        .run(&["log", "-1", "--format=%s", &rev])
+                        .unwrap_or_default();
+                    let message = format!(
+                        "{subject}\n\nLanded onto {} by ratchet: exactly the change of {}{}.",
+                        short(&onto),
+                        short(&rev),
+                        s("proposal")
+                            .map(|p| format!(", proposal {}", short(&p)))
+                            .unwrap_or_default()
+                    );
+                    git.land_onto(&onto, &rev, &names, &message)?
+                }
+            };
+            if local {
+                return Ok(json!({ "revision": landing, "updates": [] }));
+            }
             // As the remote has the branch: the landing must fast-forward it.
-            if git.ok(&["fetch", "--no-tags", "--quiet", &remote, &branch])?
+            if fetched
                 && let Some(theirs) = git.commit("FETCH_HEAD")?
-                && !git.is_ancestor(&theirs, &rev)?
+                && !git.is_ancestor(&theirs, &landing)?
             {
                 return Err(Error::new(format!(
-                    "{remote}'s {branch} has commits the landing doesn't: it can't fast-forward"
+                    "{remote}'s {branch} has commits the landing doesn't: it can't fast-forward. \
+                     If they were pushed past ratchet, `ratchet observe` reports them first"
                 )));
             }
-            Ok(json!({ "updates": [ { "name": format!("refs/heads/{branch}"), "to": rev } ] }))
+            Ok(
+                json!({ "revision": landing, "updates": [ { "name": format!("refs/heads/{branch}"), "to": landing } ] }),
+            )
         }
         "apply-landing" => {
             let rev = s("revision").unwrap_or_default();
