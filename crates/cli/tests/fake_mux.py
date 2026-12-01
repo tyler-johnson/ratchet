@@ -2,7 +2,9 @@
 # multiplexer. KIND, STATE and LOG are set by the lines the test puts above this file, so the fake
 # depends on no variable that might not reach it: KIND picks which one it plays, LOG gets every call as
 # a JSON line (except with FAKE_MUX_QUIET, for what the test does as a person), and STATE/sessions.json
-# holds its sessions. A session's command runs as a real process in its own process group, so closing
+# holds its sessions. What is typed into a session (tmux send-keys, rex send, herdr pane run once its
+# command runs) is appended to STATE/<label>.in, which a fake agent reads; a session's screen is what
+# its command printed. A session's command runs as a real process in its own process group, so closing
 # the session hangs it up as a terminal closing would.
 import fcntl
 import json
@@ -62,7 +64,7 @@ def open_session(label, cwd, cmd=None):
 
 
 def start(sid, cwd, cmd):
-    out = open(os.path.join(STATE, sid.replace(":", "_").replace("$", "s") + ".out"), "ab")
+    out = open(out_path(sid), "ab")
     subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), "__run", sid] + cmd,
         cwd=cwd,
@@ -111,6 +113,23 @@ def fail(msg, code=1):
     sys.exit(code)
 
 
+def out_path(sid):
+    return os.path.join(STATE, sid.replace(":", "_").replace("$", "s") + ".out")
+
+
+def typed(s, text):
+    with open(os.path.join(STATE, s["label"] + ".in"), "a") as f:
+        f.write(text)
+
+
+def screen(s):
+    try:
+        with open(out_path(s["id"])) as f:
+            sys.stdout.write(f.read())
+    except OSError:
+        pass
+
+
 def tmux(args):
     if args[:1] == ["-L"]:
         args = args[2:]
@@ -144,6 +163,18 @@ def tmux(args):
             print("1  %d" % -s["exit"])
         else:
             print("1 %d " % s["exit"])
+    elif verb == "send-keys":
+        pane = args[args.index("-t") + 1]
+        s = find(locked(), pane=pane, open=True)
+        if s is None:
+            fail("can't find pane: " + pane)
+        typed(s, args[args.index("-l") + 1] if "-l" in args else "\n")
+    elif verb == "capture-pane":
+        pane = args[args.index("-t") + 1]
+        s = find(locked(), pane=pane, open=True)
+        if s is None:
+            fail("can't find pane: " + pane)
+        screen(s)
     elif verb == "kill-session":
         target = args[args.index("-t") + 1]
         if find(locked(), id=target, open=True) is None:
@@ -194,6 +225,15 @@ def rex(args):
         if find(locked(), id=target, open=True) is None:
             fail("no session " + target)
         close(target)
+    elif verb in ("send", "send-key", "capture"):
+        block = args[args.index("-b") + 1]
+        s = find(locked(), pane=block, open=True)
+        if s is None:
+            fail("block not found: " + block)
+        if verb == "capture":
+            screen(s)
+        else:
+            typed(s, args[-1] if verb == "send" else "\n")
     elif verb == "focus":
         pass
     else:
@@ -220,10 +260,18 @@ def herdr(args):
         s = find(locked(), pane=pane, open=True)
         if s is None:
             fail(json.dumps({"error": "pane_not_found"}))
-        # The workspace's shell reads the line; with FAKE_MUX_DEAF, a shell that never does.
-        if not os.environ.get("FAKE_MUX_DEAF"):
+        # The workspace's shell reads the line; with FAKE_MUX_DEAF, a shell that never does. Once a
+        # command runs there, a line is typed into it.
+        if s.get("pgid"):
+            typed(s, line + "\n")
+        elif not os.environ.get("FAKE_MUX_DEAF"):
             start(s["id"], s["cwd"], shlex.split(line))
         print(json.dumps({"id": "1", "result": {"type": "ok"}}))
+    elif (group, verb) == ("pane", "read"):
+        s = find(locked(), pane=args[2], open=True)
+        if s is None:
+            fail(json.dumps({"error": "pane_not_found"}))
+        screen(s)
     elif (group, verb) == ("workspace", "get"):
         s = find(locked(), id=args[2], open=True)
         if s is None:

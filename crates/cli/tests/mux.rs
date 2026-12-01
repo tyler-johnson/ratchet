@@ -728,8 +728,8 @@ fn work_run_runs_the_items_command_through_mux_run() {
     );
     let script =
         format!("printf '%s %s' \"$RATCHET_WORK_CLAIM\" \"$PWD\" > '{sw}'; exit $(cat '{cf}')");
-    // In this process the work plugin starts its command with the test's own environment, so the fake
-    // and the plugin are named in ratchet.toml, where nothing else can reach a real Rex.
+    // The fake and the plugin are named in ratchet.toml as well, so nothing here can reach a real Rex
+    // whatever the environment holds.
     let f = fakes(dir.path(), &py);
     let rex = f.bin["rex"].to_string_lossy().into_owned();
     let ratchet = common::binary("ratchet").to_string_lossy().into_owned();

@@ -269,13 +269,13 @@ impl Backend {
         Ok(c)
     }
 
-    fn exec(&self, argv: &[String]) -> Result<Output> {
+    pub(crate) fn exec(&self, argv: &[String]) -> Result<Output> {
         self.command(argv)?
             .output()
             .map_err(|e| Error::new(format!("can't run {}: {e}", self.bin)))
     }
 
-    fn exec_ok(&self, argv: &[String]) -> Result<String> {
+    pub(crate) fn exec_ok(&self, argv: &[String]) -> Result<String> {
         let out = self.exec(argv)?;
         if !out.status.success() {
             return Err(Error::new(format!(
@@ -287,7 +287,7 @@ impl Backend {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn json(&self, argv: &[String]) -> Result<Json> {
+    pub(crate) fn json(&self, argv: &[String]) -> Result<Json> {
         let text = self.exec_ok(argv)?;
         serde_json::from_str(text.trim()).map_err(|e| {
             Error::new(format!(
