@@ -23,6 +23,8 @@ git, cargo and gh extensions work.
 | `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
 | `plugins/work` | `ratchet-work`: takes items from the queue, claims them on the ledger, and runs the team's command for each |
 | `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
+| `plugins/gate` | `ratchet-gate`: per-machine resources a process takes a slot of (gates), and heavier ones brought up, shared and brought down when idle (leases), with a library a runner calls |
+| `plugins/live` | `ratchet-live`: runs the frozen criteria marked `live:<tool>` under their gates and leases, signs one evidence event per criterion, and keeps their artifacts in a store |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -39,6 +41,8 @@ cargo install --path plugins/flow        # optional: signals, intents and frozen
 cargo install --path plugins/review      # optional: findings, rounds and the work queue
 cargo install --path plugins/work        # optional: a machine that takes work from the queue
 cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
+cargo install --path plugins/gate        # optional: per-machine resource gates and leases
+cargo install --path plugins/live        # optional: live checks of frozen criteria, and their artifacts
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -505,6 +509,24 @@ key behind the signer helps where agents and checks run in a sandbox or containe
 file; for the rest, `stdin` now, and a hardware key later. A Secure Enclave, a security key or a phone signer is
 another `KeyHolder`, named by another field of `[key.<name>]`, behind the same policy and socket; none is built.
 
+## Live checks and machine resources
+
+Some checks need a machine rather than a clean checkout: a running stack, a browser, a device. Two plugins:
+
+- [`ratchet-gate`](../../plugins/gate/README.md) keeps named per-machine resources: gates with a number of slots
+  (`[gate.browser] slots = 2`), each slot with a value such as a port, and conditions (a command that must succeed,
+  memory use under a threshold, a pool kept free); and leases, a resource with `up`, `ready` and `down` commands,
+  brought up once, shared, and brought down after an idle time, the slot's name handed to the team's cleanup. The
+  counts come from `ratchet.toml` with a machine's own `gate.toml` over them. A slot whose process is gone is
+  reclaimed. `ratchet gate run <names> -- <cmd>` and the library a runner calls defer with exit 75 when a resource
+  won't open in time.
+- [`ratchet-live`](../../plugins/live/README.md) runs the frozen criteria whose command starts `live:<tool>`, which
+  CI and `intent check` leave alone, under the tool's gates and lease, and signs one evidence event per criterion:
+  retried before a fail is called one, compared with the commons' head, narrowed to what it read so a later
+  revision that didn't touch those names carries it, and naming its screenshots by digest and by links pinned to
+  their content in an artifact store (a repository pushed to, a forge's API, a directory, or a command). Criteria
+  that need a person are listed for the user and left open. Gaps 34 to 36.
+
 ## What is deliberately simplified
 
 - **File keys** are person-signing at its lowest grade, K0 ([person-signing](../../docs/person-signing.md)), whether
@@ -647,6 +669,21 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     only make work, so a wrong one costs a round or delays one; a watermark the kernel could check waits on attested
     time (O11), as gap 14 does.
 
+34. **A live check reads what no commons holds.** It reads the running system: the stack's images and data, a
+    browser's version, the accounts it signs in as. Formats §8 can say that only by `unpinned`, which never
+    carries, so `ratchet live` names only the tree's slices it read and treats the environment as outside them, as
+    CI's evidence treats its toolchain. A slice of a named outside input, as a digest of the stack's images and
+    lockfiles, would let a change of environment stop a pass carrying the way a change of the tree does.
+35. **A fail can't say it isn't the change's.** A fail on a proposal counts the same whether the commons' head fails
+    too. `ratchet live` runs the head and records "pre-existing" or "regression" in the detail, then signs `fail`,
+    current until what it read changes or a marked set-aside, or, configured, `unable`, which counts for nothing
+    and leaves the obligation unmet. Evidence relative to a base, judged as "not a regression", needs the kernel to
+    compare two versions' results.
+36. **Retries and deferral leave nothing the kernel reads.** One event per criterion: the attempts before a pass, a
+    flaky pass, and a run deferred for want of a slot are in the detail or nowhere, and a pass after a failed
+    attempt counts as fully as a clean one. Gap 12 is the other half: a fail, once signed, stays. A result a rule
+    could weigh, or an outcome for "passed on a retry", isn't in the formats.
+
 ## Tests
 
 All offline: git repositories in temp directories with a bare local remote; GitHub and Linear through fakes that
@@ -687,5 +724,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
+| `crates/cli/tests/live.rs` | Live checks through `ratchet`, against stand-in scripts for a stack and a browser runner: CI's `intent check` skipping a live criterion and `live check` refusing a key in the environment; the plan; deferred (75) while another process holds the only browser, run once it is gone and its slot reclaimed, under the gate's port and the lease's slot; one event for the one criterion run, naming its reads and its screenshot's digest and link, kept in a local bare repository; a docs-only revision carrying it with no run; a regression failing twice and passing on main, then not run again; a flaky pass on its retry; the lease down with its cleanup told the slot's name; `gate run` passing on its command's status and deferring when full |
+| `plugins/gate/tests/gates.rs`, `plugins/live/tests/store.rs` | Gates and leases through the library (`plugins/gate/README.md`); artifact stores: a directory, a local bare repository, a forge's API through the HTTP fake, a command |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
 | `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |

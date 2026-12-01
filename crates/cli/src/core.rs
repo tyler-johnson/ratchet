@@ -1393,6 +1393,9 @@ fn ruling_body(
     Ok((body, p, (rd, text)))
 }
 
+/// The most an evidence draft's `extra` may hold, as JSON: it goes in the detail every clone keeps.
+const EXTRA_MAX: usize = 8 * 1024;
+
 /// A kernel kind's body from what a plugin asked for: `evidence` or `share`.
 fn intent_body(
     state: &State,
@@ -1451,7 +1454,19 @@ fn intent_body(
                     me.seat
                 )));
             }
-            let detail = json!({ "recorded": s("result"), "note": s("note"), "reason": s("reason"), "revision": s("revision"), "reads": patterns });
+            let mut detail = json!({ "recorded": s("result"), "note": s("note"), "reason": s("reason"), "revision": s("revision"), "reads": patterns });
+            // What a plugin adds to the detail, as a live check's attempts and its artifacts' links:
+            // an object, kept beside the core's fields under `extra`, and small.
+            if let Some(extra) = draft.get("extra").filter(|e| !e.is_null()) {
+                if !extra.is_object() || extra.to_string().len() > EXTRA_MAX {
+                    return Err(Error::new(format!(
+                        "an evidence draft's `extra` is an object of at most {EXTRA_MAX} bytes"
+                    )));
+                }
+                if let Some(o) = detail.as_object_mut() {
+                    o.insert("extra".into(), extra.clone());
+                }
+            }
             evidence_body(state, commons, &p, ob.id, result, &kind, &detail, &reads)
         }
         "share" => {

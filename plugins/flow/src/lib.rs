@@ -203,7 +203,12 @@ fn describe() -> Json {
             "obligation".into(),
             "evidence".into(),
         ],
-        queries: vec!["checks".into(), "draft".into(), "accept".into()],
+        queries: vec![
+            "checks".into(),
+            "criteria".into(),
+            "draft".into(),
+            "accept".into(),
+        ],
     })
 }
 
@@ -235,6 +240,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         "query" if p.field("method") == Some("checks") => query_checks(p),
         "query" if p.field("method") == Some("draft") => draft::draft_query(p),
         "query" if p.field("method") == Some("accept") => draft::accept_query(p),
+        "query" if p.field("method") == Some("criteria") => query_criteria(p),
         "hook" if p.field("hook") == Some("after-land") => after_land(p),
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "hook" => Ok(json!({})),
@@ -766,7 +772,7 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     Ok(json!({ "checked": n }))
 }
 
-/// The frozen checks of an intent that name a command, each as `{ id, obligation, command }`: the
+/// The frozen checks of an intent that name a command, live ones aside, each as `{ id, obligation, command }`: the
 /// check's id (`C1`), the id of the obligation it becomes on the proposal's commons, and its argv. What
 /// `intent check` runs, and what `ratchet-github` runs as one job per check on GitHub.
 fn runnable(p: &mut Plugin, summary: &Json, checks: &[Json]) -> Result<Vec<Json>> {
@@ -775,11 +781,68 @@ fn runnable(p: &mut Plugin, summary: &Json, checks: &[Json]) -> Result<Vec<Json>
         let Some(command) = c.pointer("/body/command").filter(|v| v.is_array()) else {
             continue;
         };
+        // A live check needs a machine's resources, not a clean checkout: `ratchet live check` runs it.
+        if criteria::is_live(c) {
+            continue;
+        }
         let command = command.clone();
         let ob = criteria::obligation_id(p, s(summary, "/commons"), c)?;
         out.push(json!({ "id": s(c, "/body/id"), "obligation": ob, "command": command }));
     }
     Ok(out)
+}
+
+/// The query `criteria`, for `{ "proposal": <id> }`: every frozen check of the intent it works under,
+/// each with its id, method, first words, command, the id of the obligation it becomes, and for a live
+/// check (`live:<tool>`) its tool and the command after the tool. What `ratchet live` reads.
+fn query_criteria(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "criteria": [] }));
+    }
+    let summary = p.ask("status", json!({ "proposal": given }))?;
+    let Some(share) = summary
+        .get("share")
+        .and_then(Json::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(json!({ "criteria": [] }));
+    };
+    let Some((intent, checks)) = criteria::of_share(p, &share)? else {
+        return Ok(json!({ "criteria": [] }));
+    };
+    let mut out = Vec::new();
+    for c in &checks {
+        let ob = criteria::obligation_id(p, s(&summary, "/commons"), c)?;
+        let argv: Vec<String> = c
+            .pointer("/body/command")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut row = json!({
+            "id": s(c, "/body/id"), "method": s(c, "/body/method"), "about": s(c, "/body/about"),
+            "obligation": ob, "kinds": c.pointer("/body/obligation/kinds").cloned().unwrap_or(json!([])),
+            "command": argv,
+        });
+        if let Some((tool, rest)) = criteria::live_tool(&argv)
+            && let Some(o) = row.as_object_mut()
+        {
+            o.insert("tool".into(), json!(tool));
+            o.insert("run".into(), json!(rest));
+        }
+        out.push(row);
+    }
+    Ok(json!({ "intent": s(&intent, "/body/issue"), "criteria": out }))
 }
 
 /// The query `checks`, for `{ "proposal": <id> }`: the frozen checks of the intent it works under that
