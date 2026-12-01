@@ -297,7 +297,10 @@ landing. Each step names who signs.
    obligation that only a member other than the author (`answer` evidence), CI running its reproduction (`repro`
    evidence) or a marked waiver gets past. `ratchet review done` records the round. When the agent revises, the new
    proposal is bound again to each blocking finding still open, and `ratchet review queue` sizes the next round by
-   the delta since the last one. Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
+   the delta since the last one. On GitHub, `ratchet github surface` renders it for the human reviewers, from
+   `ratchet-review`'s `findings` query: a brief, inline comments on blocking findings, threads resolved as findings
+   are met, labels and reviewer requests ([its README](../plugins/github/README.md#the-review-surface)); none of it
+   clears anything. Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
    ([counting](counting.md), [foundations](foundations.md) §3: "A seat is one voice, however many keys share it"), so
    the agent's proposal is the granting member's voice, and `count(approve, dev/*, 1, author)` sets that member apart:
    their approval doesn't count, another member's does. This is the kernel's rule, not a client check: the trial's
