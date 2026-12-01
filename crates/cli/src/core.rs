@@ -435,7 +435,10 @@ impl<'a> Core<'a> {
                 } else {
                     me.may_all(action, &commons, &names)
                 };
-                Ok(json!({ "may": may, "seat": me.seat, "share": state.is_share(&me.grant) }))
+                Ok(json!({
+                    "may": may, "seat": me.seat, "share": state.is_share(&me.grant),
+                    "key": me.key.public_text().ok(), "grant": hex::digest(&me.grant),
+                }))
             }
             other => Err(Error::new(format!("the core has no `{other}` for plugins"))),
         }
@@ -1164,6 +1167,7 @@ pub(crate) fn event_json(
         "seat": state.who(&l.event.under),
         "grant": hex::digest(&l.event.under),
         "time": l.time,
+        "seen": l.event.seen.iter().map(hex::digest).collect::<Vec<_>>(),
         "body": body,
         "trusted": trusted,
     })

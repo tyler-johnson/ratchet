@@ -141,6 +141,14 @@ fn personal(kinds: &[String]) -> bool {
 
 /// `review queue [--json]`.
 pub fn run(p: &mut Plugin, as_json: bool) -> Result<Json> {
+    let items = items(p)?;
+    show(p, &items, as_json)?;
+    Ok(json!({ "items": items }))
+}
+
+/// What each open line of work waits on: the queue, as data, for `review queue` and for other plugins'
+/// `query`.
+pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
     let mut items: Vec<Json> = Vec::new();
     // Intents whose agent hasn't proposed yet.
     let open = p
@@ -282,12 +290,16 @@ pub fn run(p: &mut Plugin, as_json: bool) -> Result<Json> {
         detail.insert("revisions".into(), json!(line.len()));
         items.push(Json::Object(detail));
     }
+    Ok(items)
+}
+
+fn show(p: &mut Plugin, items: &[Json], as_json: bool) -> Result<()> {
     if as_json {
-        p.say(Json::Array(items.clone()).to_string())?;
+        p.say(Json::Array(items.to_vec()).to_string())?;
     } else if items.is_empty() {
         p.say("nothing waits")?;
     } else {
-        for i in &items {
+        for i in items {
             let waits: Vec<&str> = i
                 .get("waits")
                 .and_then(Json::as_array)
@@ -346,7 +358,7 @@ pub fn run(p: &mut Plugin, as_json: bool) -> Result<Json> {
             ))?;
         }
     }
-    Ok(json!({ "items": items }))
+    Ok(())
 }
 
 /// The evidence kinds an obligation takes, as its summary gives them.

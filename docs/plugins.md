@@ -299,6 +299,14 @@ landing. Each step names who signs.
    `ratchet-linear`, which comments and moves the issue to `landed_state`, and `ratchet-flow`, which asks each linked
    signal's source to report it addressed (`signal-resolved`).
 
+**Running it.** `ratchet review queue` reads the record and says what each open piece of work waits on: an agent to
+implement an intent, a review (sized by the delta since the last round), the author to respond, CI's evidence, a
+person to decide, a landing. `ratchet-work` turns that into a daemon: a machine claims an item on the ledger
+(`work.claim`), runs the team's command for it, and records the outcome (`work.done`). Claims are events like any
+other, so every machine agrees who holds what with no server: a claim that saw another defers to it, and of claims
+that didn't see each other the lowest id holds. An agent implements only the intent that granted its key, nobody
+reviews their own voice's work, and only the author's voice responds.
+
 ## 13. Write a source plugin
 
 The example in `examples/feedback-source/ratchet_feedback.py` is about 100 lines. Start from `ratchet plugins new

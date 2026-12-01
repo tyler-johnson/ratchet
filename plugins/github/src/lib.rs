@@ -356,8 +356,14 @@ fn markdown(s: &Json, intent: Option<&str>, proof: Option<&str>) -> String {
                         .collect()
                 })
                 .unwrap_or_default();
+            let about = o
+                .get("about")
+                .and_then(Json::as_str)
+                .filter(|a| !a.is_empty())
+                .map(|a| format!(": {}", a.replace('|', "\\|").replace('\n', " ")))
+                .unwrap_or_default();
             out.push(format!(
-                "| `{}` | {}{} | {} |",
+                "| `{}`{about} | {}{} | {} |",
                 o.get("name").and_then(Json::as_str).unwrap_or(""),
                 o.get("state").and_then(Json::as_str).unwrap_or(""),
                 if o.get("marked").and_then(Json::as_bool) == Some(true) {
