@@ -174,6 +174,17 @@ fn actions(p: &Plugin, opts: &BTreeMap<String, String>) -> Vec<String> {
         .collect()
 }
 
+/// Seconds a claim waits before it is read back: `RATCHET_WORK_SETTLE`, else `[work] settle`, else 0. With
+/// no git remote to order claims, as between daemons that only talk to each other, another machine's claim
+/// reaches this one a moment later; waiting lets the winner be the same on both.
+fn settle(p: &Plugin) -> u64 {
+    p.var("RATCHET_WORK_SETTLE")
+        .and_then(|v| v.parse().ok())
+        .or_else(|| p.config().get("settle").and_then(Json::as_u64))
+        .unwrap_or(0)
+        .min(60)
+}
+
 fn lease(p: &Plugin) -> i64 {
     p.config()
         .get("lease")
@@ -471,6 +482,10 @@ fn claim(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit
         .and_then(Json::as_str)
         .unwrap_or("")
         .to_string();
+    let wait = settle(p);
+    if wait > 0 {
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+    }
     let queued = units(p)?;
     let c = claims(p, &queued)?;
     let winner = c.winner(&u.key, now_ms()).map(|w| s(w, "/id").to_string());
