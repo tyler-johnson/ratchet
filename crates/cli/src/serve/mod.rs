@@ -82,7 +82,7 @@ const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// A status older than this, from a daemon that holds the lock, is from one that is busy.
 const BUSY_MS: u64 = 10_000;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -378,7 +378,7 @@ impl Config {
 
 // ---- the daemon
 
-fn serve_dir(core: &Core) -> Result<PathBuf> {
+pub(crate) fn serve_dir(core: &Core) -> Result<PathBuf> {
     Ok(core.store.local_dir()?.join("serve"))
 }
 
@@ -629,6 +629,8 @@ struct Daemon {
     next_status: Instant,
     /// What the daemon warned of, for its status.
     warnings: Vec<String>,
+    /// The board it serves on loopback, with `[serve.board]`.
+    board: Option<crate::board::http::Server>,
     /// Held while the daemon runs.
     _lock: File,
 }
@@ -642,7 +644,7 @@ fn lock_file(dir: &Path) -> Result<File> {
 }
 
 /// Whether a daemon holds this clone's lock.
-fn running(dir: &Path) -> bool {
+pub(crate) fn running(dir: &Path) -> bool {
     let Ok(f) = lock_file(dir) else {
         return false;
     };
@@ -786,6 +788,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => std::env::current_exe()?,
     };
+    let board = crate::board::serve(&core, &dir, &program, &args, &env)?;
     let slots = slots::Slots::new(
         cfg.work.clone(),
         cfg.work_every,
@@ -852,6 +855,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         next_discover: now,
         next_status: now,
         warnings: Vec::new(),
+        board,
         _lock: lock,
     };
     if let Some(t) = &tailnet {
@@ -882,8 +886,14 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
             )
         }
     ))?;
+    if let Some(b) = &d.board {
+        core.say(format!("serve: the board is at {}", b.url()))?;
+    }
     let out = d.serve(&mut core, &rx);
     stopping.store(true, Ordering::Relaxed);
+    if let Some(b) = d.board.take() {
+        b.stop();
+    }
     for c in d.conns.values() {
         c.writer.close();
     }
@@ -1866,6 +1876,7 @@ impl Daemon {
             "dialing": dialing,
             "remote": { "name": self.cfg.remote, "last": self.remote_last, "error": self.remote_error },
             "work": self.slots.json(),
+            "board": self.board.as_ref().map(|b| json!({ "url": b.url() })),
             "warnings": self.warnings,
         });
         let tmp = self.dir.join("status.json.tmp");
@@ -1878,7 +1889,7 @@ impl Daemon {
 
 // ---- status and stop
 
-fn read_status(dir: &Path) -> Option<Json> {
+pub(crate) fn read_status(dir: &Path) -> Option<Json> {
     let text = std::fs::read_to_string(dir.join("status.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -1946,6 +1957,9 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             ago(num(&s, "/updated"))
         )
     }];
+    if let Some(url) = s.pointer("/board/url").and_then(Json::as_str) {
+        lines.push(format!("board: {url} (`ratchet board` opens it)"));
+    }
     if let Some(id) = s.pointer("/iroh/id").and_then(Json::as_str) {
         lines.push(format!(
             "iroh: node {id}, relay {}, discovery {}; `ratchet serve ticket` prints its ticket",

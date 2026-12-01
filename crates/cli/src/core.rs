@@ -48,6 +48,9 @@ pub(crate) struct Core<'a> {
     /// The state of the version last loaded, kept while nothing moves the store, and advanced when
     /// something does: see [`Core::state_at`].
     memo: RefCell<Option<Rc<State>>>,
+    /// A read, as the board's: no plugin may have anything signed, start an agent, resolve a signal or
+    /// run a domain method that writes, however deep the asks go.
+    pub(crate) read_only: bool,
 }
 
 /// What hooks compare: each proposal's state, and the trusted signals.
@@ -100,6 +103,7 @@ impl<'a> Core<'a> {
             describes: BTreeMap::new(),
             roots: BTreeMap::new(),
             memo: RefCell::new(None),
+            read_only: false,
         })
     }
 
@@ -352,6 +356,11 @@ impl<'a> Core<'a> {
                     .and_then(Json::as_array)
                     .filter(|d| !d.is_empty())
                 {
+                    if self.read_only {
+                        return Err(Error::new(format!(
+                            "plugin `{name}` drafted events in a read, which signs nothing"
+                        )));
+                    }
                     let drafts = drafts.clone();
                     self.sign_drafts(name, &d, &drafts, signing)?;
                 }
@@ -378,6 +387,16 @@ impl<'a> Core<'a> {
             .get("commons")
             .and_then(Json::as_str)
             .map_or_else(|| self.toml.default_commons(), str::to_string);
+        if self.read_only {
+            let m = params.get("method").and_then(Json::as_str).unwrap_or("");
+            let writes = matches!(method, "sign" | "resolve-signal" | "agent")
+                || (method == "domain" && !matches!(m, "head" | "manifest" | "blob" | "file"));
+            if writes {
+                return Err(Error::new(format!(
+                    "`{method}` in a read: the board's queries sign, start and change nothing"
+                )));
+            }
+        }
         match method {
             "ledger" => {
                 let state = self.load()?;
