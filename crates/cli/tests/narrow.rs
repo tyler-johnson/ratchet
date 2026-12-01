@@ -18,8 +18,8 @@ use common::Team;
 fn a_narrowed_pass_carries_across_a_rebase_and_not_past_a_change_to_what_it_read() {
     let t = Team::new(|s| {
         s.replace(
-            "caps = [\"evidence/ci main\", \"oblige main\", \"order main\"]",
-            "caps = [\"evidence/ci main\", \"narrow/ci main\", \"oblige main\", \"order main\"]",
+            "caps = [\"evidence/ci main\", \"evidence/repro main\", \"oblige main\", \"order main\"]",
+            "caps = [\"evidence/ci main\", \"narrow/ci main\", \"evidence/repro main\", \"oblige main\", \"order main\"]",
         )
     });
     let (a, b, c) = (&t.a, &t.b, &t.c);

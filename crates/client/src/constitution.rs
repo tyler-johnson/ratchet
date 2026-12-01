@@ -649,14 +649,16 @@ nonce = "@NONCE@"
 # `refine main` lets a member mark an intent ready and grant an agent the work; `may_share`
 # lets them make that grant. `oblige main` lets a member or CI add an obligation to a proposal,
 # as binding an intent's frozen checks to the agent's proposals: an obligation can only close.
-# `evidence/inspection main` lets a member record what they saw, for a check shown by inspection.
+# `evidence/inspection main` lets a member record what they saw, for a check shown by inspection, and
+# `evidence/answer main` answer a blocking review finding (ratchet-review); CI's `evidence/repro main`
+# shows one fixed by its reproduction.
 [[seat]]
 name = "dev/a"
 key = "@ME@"
 may_share = true
 caps = [
   "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
-  "refine main", "oblige main", "evidence/inspection main",
+  "refine main", "oblige main", "evidence/inspection main", "evidence/answer main",
   "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
@@ -666,7 +668,7 @@ key = "ed25519:REPLACE-with-the-second-member-key"
 may_share = true
 caps = [
   "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
-  "refine main", "oblige main", "evidence/inspection main",
+  "refine main", "oblige main", "evidence/inspection main", "evidence/answer main",
   "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
@@ -676,7 +678,7 @@ caps = [
 [[seat]]
 name = "ci"
 key = "ed25519:REPLACE-with-the-ci-key"
-caps = ["evidence/ci main", "oblige main", "order main"]
+caps = ["evidence/ci main", "evidence/repro main", "oblige main", "order main"]
 
 # A source seat signs signals, and nothing else. Not a root: it is no voice in any count.
 # [[seat]]
@@ -720,6 +722,7 @@ git = ""
 # github = ""
 # linear = ""
 # flow = ""
+# review = ""
 # feedback = ["python", "plugins/ratchet_feedback.py"]
 
 [git]
@@ -740,6 +743,11 @@ issue_prefixes = []   # issue key prefixes to find in branches and commits, as [
 # kinds = ["inspection"]
 # by = "dev/*"
 # apart = "author"
+
+[review]
+# repro_programs = ["cargo"]   # what `finding repro` may run of a reviewer's reproduction
+# scoped_max = 20              # a round whose delta is larger than this many files is full
+# drift_budget = 60            # and so is one past this many files since the last full round
 
 [linear]
 # landed_state = "Done"        # move a linked issue here when its proposal lands

@@ -19,7 +19,8 @@ git, cargo and gh extensions work.
 | `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards, issue keys, a pre-push hook |
 | `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow, CI's guarded signing, and a dispatch after each sync |
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
-| `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
+| `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent`, `criterion` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
+| `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -31,7 +32,8 @@ cargo install --path crates/cli          # ratchet
 cargo install --path plugins/git         # ratchet-git: needed for any git commons
 cargo install --path plugins/github      # optional
 cargo install --path plugins/linear      # optional
-cargo install --path plugins/flow        # optional: signals and intents
+cargo install --path plugins/flow        # optional: signals, intents and frozen checks
+cargo install --path plugins/review      # optional: findings, rounds and the work queue
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -245,6 +247,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
+| `crates/cli/tests/review.rs` | Review: a reviewer granted `oblige` alone, the author refused its own review, a blocking finding closing the decision, the reviewer unable to clear it, the round, the finding bound again on a revision, the queue and a scoped round's delta, CI's reproduction clearing it, the landing |
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |

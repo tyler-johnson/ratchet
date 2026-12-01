@@ -34,6 +34,8 @@ pub struct Ob {
     pub about: String,
     /// Its id.
     pub id: Digest,
+    /// The evidence kinds that count toward it.
+    pub kinds: Vec<String>,
     /// Its state.
     pub state: String,
     /// Whether a ruling changed it.
@@ -88,6 +90,8 @@ pub struct Summary {
     pub issues: Vec<String>,
     /// How many names it changes.
     pub files: usize,
+    /// The names it changes, up to 2,000.
+    pub changed: Vec<String>,
     /// Why an `unable` result was signed, where its signer gave a reason: as CI's guard finding that a
     /// pull request changed what produced its result.
     pub reason: Option<String>,
@@ -148,6 +152,27 @@ impl Summary {
                     str::to_string,
                 );
                 let about = added.map(|(_, a)| a).unwrap_or_default();
+                let kinds: Vec<String> = state
+                    .charter
+                    .obligations
+                    .iter()
+                    .map(|(_, o)| o)
+                    .find(|o| o.id == *ob_id)
+                    .cloned()
+                    .or_else(|| {
+                        state
+                            .added_on(id)
+                            .into_iter()
+                            .find(|a| a.obligation.id == *ob_id)
+                            .map(|a| a.obligation)
+                    })
+                    .map(|o| {
+                        o.kinds
+                            .iter()
+                            .map(|k| String::from_utf8_lossy(k).into_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let st = judged.state.map_or("doesn't bind", St::name);
                 let marked = judged.state != judged.bare;
                 let mut evs: Vec<Ev> = Vec::new();
@@ -186,6 +211,7 @@ impl Summary {
                     name,
                     about,
                     id: *ob_id,
+                    kinds,
                     state: st.to_string(),
                     marked,
                     evidence: evs,
@@ -219,6 +245,12 @@ impl Summary {
             missing: Vec::new(),
             issues: state.issues_of(id),
             files: proposal.change.len(),
+            changed: proposal
+                .change
+                .iter()
+                .take(2000)
+                .map(|(n, _, _)| String::from_utf8_lossy(n).into_owned())
+                .collect(),
             reason: evidence
                 .iter()
                 .filter(|(_, e)| e.outcome == Outcome::Unable)
@@ -584,7 +616,7 @@ impl Summary {
                         })
                     })
                     .collect();
-                serde_json::json!({ "name": o.name, "id": hex::digest(&o.id), "about": o.about, "state": o.state, "marked": o.marked, "evidence": evidence })
+                serde_json::json!({ "name": o.name, "id": hex::digest(&o.id), "about": o.about, "kinds": o.kinds, "state": o.state, "marked": o.marked, "evidence": evidence })
             })
             .collect();
         let rulings: Vec<serde_json::Value> = self
@@ -612,6 +644,7 @@ impl Summary {
             "missing": self.missing,
             "issues": self.issues,
             "files": self.files,
+            "changed": self.changed,
             "reason": self.reason,
         })
     }

@@ -24,6 +24,7 @@ ratchet-git = { path = "../../plugins/git" }
 ratchet-github = { path = "../../plugins/github" }
 ratchet-linear = { path = "../../plugins/linear" }
 ratchet-flow = { path = "../../plugins/flow" }
+ratchet-review = { path = "../../plugins/review" }
 
 [lints]
 workspace = true

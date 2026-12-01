@@ -7,15 +7,35 @@ Roles: `process`. Not normative.
 | --- | --- | --- |
 | `signal` | `source`, `external_id`, `digest`, a `summary` the source writes, optional `severity`, `tags`, `key`, and `observed`; `content` only if the source sets `store_content` | A seat whose `[source]` lists `signal` |
 | `intent` | The issue, linked signals, a digest of the criteria, the agent's key, its names and events, and its share. Its signer must hold `refine` | Any member |
+| `criterion` | One acceptance check frozen with an intent: its issue, id (`C1`), method (test, analysis, inspection, demonstration), a digest of its text and its first 140 characters, the command that runs it if it names one, and the obligation it becomes. Its signer must hold `refine` | The intent's own signer, for that intent |
 | `flow.link` | A signal and a target: an issue key or a proposal | Any member |
 
 | Command | Does |
 | --- | --- |
 | `signal list [--all]` | Trusted signals and what they're linked to; `--all` shows the untrusted, marked |
 | `signal show <id>`, `signal link <signal> <proposal or issue>` | One signal; a link |
-| `intent ready <ISSUE> --agent <key> [--names P] [--events N] [--notes T]` | Signs a share for the agent's key with `propose` only on the names, ending after N events, and the intent naming it |
-| `intent show <ISSUE>` | Its intents, and who refined them |
+| `intent ready <ISSUE> --agent <key> [--names P] [--events N] [--notes T] [--checks FILE]` | Signs a share for the agent's key with `propose` only on the names, ending after N events, a criterion per check in the file, and the intent naming them |
+| `intent show <ISSUE>` | Its intents, who refined them, and their checks |
+| `intent bind [<proposal>]` | Binds each proposal under an intent's share to its checks, by `obligation` events; needs `oblige` |
+| `intent check [<proposal>]` | Runs each check that names a command in a checkout of the proposal, and signs the result toward it |
+| Hook `status-changed` | Binds a new proposal under an intent's share to its checks, when the signer may |
 | Hook `after-land` | Asks the source of each signal linked to the landed proposal, or to its intent's issue, to report it addressed |
 
 The share is what the kernel enforces: with no intent there is no grant, and the agent can't propose. That the
 signer holds `refine`, and the schemas, are the client's checks.
+
+A checks file is a Markdown list, one item per check, each starting with its id and an optional tag:
+
+```
+# Acceptance checks: ENG-9
+
+- **C1** (unit test) Logging in on 2.3 works, run: `cargo test login`
+- **C2** (inspection) The login page reads well on a narrow window
+```
+
+The tag sets the method: one naming an inspection, a screenshot or a manual look is an inspection, a demo or
+"for the user" a demonstration, an analysis, review, lint, typecheck or other check an analysis, and anything else a
+test. `[flow.methods.<method>]` says what each becomes (`kinds`, `by`, `apart`, `at_least`, `names`); by default a test
+or an analysis is CI's `ci` evidence, and an inspection or a demonstration is a member's `inspection` evidence from
+someone other than the author. The criterion records that obligation when it is signed, so a later change to
+`ratchet.toml` changes no check already frozen.

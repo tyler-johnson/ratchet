@@ -276,7 +276,12 @@ landing. Each step names who signs.
    `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result, and a
    member records what they saw with `ratchet evidence record --obligation C2 --result pass`. Its summary names the share and the member whose
    voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
-5. **Review.** Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
+5. **Review.** A reviewer, a member or an agent under a member's `review grant` holding only `oblige`, records what
+   it found with `ratchet finding add`: a confirmed high or critical finding, or one marked blocking, adds an
+   obligation that only a member other than the author (`answer` evidence), CI running its reproduction (`repro`
+   evidence) or a marked waiver gets past. `ratchet review done` records the round. When the agent revises, the new
+   proposal is bound again to each blocking finding still open, and `ratchet review queue` sizes the next round by
+   the delta since the last one. Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
    ([counting](counting.md), [foundations](foundations.md) §3: "A seat is one voice, however many keys share it"), so
    the agent's proposal is the granting member's voice, and `count(approve, dev/*, 1, author)` sets that member apart:
    their approval doesn't count, another member's does. This is the kernel's rule, not a client check: the trial's
