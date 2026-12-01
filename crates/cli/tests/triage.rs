@@ -26,7 +26,9 @@ items = [
    "digest": "sha256:" + "ab" * 32},
   {"id": "fb-3", "created": "2026-11-29T12:00:00Z", "kind": "Pat Doe complained", "about": "ACME Corp",
    "layer": "secret layer", "replay": "sometimes", "key": "Pat Doe", "text": "call me at 555-0100"},
-  {"id": "has spaces Pat Doe", "text": "x"},
+  {"id": "jane.doe.acme.com/ssn-123-45-6789", "created": "5551234567", "kind": "broken",
+   "about": "console", "layer": "actions", "key": "jane-doe:acct-4417:tax-id", "text": "y"},
+  {"id": "has spaces Pat Doe"},
 ]
 for i in items:
     print(json.dumps(i))
@@ -66,13 +68,13 @@ fn only_typed_fields_cross_and_a_problem_links_signals_to_an_issue() {
         .dev_a
         .with("RATCHET_SOURCE_TRIAGE_KEY", &t.extra["src"].0.key_text());
     let out = src.ok(a, &["--push", "origin", "triage", "pull"]);
-    assert!(out.contains("3 new signal(s)"), "{out}");
+    assert!(out.contains("4 new signal(s)"), "{out}");
     assert!(
         out.contains("2 item(s) couldn't be read safely and were skipped"),
         "{out}"
     );
     let again = src.ok(a, &["triage", "pull"]);
-    assert!(again.contains("0 new signal(s), 3 already"), "{again}");
+    assert!(again.contains("0 new signal(s), 4 already"), "{again}");
 
     let list = t.dev_a.ok(a, &["signal", "list"]);
     assert!(
@@ -95,6 +97,12 @@ fn only_typed_fields_cross_and_a_problem_links_signals_to_an_issue() {
         "the archive holds the signals"
     );
     for secret in [
+        "jane",
+        "acme",
+        "ssn",
+        "5551234567",
+        "4417",
+        "fb-1",
         "Pat",
         "ACME",
         "555-0100",

@@ -238,15 +238,34 @@ fn events(p: &mut Plugin, kind: &str) -> Result<Vec<Json>> {
         .unwrap_or_default())
 }
 
-/// The intent a share works under, and its criteria: the criterion events it names, signed by the
-/// intent's own signer.
+/// The intent a share works under, and its criteria. Only an intent signed by the grant that made the
+/// share counts, by a grant holding `refine`, and of those the first: an agent can sign an `intent` of
+/// its own, as anyone can sign a kind the kernel doesn't know, but not one that names its own share
+/// with fewer checks. Its criteria are the criterion events it names, signed by that same grant.
 pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>> {
-    let intents = events(p, "intent")?;
-    let Some(intent) = intents
-        .into_iter()
-        .rev()
-        .find(|e| s(e, "/body/share") == share)
+    let Some(maker) = p
+        .ask("event-info", json!({ "id": share }))?
+        .get("grant")
+        .and_then(Json::as_str)
+        .map(str::to_string)
     else {
+        return Ok(None);
+    };
+    let mut intent = None;
+    for e in events(p, "intent")? {
+        if s(&e, "/body/share") != share || s(&e, "/grant") != maker {
+            continue;
+        }
+        let info = p.ask(
+            "event-info",
+            json!({ "id": s(&e, "/id"), "action": "refine", "commons": s(&e, "/body/commons") }),
+        )?;
+        if info.get("holds").and_then(Json::as_bool) == Some(true) {
+            intent = Some(e);
+            break;
+        }
+    }
+    let Some(intent) = intent else {
         return Ok(None);
     };
     let named: Vec<String> = intent
@@ -277,6 +296,28 @@ pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>
     Ok(Some((intent, criteria)))
 }
 
+/// The id of the obligation a criterion becomes, from the core, which owns the encoding.
+pub fn obligation_id(p: &mut Plugin, commons: &str, criterion: &Json) -> Result<String> {
+    let def = definition(criterion);
+    let r = p.ask(
+        "obligation-id",
+        json!({ "commons": commons, "obligation": def }),
+    )?;
+    Ok(s(&r, "/id").to_string())
+}
+
+fn definition(criterion: &Json) -> Json {
+    let mut ob = criterion
+        .pointer("/body/obligation")
+        .cloned()
+        .unwrap_or(json!({}));
+    if let Some(o) = ob.as_object_mut() {
+        o.insert("question".into(), json!(question(criterion)));
+        o.insert("keep_question".into(), json!(true));
+    }
+    ob
+}
+
 /// The question a criterion's obligation asks: which intent, which check, and the check's digest. The
 /// obligation's id is the digest of its definition, so each check gets its own.
 pub fn question(criterion: &Json) -> String {
@@ -293,11 +334,7 @@ pub fn binding(proposal: &str, criteria: &[Json]) -> Vec<Json> {
     criteria
         .iter()
         .map(|c| {
-            let mut ob = c.pointer("/body/obligation").cloned().unwrap_or(json!({}));
-            if let Some(o) = ob.as_object_mut() {
-                o.insert("question".into(), json!(question(c)));
-                o.insert("keep_question".into(), json!(true));
-            }
+            let ob = definition(c);
             json!({
                 "kind": "obligation",
                 "proposal": proposal,

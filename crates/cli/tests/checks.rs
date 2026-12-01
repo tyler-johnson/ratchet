@@ -118,18 +118,9 @@ fn checks_frozen_at_intent_bind_every_proposal_under_it() {
             "origin",
         ],
     );
-    let out = t.ci.ok(
-        c,
-        &[
-            "--key-env",
-            "RATCHET_CI_KEY",
-            "--push",
-            "origin",
-            "intent",
-            "check",
-            &p,
-        ],
-    );
+    // CI runs checks where its key isn't in the environment, as in an unprivileged job: here, from its
+    // key file.
+    let out = t.ci.ok(c, &["--push", "origin", "intent", "check", &p]);
     assert!(out.contains("C1 git ls-files"), "{out}");
     assert!(out.contains(": pass"), "{out}");
     t.dev_b.ok(b, &["sync"]);

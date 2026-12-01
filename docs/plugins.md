@@ -330,6 +330,11 @@ feedback --lang python --role source`, then:
   binding, so there is a window after the agent proposes in which the proposal has fewer obligations than its intent
   froze. Approving members' clones bind on sync, and the binding can only close, but a kernel rule that a share's
   proposals carry the share's obligations would close the window (gap 17 in [the trial's README](../crates/cli/README.md)).
+- **Readers check who signed, not only that someone did.** The kernel admits a kind it doesn't know from any key, so
+  every reader of the process layer asks who signed: an intent counts only from the grant that made its share,
+  holding `refine`; a round or a claim not from the work's own author for a review, and only from the author for a
+  response; an obligation's name from a seat holding `oblige` before a share's. A capability for unknown kinds
+  checked by the kernel (gap 15) would let the constitution say this.
 - **Who runs a check's command.** `intent check` runs commands a refining member wrote, on the proposal's code, with
   the signer's environment minus its keys. On GitHub that belongs in the unprivileged test workflow, whose conclusion
   the guarded one signs, as `ratchet-github` does for `tests`; per check, that split isn't built yet.

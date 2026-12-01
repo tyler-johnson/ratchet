@@ -8,7 +8,10 @@ It runs the team's own triage command where the reports are kept: a script, or a
 command prints one JSON object a line per report: `id`, `created`, `kind`, `severity`, `about`, `layer`, `replay`,
 `key`, and `digest` (or `text`, which is digested and dropped). The plugin checks each field against a closed list in
 `[triage]`, builds the signal's summary itself from those fields, and signs a signal with the source's key. A value
-outside its list becomes `other`; an item it can't read safely is skipped and counted, never echoed.
+outside its list becomes `other`; an item it can't read safely is skipped and counted, never echoed. Nothing free
+crosses in an id either: the report's id is kept as a keyed digest, the key that gathers repeats is built from the
+listed values, `created` must be an ISO 8601 time, and with a secret in `$RATCHET_TRIAGE_SALT` digests are HMACs, so a
+short text can't be found by guessing.
 
 ```
 ratchet --key-env RATCHET_SOURCE_TRIAGE_KEY triage pull     # from the machine or job that can read the reports

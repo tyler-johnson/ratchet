@@ -57,4 +57,7 @@ The whole item is in `RATCHET_WORK_ITEM` as JSON, and the claim's id in `RATCHET
 the plugin's environment, from which the core removes every key, and its output goes to stderr. The machine's name is
 `RATCHET_MACHINE`, `[work] machine` or the host's.
 
+A claim counts only from a signer that may take its item, by the same rules, so an author can't claim its own review
+done; and one dated more than five minutes past the reader's clock doesn't count.
+
 Leases use each claim's own claimed time, which the kernel never reads: they coordinate effort and decide nothing.

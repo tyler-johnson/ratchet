@@ -24,6 +24,11 @@ Roles: `process`. Not normative.
 | Hook `status-changed` | Binds a new proposal under an intent's share to its checks, when the signer may |
 | Hook `after-land` | Asks the source of each signal linked to the landed proposal, or to its intent's issue, to report it addressed |
 
+An intent counts only if the grant that made its share signed it, holding `refine`, and of those the first: anyone
+can sign a kind the kernel doesn't know, so an agent could sign an `intent` naming its own share with no checks, and
+readers ignore it. `intent check` refuses to run where the signing key is in the process's environment (`--key-env`,
+`RATCHET_KEY`): the proposal's code it runs could read it there.
+
 The share is what the kernel enforces: with no intent there is no grant, and the agent can't propose. That the
 signer holds `refine`, and the schemas, are the client's checks.
 

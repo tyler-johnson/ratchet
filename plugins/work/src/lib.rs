@@ -268,9 +268,20 @@ fn list_of(item: &Json, k: &str) -> String {
 /// Whether this signer may take a unit: an agent implements only its own intent, nobody reviews
 /// their own voice's work, and only the author's voice responds.
 fn eligible(me: &Json, u: &Unit) -> bool {
-    let seat = s(me, "/seat");
     match u.action.as_str() {
-        "implement" => s(&u.item, "/agent") == s(me, "/key"),
+        "implement" => {
+            s(&u.item, "/agent") == s(me, "/key") && s(me, "/grant") == s(&u.item, "/share")
+        }
+        _ => eligible_signer(me, u),
+    }
+}
+
+/// The same, from what a claim's signer shows: its seat and grant. An implementation is the intent's
+/// share's own.
+fn eligible_signer(who: &Json, u: &Unit) -> bool {
+    let seat = s(who, "/seat");
+    match u.action.as_str() {
+        "implement" => s(who, "/grant") == s(&u.item, "/share"),
         "review" => s(&u.item, "/author") != seat,
         "respond" => s(&u.item, "/author") == seat,
         _ => true,
@@ -282,12 +293,37 @@ struct Claims {
     ended: BTreeMap<String, String>,
 }
 
-fn claims(p: &mut Plugin) -> Result<Claims> {
-    let claims = p
+/// How far ahead of this machine's clock a claim's time may be before it's ignored.
+const SKEW_MS: i64 = 300_000;
+
+/// The claims that count. A claim counts only from a signer that may take its item, read the way
+/// `eligible` reads it, against the item as the queue has it now; one for an item no longer queued
+/// counts as it is. And one dated past this machine's clock and some skew doesn't count at all.
+fn claims(p: &mut Plugin, units: &[Unit]) -> Result<Claims> {
+    let now = now_ms();
+    let mut claims = Vec::new();
+    for c in p
         .ask("events", json!({ "kind": "work.claim", "trusted": true }))?
         .as_array()
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+    {
+        if c.get("time").and_then(Json::as_i64).unwrap_or(0) > now.saturating_add(SKEW_MS) {
+            continue;
+        }
+        if let Some(u) = units.iter().find(|u| u.key == s(&c, "/body/item")) {
+            let signer = p.ask("event-info", json!({ "id": s(&c, "/id") }))?;
+            let who = json!({
+                "seat": s(&signer, "/seat"),
+                "grant": s(&signer, "/grant"),
+                "key": Json::Null,
+            });
+            if !eligible_signer(&who, u) {
+                continue;
+            }
+        }
+        claims.push(c);
+    }
     let mut ended = BTreeMap::new();
     for d in p
         .ask("events", json!({ "kind": "work.done", "trusted": true }))?
@@ -375,7 +411,7 @@ fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit,
     let me = p.ask("may", json!({ "action": "propose" }))?;
     let order = actions(p, opts);
     let all = units(p)?;
-    let c = claims(p)?;
+    let c = claims(p, &all)?;
     let now = now_ms();
     let max = max_failures(p);
     for action in &order {
@@ -435,7 +471,8 @@ fn claim(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit
         .and_then(Json::as_str)
         .unwrap_or("")
         .to_string();
-    let c = claims(p)?;
+    let queued = units(p)?;
+    let c = claims(p, &queued)?;
     let winner = c.winner(&u.key, now_ms()).map(|w| s(w, "/id").to_string());
     if winner.as_deref() == Some(id.as_str()) {
         p.say(format!(
@@ -605,7 +642,8 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
 }
 
 fn list(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
-    let c = claims(p)?;
+    let queued = units(p)?;
+    let c = claims(p, &queued)?;
     let now = now_ms();
     let mut rows = Vec::new();
     for cl in &c.claims {
@@ -655,7 +693,8 @@ fn release(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     let given = given
         .ok_or_else(|| Error::new("work release <claim>"))?
         .to_ascii_lowercase();
-    let c = claims(p)?;
+    let queued = units(p)?;
+    let c = claims(p, &queued)?;
     let mine = p.ask("may", json!({ "action": "propose" }))?;
     let hit: Vec<&Json> = c
         .claims
