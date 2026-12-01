@@ -2525,7 +2525,9 @@ version = "0.0.0"
 dependencies = [
  "client",
  "ratchet-http",
+ "ratchet-work",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

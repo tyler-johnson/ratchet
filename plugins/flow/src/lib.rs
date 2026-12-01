@@ -14,6 +14,8 @@
 )]
 
 pub mod criteria;
+pub mod draft;
+pub mod roles;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -103,7 +105,7 @@ fn describe() -> Json {
             ),
             c(
                 "intent",
-                "intent ready <ISSUE> --agent <key> [--checks FILE]: refine an issue, freeze its checks, grant an agent the work; intent show|bind|check",
+                "intent ready <ISSUE> --agent <key> [--checks FILE | --draft D]: refine an issue, freeze its checks, grant an agent the work; intent draft|drafts|accept|show|bind|check",
             ),
         ],
         hooks: vec!["after-land".into(), "status-changed".into()],
@@ -133,7 +135,9 @@ fn describe() -> Json {
                         "events": { "type": "integer", "minimum": 1, "maximum": 1000 },
                         "commons": { "type": "string", "maxLength": 64 },
                         "checks": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 66 }, "description": "the criterion events frozen with it" },
-                        "checks_digest": { "type": "string", "maxLength": 100, "description": "of the checks file as given" }
+                        "checks_digest": { "type": "string", "maxLength": 100, "description": "of the checks file as given" },
+                        "draft": { "type": "string", "maxLength": 66, "description": "the flow.draft its checks were frozen from" },
+                        "dropped": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 16 }, "description": "the draft's checks the member dropped or edited" }
                     }
                 }),
                 trust: Some("member".into()),
@@ -158,6 +162,22 @@ fn describe() -> Json {
                     .into(),
             },
             KindDef {
+                name: "flow.draft".into(),
+                schema: draft::draft_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "acceptance checks and a plan an agent drafted for an issue: not frozen"
+                    .into(),
+            },
+            KindDef {
+                name: "flow.review".into(),
+                schema: draft::review_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "a plan reviewer's answer to a draft: approved, revised, refused or failed"
+                    .into(),
+            },
+            KindDef {
                 name: "flow.link".into(),
                 schema: json!({
                     "type": "object", "required": ["signal", "target"], "additionalProperties": false,
@@ -177,11 +197,13 @@ fn describe() -> Json {
             "criterion".into(),
             "problem".into(),
             "flow.link".into(),
+            "flow.draft".into(),
+            "flow.review".into(),
             "share".into(),
             "obligation".into(),
             "evidence".into(),
         ],
-        queries: vec!["checks".into()],
+        queries: vec!["checks".into(), "draft".into(), "accept".into()],
     })
 }
 
@@ -189,7 +211,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
     match p.op() {
         "describe" => Ok(describe()),
         "command" => {
-            let (pos, opts) = plugin::flags(&p.args(), &["all"]);
+            let (pos, opts) = plugin::flags(&p.args(), &["all", "again", "allow-removal"]);
             match (
                 p.field("command").unwrap_or(""),
                 pos.first().map(String::as_str),
@@ -202,12 +224,17 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("problem", Some("show")) => problem_show(p, pos.get(1)),
                 ("intent", Some("ready")) => ready(p, pos.get(1), &opts),
                 ("intent", Some("show")) => intent_show(p, pos.get(1)),
+                ("intent", Some("draft")) => draft::draft_cmd(p, pos.get(1), &opts),
+                ("intent", Some("drafts")) => draft::list(p, pos.get(1)),
+                ("intent", Some("accept")) => draft::accept(p, pos.get(1), &opts),
                 ("intent", Some("bind")) => intent_bind(p, pos.get(1)),
                 ("intent", Some("check")) => intent_check(p, pos.get(1)),
                 (c, s) => Err(Error::new(format!("no `{c} {}`", s.unwrap_or("")))),
             }
         }
         "query" if p.field("method") == Some("checks") => query_checks(p),
+        "query" if p.field("method") == Some("draft") => draft::draft_query(p),
+        "query" if p.field("method") == Some("accept") => draft::accept_query(p),
         "hook" if p.field("hook") == Some("after-land") => after_land(p),
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "hook" => Ok(json!({})),
@@ -317,7 +344,11 @@ fn link(p: &mut Plugin, signal: Option<&String>, target: Option<&String>) -> Res
     )
 }
 
-fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>) -> Result<Json> {
+pub(crate) fn ready(
+    p: &mut Plugin,
+    issue: Option<&String>,
+    opts: &BTreeMap<String, String>,
+) -> Result<Json> {
     let issue = issue
         .ok_or_else(|| Error::new("intent ready <ISSUE> --agent <key>"))?
         .to_ascii_uppercase();
@@ -363,8 +394,17 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
                 .unwrap_or_default()
         )
     };
-    let checks = match opts.get("checks") {
-        Some(path) => {
+    // A draft's checks, as the member accepts them; else a checks file.
+    let freeze = match opts.get("draft") {
+        Some(d) => Some(draft::for_freeze(p, d, Some(&issue), opts)?),
+        None => None,
+    };
+    let checks = match (&freeze, opts.get("checks")) {
+        (Some(f), _) => Some((
+            criteria::parse(&f.text)?,
+            client::hmac::content_digest(f.text.as_bytes()),
+        )),
+        (None, Some(path)) => {
             let full = std::path::Path::new(path);
             let full = if full.is_relative() && !full.exists() {
                 std::path::Path::new(p.field("repo").unwrap_or(".")).join(full)
@@ -378,7 +418,7 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
                 client::hmac::content_digest(text.as_bytes()),
             ))
         }
-        None => None,
+        (None, None) => None,
     };
     let links = events(p, "flow.link", true)?;
     let signals: Vec<String> = links
@@ -401,6 +441,12 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
             "notes".into(),
             json!(client::hmac::content_digest(notes.as_bytes())),
         );
+    }
+    if let (Some(f), Some(o)) = (&freeze, intent.as_object_mut()) {
+        o.insert("draft".into(), json!(f.draft));
+        if !f.dropped.is_empty() {
+            o.insert("dropped".into(), json!(f.dropped));
+        }
     }
     let mut drafts = vec![
         json!({ "kind": "share", "key": agent, "caps": [format!("propose {commons} {names}")], "max_events": events_n }),
