@@ -19,6 +19,7 @@
 
 pub mod backend;
 pub mod child;
+pub mod talk;
 
 use backend::{Backend, Kind, Probe, Session, shell_line};
 use client::plugin::{self, Io, Plugin};
@@ -66,7 +67,7 @@ fn describe() -> Json {
         roles: vec!["service".into()],
         commands: vec![CommandDef {
             name: "mux".into(),
-            about: "mux run|list|attach|close: run a command in a tmux, Rex or Herdr session a person can watch".into(),
+            about: "mux run|list|attach|close|send|show: run a command in a tmux, Rex or Herdr session a person can watch".into(),
         }],
         hooks: Vec::new(),
         config: Some("mux".into()),
@@ -103,8 +104,13 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                     let (pos, opts) = plugin::flags(&args, &["force"]);
                     close(p, pos.first(), &opts)
                 }
+                "send" => send(p, &args),
+                "show" => {
+                    let (pos, opts) = plugin::flags(&args, &["json"]);
+                    show(p, pos.first(), &opts)
+                }
                 other => Err(Error::new(format!(
-                    "no `mux {other}`: run, list, attach or close"
+                    "no `mux {other}`: run, list, attach, close, send or show"
                 ))),
             }
         }
@@ -408,6 +414,7 @@ fn clean_up(p: &mut Plugin, f: &Files, rec: &Json, force: bool) -> Result<bool> 
     for path in [&f.record, &f.run, &f.status] {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_file(f.record.with_extension("screen"));
     Ok(true)
 }
 
@@ -981,6 +988,77 @@ fn close(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>
     Ok(json!({ "label": label, "closed": closed, "removed": cleaned }))
 }
 
+// ---- mux send, show
+
+/// `mux send <label> [--] <text...>`: types a line into a session this plugin started, and presses Enter.
+fn send(p: &mut Plugin, args: &[String]) -> Result<Json> {
+    let mut args = args.to_vec();
+    if args.is_empty() {
+        return Err(Error::new("mux send <label> -- <text...>"));
+    }
+    let label = args.remove(0);
+    if args.first().map(String::as_str) == Some("--") {
+        args.remove(0);
+    }
+    let text = args.join(" ");
+    let (_, label, rec) = own_record(p, Some(&label))?;
+    let b = backend_of_record(p, &rec)?;
+    let sess = session_of(&rec);
+    if !b.ours(&sess)? {
+        return Err(Error::new(format!("{label} isn't open any more")));
+    }
+    b.send(&sess, &text)?;
+    p.say(format!("mux: sent {label} a line"))?;
+    Ok(json!({ "label": label, "sent": true }))
+}
+
+/// `mux show <label> [--json]`: whether a session this plugin started is running, kept or gone, how
+/// many seconds its screen has stayed the same, and the multiplexer's word for its agent where it has
+/// one.
+fn show(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let (dir, label, rec) = own_record(p, given)?;
+    let f = files(&dir, &label);
+    let b = backend_of_record(p, &rec)?;
+    let sess = session_of(&rec);
+    let open = b.ours(&sess).unwrap_or(false);
+    let state = if !open {
+        "gone"
+    } else if running(&f.lock) {
+        "running"
+    } else {
+        "kept"
+    };
+    let (idle, agent) = if open {
+        let screen = b.screen(&sess).unwrap_or_default();
+        (
+            Some(talk::idle_seconds(
+                &f.record.with_extension("screen"),
+                &screen,
+                now_ms(),
+            )),
+            b.agent_status(&sess),
+        )
+    } else {
+        (None, None)
+    };
+    let row = json!({ "label": label, "backend": b.kind.name(), "state": state, "idle": idle,
+                      "agent_status": agent });
+    if opts.contains_key("json") {
+        p.say(row.to_string())?;
+    } else {
+        p.say(format!(
+            "{label}: {state}{}{}",
+            idle.map(|i| format!(", screen still for {i} s"))
+                .unwrap_or_default(),
+            agent
+                .as_deref()
+                .map(|a| format!(", agent {a}"))
+                .unwrap_or_default()
+        ))?;
+    }
+    Ok(row)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
@@ -1019,7 +1097,7 @@ mod tests {
             "--keep",
             "--backend=rex",
             "--",
-            "claude",
+            "my-agent",
             "--print",
             "a; b",
         ]))
@@ -1027,7 +1105,7 @@ mod tests {
         assert_eq!(a.label, "review-1");
         assert!(a.keep);
         assert_eq!(a.backend.as_deref(), Some("rex"));
-        assert_eq!(a.command, strs(&["claude", "--print", "a; b"]));
+        assert_eq!(a.command, strs(&["my-agent", "--print", "a; b"]));
         assert!(parse_run(&strs(&["--label", "x y", "--", "true"])).is_err());
         assert!(parse_run(&strs(&["--label", "x"])).is_err());
         assert!(parse_run(&strs(&["--label", "x", "--shell", "sh", "--", "true"])).is_err());

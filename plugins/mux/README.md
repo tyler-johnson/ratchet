@@ -15,6 +15,15 @@ the agent's session is in the multiplexer the person already uses.
 | `mux list [--json]` | The sessions this plugin started here: `running`, `kept` (open, its run ended) or `gone` (closed elsewhere), each checked against its backend |
 | `mux attach <label> [--print]` | tmux: prints the command that attaches (a plugin has no terminal to attach). Rex and Herdr: brings the session forward, and prints the command |
 | `mux close <label> [--force]` | Closes a session this plugin started, and removes its worktree; `--force` removes a worktree with changes too |
+| `mux send <label> [--] <text...>` | Types a line into a session this plugin started, and presses Enter: a session runner's prompt again, an answer, a nudge |
+| `mux show <label> [--json]` | Whether it is running, kept or gone, how many seconds its screen has stayed the same (`idle`), and Herdr's `agent_status` where it says one |
+
+`send` and `show`, per backend: tmux `send-keys -t <%pane> -l <text>` then `send-keys -t <%pane> Enter`, and
+`capture-pane -p -t <%pane>`; Rex `send -s <session> -b <block> <text>` then `send-key -s <session> -b <block>
+enter`, and `capture -s <session> -b <block>`; Herdr `pane run <pane> <text>`, and `pane read <pane> --source
+recent`, with `workspace get <workspace>` for its agent status. A line is one line (breaks become spaces), at most
+4,000 characters, with no control characters. Idle time is the same on each: the screen's digest is compared with
+the last look's, kept in `<label>.screen` beside the record.
 
 ## `[work.run]`, per backend
 
