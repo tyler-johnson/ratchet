@@ -18,12 +18,16 @@ items it is set up for and allowed to:
 To take one it signs a `work.claim`, publishes it, and reads the claims back. Every machine reads the same claims and
 picks the same holder: a claim that saw another live claim of the item defers to it, and of claims that didn't see
 each other the lowest id holds. A claim lives until its own signer's `work.done` names it (`done`, `failed`,
-`released`, `held`) or its lease runs out by its claimed time, so a machine that went away frees its work. A run
-longer than half its lease claims the item again, with a claim that saw the last, so a long session keeps it. A
-finished item isn't taken again, and one that failed `[work] max_failures` times (2) waits for a person. A command
-that exits `[work] held_exit` (75) is `held` on its machine for a person: the item is taken, not failed, and counts
-toward no limit, until that machine gives it back (`work release`, or `ratchet session release`), when a later
-`released` replaces it.
+`released`, `held`, `waiting`) or its lease runs out by its claimed time, so a machine that went away frees its work.
+A run longer than half its lease claims the item again, with a claim that saw the last, so a long session keeps it.
+A finished item isn't taken again, and one that failed `[work] max_failures` times (2) waits for a person.
+
+Two outcomes are neither done nor failed, and count toward no limit:
+
+| The command exits | The claim ends | Then |
+| --- | --- | --- |
+| `[work] waiting_exit` (75, `EX_TEMPFAIL`) | `waiting`: its agent answers later | No other machine takes the item; this one takes it again after `[work] wait_retry` seconds (300), with the last line the command printed on its standard output as `RATCHET_RESUME`, kept in the clone's own plugin state |
+| `[work] held_exit` (76) | `held`: on this machine for a person | Nobody takes it until this machine gives it back (`work release`, or `ratchet session release`), when a later `released` replaces it |
 
 Before claiming, a machine asks `[work] capacity` (the plugin `session` by default; `""` asks none) the query
 `capacity` with the item: one that answers `{ "free": false, "why": ... }` has no room or no agent for it, and the
@@ -73,7 +77,7 @@ multiplexer server's. What it prints is said, line by line. The machine's name i
 or the host's.
 
 The usual command is `ratchet session run` ([`plugins/session`](../session/README.md)), which drives the role's
-agents and exits 0, 75 (held) or 1.
+agents and exits 0, 76 (held) or 1.
 
 A claim counts only from a signer that may take its item, by the same rules, so an author can't claim its own review
 done; and one dated more than five minutes past the reader's clock doesn't count.
