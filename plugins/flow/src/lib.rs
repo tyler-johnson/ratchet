@@ -42,7 +42,42 @@ pub fn signal_schema() -> Json {
             "tags": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
             "key": { "type": "string", "maxLength": 120, "description": "repeated signals with one key gather on one issue" },
             "observed": { "type": "string", "maxLength": 40 },
+            "about": { "type": "string", "maxLength": 64, "description": "what it is about: a product area, a surface, a component" },
+            "replay": { "enum": ["exact", "partial", "none"], "description": "whether the scenario can be replayed: exact can become a check" },
+            "sensitivity": { "enum": ["public", "internal", "personal"], "description": "how sensitive the content it digests is; personal is diagnosed only where the source keeps it" },
             "content": { "type": "object", "x-ratchet-opt-in": "store_content" }
+        }
+    })
+}
+
+/// Verdicts a problem's framing reaches.
+pub const VERDICTS: [&str; 5] = [
+    "confirmed",
+    "suspected",
+    "not-a-bug",
+    "duplicate",
+    "unclear",
+];
+
+/// The schema of a problem: what signals were framed as, in typed fields only. Whatever the signals'
+/// content says stays where the source keeps it; what crosses into delivery is a verdict, where it
+/// lies, whether and how it replays, and a reference to a minimized reproduction.
+pub fn problem_schema() -> Json {
+    json!({
+        "type": "object",
+        "required": ["key", "signals", "summary", "verdict"],
+        "additionalProperties": false,
+        "properties": {
+            "key": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "signals": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 66 } },
+            "summary": { "type": "string", "minLength": 1, "maxLength": 140, "description": "written by whoever framed it: no customer text" },
+            "verdict": { "enum": VERDICTS },
+            "layer": { "type": "string", "maxLength": 32, "description": "where it lies: a component, a layer, a service" },
+            "replay": { "enum": ["exact", "partial", "none"] },
+            "reproduction": { "type": "string", "maxLength": 200, "description": "where a minimized reproduction lives: a test, a fixture; never the original content" },
+            "reproduction_digest": { "type": "string", "maxLength": 100 },
+            "issue": { "type": "string", "maxLength": 40 },
+            "duplicate_of": { "type": "string", "maxLength": 120 }
         }
     })
 }
@@ -61,6 +96,10 @@ fn describe() -> Json {
             c(
                 "signal",
                 "list, show, or link a signal: signal list|show <id>|link <signal> <proposal or issue>",
+            ),
+            c(
+                "problem",
+                "problem open <KEY> --signals a,b --summary T --verdict V [--issue ISSUE]; problem list|show <KEY>",
             ),
             c(
                 "intent",
@@ -102,6 +141,15 @@ fn describe() -> Json {
                 about: "an issue refined by a member, and the agent granted its work".into(),
             },
             KindDef {
+                name: "problem".into(),
+                schema: problem_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about:
+                    "signals framed as one problem: a verdict, where it lies, and how it reproduces"
+                        .into(),
+            },
+            KindDef {
                 name: "criterion".into(),
                 schema: criteria::schema(),
                 trust: Some("member".into()),
@@ -127,6 +175,7 @@ fn describe() -> Json {
             "signal".into(),
             "intent".into(),
             "criterion".into(),
+            "problem".into(),
             "flow.link".into(),
             "share".into(),
             "obligation".into(),
@@ -148,6 +197,9 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("signal", Some("list") | None) => list(p, opts.contains_key("all")),
                 ("signal", Some("show")) => show(p, pos.get(1)),
                 ("signal", Some("link")) => link(p, pos.get(1), pos.get(2)),
+                ("problem", Some("open")) => problem_open(p, pos.get(1), &opts),
+                ("problem", Some("list") | None) => problem_list(p),
+                ("problem", Some("show")) => problem_show(p, pos.get(1)),
                 ("intent", Some("ready")) => ready(p, pos.get(1), &opts),
                 ("intent", Some("show")) => intent_show(p, pos.get(1)),
                 ("intent", Some("bind")) => intent_bind(p, pos.get(1)),
@@ -419,6 +471,121 @@ fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
         p.say(format!("no intent for {issue}"))?;
     }
     Ok(json!({ "intents": mine.len() }))
+}
+
+/// `problem open <KEY> --signals a,b --summary T --verdict V [--layer L] [--replay R]
+/// [--reproduction REF] [--reproduction-digest D] [--issue ISSUE] [--duplicate-of KEY]`: frames signals
+/// as one problem, and with an issue links each signal to it, so the intent for that issue names them.
+fn problem_open(
+    p: &mut Plugin,
+    key: Option<&String>,
+    opts: &BTreeMap<String, String>,
+) -> Result<Json> {
+    let key =
+        key.ok_or_else(|| Error::new("problem open <KEY> --signals a,b --summary T --verdict V"))?;
+    let verdict = opts.get("verdict").map_or("unclear", String::as_str);
+    if !VERDICTS.contains(&verdict) {
+        return Err(Error::new(format!("--verdict is one of {VERDICTS:?}")));
+    }
+    let summary = opts.get("summary").ok_or_else(|| {
+        Error::new("--summary <at most 140 characters, your words, no customer text>")
+    })?;
+    let all = events(p, "signal", true)?;
+    let mut ids: Vec<String> = Vec::new();
+    for given in opts
+        .get("signals")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    {
+        let id = s(find(&all, given)?, "/id").to_string();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let issue = opts.get("issue").map(|i| i.to_ascii_uppercase());
+    let mut body = json!({ "key": key, "signals": ids, "summary": summary, "verdict": verdict });
+    if let Some(o) = body.as_object_mut() {
+        for (flag, field) in [
+            ("layer", "layer"),
+            ("replay", "replay"),
+            ("reproduction", "reproduction"),
+            ("reproduction-digest", "reproduction_digest"),
+            ("duplicate-of", "duplicate_of"),
+        ] {
+            if let Some(v) = opts.get(flag) {
+                o.insert(field.into(), json!(v));
+            }
+        }
+        if let Some(i) = &issue {
+            o.insert("issue".into(), json!(i));
+        }
+    }
+    let mut drafts = vec![json!({ "kind": "problem", "body": body, "refs": ids })];
+    if let Some(i) = &issue {
+        let links = events(p, "flow.link", true)?;
+        for id in &ids {
+            if !links
+                .iter()
+                .any(|l| s(l, "/body/signal") == id && s(l, "/body/target") == i)
+            {
+                drafts.push(json!({ "kind": "flow.link", "body": { "signal": id, "target": i }, "refs": [id] }));
+            }
+        }
+    }
+    p.say(format!(
+        "problem {key}: {verdict}, {} signal(s){}",
+        ids.len(),
+        issue
+            .map(|i| format!(", linked to {i}"))
+            .unwrap_or_default()
+    ))?;
+    Ok(json!({ "drafts": drafts }))
+}
+
+fn problem_list(p: &mut Plugin) -> Result<Json> {
+    let all = events(p, "problem", true)?;
+    let mut latest: BTreeMap<String, Json> = BTreeMap::new();
+    for e in all {
+        latest.insert(s(&e, "/body/key").to_string(), e);
+    }
+    for e in latest.values() {
+        p.say(format!(
+            "{:<24} {:<10} {:<12} {} signal(s){}  {}",
+            s(e, "/body/key"),
+            s(e, "/body/verdict"),
+            e.pointer("/body/layer")
+                .and_then(Json::as_str)
+                .unwrap_or("-"),
+            e.pointer("/body/signals")
+                .and_then(Json::as_array)
+                .map_or(0, Vec::len),
+            e.pointer("/body/issue")
+                .and_then(Json::as_str)
+                .map(|i| format!(" -> {i}"))
+                .unwrap_or_default(),
+            s(e, "/body/summary")
+        ))?;
+    }
+    if latest.is_empty() {
+        p.say("no problems framed")?;
+    }
+    Ok(json!({ "problems": latest.len() }))
+}
+
+fn problem_show(p: &mut Plugin, key: Option<&String>) -> Result<Json> {
+    let key = key.ok_or_else(|| Error::new("problem show <KEY>"))?;
+    let e = events(p, "problem", true)?
+        .into_iter()
+        .rev()
+        .find(|e| s(e, "/body/key") == key)
+        .ok_or_else(|| Error::new(format!("no problem `{key}`")))?;
+    p.say(serde_json::to_string_pretty(&e).unwrap_or_default())?;
+    Ok(e)
 }
 
 /// Proposals named, or every open one on the commons.
