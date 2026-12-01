@@ -16,8 +16,8 @@ git, cargo and gh extensions work.
 | `crates/kernel` | The reference kernel. Unchanged |
 | `crates/client` | The library every tool shares: keys and signing, `ratchet.toml` to genesis, the store behind a trait (its default keeps events in a git repository's objects), state, summaries, proofs, and the protocol: its types, the host that runs plugins, and the plugin's end in Rust |
 | `crates/cli` | The `ratchet` binary: the core commands, and `ratchet <name> ...` for every other |
-| `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards, issue keys, a pre-push hook |
-| `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow, CI's guarded signing, and a dispatch after each sync |
+| `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards or onto a moved head, issue keys, a pre-push hook |
+| `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow with a job per frozen check, CI's guarded signing, and a dispatch after each sync |
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
 | `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent`, `criterion` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
 | `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
@@ -56,6 +56,11 @@ ratchet key new --name ci       # CI's, made by whoever sets up CI
 The config directory is `RATCHET_CONFIG_DIR`, else `%APPDATA%\ratchet` on Windows, else `$XDG_CONFIG_HOME/ratchet` or
 `~/.config/ratchet`. A key is never written inside a repository. Pick a key with `--key <name|path>`, `RATCHET_KEY`,
 or `--key-env <VAR>` for one held in a variable, as CI's. Use each key from one clone: a grant has one chain.
+
+A key file is readable by every process of its user. To keep the key out of everything but one process, hand it to
+the signer (`ratchet signer serve`, [below](#the-signer-ratchet-signer)) and set `RATCHET_SIGNER=default` (or
+`--signer <socket>`, or a key file that names the signer): the core then asks the signer for each signature, and the
+signer signs only what that key's policy allows. Nothing changes for anyone who doesn't set it.
 
 ### 2. `ratchet.toml`
 
@@ -112,6 +117,17 @@ and signs `unable`, with the reason, when the pull request changes the test work
 - **Variables `RATCHET_GIT` and `RATCHET_REV`**: where the workflow installs `ratchet` and its plugins from.
 - **Branch protection on `main`**: require the status check **`ratchet`**, from GitHub Actions.
 
+**A job per check.** With `ratchet-flow` or `ratchet-review` installed (or `init-workflow --checks`), the test workflow
+also runs each frozen acceptance check that names a command, and each open blocking finding's reproduction (with
+`[review] repro = true`), as a job of its own. A `plan` job, which checks out the default branch and runs none of the
+pull request's code, lists them with `ratchet github checks`, from the ledger as the default branch's ratchet reads it;
+a `check` matrix runs each with no secrets. In `ratchet.yml`, `ratchet github sign --checks --run-id ...` lists them
+again itself, computes each job's name (a digest of the proposal, the obligation, the revision and the command), reads
+that run's jobs through the API and signs one `ci` (or `repro`) evidence event per check by the job of exactly that
+name, or `unable` with why: missing, named twice, another run's, cancelled, or the pull request changed the test
+workflow or `ratchet.toml`. So `intent check` and `finding repro` never run beside the CI key. The
+[plugin's README](../../plugins/github/README.md) gives the whole argument.
+
 `ratchet github status|comment --pr N` set the status and the one summary comment from the core's summary, and
 `github refresh` does both for every open pull request. With `GITHUB_TOKEN` set, every `ratchet sync` that sends the
 remote something new starts the `ratchet` workflow (`workflow_dispatch`), so approvals synced from a laptop show on
@@ -157,7 +173,8 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `evidence run --obligation O [--reads P] -- <cmd...>` | Runs a command in a checkout the domain makes, signs pass or fail; `--reads` narrows it to what it read |
 | `evidence record --obligation O --result R [--reason T] [--reads P]` | Signs a result found elsewhere; `unable` may give why. `O` is a charter obligation's name or one an event added to that proposal, as `C1` |
 | `status [<p>] [--json] [--all]` | The kernel's decision and states, rulings, evidence, the grant, what is missing |
-| `land <p> [--checkpoint] [--local]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it |
+| `land <p> [--checkpoint] [--local] [--ff-only] [--no-check]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it. Onto a head that moved since the proposal, when no name it changes moved (below) |
+| `check-landed [<block>] [-- <cmd...>]` | Runs the commons' `check_after_land` on a landed tree, the head's by default, and records the outcome; fails when the check does |
 | `observe [<rev>]`, `checkpoint`, `log [--all]` | A block for where the commons is; a pin; the chain |
 | `prove <p>`, `check-proof <file>` | A proof `kernel::proof::Checker` accepts; checking one |
 | `sync [<remote>] [--pull-only]` | Fetches, joins and pushes the events |
@@ -165,10 +182,11 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `intake serve --source S --listen ADDR --secret-env VAR` | Receives pushes for a source, each checked by its HMAC |
 | `serve [--listen ADDR\|tailscale] [--peer ADDR]... [--remote R] [--work review=2,...] [--for SECS]` | The daemon: carries events between member machines, syncs the remote, fires hooks on what arrives, runs work slots |
 | `serve status [--json]`, `serve stop` | What the daemon is doing, from its status file; asks it to stop |
+| `signer serve [--config F] [--socket P]`, `signer status [--json]`, `signer stop` | The signer: holds keys in a process of their own, each signing only what its policy allows; what it holds and has signed and refused; asks it to stop |
 | `<plugin> ...`, or a command a plugin declares | Runs the plugin: `github status`, `linear sync`, `signal list`, `intent ready` |
 
-Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`, `--key-env`, `--push <remote>`,
-`--commons`.
+Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`, `--key-env`, `--signer`,
+`--push <remote>`, `--commons`.
 
 ## Storage and sync
 
@@ -185,11 +203,59 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
   git for every object.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
   No server beyond the git remote.
+- **Two copies at one path.** An event's path is the digest of its signed body, so two copies can differ only in
+  the signature. Where two stores differ at a path, the join keeps the copy that proves itself: an event whose
+  signature its grant's key makes (a seat's, from genesis; a share's, from the share event), a detail whose digest
+  is its path's; only where both or neither do, the lower content id, so the result never depends on order. A
+  later version is taken as it is only when it changes and drops nothing its ancestor held; one that does, as a
+  member who can push could make it, is joined like any other, so a forged copy pushed over an honest one, or
+  events dropped from the remote, are put right by the next clone that syncs, and pushed back. A daemon treats a
+  path whose copy the kernel didn't admit as missing, so a peer's honest copy replaces it. What a member who can
+  push can still do through the remote is stop it working, by pushing another ledger or deleting the ref: syncs
+  then fail, and peers carry on.
 - **Publishing with compare-and-swap.** With `--push`, and always for `land`, an event is signed on top of what the
   remote holds and pushed atomically with whatever the domain moves with it. A refused push drops the unseen event
-  and signs it again on the union, so parallel CI runs never branch a chain.
+  and signs it again on the union, so parallel CI runs never branch a chain. A push that lost the remote's ref lock
+  to one made at the same moment is refused the same way.
 - **The core's kind** `ratchet.revision` records the revision a proposal was made from, in its domain. Anyone may
   write one, so it counts only once the domain gives that revision the proposed manifest's root.
+
+## Landing onto a moved head
+
+When something else lands first, an open proposal can still land, without being proposed and approved again:
+
+```toml
+[commons.main]
+domain = "git"
+branch = "main"
+# fast_forward_only = true      # land only onto the block a proposal was based on; `land --ff-only` for one landing
+# check_after_land = "tests"    # an obligation whose command runs on the tree such a landing makes, or a command list
+```
+
+- **What the kernel allows.** A block lands a proposal on a later head when it makes exactly the proposal's change
+  (blocks §5). A change names each file's digest before and after, so it applies to the head only where no name it
+  changes moved since its base: a file both changed, even identically, is an overlap, and `land` refuses, naming the
+  files; the author rebases and proposes again. The block is `matched` when the decision is open judged on the landed
+  tree, the head with the change (judging §7). Approvals and vetoes are on the proposal and carry. Evidence counts
+  where it was made or where it carries: a pass that names the whole tree it ran on counts only on that tree, so on a
+  moved head the decision is closed and `land` refuses, saying which obligations aren't met there. Narrowed evidence
+  (`narrow/ci` and `reads`, above) carries wherever what it read is unchanged, so a team whose checks say what they
+  read lands onto a moved head with no new run. Gap 19.
+- **The tree.** `ratchet-git` makes the landing commit: the head's tree with exactly the proposal's files, as a merge
+  whose first parent is the head and whose second is the proposal's commit, so its commits stay in the history. The
+  core takes it only if its manifest's root is the head's with the change, and pushes it with the block atomically. A
+  push that loses to another landing plans again on the head that one made.
+- **Checking after.** Nobody ran the merged tree. With `check_after_land`, `land` runs that command on it (keys kept
+  out of its environment) and records a `ratchet.check` event, pass or fail, naming the block. `status` reads checks
+  from seats that may order the commons: while the latest failed it says `broken`, naming the landing above the last
+  pass. Reverting stays a person's call: propose the revert, or a fix, and `ratchet check-landed` again. CI can run
+  `ratchet --key-env RATCHET_CI_KEY --push origin check-landed` on every push to `main`, as a step of the team's own
+  workflow.
+- **Default.** On. Nothing lands that the kernel wouldn't match, an overlap is refused before anything is signed, and
+  for a team landing many changes a day, re-proposing and re-approving every open proposal after each landing costs
+  more than the semantic conflicts it catches, which the check after landing catches too, a landing later.
+- **`status <p>`** says, for a proposal off the head, whether it lands there, overlaps (with the names), or is
+  closed on the landed tree, and why.
 
 ## The daemon: `ratchet serve`
 
@@ -274,26 +340,122 @@ respond = 1
   failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and anything else that shows the
   daemon, as a UI, can too. `serve stop` asks the daemon to stop.
 
+## The signer: `ratchet signer`
+
+A key file signs for whatever reads it, and every process of its user can: a plugin, the code a check runs, an agent.
+The signer is a process that holds keys so nothing else does, and signs with each only what that key's policy allows.
+The core uses it when `RATCHET_SIGNER` is set (`default`, or a socket's path), with `--signer <socket>`, or when the key
+file it would read names a signer instead of holding a secret:
+
+```toml
+# <config>/keys/default.key: no secret here
+name = "default"
+public = "ed25519:..."    # the signer must answer with this key, or nothing is signed
+signer = "default"        # <config>/signer/socket, or a socket's path
+```
+
+`--key` (or `RATCHET_KEY`) then names the key in the signer; with none, the signer's `default`, or its only key.
+`--key-env` still picks a key of its own. The trait behind this is `client::keys::KeyHolder` (a public key, an event's
+bytes signed, `sign_for` a purpose): `Key` is a key file, `client::signer::Remote` the signer, and `Me`, `Signer`,
+`publish` and the daemon's handshake sign through whichever holds the key.
+
+The signer's own config, `<config>/signer.toml` (or `--config`), never the repository's `ratchet.toml`:
+
+```toml
+# Run when a policy says to confirm: the question is its last argument, and in RATCHET_CONFIRM_TEXT, with
+# RATCHET_CONFIRM_KEY, RATCHET_CONFIRM_SUBJECT and RATCHET_CONFIRM_LEDGER. Exit 0 is yes; anything else, or
+# no answer in confirm_timeout seconds, is no. On macOS, a dialog:
+confirm_command = ["osascript", "-e", "on run argv", "-e",
+  "display dialog (item 1 of argv) with title \"ratchet signer\" buttons {\"Deny\", \"Sign\"} default button \"Deny\" cancel button \"Deny\"",
+  "-e", "end run"]
+confirm_timeout = 120
+# socket = "default"      # <config>/signer/socket
+
+[key.default]             # a member
+file = "held/default.key" # read once at start; relative to this file. Or `stdin = true`
+ledgers = ["01ab..."]     # ledger ids, as `ratchet log` prints them; "*" is any
+allow = ["*"]
+confirm = ["ruling", "charter", "proposal/charter"]
+peer = true               # signs `ratchet serve`'s handshakes, for these ledgers
+
+[key.agent]               # an agent: what its share needs, and nothing a person must confirm
+file = "held/agent.key"
+ledgers = ["01ab..."]
+allow = ["proposal/main", "evidence/inspection", "flow.*", "review.*"]
+```
+
+CI's signer reads its key from standard input, so it is in no file and in no process's environment, and signs evidence
+and nothing else; the steps after it, which run the code under test, reach the socket and nothing more:
+
+```
+printf '%s' "$RATCHET_CI_KEY" | env -u RATCHET_CI_KEY ratchet signer serve --config ci-signer.toml &
+#   ci-signer.toml: [key.ci] stdin = true, ledgers = ["01ab..."], allow = ["evidence"]
+RATCHET_SIGNER=default ratchet evidence run --obligation tests -- cargo test
+```
+
+- **What it is asked.** Each event's bytes are decoded with the kernel's `Event::read`; bytes it can't decode are
+  never signed. Its subject is `ruling/<action>` (`ruling/approve`, `ruling/veto`, `ruling/waive`, `ruling/set-aside`),
+  `proposal/<commons>` (`proposal/charter` is a charter change), `evidence/<kind>`, `block/<commons>`, `charter` for a
+  new charter, and the kind for the rest (`share`, `unshare`, `obligation`, `signal`, `flow.intent`, ...). A pattern
+  takes a subject when it is `*`, the subject, the subject up to a `/` (`ruling` takes every ruling), or a prefix
+  ending in `*` (`flow.*`). The event must be on a listed ledger, its subject must match `allow`, and if it matches
+  `confirm` the person must say yes first. The only other bytes it signs are a peer's handshake under the daemon's
+  purpose (`application/vnd.ratchet.peer-hello.v4+text`), for a key with `peer = true`: exactly the daemon's
+  transcript, naming this key and a listed ledger.
+- **Confirmation.** The question is what the signer decoded, never what the requester says: the action and its
+  target's id, the grant, the place on the chain, the ledger. One question at a time; a request while one waits is
+  refused rather than queued, so a flood of requests is no flood of dialogs. A decision confirmed is signed again
+  without asking for five minutes, at most eight times, since publishing signs it again on a newer chain when the
+  remote moved; the decision is the ledger, kind, grant and body, not the chain's `seq`, `prev`, `seen` or time.
+- **The socket.** In a directory only the user may open: made 0700, and the signer refuses one that is another
+  user's or that others may open. The socket is 0600, and each connection's user is checked with the OS's peer
+  credentials (`getpeereid`, `SO_PEERCRED`); another user's is dropped. A socket left by a signer that died is
+  replaced only if it is a socket and nothing answers on it. The conversation is a line of JSON each way
+  (`client::signer`): `public`, `sign` (a purpose and the bytes, in hex), `status` and `stop`. The core checks
+  every signature it is given against the key's public half, so a process that took the socket's place can refuse,
+  but not sign as anyone.
+- **Status.** `signer status` shows each key, where it is held, its policy, and what was signed and refused lately;
+  `signer serve` prints each as it happens. `signer stop` asks it to stop. Unix only: on Windows the core keeps file
+  keys.
+
+**What a process of the same user can do now.** It can't read a key held from standard input, sign a kind or action
+its policy doesn't allow, sign for another ledger, sign bytes the kernel can't read or for another purpose, or have a
+ruling or a charter change signed without the person's yes. It can still ask for anything the policy allows, as often
+as it likes: CI's evidence, a pass on anything; a member's proposals. It can stop the signer. It can ask, within five
+minutes of a person's yes, for that same decision again, which places it elsewhere on the chain, and it can branch a
+key's chain by asking for two events at one `seq`, since the signer keeps no chain (a chain that branches can only
+close things, foundations §4). With `peer = true` it can prove itself to peers as that member, though anything it
+sends them must still be signed. It sees what is signed, as every member does. It can drive the confirm command if it
+can script the screen (a dialog is no separate device), and a key held in a file is only as safe as that file: a
+process that can read it, or rewrite `signer.toml` before the signer next starts, gets the key or its policy. A file
+key behind the signer helps where agents and checks run in a sandbox or container that reaches the socket but not the
+file; for the rest, `stdin` now, and a hardware key later. A Secure Enclave, a security key or a phone signer is
+another `KeyHolder`, named by another field of `[key.<name>]`, behind the same policy and socket; none is built.
+
 ## What is deliberately simplified
 
-- **File keys** are person-signing at its lowest grade, K0 ([person-signing](../../docs/person-signing.md)). Agents'
-  shares are the only shares made.
+- **File keys** are person-signing at its lowest grade, K0 ([person-signing](../../docs/person-signing.md)), whether
+  the core reads the file or the signer does; the signer limits what a key signs, and a key from its standard input
+  is in no file, but there is no hardware key yet. Agents' shares are the only shares made.
 - **Full-view slices by default.** Evidence names the whole proposed manifest (O3), so it counts only on exactly its
   tree. A seat holding `narrow/<kind>` can name what a run read instead, with `evidence run|record --reads <pattern>`
   (repeatable, or `--reads-from <file>`, or `reads` in the obligation's table), and its evidence then carries to every
   version where those names are unchanged: a rebase onto a moved `main`, or a revision that touched other files. How
   honestly a run reports what it read is the team's; a fail that carried wrongly is cleared by a marked set-aside.
 - **State is loaded in full once per process**, and every run re-describes the plugins it uses. Across processes
-  only the store's bytes are cached: a run checks every signature again, which is most of a load (gap 20). On 50,000
+  only the store's bytes are cached: a run checks every signature again, which is most of a load (gap 21). On 50,000
   events a load takes about 1.8 s on a laptop: 1.07 s of it signature checks, 0.35 s the rest of admission, 0.25 s
   reading objects from git (0.09 s through the cache), 0.08 s CBOR, 0.04 s listing. Advancing by ten new events
   takes 0.05 s. `ratchet approve`, which loaded four times, took 7.8 s and takes 1.9 s; `ratchet status` took 1.9 s
   and takes 1.7 s once the cache is filled. At 10,000 events `approve` went from 1.6 s to 0.5 s, and `status` stays
   at 0.4 s. `cargo test --release -p cli --test scale -- --ignored --nocapture` measures it.
 - **No strength report, no verdicts, no charter amendments** beyond checkpoints; one line followed.
-- **Fast-forward only**: a proposal lands onto the block it was based on.
+- **Overlap by name**: a proposal lands onto a moved head only when no file it changes moved there, and nothing tests
+  the merged tree before it lands; the check after landing finds a semantic conflict one landing late. Same files
+  changed identically still count as an overlap, as the kernel's change requires.
 - **What is missing** is the client's reading of the rule beside the kernel's decision, which is authoritative.
-- **Plugins run as the user.** Keys stay out of their environment and messages, but it is no sandbox.
+- **Plugins run as the user.** Keys stay out of their environment and messages, but it is no sandbox: a plugin can
+  read a key file the user can, and reach the signer's socket, where it gets what the key's policy allows.
 - **The daemon's framing is simple.** Messages are JSON and items go as hex; a binary framing would halve what
   items take. Items over 16 MiB travel only by the git remote. Peers
   need to reach each other's port, on a tailnet or a VPN; an iroh transport, which dials by key across NAT, is the
@@ -332,16 +494,30 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     events someone with `oblige` signs after each proposal exists, so a proposal is briefly bound to less than its
     intent froze. Obligations a share's proposals must carry, checked by the kernel, would close it.
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
-    readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`,
-    `finding repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
-    environment; the rest is where they run. On GitHub, the per-check split ratchet-github makes for `tests` isn't
-    built yet.
-19. **Two copies of one event over git.** The union of two stores keeps, for a path both hold with different
-   content, the lower content id, so the result doesn't depend on order. A member who can push could store an
-   event's body with a signature that isn't its signer's at the event's path, ahead of the real one; the kernel
-   lists it as not an event, and the real copy can't replace it. The daemon refuses such a copy from peers, but
-   `sync` takes the remote's. The union should prefer a copy the kernel admits, which needs the store to judge.
-20. **A ledger can't be kept between runs.** `Ledger` can only be built by admitting every event, each signature
+    readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
+    repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
+    environment; the rest is where they run. On GitHub that is closed for every frozen check and reproduction, as
+    for `tests`: each runs as a job of the unprivileged workflow, listed by a job that runs none of the pull
+    request's code, and the guarded workflow signs each job's conclusion, found by a name it computes itself. What
+    stays open is that a check still runs the pull request's code, which can make its own check pass (only key
+    exposure is solved); that a check whose obligation isn't bound when the guarded job runs, or that the plan
+    listed before its intent reached the remote, is passed over or `unable` until the workflow runs again; and, off
+    GitHub, a key file the user's processes can read. The signer closes the key's half: held there, from its
+    standard input, the key is in no file or environment that code can read, and what code beside it can have signed
+    is what the key's policy allows, with rulings and charter changes waiting on a person. It doesn't close the
+    other half: code that reaches the socket can ask for anything the policy allows, as CI's evidence for any
+    proposal, and can branch the key's chain. Kernel support would narrow that: a share bound to one proposal, so a
+    check's key signs for nothing else.
+19. **Evidence can't say "on the proposal's tree" for a landing.** At a landing the kernel judges the decision on
+   the landed tree (judging §7), and evidence on the whole proposed tree counts only there (§3). A team that accepts a
+   proposal's own tests for a landing onto a moved head, and checks `main` after, has no way to say so: only evidence
+   that narrows what it read carries. An obligation whose evidence is judged on the proposal's own version at landing
+   would say it, marked as such; until then the trial lands onto a moved head only where evidence carries.
+20. **A signer sees digests, not decisions.** A ruling names its target and its reason by digest, so a signer that
+    holds no ledger can show "approve proposal 1a2b3c4d5e" but not what that proposal changes, what its evidence
+    says, or why. Showing the decision, as a phone signer would (person-signing §5), takes the ledger, or a proof of
+    the target the signer can check alone; nothing in the formats carries a ruling's context to a signer.
+21. **A ledger can't be kept between runs.** `Ledger` can only be built by admitting every event, each signature
     checked again, so no process starts from what the last one admitted. Any one of these would let a client keep
     it: `Ledger` written to bytes and read back (`to_bytes`/`from_bytes`, bound to the genesis and the set of event
     ids, so a reader checks it holds what the store does); or an admission that takes an event's id as already
@@ -367,19 +543,23 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/e2e.rs` | Init, propose, failing and passing CI, approvals that count and don't, land and fast-forward, proofs; sync in both orders; two CI clones at once |
 | `crates/cli/tests/cli.rs` | A merge on the host observed `matched`, a push past the process `uncertified`, a flaky fail set aside, keys out of repositories, a refused constitution, a large tree |
 | `crates/cli/tests/github.rs` | Status and comment request shapes, the guard, a run from another path or head, after-sync dispatch |
+| `crates/cli/tests/ci_jobs.rs` | A job per check on GitHub: the plan's matrix for an intent's checks and a finding's reproduction; CI signing each from a fake run's jobs, passing, failing, missing, named twice, impostors named like a check, another run's, cancelled; a reproduction that never reproduced; a run of another workflow or head signing nothing; a changed test workflow, or one without check jobs, signing `unable` |
 | `crates/cli/tests/linear.rs` | Keys from branches and by hand, the exact GraphQL requests, Done on a landing |
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
+| `crates/cli/tests/copies.rs` | A member who can push: a forged copy ground to sort below an honest event, and an agent's, judged by the share's key; a forged detail; events dropped from the remote; each put right by the next sync and pushed back; joins in any order agreeing, and two forgeries keeping the lower; a clone that only saw the forged copy put right by a peer's daemon |
 | `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers; two stores of 5,000 paths differing by five agreeing in about 13 KB of comparing, counted by both ends; a machine meeting its own key on another warning once |
 | `crates/cli/tests/scale.rs` | A state advanced by new events, a command's approval, an event waiting for one held back and then taken, the same as a load of each version; rounds of events claiming times before, between and after those held, two in one millisecond and later ones on a chain claiming earlier times, put where a load puts them; a version that drops a path loaded in full. Ignored: the timing of a load and of commands on 10,000 and 50,000 events |
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
+| `crates/cli/tests/signer.rs` | The signer in a thread on a temp directory's socket: an approval signed through it only once a stand-in dialog says yes, and pushed with compare-and-swap; CI's signer, through a key file naming it, signing evidence and refusing another kind; refusals of a kind not allowed, another ledger, bytes the kernel can't read, another purpose, a ruling unconfirmed or unanswered; one question for a decision signed again; the socket 0600 in a 0700 directory, and a directory others may open refused; a daemon proving itself to its peer with a handshake the signer signed, and handshakes for another key or ledger refused (Unix only) |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
 | `crates/cli/tests/review.rs` | Review: a reviewer granted `oblige` alone, the author refused its own review, a blocking finding closing the decision, the reviewer unable to clear it, the round, the finding bound again on a revision, the queue and a scoped round's delta, CI's reproduction clearing it, the landing |
+| `crates/cli/tests/onto.rs` | Landing onto a moved head: two proposals from one base on disjoint files landing in either order, the second `matched` and its commit exactly the head with its change; overlapping ones refused with the names, identical changes included; a pass on the whole proposed tree not counting on the landed one; `--ff-only` and `fast_forward_only`; the check after landing reporting a broken main and the landing that broke it, and a later pass clearing it; two landings racing, both on the chain |
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
-| `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows |
+| `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |

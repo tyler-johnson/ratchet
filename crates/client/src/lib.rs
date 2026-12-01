@@ -13,6 +13,7 @@
 
 pub mod cache;
 pub mod constitution;
+pub mod copies;
 pub mod hex;
 pub mod hmac;
 pub mod host;
@@ -24,6 +25,7 @@ pub mod publish;
 pub mod rules;
 pub mod schema;
 pub mod sign;
+pub mod signer;
 pub mod state;
 pub mod store;
 pub mod summary;

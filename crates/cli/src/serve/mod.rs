@@ -33,7 +33,7 @@ pub(crate) mod transport;
 use crate::Ctx;
 use crate::args::Args;
 use crate::core::Core;
-use client::keys::{self, Key};
+use client::keys;
 use client::state::State;
 use client::store::{self, GitRefs, Listing, Store};
 use client::{Error, Result, hex, publish};
@@ -76,12 +76,6 @@ const TICK: Duration = Duration::from_millis(200);
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// A status older than this, from a daemon that holds the lock, is from one that is busy.
 const BUSY_MS: u64 = 10_000;
-/// The purposes details are kept for: an evidence's detail, a ruling's reason, an obligation's question.
-const DETAIL_PURPOSES: [&str; 3] = [
-    crate::core::DETAIL,
-    crate::commands::REASON,
-    client::constitution::QUESTION,
-];
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -471,6 +465,9 @@ struct Daemon {
     pending: Pending,
     /// Digests the stored events name, so a detail is kept only once an event names it.
     named: BTreeSet<Digest>,
+    /// Event paths whose copy here the kernel doesn't admit: treated as missing, so a peer's copy that
+    /// proves itself replaces it.
+    broken: BTreeSet<String>,
     next_merge: Instant,
     refused: u64,
     refused_last: Option<String>,
@@ -537,7 +534,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         |_| "(no grant in this copy yet)".to_string(),
         |me| me.label(&state),
     );
-    let key: Key = core.user_key()?;
+    let key = core.user_key()?;
     let local = Arc::new(Local::new(
         hex::digest(&state.lid()),
         key,
@@ -630,6 +627,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         sum: String::new(),
         pending: Pending::default(),
         named: BTreeSet::new(),
+        broken: BTreeSet::new(),
         next_merge: now,
         refused: 0,
         refused_last: None,
@@ -1043,10 +1041,15 @@ impl Daemon {
         Ok(())
     }
 
+    /// Whether this machine holds a path, and a copy of it the kernel admits.
+    fn holds(&self, path: &str) -> bool {
+        self.listing.contains_key(path) && !self.broken.contains(path)
+    }
+
     fn lacking(&self, paths: Vec<String>) -> Vec<String> {
         paths
             .into_iter()
-            .filter(|p| kind_ok(p) && !self.listing.contains_key(p) && !self.pending.has(p))
+            .filter(|p| kind_ok(p) && !self.holds(p) && !self.pending.has(p))
             .take(WANT_LIMIT)
             .collect()
     }
@@ -1066,6 +1069,7 @@ impl Daemon {
         let items: Vec<(String, String)> = paths
             .iter()
             .filter(|p| kind_ok(p) && !(once && c.sent.contains(*p)))
+            .filter(|p| !self.broken.contains(*p))
             .filter_map(|p| self.listing.get(p).map(|o| (p.clone(), o.clone())))
             .collect();
         let n = items.len();
@@ -1082,7 +1086,7 @@ impl Daemon {
     /// one out), or a detail whose digest is its path's under a purpose details are kept for.
     fn take(&mut self, path: &str, bytes: Vec<u8>, from: &str) -> bool {
         let n = bytes.len();
-        if self.listing.contains_key(path)
+        if self.holds(path)
             || n > ITEM_LIMIT
             || self.pending.bytes + n > PENDING_LIMIT
             || self.pending.by_peer.get(from).copied().unwrap_or(0) + n > PER_PEER
@@ -1121,10 +1125,8 @@ impl Daemon {
             if self.pending.has(path) {
                 return false;
             }
-            let ok = hex::parse_digest(name).is_some_and(|d| {
-                store::detail_path(&d) == path
-                    && DETAIL_PURPOSES.iter().any(|p| Digest::of(p, &bytes) == d)
-            });
+            let ok =
+                hex::parse_digest(name).is_some() && client::copies::detail_proves(path, &bytes);
             if ok {
                 self.pending.details.insert(path.to_string(), item(bytes));
                 self.pending.add(from, n);
@@ -1247,7 +1249,22 @@ impl Daemon {
         }
         self.head = head;
         self.listing = listing;
-        let set = recon::Set::new(self.listing.keys().filter(|p| kind_ok(p)), &self.set);
+        if let Some(s) = &state {
+            // A copy here the kernel doesn't admit counts as missing, so a peer's copy that proves
+            // itself replaces it.
+            self.broken = s
+                .unadmitted
+                .iter()
+                .filter(|(p, _)| p.starts_with("events/"))
+                .map(|(p, _)| p.clone())
+                .collect();
+        }
+        let set = recon::Set::new(
+            self.listing
+                .keys()
+                .filter(|p| kind_ok(p) && !self.broken.contains(*p)),
+            &self.set,
+        );
         self.set = set;
         self.sum = self.set.sum();
         if !new.is_empty() {
@@ -1303,7 +1320,7 @@ impl Daemon {
         let mut done: BTreeSet<String> = self
             .listing
             .keys()
-            .filter(|p| p.starts_with("events/"))
+            .filter(|p| p.starts_with("events/") && !self.broken.contains(*p))
             .cloned()
             .collect();
         let mut refused = 0usize;
@@ -1399,7 +1416,10 @@ impl Daemon {
             let mut listing = core.state_at(Some(&h))?.listing.clone();
             let mut n = 0usize;
             for (p, o) in &ids {
-                if !listing.contains_key(p) {
+                // A new path, or a copy that replaces one the kernel didn't admit here.
+                if !listing.contains_key(p)
+                    || (self.broken.contains(p) && listing.get(p) != Some(o))
+                {
                     listing.insert(p.clone(), o.clone());
                     n += 1;
                 }

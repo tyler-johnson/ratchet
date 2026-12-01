@@ -150,7 +150,7 @@ Plugins read state only this way, or by `ratchet status --json`; never by readin
 | Hook | When | `data` |
 | --- | --- | --- |
 | `before-propose` | Only to a commons' domain, as a domain method | `revision`, `head`, `title` |
-| `after-land` | After `land` | `commons`, `proposal` (summary), `block`, `revision` |
+| `after-land` | After `land` | `commons`, `proposal` (summary), `block`, `revision` (the landed one), `proposed` (the proposal's), `onto` (whether onto a moved head) |
 | `status-changed` | A proposal's state moved: new, closed, open, landed | `proposal`, `from`, `to` |
 | `signal-added` | A new trusted signal | `event` |
 | `after-sync` | After `sync` | `remote`, `before`, `after`, `pushed`, `sent`, `received` |
@@ -170,7 +170,7 @@ A commons names its domain: `[commons.main] domain = "git"`. The core asks it:
 | `manifest` | A revision's canonical name and its manifest: `[[name in hex, digest in hex], ...]` |
 | `before-propose` | The revision to propose, what it found around it (`context`, `issues`), or a refusal, as "rebase first" |
 | `checkout`, `release` | A directory holding a revision, for `evidence run`, and its removal |
-| `prepare-landing` | What the store must move with the landing's block, atomically: for git, the branch |
+| `prepare-landing` | What the store must move with the landing's block, atomically: for git, the branch. Given `onto` and `names`, for a head that moved since the proposal's base, it first makes the landed revision, the head with exactly the change, which the core checks by root |
 | `apply-landing` | The landing's local effect: for git, the fast-forward |
 | `blob`, `file` | A file's id or text at a revision, for guards such as `ratchet-github`'s |
 
@@ -282,7 +282,8 @@ landing. Each step names who signs.
    proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
    `status-changed` hook, or `ratchet intent bind`), and every revision the agent proposes is bound again. By
    default a test is CI's `ci` evidence and an inspection a member's `inspection` evidence apart from the author:
-   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result, and a
+   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result (on GitHub,
+   each is a job of the unprivileged workflow, and the guarded one signs its conclusion: section 14), and a
    member records what they saw with `ratchet evidence record --obligation C2 --result pass`. Its summary names the share and the member whose
    voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
 5. **Review.** A reviewer, a member or an agent under a member's `review grant` holding only `oblige`, records what
@@ -337,9 +338,15 @@ feedback --lang python --role source`, then:
   holding `refine`; a round or a claim not from the work's own author for a review, and only from the author for a
   response; an obligation's name from a seat holding `oblige` before a share's. A capability for unknown kinds
   checked by the kernel (gap 15) would let the constitution say this.
-- **Who runs a check's command.** `intent check` runs commands a refining member wrote, on the proposal's code, with
-  the signer's environment minus its keys. On GitHub that belongs in the unprivileged test workflow, whose conclusion
-  the guarded one signs, as `ratchet-github` does for `tests`; per check, that split isn't built yet.
+- **Who runs a check's command.** `intent check` runs commands a refining member wrote, and `finding repro` a
+  reviewer's reproduction, on the proposal's code, so both refuse with the signing key in the environment. On GitHub
+  neither runs beside the key: `ratchet-github` runs each as a job of the unprivileged test workflow, listed by a
+  `plan` job that checks out the default branch and reads the ledger with its ratchet, never the pull request's code,
+  and the guarded workflow lists the checks again, computes each job's name from what it must run, and signs one
+  evidence event per check from the conclusion of the job of exactly that name, or `unable` with why. Nothing a job
+  prints or names chooses the obligation it counts toward. Open: a check still runs the pull request's code, which
+  can make its own check pass; only the key's exposure is solved. Off GitHub, a key file the user's processes can
+  read is still beside the code a member's machine runs.
 
 - **Where signals live.** Signals belong to no commons here: they are events the kernel keeps and judges nothing by. A
   `signals` commons, or a charter entry for each source, would let the constitution itself say who may emit them,
@@ -350,7 +357,12 @@ feedback --lang python --role source`, then:
   whose code an agent of another member proposes is still invisible to the kernel (gap 10 in
   [the trial's README](../crates/cli/README.md)).
 - **Plugins run as the user.** Keys stay out of a plugin's environment and messages, but a plugin could read a key
-  file. A signer process, or keys only in an agent of the OS, would close that.
+  file. The signer (`ratchet signer`, in [the trial's README](../crates/cli/README.md)) holds keys in a process of
+  their own and signs with each only what its policy allows: some kinds and actions, on some ledgers, with rulings
+  and charter changes waiting on a person's yes. A key it reads from its standard input is in no file a plugin can
+  read. What stays open: a plugin reaches the signer's socket as any process of the user does, so it can ask for
+  whatever the policy allows, and a key the signer reads from a file is as readable as before. Keys in hardware, or
+  in an agent of the OS that asks the person, behind the same policy, would close the rest; none is built.
 - **A UI that plugins add to.** Ratchet's UI would have to be assembled from plugins, since
   every process lives in one. The seams there are: `ratchet serve status --json` for the daemon, `status --json` for
   a proposal's decision, and plugins' queries (as `ratchet-review`'s `queue`) for the rest. A plugin could declare

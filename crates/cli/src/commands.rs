@@ -28,7 +28,9 @@ Core commands:
   evidence run --obligation O -- <cmd...>  run a command in a checkout of the proposal, sign the result
   evidence record --obligation O --result pass|fail|unable [--reason R]   sign a result found elsewhere
   status [<proposal>] [--json] [--all]     the kernel's decision, and what is missing
-  land <proposal> [--checkpoint]           report the block when open, and apply it through the domain
+  land <proposal> [--checkpoint] [--ff-only] [--no-check]   report the block when open, and apply it
+                                           through the domain; onto a moved head when its change doesn't overlap
+  check-landed [<block>] [-- <cmd...>]     run the commons' check on a landed tree, the head's by default; record it
   observe [<rev>]                          report the block for where the commons' revision is now
   checkpoint                               pin every commons' head with an empty charter block
   log [--all]                              the chain of blocks
@@ -40,12 +42,15 @@ Core commands:
   intake serve --source S --listen ADDR --secret-env VAR   receive signed pushes for a source
   serve [--listen ADDR|tailscale] [--peer ADDR]... [--work review=2,...]   the daemon: peers, sync, work
   serve status [--json] | serve stop       what the daemon is doing; stop it
+  signer serve [--config F] | signer status [--json] | signer stop
+                                           hold keys in a process of their own, each signing only what its policy allows
 
 Anything else runs a plugin: `ratchet <name> ...` starts ratchet-<name> (or [plugins] in ratchet.toml),
 or the plugin that declares the command, as `ratchet signal list` from ratchet-flow.
 
 Options before a plugin's name, anywhere for core commands: -C <dir>, --key <name|path>, --key-env <VAR>,
---push <remote>, --commons <name>. Plugins never see a key: the core signs what they draft.";
+--signer <socket|default> (or RATCHET_SIGNER), --push <remote>, --commons <name>. Plugins never see a key:
+the core signs what they draft.";
 
 const CORE: &[&str] = &[
     "help",
@@ -59,6 +64,7 @@ const CORE: &[&str] = &[
     "evidence",
     "status",
     "land",
+    "check-landed",
     "observe",
     "checkpoint",
     "log",
@@ -68,6 +74,7 @@ const CORE: &[&str] = &[
     "plugins",
     "intake",
     "serve",
+    "signer",
 ];
 
 pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
@@ -75,7 +82,14 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
     let mut lead: Vec<String> = Vec::new();
     let mut rest = raw.iter().peekable();
     while let Some(a) = rest.peek() {
-        let takes = ["-C", "--key", "--key-env", "--push", "--commons"];
+        let takes = [
+            "-C",
+            "--key",
+            "--key-env",
+            "--signer",
+            "--push",
+            "--commons",
+        ];
         if takes.contains(&a.as_str()) {
             lead.push((*a).clone());
             rest.next();
@@ -122,6 +136,7 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
         "evidence" => evidence(ctx, a),
         "status" => status(ctx, a),
         "land" => land(ctx, a),
+        "check-landed" => check_landed(ctx, a),
         "observe" => observe(ctx, a),
         "checkpoint" => checkpoint(ctx, a),
         "log" => log(ctx, a),
@@ -131,6 +146,7 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
         "plugins" => crate::scaffold::plugins(ctx, a),
         "intake" => crate::intake::run(ctx, a),
         "serve" => crate::serve::run(ctx, a),
+        "signer" => crate::signer::run(ctx, a),
         other => Err(Error::new(format!("no command `{other}`"))),
     }
 }
@@ -204,6 +220,7 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             let mut p = keys::Pick {
                 key: a.opt("key").map(str::to_string),
                 env: a.opt("key-env").map(str::to_string),
+                signer: a.opt("signer").map(str::to_string),
             };
             if a.has("name") {
                 p.key = Some(name);
@@ -271,6 +288,7 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
         let pick = keys::Pick {
             key: a.opt("key").map(str::to_string),
             env: a.opt("key-env").map(str::to_string),
+            signer: a.opt("signer").map(str::to_string),
         };
         let me = keys::load(&ctx.env, &pick)
             .ok()
@@ -644,7 +662,7 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 
 // ---- rulings
 
-pub(crate) const REASON: &str = "application/vnd.ratchet.reason.v1+text";
+pub(crate) use client::copies::REASON;
 
 fn reason(a: &Args) -> (Digest, Vec<u8>) {
     let text = a
@@ -1010,13 +1028,27 @@ fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     }
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
+    let checks = crate::onto::checks(&state, &chain, &commons);
+    let broken = crate::onto::broken(&checks);
     if let Some(given) = a.take() {
         let (id, _) = core.resolve(&state, &chain, &commons, &given)?;
-        let s = Summary::of(&state, &view, &chain, &commons, &id)?;
+        let s = crate::onto::summary(&core.toml, &state, &view, &chain, &commons, &id)?;
+        let checked = s
+            .landed
+            .as_ref()
+            .and_then(|(block, _)| crate::onto::of_block(&checks, block));
         return core.say(if as_json {
-            s.json().to_string()
+            let mut j = s.json();
+            if let Some(o) = j.as_object_mut() {
+                o.insert("checked".into(), json!(checked));
+            }
+            j.to_string()
         } else {
-            s.text()
+            let mut text = s.text();
+            if let Some(c) = checked {
+                text.push_str(&format!("\n  checked    {c}"));
+            }
+            text
         });
     }
     let head = chain
@@ -1025,22 +1057,27 @@ fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let mut lines = Vec::new();
     let mut all = Vec::new();
     for (id, _, _) in state.proposals(&commons) {
-        let s = Summary::of(&state, &view, &chain, &commons, &id)?;
+        let s = crate::onto::summary(&core.toml, &state, &view, &chain, &commons, &id)?;
         if (s.landed.is_some() || !s.based) && !a.has("all") {
             continue;
         }
         all.push(s.json());
+        let note = match (&s.onto, s.missing.first()) {
+            (_, Some(m)) => m.clone(),
+            (Some(client::summary::Onto::Lands), None) => "lands on the moved head".into(),
+            _ => String::new(),
+        };
         lines.push(format!(
             "{}  {:<6}  {:<8}  {}  {}",
             hex::short(&id),
             s.word(),
             s.author,
             s.revision.as_deref().map_or("?", short_rev),
-            s.missing.first().cloned().unwrap_or_default()
+            note
         ));
     }
     if as_json {
-        return core.say(json!({ "commons": commons, "height": head.height, "head": head.revision, "proposals": all }).to_string());
+        return core.say(json!({ "commons": commons, "height": head.height, "head": head.revision, "broken": broken, "proposals": all }).to_string());
     }
     core.say(format!(
         "`{commons}` at height {} ({})",
@@ -1049,6 +1086,9 @@ fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             .as_deref()
             .map_or_else(|| "genesis".to_string(), |c| short_rev(c).to_string())
     ))?;
+    if let Some(b) = broken {
+        core.say(format!("broken: {b}"))?;
+    }
     if lines.is_empty() {
         lines.push("no open proposals".into());
     }
@@ -1058,6 +1098,74 @@ fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     Ok(())
 }
 
+/// `check-landed [<block or revision>] [-- <cmd...>]`: runs the commons' check on a landed tree, the
+/// head's by default, and records what it found; fails when the check does, once it is recorded.
+fn check_landed(ctx: &mut Ctx, mut a: Args) -> Result<()> {
+    a.only(&[])?;
+    let mut core = Core::open(ctx, &a)?;
+    core.pull_for_push()?;
+    let commons = core.commons(&a);
+    let (name, argv) = if a.rest.is_empty() {
+        crate::onto::after_land_check(&core.toml, &commons)?.ok_or_else(|| {
+            Error::new(format!(
+                "`{commons}` names no check: set `check_after_land` in [commons.{commons}], or give one after `--`"
+            ))
+        })?
+    } else {
+        (a.rest.join(" "), a.rest.clone())
+    };
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    if !me.may("order", &commons) || state.is_share(&me.grant) {
+        return Err(Error::new(format!(
+            "`{}` may not order `{commons}`, so its check wouldn't be read",
+            me.label(&state)
+        )));
+    }
+    let (block, onto) = {
+        let view = state.view()?;
+        let chain = state.chain(&view, &commons)?;
+        let block = match a.take() {
+            None => chain.last().cloned(),
+            Some(given) => chain
+                .iter()
+                .rev()
+                .find(|b| {
+                    hex::digest(&b.id).starts_with(&given)
+                        || b.revision.as_deref().is_some_and(|r| r.starts_with(&given))
+                })
+                .cloned(),
+        }
+        .filter(|b| b.height > 0)
+        .ok_or_else(|| Error::new(format!("no landed block like that on `{commons}`")))?;
+        let onto = block
+            .report
+            .as_ref()
+            .and_then(|r| r.proposal)
+            .and_then(|p| state.proposal(&p))
+            .is_some_and(|(p, _)| {
+                chain
+                    .get(block.height - 1)
+                    .is_some_and(|below| below.manifest.root(Root::Full) != p.base)
+            });
+        (block, onto)
+    };
+    drop(state);
+    let revision = block
+        .revision
+        .clone()
+        .ok_or_else(|| Error::new("that block names no revision to check out"))?;
+    core.say(format!("checking {} with `{name}`", short_rev(&revision)))?;
+    let outcome = crate::onto::run(&mut core, &commons, &revision, &argv)?;
+    let to = core.target();
+    let id = crate::onto::record(&core, &me, &to, &commons, &block, &name, onto, outcome)?;
+    let line = crate::onto::said(&name, &block, outcome.0, &id);
+    if outcome.0 {
+        core.say(line)
+    } else {
+        Err(Error::new(line))
+    }
+}
 fn log(ctx: &mut Ctx, a: Args) -> Result<()> {
     a.only(&["all"])?;
     let mut core = Core::open(ctx, &a)?;
@@ -1180,8 +1288,18 @@ fn ctx_say(mut core: Core, line: String) -> Result<()> {
     core.say(line)
 }
 
+/// A landing, as planned on one state: the head it goes on, and for a head that moved since the
+/// proposal's base, the names its change sets and the root the landed tree must have.
+struct Plan {
+    head: Digest,
+    onto: Option<(String, Vec<Vec<u8>>, Digest)>,
+}
+
+/// How many times a landing plans again when another lands first.
+const LAND_TRIES: usize = 5;
+
 fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["local", "checkpoint"])?;
+    a.only(&["local", "checkpoint", "ff-only", "no-check"])?;
     let local = a.has("local");
     let checkpoint = a.has("checkpoint");
     let mut core = Core::open(ctx, &a)?;
@@ -1190,139 +1308,208 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     } else {
         Some(core.push.clone().unwrap_or_else(|| core.toml.remote()))
     };
+    let commons = core.commons(&a);
+    let ff_only = a.has("ff-only") || crate::onto::fast_forward_only(&core.toml, &commons);
+    let check = if a.has("no-check") {
+        None
+    } else {
+        crate::onto::after_land_check(&core.toml, &commons)?
+    };
+    let given = a.take().ok_or_else(|| Error::new("land which proposal?"))?;
     if let Some(r) = &remote {
         publish::pull(&core.store, r)?;
     }
-    let commons = core.commons(&a);
-    let given = a.take().ok_or_else(|| Error::new("land which proposal?"))?;
-    let state = core.load()?;
-    let me = core.me(&state)?;
-    if !me.may("order", &commons) {
-        return Err(Error::new(format!(
-            "`{}` may not order `{commons}`",
-            me.seat
-        )));
-    }
-    if checkpoint && (local || !me.may("order", "charter")) {
-        return Err(Error::new(
-            "--checkpoint needs `order charter`, and a push: a checkpoint made apart could fork the charter",
-        ));
-    }
-    let (p, revision) = {
-        let view = state.view()?;
-        let chain = state.chain(&view, &commons)?;
-        let (p, _) = core.resolve(&state, &chain, &commons, &given)?;
-        if state.landing(&view, &chain, &p).is_some() {
-            return Err(Error::new(format!("{} has landed already", hex::short(&p))));
-        }
-        let revision = core
-            .confirmed(&state, &chain, &commons, &p)
-            .ok_or_else(|| {
-                Error::new("no revision here has that proposal's tree: fetch it first")
-            })?;
-        (p, revision)
-    };
-    drop(state);
-    let also: Vec<Update> = match &remote {
-        Some(r) => {
-            let prep = core.domain(
-                &commons,
-                "prepare-landing",
-                json!({ "revision": revision, "remote": r }),
-            )?;
-            prep.get("updates")
-                .and_then(Json::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|u| {
-                            Some(Update {
-                                name: u.get("name")?.as_str()?.to_string(),
-                                to: u.get("to")?.as_str()?.to_string(),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    let to = Target {
-        remote: remote.clone(),
-        also,
-    };
     let before = core.snapshot();
-    let mut said = String::new();
-    let mut block_id = None;
-    publish::publish(&core.store, &me, &to, |state, signer| {
-        let view = state.view()?;
-        let chain = state.chain(&view, &commons)?;
-        let head = chain
-            .last()
-            .ok_or_else(|| Error::new("a chain has genesis"))?;
-        let (proposal, _) = state
-            .proposal(&p)
-            .ok_or_else(|| Error::new("the proposal is gone"))?;
-        if proposal.base != head.manifest.root(Root::Full) {
+    let mut landed_as = None;
+    for attempt in 0..LAND_TRIES {
+        // Another landing went first: what it made is on the remote.
+        if attempt > 0
+            && let Some(r) = &remote
+        {
+            publish::pull(&core.store, r)?;
+        }
+        let state = core.load()?;
+        let me = core.me(&state)?;
+        if !me.may("order", &commons) {
             return Err(Error::new(format!(
-                "`{commons}` has moved since {} was proposed: rebase, propose again, and land that",
-                hex::short(&p)
+                "`{}` may not order `{commons}`",
+                me.seat
             )));
         }
-        let height = head.height + 1;
-        let judged = view
-            .judge_made(&p, Some(height), &me.grant)
-            .ok_or_else(|| Error::new("the kernel can't judge it here"))?;
-        if !judged.open {
-            let s = Summary::of(state, &view, &chain, &commons, &p)?;
-            return Err(Error::new(format!(
-                "its decision is closed, so a block would be unmatched:\n{}",
-                s.text()
-            )));
-        }
-        let target = head
-            .manifest
-            .apply(&proposal.change)
-            .ok_or_else(|| Error::new("its change doesn't apply"))?;
-        let body = report_body(
-            &commons,
-            head,
-            &proposal.change,
-            &target,
-            Some(&revision),
-            Some(p),
-        );
-        let id = signer.sign("block", body, &[p])?;
-        let block = kernel::Report {
-            commons: commons.as_bytes().to_vec(),
-            height: u64::try_from(height).unwrap_or(u64::MAX),
-            prev: head.id,
-            change: Vec::new(),
-            root: target.root(Root::Full),
-            outside: Some(revision.as_bytes().to_vec()),
-            proposal: None,
-        }
-        .id();
-        block_id = Some(block);
-        said = format!(
-            "landed {} as block {} at height {height}",
-            hex::short(&p),
-            hex::short(&id)
-        );
-        if checkpoint {
-            let c = signer.sign(
-                "charter",
-                checkpoint_body(state, &view, &[(commons.clone(), block)])?,
-                &[],
-            )?;
-            said.push_str(&format!(
-                "; checkpoint {} pins it, so its status is final",
-                hex::short(&c)
+        if checkpoint && (local || !me.may("order", "charter")) {
+            return Err(Error::new(
+                "--checkpoint needs `order charter`, and a push: a checkpoint made apart could fork the charter",
             ));
         }
-        Ok(Vec::new())
-    })?;
-    core.say(said)?;
-    let applied = core.domain(&commons, "apply-landing", json!({ "revision": revision }))?;
+        let (p, revision, plan) = {
+            let view = state.view()?;
+            let chain = state.chain(&view, &commons)?;
+            let (p, _) = core.resolve(&state, &chain, &commons, &given)?;
+            if state.landing(&view, &chain, &p).is_some() {
+                return Err(Error::new(format!("{} has landed already", hex::short(&p))));
+            }
+            let revision = core
+                .confirmed(&state, &chain, &commons, &p)
+                .ok_or_else(|| {
+                    Error::new("no revision here has that proposal's tree: fetch it first")
+                })?;
+            let plan = plan_landing(&state, &view, &chain, &commons, &p, &me, ff_only)?;
+            (p, revision, plan)
+        };
+        drop(state);
+        // What the store moves with the block; onto a moved head, the domain makes the landing's
+        // revision first, and it must have exactly the tree the block says.
+        let (landing, also) = match (&plan.onto, &remote) {
+            (None, None) => (revision.clone(), Vec::new()),
+            (onto, r) => {
+                let mut params = json!({ "revision": revision, "proposal": hex::digest(&p) });
+                if let Some(o) = params.as_object_mut() {
+                    match r {
+                        Some(r) => o.insert("remote".into(), json!(r)),
+                        None => o.insert("local".into(), json!(true)),
+                    };
+                    if let Some((head_rev, names, _)) = onto {
+                        o.insert("onto".into(), json!(head_rev));
+                        let names: Vec<String> = names.iter().map(|n| hex::encode(n)).collect();
+                        o.insert("names".into(), json!(names));
+                    }
+                }
+                let prep = core.domain(&commons, "prepare-landing", params)?;
+                let landing = match onto {
+                    None => revision.clone(),
+                    Some((_, _, want)) => {
+                        let made = prep
+                            .get("revision")
+                            .and_then(Json::as_str)
+                            .ok_or_else(|| {
+                                Error::new(
+                                    "the domain made no revision for a landing onto the head",
+                                )
+                            })?
+                            .to_string();
+                        let root = core.root_of(&commons, &made)?.map(|(_, root, _)| root);
+                        if root != Some(*want) {
+                            return Err(Error::new(format!(
+                                "the domain's landing {} doesn't have the head's tree with exactly the proposal's change; nothing was landed",
+                                short_rev(&made)
+                            )));
+                        }
+                        made
+                    }
+                };
+                let also = prep
+                    .get("updates")
+                    .and_then(Json::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|u| {
+                                Some(Update {
+                                    name: u.get("name")?.as_str()?.to_string(),
+                                    to: u.get("to")?.as_str()?.to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (landing, if r.is_some() { also } else { Vec::new() })
+            }
+        };
+        let to = Target {
+            remote: remote.clone(),
+            also,
+        };
+        let mut said = String::new();
+        let mut made = None;
+        let mut moved = false;
+        core.publish(&me, &to, |state, signer| {
+            let view = state.view()?;
+            let chain = state.chain(&view, &commons)?;
+            let head = chain
+                .last()
+                .ok_or_else(|| Error::new("a chain has genesis"))?;
+            // Another landing went first: plan again on the head it made.
+            if head.id != plan.head {
+                moved = true;
+                return Ok(Vec::new());
+            }
+            moved = false;
+            let (proposal, _) = state
+                .proposal(&p)
+                .ok_or_else(|| Error::new("the proposal is gone"))?;
+            let height = head.height + 1;
+            let judged = view
+                .judge_made(&p, Some(height), &me.grant)
+                .ok_or_else(|| Error::new("the kernel can't judge it here"))?;
+            if !judged.open {
+                let s = Summary::of(state, &view, &chain, &commons, &p)?;
+                return Err(Error::new(format!(
+                    "its decision is closed, so a block would be unmatched:\n{}",
+                    s.text()
+                )));
+            }
+            let target = head
+                .manifest
+                .apply(&proposal.change)
+                .ok_or_else(|| Error::new("its change doesn't apply"))?;
+            let body = report_body(
+                &commons,
+                head,
+                &proposal.change,
+                &target,
+                Some(&landing),
+                Some(p),
+            );
+            let id = signer.sign("block", body, &[p])?;
+            let block = kernel::Report {
+                commons: commons.as_bytes().to_vec(),
+                height: u64::try_from(height).unwrap_or(u64::MAX),
+                prev: head.id,
+                change: Vec::new(),
+                root: target.root(Root::Full),
+                outside: Some(landing.as_bytes().to_vec()),
+                proposal: None,
+            }
+            .id();
+            made = Some(block);
+            said = format!(
+                "landed {} as block {} at height {height}{}",
+                hex::short(&p),
+                hex::short(&id),
+                if plan.onto.is_some() {
+                    format!(
+                        ", onto the moved head: {} with exactly its change",
+                        short_rev(&landing)
+                    )
+                } else {
+                    String::new()
+                }
+            );
+            if checkpoint {
+                let c = signer.sign(
+                    "charter",
+                    checkpoint_body(state, &view, &[(commons.clone(), block)])?,
+                    &[],
+                )?;
+                said.push_str(&format!(
+                    "; checkpoint {} pins it, so its status is final",
+                    hex::short(&c)
+                ));
+            }
+            Ok(Vec::new())
+        })?;
+        if moved {
+            continue;
+        }
+        core.say(said)?;
+        landed_as = Some((p, revision, landing, made, plan.onto.is_some(), me));
+        break;
+    }
+    let Some((p, revision, landing, block_id, onto, me)) = landed_as else {
+        return Err(Error::new(format!(
+            "`{commons}` kept moving under the landing ({LAND_TRIES} tries); nothing was landed. Try again"
+        )));
+    };
+    let applied = core.domain(&commons, "apply-landing", json!({ "revision": landing }))?;
     if let Some(text) = applied.get("said").and_then(Json::as_str) {
         let text = match &remote {
             Some(r) => format!("{text}, here and on {r}"),
@@ -1330,14 +1517,123 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         };
         core.say(text)?;
     }
+    // The tree a landing onto a moved head made was never tested as a whole: check it, if the commons
+    // names a check, and record what it found where everyone sees it.
+    if onto && let Some((name, argv)) = &check {
+        let block = {
+            let state = core.load()?;
+            let view = state.view()?;
+            let chain = state.chain(&view, &commons)?;
+            chain.into_iter().find(|b| Some(b.id) == block_id)
+        };
+        if let Some(block) = block {
+            core.say(format!(
+                "checking the landed tree with `{name}`: {}",
+                argv.join(" ")
+            ))?;
+            let outcome = crate::onto::run(&mut core, &commons, &landing, argv)?;
+            let to = Target {
+                remote: remote.clone(),
+                also: Vec::new(),
+            };
+            let id = crate::onto::record(&core, &me, &to, &commons, &block, name, true, outcome)?;
+            core.say(crate::onto::said(name, &block, outcome.0, &id))?;
+        }
+    }
     let landed = {
         let state = core.load()?;
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let s = Summary::of(&state, &view, &chain, &commons, &p)?;
-        json!({ "commons": commons, "proposal": s.json(), "block": block_id.as_ref().map(hex::digest), "revision": revision })
+        json!({
+            "commons": commons, "proposal": s.json(), "block": block_id.as_ref().map(hex::digest),
+            "revision": landing, "proposed": revision, "onto": onto,
+        })
     };
     core.fire(before, Some(landed), None)
+}
+
+/// Plans a landing on the head: onto the proposal's own base, or, unless the commons lands
+/// fast-forward only, onto a head that moved since, when no name its change sets moved there and its
+/// decision is open on the landed tree.
+fn plan_landing(
+    state: &State,
+    view: &kernel::View,
+    chain: &[BlockInfo],
+    commons: &str,
+    p: &Digest,
+    me: &Me,
+    ff_only: bool,
+) -> Result<Plan> {
+    let head = chain
+        .last()
+        .ok_or_else(|| Error::new("a chain has genesis"))?;
+    let (proposal, _) = state
+        .proposal(p)
+        .ok_or_else(|| Error::new("the proposal is gone"))?;
+    if proposal.base == head.manifest.root(Root::Full) {
+        return Ok(Plan {
+            head: head.id,
+            onto: None,
+        });
+    }
+    if ff_only {
+        return Err(Error::new(format!(
+            "`{commons}` has moved since {} was proposed, and lands fast-forward only here: rebase, propose again, and land that",
+            hex::short(p)
+        )));
+    }
+    let (base, _) = state.proposed(chain, proposal).ok_or_else(|| {
+        Error::new(format!(
+            "{}'s base is no longer on `{commons}`'s chain: propose it again from the head",
+            hex::short(p)
+        ))
+    })?;
+    let overlap = client::summary::overlap(&base.manifest, &head.manifest, &proposal.change);
+    if !overlap.is_empty() {
+        let mut names: Vec<String> = overlap.iter().take(20).cloned().collect();
+        if overlap.len() > 20 {
+            names.push(format!("and {} more", overlap.len() - 20));
+        }
+        return Err(Error::new(format!(
+            "`{commons}` has moved since {} was proposed, and what landed since changed {} of the names it changes: {}. \
+             Its author rebases onto the new head and proposes again",
+            hex::short(p),
+            overlap.len(),
+            names.join(", ")
+        )));
+    }
+    let target = head.manifest.apply(&proposal.change).ok_or_else(|| {
+        Error::new("its change doesn't apply to the head, though no name it sets moved")
+    })?;
+    let judged = view
+        .judge_made(p, Some(head.height + 1), &me.grant)
+        .ok_or_else(|| Error::new("the kernel can't judge it here"))?;
+    if !judged.open {
+        let s = Summary::of(state, view, chain, commons, p)?;
+        let why = match &s.onto {
+            Some(o) => o.text(commons),
+            None => "its decision is closed on the landed tree".into(),
+        };
+        return Err(Error::new(format!(
+            "`{commons}` has moved since {} was proposed; its change doesn't overlap, but a block landing it \
+             there would be unmatched: {why}",
+            hex::short(p)
+        )));
+    }
+    let head_rev = head.revision.clone().ok_or_else(|| {
+        Error::new(format!(
+            "`{commons}`'s head names no revision for its domain to land onto"
+        ))
+    })?;
+    Ok(Plan {
+        head: head.id,
+        onto: Some((
+            head_rev,
+            proposal.change.iter().map(|(n, _, _)| n.clone()).collect(),
+            target.root(Root::Full),
+        )),
+    })
 }
 
 fn observe(ctx: &mut Ctx, mut a: Args) -> Result<()> {

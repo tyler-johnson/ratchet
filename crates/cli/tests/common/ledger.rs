@@ -28,7 +28,7 @@ impl Chains {
             .iter()
             .map(|w| {
                 let key = || Key::parse(&w.key_text(), "bench").unwrap();
-                let me = client::sign::Me::find(&state, key()).unwrap();
+                let me = client::sign::Me::find(&state, Box::new(key())).unwrap();
                 let top = state
                     .events
                     .iter()
