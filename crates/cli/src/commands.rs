@@ -810,6 +810,8 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         "note",
         "reason",
         "if-missing",
+        "reads",
+        "reads-from",
     ])?;
     let sub = a
         .take()
@@ -854,6 +856,34 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
                 ))
             })?,
     };
+    let mut patterns: Vec<String> = a.all("reads").into_iter().map(str::to_string).collect();
+    if let Some(file) = a.opt("reads-from") {
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| Error::new(format!("can't read {file}: {e}")))?;
+        patterns.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string),
+        );
+    }
+    if patterns.is_empty()
+        && me.may(&format!("narrow/{kind}"), &commons)
+        && let Some(r) = core
+            .toml
+            .obligation
+            .get(&ob_name)
+            .and_then(|t| t.reads.clone())
+    {
+        patterns = r;
+    }
+    let reads = crate::core::reads_of(&patterns)?;
+    if !reads.is_empty() && !me.may(&format!("narrow/{kind}"), &commons) {
+        return Err(Error::new(format!(
+            "`{}` may not narrow `{kind}` evidence on `{commons}`: without `narrow/{kind}`, leave out --reads",
+            me.seat
+        )));
+    }
     if a.has("if-missing")
         && state.evidence_on(&p).iter().any(|(l, e)| {
             l.event.under == me.grant
@@ -867,7 +897,7 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             hex::short(&p)
         ));
     }
-    let (result, detail) = match sub.as_str() {
+    let (result, mut detail) = match sub.as_str() {
         "run" => {
             if a.rest.is_empty() {
                 return Err(Error::new("evidence run --obligation O -- <command...>"));
@@ -895,12 +925,18 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         }
         other => return Err(Error::new(format!("no `evidence {other}`: run or record"))),
     };
+    if !patterns.is_empty()
+        && let Some(o) = detail.as_object_mut()
+    {
+        o.insert("reads".into(), json!(patterns));
+    }
     drop(state);
     let before = core.snapshot();
     let words = ["pass", "fail", "unable"];
     let to = core.target();
     let ids = publish::publish(&core.store, &me, &to, |state, signer| {
-        let (body, kept) = evidence_body(state, &commons, &p, ob_id, result, &kind, &detail)?;
+        let (body, kept) =
+            evidence_body(state, &commons, &p, ob_id, result, &kind, &detail, &reads)?;
         signer.sign("evidence", body, &[p])?;
         Ok(kept)
     })?;

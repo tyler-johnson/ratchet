@@ -137,6 +137,9 @@ pub struct ObligationT {
     pub question: Option<String>,
     /// What CI runs for it. Not in genesis.
     pub command: Option<Command>,
+    /// What its command reads, as name patterns, for evidence a seat with `narrow/<kind>` gives: so a
+    /// pass carries to every version where those names are unchanged. Not in genesis.
+    pub reads: Option<Vec<String>>,
 }
 
 /// `[sync]`.
@@ -702,6 +705,10 @@ kinds = ["ci"]
 by = "ci"
 question = "The test suite passes on the proposed tree"
 command = ["cargo", "test"]
+# What the command reads. With `narrow/ci main` in CI's caps, its pass names only these, and carries to
+# every later tree, a rebase onto a moved main included, where they are unchanged. Leave it out, and a
+# pass counts only on the exact tree it ran on.
+# reads = ["src/*", "Cargo.toml", "Cargo.lock"]
 
 [sync]
 remote = "origin"

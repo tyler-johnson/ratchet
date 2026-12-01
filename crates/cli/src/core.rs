@@ -1078,6 +1078,7 @@ fn obligation_body(state: &State, me: &Me, draft: &Json) -> Result<Obliged> {
         apart: s("apart"),
         question: s("question"),
         command: None,
+        reads: None,
     };
     let (value, question) = t.value()?;
     let ob = kernel::Obligation::read(value.clone())
@@ -1211,8 +1212,25 @@ fn intent_body(
                     ));
                 }
             };
-            let detail = json!({ "recorded": s("result"), "note": s("note"), "reason": s("reason"), "revision": s("revision") });
-            evidence_body(state, commons, &p, ob.id, result, &kind, &detail)
+            let patterns: Vec<String> = draft
+                .get("reads")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let reads = reads_of(&patterns)?;
+            if !reads.is_empty() && !me.may(&format!("narrow/{kind}"), commons) {
+                return Err(Error::new(format!(
+                    "`{}` may not narrow `{kind}` evidence on `{commons}`",
+                    me.seat
+                )));
+            }
+            let detail = json!({ "recorded": s("result"), "note": s("note"), "reason": s("reason"), "revision": s("revision"), "reads": patterns });
+            evidence_body(state, commons, &p, ob.id, result, &kind, &detail, &reads)
         }
         "share" => {
             if !me.may_share {
@@ -1252,7 +1270,37 @@ fn intent_body(
     }
 }
 
-/// An evidence body: the conservative full slice of the proposed version (formats §8).
+/// What a run read, as name ranges, from name patterns (`src/*`, `README.md`, `a..b`): sorted, none
+/// twice. Empty when it names nothing: then evidence is judged by everything.
+pub(crate) fn reads_of(patterns: &[String]) -> Result<Vec<kernel::scope::Range>> {
+    let mut out: Vec<kernel::scope::Range> = Vec::new();
+    for p in patterns.iter().flat_map(|p| p.split(',')).map(str::trim) {
+        if p.is_empty() {
+            continue;
+        }
+        let (from, to) = client::rules::pattern(p)?;
+        let r = kernel::scope::Range::new(from, to)
+            .ok_or_else(|| Error::new(format!("`{p}` reads nothing")))?;
+        if r.is_all() {
+            return Ok(Vec::new());
+        }
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out.sort_by(|a, b| (a.from(), a.to()).cmp(&(b.from(), b.to())));
+    if out.len() > 256 {
+        return Err(Error::new(
+            "at most 256 ranges a piece of evidence: name directories rather than files",
+        ));
+    }
+    Ok(out)
+}
+
+/// An evidence body (formats §8): the full slice of the proposed version, or with `reads`, a slice of
+/// each range it read, which a grant of `narrow/<kind>` lets it be judged by, so it carries to every
+/// version where those ranges are the same.
+#[allow(clippy::too_many_arguments, reason = "one body, every field of it")]
 pub(crate) fn evidence_body(
     state: &State,
     commons: &str,
@@ -1261,6 +1309,7 @@ pub(crate) fn evidence_body(
     result: i64,
     kind: &str,
     detail: &Json,
+    reads: &[kernel::scope::Range],
 ) -> Result<(Value, client::constitution::Kept)> {
     let view = state.view()?;
     let chain = state.chain(&view, commons)?;
@@ -1270,13 +1319,28 @@ pub(crate) fn evidence_body(
     let (base, proposed) = state.proposed(&chain, proposal).ok_or_else(|| {
         Error::new("the proposal's base isn't on the chain: no version can be made")
     })?;
-    let slice = Value::Array(vec![
-        Value::Null,
-        Value::Bytes(Vec::new()),
-        Value::Null,
-        Value::Int(0),
-        proposed.root(Root::Full).value(),
-    ]);
+    let slices: Vec<Value> = if reads.is_empty() {
+        vec![Value::Array(vec![
+            Value::Null,
+            Value::Bytes(Vec::new()),
+            Value::Null,
+            Value::Int(0),
+            proposed.root(Root::Full).value(),
+        ])]
+    } else {
+        reads
+            .iter()
+            .map(|r| {
+                Value::Array(vec![
+                    Value::Null,
+                    Value::Bytes(r.from().to_vec()),
+                    r.to().map_or(Value::Null, |t| Value::Bytes(t.to_vec())),
+                    Value::Int(0),
+                    proposed.restrict(r).root(Root::Full).value(),
+                ])
+            })
+            .collect()
+    };
     let bytes = serde_json::to_vec(detail).map_err(|e| Error::new(e.to_string()))?;
     let dd = Digest::of(DETAIL, &bytes);
     let body = client::constitution::fields([
@@ -1287,7 +1351,7 @@ pub(crate) fn evidence_body(
             3,
             client::constitution::fields([(0, p.value()), (1, base.event.value())]),
         ),
-        (4, Value::Array(vec![slice])),
+        (4, Value::Array(slices)),
         (6, dd.value()),
     ]);
     Ok((body, vec![(dd, bytes)]))

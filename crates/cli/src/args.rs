@@ -73,6 +73,14 @@ impl Args {
             .map(String::as_str)
     }
 
+    /// Every value an option was given, in order.
+    pub(crate) fn all(&self, name: &str) -> Vec<&str> {
+        self.opts
+            .get(name)
+            .map(|v| v.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn has(&self, name: &str) -> bool {
         self.opts.contains_key(name)
     }

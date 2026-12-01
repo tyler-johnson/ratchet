@@ -149,8 +149,8 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `init --template`, `init [--new-nonce]` | Writes the default `ratchet.toml`; makes genesis and imports each commons through its domain |
 | `propose [<rev>] [--title T] [--if-missing]` | Proposes a revision against the commons' head, through its domain |
 | `approve`, `veto <p> [-m R]`, `waive <p> --obligation O`, `set-aside <event>` | Signs a ruling |
-| `evidence run --obligation O -- <cmd...>` | Runs a command in a checkout the domain makes, signs pass or fail |
-| `evidence record --obligation O --result R [--reason T]` | Signs a result found elsewhere; `unable` may give why |
+| `evidence run --obligation O [--reads P] -- <cmd...>` | Runs a command in a checkout the domain makes, signs pass or fail; `--reads` narrows it to what it read |
+| `evidence record --obligation O --result R [--reason T] [--reads P]` | Signs a result found elsewhere; `unable` may give why. `O` is a charter obligation's name or one an event added to that proposal, as `C1` |
 | `status [<p>] [--json] [--all]` | The kernel's decision and states, rulings, evidence, the grant, what is missing |
 | `land <p> [--checkpoint] [--local]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it |
 | `observe [<rev>]`, `checkpoint`, `log [--all]` | A block for where the commons is; a pin; the chain |
@@ -181,7 +181,11 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
 
 - **File keys** are person-signing at its lowest grade, K0 ([person-signing](../../docs/person-signing.md)). Agents'
   shares are the only shares made.
-- **Full-view slices.** Evidence names the whole proposed manifest (O3), so it counts only on exactly its tree.
+- **Full-view slices by default.** Evidence names the whole proposed manifest (O3), so it counts only on exactly its
+  tree. A seat holding `narrow/<kind>` can name what a run read instead, with `evidence run|record --reads <pattern>`
+  (repeatable, or `--reads-from <file>`, or `reads` in the obligation's table), and its evidence then carries to every
+  version where those names are unchanged: a rebase onto a moved `main`, or a revision that touched other files. How
+  honestly a run reports what it read is the team's; a fail that carried wrongly is cleared by a marked set-aside.
 - **State is rebuilt on start**, and every run re-describes the plugins it uses.
 - **No strength report, no verdicts, no charter amendments** beyond checkpoints; one line followed.
 - **Fast-forward only**: a proposal lands onto the block it was based on.
@@ -241,6 +245,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
+| `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
