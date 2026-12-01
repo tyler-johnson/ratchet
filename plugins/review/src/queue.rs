@@ -9,6 +9,7 @@
 //! | `respond` | A blocking finding open, or a check refuted or disputed | The author |
 //! | `evidence` | An obligation unmet whose kinds CI gives | CI |
 //! | `decide` | An obligation unmet that a person answers, or an approval missing | A member other than the author |
+//! | `respond`, `recheck`, `reply`, `mechanical` | The last `review.signals` naming the latest proposal lists items | The author |
 //! | `land` | The decision is open | Whoever lands it |
 //!
 //! A round's size comes from the delta since the last round: the names either proposal changes whose
@@ -153,6 +154,7 @@ pub fn run(p: &mut Plugin, as_json: bool) -> Result<Json> {
 /// `query`.
 pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
     let mut items: Vec<Json> = Vec::new();
+    let signals = events(p, "review.signals")?;
     // Intents whose agent hasn't proposed yet.
     let open = p
         .ask("proposals", json!({ "all": true }))?
@@ -201,7 +203,24 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
             .iter()
             .any(|r| s(r, "/body/proposal") == s(&latest, "/id"))
         {
-            let (size, since, delta) = size(p, &line, &latest)?;
+            let (mut size, since, delta) = size(p, &line, &latest)?;
+            // A proposal made by a mechanical round, applying suggested edits as they were, is
+            // checked for that alone, with no reviewers.
+            let before = line
+                .iter()
+                .rev()
+                .skip_while(|x| s(x, "/id") != s(&latest, "/id"))
+                .nth(1);
+            let mechanical = before.is_some_and(|b| {
+                signals
+                    .iter()
+                    .rev()
+                    .find(|e| s(e, "/body/proposal") == s(b, "/id"))
+                    .is_some_and(|e| s(e, "/body/action") == "mechanical")
+            });
+            if mechanical && size != "none" {
+                size = "mechanical".into();
+            }
             if size != "none" {
                 waits.push("review");
             }
@@ -254,8 +273,43 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
                     .collect()
             })
             .unwrap_or_default();
+        // Outside events since the last round: work for the author, never a ruling. Only the last
+        // signals event naming this proposal counts, so one with no items (a watermark a round left)
+        // answers those before it; a newer proposal leaves them behind.
+        let outside = signals
+            .iter()
+            .rev()
+            .find(|e| s(e, "/body/proposal") == s(&latest, "/id"))
+            .filter(|e| {
+                e.pointer("/body/items")
+                    .and_then(Json::as_array)
+                    .is_some_and(|a| !a.is_empty())
+            });
+        let mut asked: Option<&str> = None;
+        if let Some(e) = outside {
+            let short = s(e, "/short");
+            match s(e, "/body/action") {
+                "respond" => respond.push(format!("signals:{short}")),
+                a @ ("recheck" | "reply" | "mechanical") => asked = Some(a),
+                _ => {}
+            }
+            detail.insert(
+                "cause".into(),
+                e.pointer("/body/causes").cloned().unwrap_or(json!([])),
+            );
+            detail.insert(
+                "signals".into(),
+                e.pointer("/body/items").cloned().unwrap_or(json!([])),
+            );
+            detail.insert("signals_event".into(), json!(s(e, "/id")));
+            detail.insert("signals_source".into(), json!(s(e, "/body/source")));
+            detail.insert("signals_ref".into(), json!(s(e, "/body/ref")));
+        }
         if !respond.is_empty() {
             waits.push("respond");
+        }
+        if let Some(a) = asked {
+            waits.push(a);
         }
         if !ci.is_empty() {
             waits.push("evidence");
@@ -338,6 +392,7 @@ fn show(p: &mut Plugin, items: &[Json], as_json: bool) -> Result<()> {
                             .unwrap_or_default()
                     ),
                     "respond" => format!("respond ({})", list("respond")),
+                    "recheck" | "reply" | "mechanical" => format!("{w} ({})", list("signals")),
                     "evidence" => format!("evidence ({})", list("evidence")),
                     "decide" => {
                         let mut d = list("decide");
