@@ -28,8 +28,12 @@ pub struct Ev {
 
 /// An obligation, as a summary shows it.
 pub struct Ob {
-    /// Its name in the charter, or its short id.
+    /// Its name in the charter, or the name the event that added it gave, or its short id.
     pub name: String,
+    /// What it checks, in a line, for one an event added.
+    pub about: String,
+    /// Its id.
+    pub id: Digest,
     /// Its state.
     pub state: String,
     /// Whether a ruling changed it.
@@ -132,10 +136,18 @@ impl Summary {
         let evidence = state.evidence_on(id);
         if let Some(j) = &judgment {
             for (ob_id, judged) in &j.states {
-                let name = state
-                    .charter
-                    .obligation_name(ob_id)
-                    .map_or_else(|| hex::short(ob_id), str::to_string);
+                let added = state.added_name(ob_id);
+                let name = state.charter.obligation_name(ob_id).map_or_else(
+                    || {
+                        added
+                            .as_ref()
+                            .map(|(n, _)| n.clone())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| hex::short(ob_id))
+                    },
+                    str::to_string,
+                );
+                let about = added.map(|(_, a)| a).unwrap_or_default();
                 let st = judged.state.map_or("doesn't bind", St::name);
                 let marked = judged.state != judged.bare;
                 let mut evs: Vec<Ev> = Vec::new();
@@ -172,6 +184,8 @@ impl Summary {
                 }
                 obligations.push(Ob {
                     name,
+                    about,
+                    id: *ob_id,
                     state: st.to_string(),
                     marked,
                     evidence: evs,
@@ -494,9 +508,14 @@ impl Summary {
         }
         for o in &self.obligations {
             out.push(format!(
-                "  obligation {}: {}{}",
+                "  obligation {}: {}{}{}",
                 o.name,
                 o.state,
+                if o.about.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", o.about)
+                },
                 if o.marked {
                     " (marked: a ruling changed it)"
                 } else {
@@ -565,7 +584,7 @@ impl Summary {
                         })
                     })
                     .collect();
-                serde_json::json!({ "name": o.name, "state": o.state, "marked": o.marked, "evidence": evidence })
+                serde_json::json!({ "name": o.name, "id": hex::digest(&o.id), "about": o.about, "state": o.state, "marked": o.marked, "evidence": evidence })
             })
             .collect();
         let rulings: Vec<serde_json::Value> = self

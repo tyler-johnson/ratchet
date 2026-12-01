@@ -1,0 +1,399 @@
+//! Acceptance checks, frozen when an intent is marked ready.
+//!
+//! The person who refines an issue writes its checks before any code exists: one per criterion, each an
+//! observable pass or fail with how it is shown. `intent ready --checks <file>` signs one `criterion`
+//! event per check and names them in the intent, so they can't be edited or dropped afterwards: the
+//! examinee doesn't write the exam. Each criterion carries the obligation it becomes, read from
+//! `[flow.methods]` once, at that moment, so a later edit to `ratchet.toml` changes no frozen check.
+//!
+//! A criterion binds every proposal made under the intent's share as a kernel obligation, by an
+//! `obligation` event naming that proposal. Whoever holds `oblige` signs it: `intent bind`, or this
+//! plugin's `status-changed` hook on the first member's or CI's clone that sees the proposal. The
+//! kernel then needs evidence on each before the decision opens, and nothing removes one but a marked
+//! waiver.
+
+use client::plugin::Plugin;
+use client::{Error, Result};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
+
+/// The ways a check is shown, after NASA's four: a test, an analysis, an inspection, a demonstration.
+pub const METHODS: [&str; 4] = ["test", "analysis", "inspection", "demonstration"];
+
+/// The schema of a criterion.
+pub fn schema() -> Json {
+    json!({
+        "type": "object",
+        "required": ["issue", "id", "method", "statement", "obligation"],
+        "additionalProperties": false,
+        "properties": {
+            "issue": { "type": "string", "maxLength": 40 },
+            "id": { "type": "string", "minLength": 1, "maxLength": 16, "description": "as C1, unique in its intent" },
+            "method": { "enum": METHODS },
+            "statement": { "type": "string", "maxLength": 100, "description": "a digest of the check's text, as sha256:<hex>" },
+            "about": { "type": "string", "maxLength": 140, "description": "the check's first words, unless [flow] check_text = false" },
+            "command": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 400 }, "description": "what runs it, when the check names it" },
+            "obligation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kinds"],
+                "properties": {
+                    "names": { "type": "string", "maxLength": 200 },
+                    "kinds": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
+                    "by": { "type": "string", "maxLength": 64 },
+                    "apart": { "type": "string", "maxLength": 32 },
+                    "at_least": { "type": "integer", "minimum": 1, "maximum": 16 }
+                }
+            }
+        }
+    })
+}
+
+/// One check, as a checks file has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// Its id, as `C1`.
+    pub id: String,
+    /// test, analysis, inspection or demonstration.
+    pub method: String,
+    /// Its whole text.
+    pub text: String,
+    /// What runs it, if the check says: `` run: `cargo test login` ``.
+    pub command: Option<Vec<String>>,
+}
+
+/// The method a check's tag names: `(unit test)`, `(inspection)`, `(docs check)`.
+pub fn method_of(tag: &str) -> &'static str {
+    let t = tag.to_ascii_lowercase();
+    if t.contains("inspect")
+        || t.contains("screenshot")
+        || t.contains("manual")
+        || t.contains("look")
+    {
+        "inspection"
+    } else if t.contains("demo") || t.contains("for the user") {
+        "demonstration"
+    } else if t.contains("analysis")
+        || t.contains("review")
+        || t.contains("lint")
+        || t.contains("typecheck")
+        || t.contains("check")
+    {
+        "analysis"
+    } else {
+        "test"
+    }
+}
+
+/// Reads a checks file: a Markdown list whose items start with an id, bold or not, then an optional
+/// tag in parentheses: `- **C1** (unit test) Logging in on 2.3 works`. Lines that follow an item and
+/// aren't items themselves continue it; anything before the first item is a preamble and is skipped.
+/// An item may say what runs it with `` run: `<command>` ``.
+pub fn parse(text: &str) -> Result<Vec<Check>> {
+    let mut out: Vec<Check> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let item = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .map(str::trim_start);
+        let head = item.and_then(|rest| {
+            let bare = rest.trim_start_matches("**");
+            let id: String = bare
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.')
+                .collect();
+            let looks = id.len() >= 2
+                && id.len() <= 16
+                && id.starts_with(|c: char| c.is_ascii_uppercase())
+                && id.chars().any(|c| c.is_ascii_digit());
+            looks.then(|| {
+                let after = bare
+                    .get(id.len()..)
+                    .unwrap_or("")
+                    .trim_start_matches("**")
+                    .trim_start_matches([':', '.'])
+                    .trim_start();
+                (id, after.to_string())
+            })
+        });
+        match head {
+            Some((id, after)) => {
+                if out.iter().any(|c| c.id == id) {
+                    return Err(Error::new(format!("the checks name `{id}` twice")));
+                }
+                let (tag, rest) = match after.strip_prefix('(').and_then(|a| a.split_once(')')) {
+                    Some((tag, rest)) => (tag.to_string(), rest.trim_start().to_string()),
+                    None => (String::new(), after.clone()),
+                };
+                out.push(Check {
+                    id,
+                    method: method_of(&tag).to_string(),
+                    text: if tag.is_empty() {
+                        rest
+                    } else {
+                        format!("({tag}) {rest}")
+                    },
+                    command: None,
+                });
+            }
+            None => {
+                if let Some(last) = out.last_mut()
+                    && !line.trim().is_empty()
+                    && !line.trim_start().starts_with('#')
+                {
+                    last.text.push(' ');
+                    last.text.push_str(line.trim());
+                }
+            }
+        }
+    }
+    for c in &mut out {
+        c.command = command_in(&c.text);
+    }
+    if out.is_empty() {
+        return Err(Error::new(
+            "no checks found: write one list item per check, each starting with its id, as `- **C1** (unit test) ...`",
+        ));
+    }
+    if out.len() > 64 {
+        return Err(Error::new("at most 64 checks an intent"));
+    }
+    Ok(out)
+}
+
+/// `` run: `a b c` `` in a check's text, split at spaces.
+fn command_in(text: &str) -> Option<Vec<String>> {
+    let at = text.find("run: `")?;
+    let rest = text.get(at + 6..)?;
+    let end = rest.find('`')?;
+    let argv: Vec<String> = rest
+        .get(..end)?
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    (!argv.is_empty()).then_some(argv)
+}
+
+/// The obligation a method becomes, from `[flow.methods.<method>]`, else the default: a test or an
+/// analysis is CI's `ci` evidence; an inspection or a demonstration is a member's `inspection`
+/// evidence, from someone other than the author.
+pub fn obligation_for(config: &Json, method: &str) -> Json {
+    if let Some(t) = config.pointer(&format!("/methods/{method}"))
+        && t.is_object()
+    {
+        let mut o = serde_json::Map::new();
+        for k in ["names", "kinds", "by", "apart", "at_least"] {
+            if let Some(v) = t.get(k) {
+                o.insert(k.into(), v.clone());
+            }
+        }
+        if o.contains_key("kinds") {
+            return Json::Object(o);
+        }
+    }
+    match method {
+        "inspection" | "demonstration" => {
+            json!({ "kinds": ["inspection"], "by": "dev/*", "apart": "author" })
+        }
+        _ => json!({ "kinds": ["ci"], "by": "ci" }),
+    }
+}
+
+/// Drafts of the criteria for an intent, in order.
+pub fn drafts(config: &Json, issue: &str, checks: &[Check]) -> Vec<Json> {
+    let keep_text = config.get("check_text").and_then(Json::as_bool) != Some(false);
+    checks
+        .iter()
+        .map(|c| {
+            let mut body = json!({
+                "issue": issue,
+                "id": c.id,
+                "method": c.method,
+                "statement": client::hmac::content_digest(c.text.as_bytes()),
+                "obligation": obligation_for(config, &c.method),
+            });
+            if let Some(o) = body.as_object_mut() {
+                if keep_text {
+                    let about: String = c.text.chars().take(140).collect();
+                    o.insert("about".into(), json!(about));
+                }
+                if let Some(cmd) = &c.command {
+                    o.insert("command".into(), json!(cmd));
+                }
+            }
+            json!({ "kind": "criterion", "body": body })
+        })
+        .collect()
+}
+
+fn s<'a>(v: &'a Json, path: &str) -> &'a str {
+    v.pointer(path).and_then(Json::as_str).unwrap_or("")
+}
+
+fn events(p: &mut Plugin, kind: &str) -> Result<Vec<Json>> {
+    Ok(p.ask("events", json!({ "kind": kind, "trusted": true }))?
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// The intent a share works under, and its criteria: the criterion events it names, signed by the
+/// intent's own signer.
+pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>> {
+    let intents = events(p, "intent")?;
+    let Some(intent) = intents
+        .into_iter()
+        .rev()
+        .find(|e| s(e, "/body/share") == share)
+    else {
+        return Ok(None);
+    };
+    let named: Vec<String> = intent
+        .pointer("/body/checks")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let all = events(p, "criterion")?;
+    let by_id: BTreeMap<&str, &Json> = all.iter().map(|e| (s(e, "/id"), e)).collect();
+    let mut criteria = Vec::new();
+    for id in &named {
+        match by_id.get(id.as_str()) {
+            Some(e) if s(e, "/grant") == s(&intent, "/grant") => criteria.push((*e).clone()),
+            _ => {
+                return Err(Error::new(format!(
+                    "intent {} names a criterion {} its signer didn't sign",
+                    s(&intent, "/short"),
+                    id.get(2..12).unwrap_or(id)
+                )));
+            }
+        }
+    }
+    Ok(Some((intent, criteria)))
+}
+
+/// The question a criterion's obligation asks: which intent, which check, and the check's digest. The
+/// obligation's id is the digest of its definition, so each check gets its own.
+pub fn question(criterion: &Json) -> String {
+    format!(
+        "criterion {} {} {}",
+        s(criterion, "/body/issue"),
+        s(criterion, "/body/id"),
+        s(criterion, "/body/statement")
+    )
+}
+
+/// Drafts of the obligations that bind a proposal to its intent's criteria.
+pub fn binding(proposal: &str, criteria: &[Json]) -> Vec<Json> {
+    criteria
+        .iter()
+        .map(|c| {
+            let mut ob = c.pointer("/body/obligation").cloned().unwrap_or(json!({}));
+            if let Some(o) = ob.as_object_mut() {
+                o.insert("question".into(), json!(question(c)));
+                o.insert("keep_question".into(), json!(true));
+            }
+            json!({
+                "kind": "obligation",
+                "proposal": proposal,
+                "name": s(c, "/body/id"),
+                "about": s(c, "/body/about"),
+                "obligation": ob,
+            })
+        })
+        .collect()
+}
+
+/// Binds a proposal to its intent's criteria, if it works under an intent's share and the signer may.
+/// Returns how many were new.
+pub fn bind(p: &mut Plugin, summary: &Json, quiet: bool) -> Result<usize> {
+    let Some(share) = summary.get("share").and_then(Json::as_str) else {
+        if !quiet {
+            p.say(format!(
+                "{} works under no intent's share: nothing to bind",
+                s(summary, "/short")
+            ))?;
+        }
+        return Ok(0);
+    };
+    let Some((intent, criteria)) = of_share(p, share)? else {
+        return Ok(0);
+    };
+    if criteria.is_empty() {
+        return Ok(0);
+    }
+    let commons = s(summary, "/commons").to_string();
+    let may = p.ask("may", json!({ "action": "oblige", "commons": commons }))?;
+    if may.get("may").and_then(Json::as_bool) != Some(true) {
+        if !quiet {
+            return Err(Error::new(format!(
+                "`{}` doesn't hold `oblige {commons}`: a member or CI binds intent {}'s checks",
+                s(&may, "/seat"),
+                s(&intent, "/body/issue")
+            )));
+        }
+        return Ok(0);
+    }
+    let id = s(summary, "/id").to_string();
+    let made = p.sign(binding(&id, &criteria))?;
+    let new = made
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|r| r.get("skipped").and_then(Json::as_bool) == Some(false))
+                .count()
+        })
+        .unwrap_or(0);
+    if new > 0 || !quiet {
+        p.say(format!(
+            "flow: {} bound to intent {}'s {} check(s), {new} new",
+            s(summary, "/short"),
+            s(&intent, "/body/issue"),
+            criteria.len()
+        ))?;
+    }
+    Ok(new)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
+    use super::*;
+
+    #[test]
+    fn it_reads_a_checks_file() {
+        let text = "# Acceptance checks: ENG-9\n\nSurface: the unit tests.\n\n\
+            - **C1** (unit test) Logging in on 2.3 works, run: `cargo test login`\n\
+            - **C2** (inspection) The banner reads well\n  on a narrow window\n\
+            - C3: The old flow is unchanged\n";
+        let checks = parse(text).unwrap();
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0].id, "C1");
+        assert_eq!(checks[0].method, "test");
+        assert_eq!(
+            checks[0].command,
+            Some(vec!["cargo".into(), "test".into(), "login".into()])
+        );
+        assert_eq!(checks[1].method, "inspection");
+        assert!(checks[1].text.ends_with("on a narrow window"));
+        assert_eq!(checks[2].id, "C3");
+        assert_eq!(checks[2].text, "The old flow is unchanged");
+        assert!(parse("- **C1** a\n- **C1** b").is_err());
+        assert!(parse("no list here").is_err());
+    }
+
+    #[test]
+    fn methods_become_obligations() {
+        assert_eq!(obligation_for(&json!({}), "test")["by"], "ci");
+        assert_eq!(obligation_for(&json!({}), "inspection")["apart"], "author");
+        let cfg = json!({ "methods": { "test": { "kinds": ["e2e"], "by": "ci/*" } } });
+        assert_eq!(obligation_for(&cfg, "test")["kinds"][0], "e2e");
+        assert_eq!(method_of("docs check"), "analysis");
+        assert_eq!(method_of("E2E spec"), "test");
+    }
+}

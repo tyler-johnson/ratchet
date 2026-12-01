@@ -87,7 +87,7 @@ kind name would corrupt each other's readers, so names have owners:
 | `<plugin>` or `<plugin>.<name>` | The plugin of that name: `linear.link` by `ratchet-linear` |
 | `signal`, `problem`, `intent`, `criterion`, `target`, `finding`, `round` | A plugin with the `process` role: the process layer of [building on](building-on.md) |
 | `x-<org>.<name>` | A team's own plugin, for private kinds: `x-acme.feedback` |
-| `ratchet.<name>` | The core only: `ratchet.revision` records a proposal's revision in its domain |
+| `ratchet.<name>` | The core only: `ratchet.revision` records a proposal's revision in its domain, `ratchet.name` names an obligation an event added |
 | A kernel kind (`proposal`, `evidence`, `share`, ...) | Nobody |
 
 The core refuses a plugin that defines a kind outside these, and a draft of a kind two installed plugins define.
@@ -104,9 +104,13 @@ A plugin never signs. To make an event it returns a draft, in `done` or by the `
 
 `refs` are events the new one must reach; the core puts them in its `seen`. `dedupe` names body fields: if the
 signer already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body
-may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Two
+may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Three
 drafts name kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`,
-`proposal`, `note`, `reason`) and `share` (`key`, `caps`, `max_events`).
+`proposal`, `note`, `reason`), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
+and `obligation`: `names`, `kinds`, `by`, `apart`, `at_least`, `question`, `keep_question`, as an `[obligation.*]`
+table has them). An `obligation` draft needs `oblige` over its whole region; the core skips one whose definition the
+proposal already has, and signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can
+call it by its name. A name counts only from the grant that added that definition.
 
 Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
 
@@ -137,6 +141,7 @@ it is no sandbox. Install plugins you would run yourself.
 | `sign` | Section 5, now: one result per draft, `{ id, skipped }` |
 | `kv-get`, `kv-set` | A plugin's own small state in this clone, never synced: a source's cursor |
 | `resolve-signal` | Asks a signal's source to report it addressed (section 9) |
+| `may` | Whether the signer holds `action` on `commons` over every name, or over the `names` given: so a hook drafts only what its signer can sign |
 
 Plugins read state only this way, or by `ratchet status --json`; never by reading the store.
 
@@ -249,15 +254,27 @@ landing. Each step names who signs.
    Repeated feedback gathers on one issue. Off by default.
 2. **A person refines it.** In Linear: the description, the acceptance criteria, the priority: value and taste. Linear
    is context; nothing there is signed.
-3. **The intent is marked ready, and the agent granted the work.** A member whose seat holds `refine main` runs
-   `ratchet intent ready ENG-9 --agent <agent's public key> --names "src/*" --events 20`. `ratchet-flow` asks Linear,
+3. **The intent is marked ready, its checks frozen, and the agent granted the work.** A member whose seat holds
+   `refine main` runs `ratchet intent ready ENG-9 --agent <agent's public key> --names "src/*" --events 20
+   --checks checks.md`. `ratchet-flow` asks Linear,
    through the core, for the issue, and drafts two events: a **share** for the agent's key holding only
    `propose main src/*` and ending after 20 events, and an **intent** naming the issue, the linked signals, a digest of
    the criteria and the share. The member's key signs both. The kernel enforces the gate: with no refined intent there
    is no share, and an agent's key that holds no grant can't propose anything. Endings by attested time wait for O11;
    until then a grant ends after its events.
+
+   With `--checks`, each check in the file (a Markdown list item that starts with its id, as
+   `- **C1** (unit test) ...`, optionally ending `` run: `<command>` ``) becomes a **criterion**, signed by the same
+   member and named in the intent: its method (test, analysis, inspection or demonstration, from the tag), a digest of
+   its text and its first 140 characters, the command if it names one, and the obligation it becomes, read once from
+   `[flow.methods]`. The agent can add nothing to them and drop nothing: the examinee doesn't write the exam.
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
-   its names before signing, and links the proposal to its revision. Its summary names the share and the member whose
+   its names before signing, and links the proposal to its revision. The first clone with `oblige main` that sees the
+   proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
+   `status-changed` hook, or `ratchet intent bind`), and every revision the agent proposes is bound again. By
+   default a test is CI's `ci` evidence and an inspection a member's `inspection` evidence apart from the author:
+   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result, and a
+   member records what they saw with `ratchet evidence record --obligation C2 --result pass`. Its summary names the share and the member whose
    voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
 5. **Review.** Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
    ([counting](counting.md), [foundations](foundations.md) §3: "A seat is one voice, however many keys share it"), so
@@ -288,6 +305,14 @@ feedback --lang python --role source`, then:
    `[plugins] <name> = ["python", "<path>"]`, and your section, as `[feedback] api = "..."`.
 
 ## 14. Open questions
+
+- **Obligations on a share.** An intent's checks bind a proposal only once some clone with `oblige` signs the
+  binding, so there is a window after the agent proposes in which the proposal has fewer obligations than its intent
+  froze. Approving members' clones bind on sync, and the binding can only close, but a kernel rule that a share's
+  proposals carry the share's obligations would close the window (gap 17 in [the trial's README](../crates/cli/README.md)).
+- **Who runs a check's command.** `intent check` runs commands a refining member wrote, on the proposal's code, with
+  the signer's environment minus its keys. On GitHub that belongs in the unprivileged test workflow, whose conclusion
+  the guarded one signs, as `ratchet-github` does for `tests`; per check, that split isn't built yet.
 
 - **Where signals live.** Signals belong to no commons here: they are events the kernel keeps and judges nothing by. A
   `signals` commons, or a charter entry for each source, would let the constitution itself say who may emit them,

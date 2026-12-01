@@ -17,6 +17,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// around it. The kernel keeps it and gives it no effect (formats §3).
 pub const REVISION: &str = "ratchet.revision";
 
+/// The core's own kind that names an obligation an `obligation` event added, for people: `obligation`
+/// (its id), `name` and `about`. It counts only from the grant that signed an `obligation` event with
+/// that definition, so nobody else can rename a check.
+pub const NAME: &str = "ratchet.name";
+
+/// An obligation an `obligation` event added to a proposal.
+pub struct Added {
+    /// The `obligation` event.
+    pub event: Digest,
+    /// The grant that signed it.
+    pub grant: Digest,
+    /// Its definition.
+    pub obligation: kernel::Obligation,
+}
+
 /// One event, as read.
 pub struct Loaded {
     /// Its id.
@@ -470,6 +485,86 @@ impl State {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Obligations `obligation` events added to a proposal, in admission order, one per definition.
+    pub fn added_on(&self, p: &Digest) -> Vec<Added> {
+        let mut out: Vec<Added> = Vec::new();
+        for l in &self.events {
+            if let Body::Obligation {
+                proposal: Some(on),
+                obligation,
+            } = &l.event.body
+                && on == p
+                && !out.iter().any(|a| a.obligation.id == obligation.id)
+            {
+                out.push(Added {
+                    event: l.id,
+                    grant: l.event.under,
+                    obligation: obligation.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The name and about line a `ratchet.name` event gives an obligation, from a grant that added that
+    /// definition by an `obligation` event.
+    pub fn added_name(&self, ob: &Digest) -> Option<(String, String)> {
+        let want = hex::digest(ob);
+        let adders: BTreeSet<Digest> = self
+            .events
+            .iter()
+            .filter_map(|l| match &l.event.body {
+                Body::Obligation { obligation, .. } if obligation.id == *ob => Some(l.event.under),
+                _ => None,
+            })
+            .collect();
+        self.domain(NAME).into_iter().find_map(|(l, b)| {
+            (adders.contains(&l.event.under)
+                && b.get("obligation").and_then(Json::as_str) == Some(want.as_str()))
+            .then(|| {
+                (
+                    b.get("name")
+                        .and_then(Json::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    b.get("about")
+                        .and_then(Json::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+        })
+    }
+
+    /// An obligation on a proposal by name: the charter's first, then one an event added to it, by its
+    /// `ratchet.name` or by the start of its id.
+    pub fn obligation_on(&self, p: Option<&Digest>, name: &str) -> Option<kernel::Obligation> {
+        if let Some((_, o)) = self.charter.obligations.iter().find(|(n, _)| n == name) {
+            return Some(o.clone());
+        }
+        let lower = name.to_ascii_lowercase();
+        if let Some(p) = p {
+            let added = self.added_on(p);
+            if let Some(a) = added.iter().find(|a| {
+                self.added_name(&a.obligation.id)
+                    .is_some_and(|(n, _)| n == name)
+            }) {
+                return Some(a.obligation.clone());
+            }
+            if let Some(a) = added
+                .iter()
+                .find(|a| lower.len() >= 6 && hex::hash_part(&a.obligation.id).starts_with(&lower))
+            {
+                return Some(a.obligation.clone());
+            }
+        }
+        self.charter
+            .obligations
+            .iter()
+            .find(|(_, o)| !lower.is_empty() && hex::hash_part(&o.id).starts_with(&lower))
+            .map(|(_, o)| o.clone())
     }
 
     /// Resolves a proposal by its id, short or full.

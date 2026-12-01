@@ -721,17 +721,18 @@ fn rule(ctx: &mut Ctx, mut a: Args, action: &str) -> Result<()> {
     Ok(())
 }
 
-fn obligation_id(state: &State, name: &str) -> Result<Digest> {
-    if let Some(o) = state.charter.obligation(name) {
-        return Ok(o.id);
-    }
-    state
-        .charter
-        .obligations
-        .iter()
-        .find(|(_, o)| hex::hash_part(&o.id).starts_with(&name.to_ascii_lowercase()))
-        .map(|(_, o)| o.id)
-        .ok_or_else(|| Error::new(format!("no obligation `{name}` in the charter")))
+/// An obligation on a proposal by name: the charter's, or one an `obligation` event added to it.
+fn obligation_on(state: &State, p: Option<&Digest>, name: &str) -> Result<kernel::Obligation> {
+    state.obligation_on(p, name).ok_or_else(|| {
+        Error::new(format!(
+            "no obligation `{name}` in the charter{}",
+            if p.is_some() {
+                " or added to that proposal"
+            } else {
+                ""
+            }
+        ))
+    })
 }
 
 fn waive(ctx: &mut Ctx, mut a: Args) -> Result<()> {
@@ -739,11 +740,13 @@ fn waive(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let (mut core, p, commons) = here(ctx, &mut a, "waive")?;
     let state = core.load()?;
     let me = core.me(&state)?;
-    let ob = obligation_id(
+    let ob = obligation_on(
         &state,
+        Some(&p),
         a.opt("obligation")
             .ok_or_else(|| Error::new("--obligation"))?,
-    )?;
+    )?
+    .id;
     if !me.may("rule/waive", &commons) {
         return Err(Error::new(format!(
             "`{}` may not waive on `{commons}`",
@@ -820,28 +823,6 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         .opt("obligation")
         .ok_or_else(|| Error::new("--obligation <name>"))?
         .to_string();
-    let ob_id = obligation_id(&state, &ob_name)?;
-    let ob = state
-        .charter
-        .obligations
-        .iter()
-        .find(|(_, o)| o.id == ob_id)
-        .map(|(_, o)| o.clone())
-        .ok_or_else(|| Error::new("no such obligation"))?;
-    let kind = match a.opt("kind") {
-        Some(k) => k.to_string(),
-        None => ob
-            .kinds
-            .iter()
-            .map(|k| String::from_utf8_lossy(k).into_owned())
-            .find(|k| me.may(&format!("evidence/{k}"), &commons))
-            .ok_or_else(|| {
-                Error::new(format!(
-                    "`{}` may give none of the evidence kinds `{ob_name}` takes",
-                    me.seat
-                ))
-            })?,
-    };
     let given = a
         .opt("proposal")
         .map(str::to_string)
@@ -856,6 +837,22 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             None => core.confirmed(&state, &chain, &commons, &p),
         };
         (p, revision)
+    };
+    let ob = obligation_on(&state, Some(&p), &ob_name)?;
+    let ob_id = ob.id;
+    let kind = match a.opt("kind") {
+        Some(k) => k.to_string(),
+        None => ob
+            .kinds
+            .iter()
+            .map(|k| String::from_utf8_lossy(k).into_owned())
+            .find(|k| me.may(&format!("evidence/{k}"), &commons))
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "`{}` may give none of the evidence kinds `{ob_name}` takes",
+                    me.seat
+                ))
+            })?,
     };
     if a.has("if-missing")
         && state.evidence_on(&p).iter().any(|(l, e)| {
@@ -1506,6 +1503,10 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
                 "remote": remote, "before": before_n, "after": after_n, "pushed": pushed, "sent": sent,
                 "received": after_n != before_n,
             });
+            // What hooks sign after a sync goes where the sync went, as bindings of new proposals.
+            if pushed && core.push.is_none() {
+                core.push = Some(remote.clone());
+            }
             core.fire(before, None, Some(synced))
         }
     }

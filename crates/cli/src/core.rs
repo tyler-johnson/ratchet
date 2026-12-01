@@ -410,6 +410,33 @@ impl<'a> Core<'a> {
                 Ok(Json::Bool(true))
             }
             "resolve-signal" => self.resolve_signal(params),
+            "may" => {
+                // Whether the signer holds an action on a commons, over every name or the ones given:
+                // so a hook drafts only what its signer can sign.
+                let state = self.load()?;
+                let Ok(me) = self.signer(&state, signing) else {
+                    return Ok(json!({ "may": false }));
+                };
+                let action = params.get("action").and_then(Json::as_str).unwrap_or("");
+                let names: Vec<Vec<u8>> = params
+                    .get("names")
+                    .and_then(Json::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Json::as_str)
+                            .map(|n| n.as_bytes().to_vec())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let may = if names.is_empty() {
+                    me.caps
+                        .iter()
+                        .any(|c| c.holds(action, &commons) && c.names.is_all())
+                } else {
+                    me.may_all(action, &commons, &names)
+                };
+                Ok(json!({ "may": may, "seat": me.seat, "share": state.is_share(&me.grant) }))
+            }
             other => Err(Error::new(format!("the core has no `{other}` for plugins"))),
         }
     }
@@ -671,6 +698,15 @@ impl<'a> Core<'a> {
                 .to_string();
             let refuse =
                 |why: String| Error::new(format!("refused `{plugin}`'s draft of `{kind}`: {why}"));
+            if kind == "obligation" {
+                if source.is_some() {
+                    return Err(refuse(
+                        "a source signs only the kinds its section lists".into(),
+                    ));
+                }
+                plan.push(Planned::Oblige(draft.clone()));
+                continue;
+            }
             if kind == "evidence" || kind == "share" {
                 if source.is_some() {
                     return Err(refuse(
@@ -753,6 +789,19 @@ impl<'a> Core<'a> {
                 let shown: String = body.to_string().chars().take(400).collect();
                 self.say(format!("signing {kind} for `{plugin}` as {label}: {shown}"))?;
             }
+            if let Planned::Oblige(draft) = p {
+                let shown: String = draft
+                    .get("obligation")
+                    .map(Json::to_string)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(400)
+                    .collect();
+                self.say(format!(
+                    "signing obligation {} for `{plugin}` as {label}: {shown}",
+                    draft.get("name").and_then(Json::as_str).unwrap_or("")
+                ))?;
+            }
         }
         let mut results: Vec<Json> = Vec::new();
         let to = self.target();
@@ -775,6 +824,27 @@ impl<'a> Core<'a> {
                         let id = signer.sign(kind, json::to_cbor(&body)?, &also)?;
                         made.push(id);
                         results.push(json!({ "id": hex::digest(&id), "skipped": false }));
+                    }
+                    Planned::Oblige(draft) => {
+                        let draft = substitute(draft, &id_of);
+                        let o = obligation_body(state, &me, &draft)?;
+                        if let Some(a) = state
+                            .added_on(&o.proposal)
+                            .into_iter()
+                            .find(|a| a.obligation.id == o.id)
+                        {
+                            made.push(a.event);
+                            results.push(json!({ "id": hex::digest(&a.event), "skipped": true, "obligation": hex::digest(&o.id) }));
+                            continue;
+                        }
+                        kept.extend(o.question);
+                        let id = signer.sign("obligation", o.body, &[o.proposal])?;
+                        if let Some(name) = &o.name {
+                            let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about });
+                            signer.sign(state::NAME, json::to_cbor(&named)?, &[id])?;
+                        }
+                        made.push(id);
+                        results.push(json!({ "id": hex::digest(&id), "skipped": false, "obligation": hex::digest(&o.id) }));
                     }
                     Planned::Intent(kind, draft) => {
                         let draft = substitute(draft, &id_of);
@@ -957,6 +1027,96 @@ enum Planned {
     Intent(String, Json),
     /// Already there, by its dedupe key.
     Have(Digest),
+    /// An obligation on one proposal, and its name: built by the core.
+    Oblige(Json),
+}
+
+/// An `obligation` event's body, built from a draft.
+struct Obliged {
+    body: Value,
+    id: Digest,
+    proposal: Digest,
+    question: client::constitution::Kept,
+    name: Option<String>,
+    about: String,
+}
+
+/// Builds an `obligation` event from a draft: `proposal` (full id), `name` and `about` for people, and
+/// `obligation`, as an `[obligation.*]` table has it but without `commons` (the proposal's) or
+/// `command`. Its `question` is kept by digest; its text only with `keep_question`. The signer must
+/// hold `oblige` over the whole region, as the kernel checks.
+fn obligation_body(state: &State, me: &Me, draft: &Json) -> Result<Obliged> {
+    let p = draft
+        .get("proposal")
+        .and_then(Json::as_str)
+        .and_then(hex::parse_digest)
+        .ok_or_else(|| Error::new("an obligation draft names its proposal by full id"))?;
+    let (proposal, _) = state
+        .proposal(&p)
+        .ok_or_else(|| Error::new("an obligation draft names no proposal here"))?;
+    let commons = String::from_utf8_lossy(&proposal.commons).into_owned();
+    let def = draft
+        .get("obligation")
+        .cloned()
+        .ok_or_else(|| Error::new("an obligation draft has its definition in `obligation`"))?;
+    let s = |k: &str| def.get(k).and_then(Json::as_str).map(str::to_string);
+    let t = client::constitution::ObligationT {
+        commons: commons.clone(),
+        names: s("names"),
+        kinds: def
+            .get("kinds")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        by: s("by"),
+        at_least: def.get("at_least").and_then(Json::as_i64),
+        apart: s("apart"),
+        question: s("question"),
+        command: None,
+    };
+    let (value, question) = t.value()?;
+    let ob = kernel::Obligation::read(value.clone())
+        .ok_or_else(|| Error::new("an obligation draft breaks formats §8"))?;
+    if !me
+        .caps
+        .iter()
+        .any(|c| c.holds("oblige", &commons) && c.names.covers(&ob.region.names))
+    {
+        return Err(Error::new(format!(
+            "`{}` doesn't hold `oblige` on `{commons}` over the obligation's names",
+            me.seat
+        )));
+    }
+    let keep = def.get("keep_question").and_then(Json::as_bool) == Some(true);
+    let name = draft
+        .get("name")
+        .and_then(Json::as_str)
+        .filter(|n| !n.is_empty())
+        .map(|n| n.chars().take(40).collect());
+    let about: String = draft
+        .get("about")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(140)
+        .collect();
+    Ok(Obliged {
+        body: client::constitution::fields([(0, p.value()), (1, value)]),
+        id: ob.id,
+        proposal: p,
+        question: if keep {
+            question.into_iter().collect()
+        } else {
+            Vec::new()
+        },
+        name,
+        about,
+    })
 }
 
 /// Replaces `"$draft:N"` strings with the ids `id_of` gives.
@@ -1023,10 +1183,9 @@ fn intent_body(
         "evidence" => {
             let ob_name = s("obligation")
                 .ok_or_else(|| Error::new("an evidence draft names its obligation"))?;
+            let on = s("proposal").and_then(hex::parse_digest);
             let ob = state
-                .charter
-                .obligation(ob_name)
-                .cloned()
+                .obligation_on(on.as_ref(), ob_name)
                 .ok_or_else(|| Error::new(format!("no obligation `{ob_name}`")))?;
             let kind = ob
                 .kinds

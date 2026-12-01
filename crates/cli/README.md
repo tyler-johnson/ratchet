@@ -60,8 +60,9 @@ ratchet init --template         # the default, with your key in the first seat a
 
 Put each member's and CI's public key in it and commit it. The default for a code repository:
 
-- seats `dev/a` and `dev/b` that may propose, approve, veto, waive, set aside, order `main`, `refine` intents, share
-  with agents (`may_share = true`), and act on the charter; and `ci`, which gives `ci` evidence and reports blocks;
+- seats `dev/a` and `dev/b` that may propose, approve, veto, waive, set aside, order `main`, `refine` intents, add
+  obligations (`oblige`), record `inspection` evidence, share with agents (`may_share = true`), and act on the charter;
+  and `ci`, which gives `ci` evidence, adds obligations and reports blocks;
 - `[commons.main] domain = "git"`, `branch = "main"`, rule
   `all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]`: every obligation met, an approval from a member
   other than the author, no member's veto;
@@ -131,7 +132,11 @@ ratchet intent ready ENG-9 --agent <agent key> --names "src/*" --events 20
 ```
 
 `intent ready`, by a member holding `refine`, signs an intent and a share for the agent's key holding only `propose`
-on those names, ending after that many events. The agent then runs `ratchet propose` with its own key: with no intent
+on those names, ending after that many events. With `--checks checks.md` it also freezes the acceptance checks: one
+`criterion` per list item, each becoming an obligation on every proposal the agent makes under that share, bound by
+the first clone with `oblige` that sees it (or `ratchet intent bind`). `ratchet intent check` runs the checks that
+name a command and signs CI's result; a member other than the author records an inspection with `ratchet evidence
+record --obligation C2 --result pass`. The agent then runs `ratchet propose` with its own key: with no intent
 there is no grant, and a change outside its names is refused. Its proposals are the granting member's voice, so that
 member's approval doesn't count and another's does. On a landing, the issue moves to Done and the signal's source
 hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole flow.
@@ -212,6 +217,9 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     allowlist and schema; a capability action for unknown kinds would let the constitution say it.
 16. **Signals belong to no commons.** They are events nothing is judged by; whether a `signals` commons should hold
     them, with its own rule, is open.
+17. **A share can't carry obligations.** An intent's frozen checks reach the agent's proposals only by `obligation`
+    events someone with `oblige` signs after each proposal exists, so a proposal is briefly bound to less than its
+    intent froze. Obligations a share's proposals must carry, checked by the kernel, would close it.
 
 ## Tests
 
@@ -233,6 +241,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
+| `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
 | `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows |

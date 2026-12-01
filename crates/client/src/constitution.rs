@@ -18,7 +18,8 @@ pub const QUESTION: &str = "application/vnd.ratchet.question.v1+text";
 
 /// Content kept by digest: `(digest, bytes)`.
 pub type Kept = Vec<(Digest, Vec<u8>)>;
-type One = Option<(Digest, Vec<u8>)>;
+/// Content kept by one digest, if any.
+pub type One = Option<(Digest, Vec<u8>)>;
 
 /// The whole file. Sections the core doesn't read belong to plugins.
 #[derive(Deserialize, Default, Clone)]
@@ -319,7 +320,8 @@ impl Toml {
 }
 
 impl ObligationT {
-    fn value(&self) -> Result<(Value, One)> {
+    /// Its definition as formats §8 writes it, and its question's text by digest, if it has one.
+    pub fn value(&self) -> Result<(Value, One)> {
         let (from, to) = rules::pattern(self.names.as_deref().unwrap_or("*"))?;
         let mut kinds: Vec<Vec<u8>> = self.kinds.iter().map(|k| k.as_bytes().to_vec()).collect();
         kinds.sort();
@@ -642,14 +644,17 @@ nonce = "@NONCE@"
 # A seat is one voice. `key` is its holder's public key, from `ratchet key new`.
 # A capability is "action commons [names]": `rule/*` is every ruling, `*` every commons.
 # `refine main` lets a member mark an intent ready and grant an agent the work; `may_share`
-# lets them make that grant.
+# lets them make that grant. `oblige main` lets a member or CI add an obligation to a proposal,
+# as binding an intent's frozen checks to the agent's proposals: an obligation can only close.
+# `evidence/inspection main` lets a member record what they saw, for a check shown by inspection.
 [[seat]]
 name = "dev/a"
 key = "@ME@"
 may_share = true
 caps = [
   "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
-  "refine main", "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
+  "refine main", "oblige main", "evidence/inspection main",
+  "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
 [[seat]]
@@ -658,15 +663,17 @@ key = "ed25519:REPLACE-with-the-second-member-key"
 may_share = true
 caps = [
   "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
-  "refine main", "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
+  "refine main", "oblige main", "evidence/inspection main",
+  "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
-# The CI seat: it gives the `ci` evidence, and reports blocks when the branch moves.
+# The CI seat: it gives the `ci` evidence, binds intents' checks, and reports blocks when the
+# branch moves.
 # Its key lives only in a GitHub environment limited to the default branch.
 [[seat]]
 name = "ci"
 key = "ed25519:REPLACE-with-the-ci-key"
-caps = ["evidence/ci main", "order main"]
+caps = ["evidence/ci main", "oblige main", "order main"]
 
 # A source seat signs signals, and nothing else. Not a root: it is no voice in any count.
 # [[seat]]
@@ -714,6 +721,18 @@ issue_prefixes = []   # issue key prefixes to find in branches and commits, as [
 [github]
 # repo = "owner/name"          # default: GITHUB_REPOSITORY, then the remote's URL
 # environment = "ratchet-ci"   # the GitHub environment holding the CI key, limited to the default branch
+
+[flow]
+# agent_names = "*"            # what an agent's grant may change, by default
+# agent_events = 20            # how many events it may sign
+# check_text = true            # keep each frozen check's first 140 characters beside its digest
+# [flow.methods.test]          # what a check shown by test becomes; the default is CI's `ci` evidence
+# kinds = ["ci"]
+# by = "ci"
+# [flow.methods.inspection]    # and by inspection: a member's, not the author's
+# kinds = ["inspection"]
+# by = "dev/*"
+# apart = "author"
 
 [linear]
 # landed_state = "Done"        # move a linked issue here when its proposal lands

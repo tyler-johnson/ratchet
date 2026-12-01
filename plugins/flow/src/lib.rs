@@ -13,6 +13,8 @@
     reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
 )]
 
+pub mod criteria;
+
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
 use client::{Error, Result};
@@ -62,10 +64,10 @@ fn describe() -> Json {
             ),
             c(
                 "intent",
-                "intent ready <ISSUE> --agent <key>: refine an issue and grant an agent the work",
+                "intent ready <ISSUE> --agent <key> [--checks FILE]: refine an issue, freeze its checks, grant an agent the work; intent show|bind|check",
             ),
         ],
-        hooks: vec!["after-land".into()],
+        hooks: vec!["after-land".into(), "status-changed".into()],
         config: Some("flow".into()),
         kinds: vec![
             KindDef {
@@ -90,12 +92,22 @@ fn describe() -> Json {
                         "agent": { "type": "string", "maxLength": 80 },
                         "names": { "type": "string", "maxLength": 200 },
                         "events": { "type": "integer", "minimum": 1, "maximum": 1000 },
-                        "commons": { "type": "string", "maxLength": 64 }
+                        "commons": { "type": "string", "maxLength": 64 },
+                        "checks": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 66 }, "description": "the criterion events frozen with it" },
+                        "checks_digest": { "type": "string", "maxLength": 100, "description": "of the checks file as given" }
                     }
                 }),
                 trust: Some("member".into()),
                 requires: Some("refine".into()),
                 about: "an issue refined by a member, and the agent granted its work".into(),
+            },
+            KindDef {
+                name: "criterion".into(),
+                schema: criteria::schema(),
+                trust: Some("member".into()),
+                requires: Some("refine".into()),
+                about: "an acceptance check, frozen with its intent, and the obligation it becomes"
+                    .into(),
             },
             KindDef {
                 name: "flow.link".into(),
@@ -114,8 +126,11 @@ fn describe() -> Json {
         emits: vec![
             "signal".into(),
             "intent".into(),
+            "criterion".into(),
             "flow.link".into(),
             "share".into(),
+            "obligation".into(),
+            "evidence".into(),
         ],
         queries: Vec::new(),
     })
@@ -135,10 +150,13 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("signal", Some("link")) => link(p, pos.get(1), pos.get(2)),
                 ("intent", Some("ready")) => ready(p, pos.get(1), &opts),
                 ("intent", Some("show")) => intent_show(p, pos.get(1)),
+                ("intent", Some("bind")) => intent_bind(p, pos.get(1)),
+                ("intent", Some("check")) => intent_check(p, pos.get(1)),
                 (c, s) => Err(Error::new(format!("no `{c} {}`", s.unwrap_or("")))),
             }
         }
         "hook" if p.field("hook") == Some("after-land") => after_land(p),
+        "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!("ratchet-flow doesn't answer `{other}`"))),
     }
@@ -292,6 +310,23 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
                 .unwrap_or_default()
         )
     };
+    let checks = match opts.get("checks") {
+        Some(path) => {
+            let full = std::path::Path::new(path);
+            let full = if full.is_relative() && !full.exists() {
+                std::path::Path::new(p.field("repo").unwrap_or(".")).join(full)
+            } else {
+                full.to_path_buf()
+            };
+            let text = std::fs::read_to_string(&full)
+                .map_err(|e| Error::new(format!("can't read the checks at {path}: {e}")))?;
+            Some((
+                criteria::parse(&text)?,
+                client::hmac::content_digest(text.as_bytes()),
+            ))
+        }
+        None => None,
+    };
     let links = events(p, "flow.link", true)?;
     let signals: Vec<String> = links
         .iter()
@@ -314,14 +349,24 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
             json!(client::hmac::content_digest(notes.as_bytes())),
         );
     }
+    let mut drafts = vec![
+        json!({ "kind": "share", "key": agent, "caps": [format!("propose {commons} {names}")], "max_events": events_n }),
+    ];
+    if let Some((checks, digest)) = &checks {
+        let refs: Vec<String> = (1..=checks.len()).map(|n| format!("$draft:{n}")).collect();
+        drafts.extend(criteria::drafts(&cfg, &issue, checks));
+        if let Some(o) = intent.as_object_mut() {
+            o.insert("checks".into(), json!(refs));
+            o.insert("checks_digest".into(), json!(digest));
+        }
+    }
     p.say(format!(
-        "intent {issue}: granting {agent} `propose {commons} {names}` for {events_n} events, with {} linked signal(s)",
-        signals.len()
+        "intent {issue}: granting {agent} `propose {commons} {names}` for {events_n} events, with {} linked signal(s) and {} frozen check(s)",
+        signals.len(),
+        checks.as_ref().map_or(0, |(c, _)| c.len())
     ))?;
-    Ok(json!({ "drafts": [
-        { "kind": "share", "key": agent, "caps": [format!("propose {commons} {names}")], "max_events": events_n },
-        { "kind": "intent", "body": intent },
-    ] }))
+    drafts.push(json!({ "kind": "intent", "body": intent }));
+    Ok(json!({ "drafts": drafts }))
 }
 
 fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
@@ -347,10 +392,175 @@ fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
                 .unwrap_or(0)
         ))?;
     }
+    if let Some(e) = mine.last() {
+        let share = s(e, "/body/share").to_string();
+        if let Some((_, checks)) = criteria::of_share(p, &share)? {
+            for c in &checks {
+                p.say(format!(
+                    "  {} ({}) {}{}",
+                    s(c, "/body/id"),
+                    s(c, "/body/method"),
+                    s(c, "/body/about"),
+                    c.pointer("/body/command")
+                        .and_then(Json::as_array)
+                        .map(|a| format!(
+                            "  [runs: {}]",
+                            a.iter()
+                                .filter_map(Json::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ))
+                        .unwrap_or_default()
+                ))?;
+            }
+        }
+    }
     if mine.is_empty() {
         p.say(format!("no intent for {issue}"))?;
     }
     Ok(json!({ "intents": mine.len() }))
+}
+
+/// Proposals named, or every open one on the commons.
+fn targets(p: &mut Plugin, given: Option<&String>) -> Result<Vec<Json>> {
+    match given {
+        Some(g) => {
+            let st = p.ask("status", json!({ "proposal": g }))?;
+            if st.is_null() {
+                let st = p.ask("status", json!({ "revision": g }))?;
+                if st.is_null() {
+                    return Err(Error::new(format!("`{g}` names no proposal here")));
+                }
+                return Ok(vec![st]);
+            }
+            Ok(vec![st])
+        }
+        None => Ok(p
+            .ask("proposals", json!({}))?
+            .as_array()
+            .cloned()
+            .unwrap_or_default()),
+    }
+}
+
+/// `intent bind [<proposal>]`: binds each proposal made under an intent's share to its frozen checks.
+fn intent_bind(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
+    let mut bound = 0;
+    for summary in targets(p, given)? {
+        if summary.get("landed").is_some_and(|l| !l.is_null()) {
+            continue;
+        }
+        bound += criteria::bind(p, &summary, given.is_none())?;
+    }
+    if given.is_none() && bound == 0 {
+        p.say("flow: every open proposal under an intent is bound to its checks")?;
+    }
+    Ok(json!({ "bound": bound }))
+}
+
+/// `intent check [<proposal>]`: runs each frozen check that names its command, in a checkout of the
+/// proposal's revision, and signs what it found toward that check's obligation. Only a signer whose
+/// seat may give the check's evidence kind can: CI's, for `ci`.
+fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
+    let mut drafts = Vec::new();
+    for summary in targets(p, given)? {
+        let Some(share) = summary.get("share").and_then(Json::as_str) else {
+            continue;
+        };
+        let Some((_, checks)) = criteria::of_share(p, share)? else {
+            continue;
+        };
+        let Some(revision) = summary
+            .get("revision")
+            .and_then(Json::as_str)
+            .map(str::to_string)
+        else {
+            p.say(format!(
+                "{}: no revision here; fetch it",
+                s(&summary, "/short")
+            ))?;
+            continue;
+        };
+        let runnable: Vec<&Json> = checks
+            .iter()
+            .filter(|c| c.pointer("/body/command").is_some())
+            .collect();
+        if runnable.is_empty() {
+            continue;
+        }
+        let out = p.ask(
+            "domain",
+            json!({ "method": "checkout", "params": { "revision": revision } }),
+        )?;
+        let dir = s(&out, "/dir").to_string();
+        for c in runnable {
+            let argv: Vec<String> = c
+                .pointer("/body/command")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some((program, args)) = argv.split_first() else {
+                continue;
+            };
+            let status = std::process::Command::new(program)
+                .args(args)
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let result = match status {
+                Ok(st) if st.success() => "pass",
+                Ok(_) => "fail",
+                Err(_) => "unable",
+            };
+            p.say(format!(
+                "flow: {} {} on {}: {result}",
+                s(c, "/body/id"),
+                argv.join(" "),
+                s(&summary, "/short")
+            ))?;
+            let mut d = json!({
+                "kind": "evidence", "obligation": s(c, "/body/id"), "proposal": s(&summary, "/id"),
+                "result": result, "revision": revision, "note": argv.join(" "),
+            });
+            if result == "unable"
+                && let Some(o) = d.as_object_mut()
+            {
+                o.insert("reason".into(), json!(format!("couldn't start {program}")));
+            }
+            drafts.push(d);
+        }
+        let _ = p.ask(
+            "domain",
+            json!({ "method": "release", "params": { "dir": dir } }),
+        );
+    }
+    let n = drafts.len();
+    if n > 0 {
+        p.sign(drafts)?;
+    }
+    Ok(json!({ "checked": n }))
+}
+
+/// A proposal appeared or moved: bind it to its intent's checks if the signer may, quietly.
+fn status_changed(p: &mut Plugin) -> Result<Json> {
+    let summary = p
+        .request
+        .pointer("/data/proposal")
+        .cloned()
+        .unwrap_or(Json::Null);
+    let landed = summary.get("landed").is_some_and(|l| !l.is_null());
+    if landed || summary.get("share").and_then(Json::as_str).is_none() {
+        return Ok(json!({}));
+    }
+    let bound = criteria::bind(p, &summary, true)?;
+    Ok(json!({ "bound": bound }))
 }
 
 /// A proposal landed: each signal linked to it, or to the issue of the intent it works under, is
