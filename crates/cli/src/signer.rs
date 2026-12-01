@@ -1042,6 +1042,6 @@ mod tests {
 
     #[test]
     fn the_handshake_purpose_is_the_daemons() {
-        assert_eq!(peer::PURPOSE, "application/vnd.ratchet.peer-hello.v3+text");
+        assert_eq!(peer::PURPOSE, "application/vnd.ratchet.peer-hello.v4+text");
     }
 }

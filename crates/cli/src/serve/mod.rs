@@ -3,8 +3,10 @@
 //!
 //! - **Peers.** It listens (on a tailnet address, or any given one) and dials the peers it is given or
 //!   finds on the tailnet. Each connection is encrypted and proves both ends hold a live member's key
-//!   ([`peer`]). New events are announced to every peer as soon as they are stored, and every so often each
-//!   pair compares a digest of what it holds and swaps what the other lacks.
+//!   ([`peer`]), over a [`transport`]: TCP so far. New events are announced to every peer as soon as they
+//!   are stored, and every so often each pair compares a fingerprint of what it holds; when the two differ,
+//!   set reconciliation ([`recon`]) finds what each lacks in about k·log(n) for k differences of n, and
+//!   each sends the other what it lacks.
 //! - **What a peer sends** is kept only at its own path: an event whose digest is its path's and which the
 //!   kernel admits on this machine's copy of the ledger (one that waits for events it refers to waits, a
 //!   while); a detail whose digest, under one of the purposes details are kept for, is its path's. Nothing
@@ -20,11 +22,13 @@
 //!
 //! It is one thread that owns the store, a thread that accepts, and per connection a reader and a writer.
 //! A command run beside it, as `ratchet approve`, writes the store as always; the daemon sees the store move
-//! and announces it.
+//! and announces it. The ledger is loaded once, and advanced by what each move adds ([`Core::state_at`]).
 
 pub mod peer;
+mod recon;
 mod slots;
 pub(crate) mod tailscale;
+pub(crate) mod transport;
 
 use crate::Ctx;
 use crate::args::Args;
@@ -33,13 +37,11 @@ use client::keys;
 use client::state::State;
 use client::store::{self, GitRefs, Listing, Store};
 use client::{Error, Result, hex, publish};
-use kernel::{Body, Digest, Ledger, Level, Refused};
+use kernel::{Body, Digest, Level, Refused};
 use peer::{Ev, Local, Writer};
 use serde_json::{Value as Json, json};
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -61,9 +63,6 @@ const HELD_FOR: Duration = Duration::from_secs(3600);
 const COPIES: usize = 3;
 /// Connections from one member's key.
 const PER_KEY: usize = 4;
-/// Paths in one `list` message, and in all of a peer's list.
-const LIST_PART: usize = 20_000;
-const LIST_LIMIT: usize = 4_000_000;
 /// The least time between two merges of what peers sent.
 const MERGE_GAP: Duration = Duration::from_secs(1);
 /// How often refused connections are reported.
@@ -331,16 +330,6 @@ fn members_of(state: &State) -> BTreeMap<String, String> {
     out
 }
 
-/// A digest of the paths a store holds: two stores holding the same paths hold the same content.
-fn sum_of(listing: &Listing, broken: &BTreeSet<String>) -> String {
-    let mut h = Sha256::new();
-    for path in listing.keys().filter(|p| !broken.contains(*p)) {
-        h.update(path.as_bytes());
-        h.update(b"\n");
-    }
-    hex::encode(&h.finalize())
-}
-
 /// Paths a peer may give: events and details. Never the genesis, which both already share.
 fn kind_ok(path: &str) -> bool {
     path.starts_with("events/") || path.starts_with("details/")
@@ -351,8 +340,6 @@ struct Conn {
     instance: String,
     /// The session's hash, which both ends hold alike.
     session: Vec<u8>,
-    /// A list arriving in parts.
-    partial: Option<BTreeSet<String>>,
     seat: String,
     addr: String,
     dialed: bool,
@@ -361,8 +348,11 @@ struct Conn {
     /// Paths sent on this connection after comparing lists, so a path goes once that way.
     sent: BTreeSet<String>,
     received: usize,
+    /// When this end last started comparing, as the dialer.
     last_list: Option<Instant>,
     quiet_until: Option<Instant>,
+    /// While this end's comparison goes on: whether it found anything to swap yet.
+    round: Option<bool>,
 }
 
 #[derive(Default)]
@@ -469,9 +459,9 @@ struct Daemon {
     dials: BTreeMap<String, Dial>,
     head: Option<String>,
     listing: Listing,
+    /// The paths peers may be given, to compare with theirs, and its fingerprint.
+    set: recon::Set,
     sum: String,
-    /// The ledger as of `head`, to try what peers send against.
-    ledger: Option<Ledger>,
     pending: Pending,
     /// Digests the stored events name, so a detail is kept only once an event names it.
     named: BTreeSet<Digest>,
@@ -490,6 +480,8 @@ struct Daemon {
     next_remote: Instant,
     next_discover: Instant,
     next_status: Instant,
+    /// What the daemon warned of, for its status.
+    warnings: Vec<String>,
     /// Held while the daemon runs.
     _lock: File,
 }
@@ -631,8 +623,8 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         conns: BTreeMap::new(),
         head: None,
         listing: Listing::new(),
+        set: recon::Set::default(),
         sum: String::new(),
-        ledger: None,
         pending: Pending::default(),
         named: BTreeSet::new(),
         broken: BTreeSet::new(),
@@ -648,6 +640,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         next_remote: now,
         next_discover: now,
         next_status: now,
+        warnings: Vec::new(),
         _lock: lock,
     };
     if let Some(t) = &tailnet {
@@ -694,33 +687,27 @@ fn accept(
     ids: &Arc<AtomicU64>,
     stopping: &Arc<AtomicBool>,
 ) -> Result<String> {
-    let l =
-        TcpListener::bind(addr).map_err(|e| Error::new(format!("can't listen on {addr}: {e}")))?;
-    l.set_nonblocking(true)?;
-    let actual = l.local_addr()?.to_string();
+    let mut l = local.transport.listen(addr)?;
+    let actual = l.addr();
     let (local, tx, ids, stopping) = (local.clone(), tx.clone(), ids.clone(), stopping.clone());
     std::thread::Builder::new()
         .name("ratchet-serve-accept".into())
         .spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
-                match l.accept() {
-                    Ok((s, from)) => {
-                        // Too many proving themselves, in all or from this address: dropped at once.
-                        let Some(slot) = local.slot_in(from.ip()) else {
-                            continue;
-                        };
-                        let _ = s.set_nonblocking(false);
-                        let id = ids.fetch_add(1, Ordering::Relaxed);
-                        let (local, tx) = (local.clone(), tx.clone());
-                        // A thread that can't start drops the connection.
-                        let _ = std::thread::Builder::new()
-                            .name("ratchet-peer".into())
-                            .spawn(move || {
-                                peer::run(s, from.to_string(), false, id, &local, &tx, slot)
-                            });
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
-                }
+                let Some(mut came) = l.accept() else {
+                    continue;
+                };
+                // Too many proving themselves, in all or from this address: dropped at once.
+                let Some(slot) = local.slot_in(&came.origin) else {
+                    came.stream.close();
+                    continue;
+                };
+                let id = ids.fetch_add(1, Ordering::Relaxed);
+                let (local, tx) = (local.clone(), tx.clone());
+                // A thread that can't start drops the connection.
+                let _ = std::thread::Builder::new()
+                    .name("ratchet-peer".into())
+                    .spawn(move || peer::run(came.stream, came.from, false, id, &local, &tx, slot));
             }
         })?;
     Ok(actual)
@@ -895,7 +882,16 @@ impl Daemon {
             self.dial_done(&addr, None);
         }
         Self::say(core, format!("peer {seat} ({addr}) connected"));
-        let sum = json!({ "op": "sum", "sum": self.sum, "n": self.listing.len() });
+        if key == self.local.public && self.warnings.is_empty() {
+            let w = format!(
+                "{addr} serves with this machine's own key, as {seat}, from another machine or clone: two \
+                 machines signing with one key can fork its chain when no git remote orders them (gap 4 in \
+                 crates/cli/README.md). Give each machine a key of its own, as a share under the seat"
+            );
+            Self::say(core, format!("warning: {w}"));
+            self.warnings.push(w);
+        }
+        let sum = json!({ "op": "sum", "sum": self.sum, "n": self.set.len() });
         writer.send(sum);
         self.conns.insert(
             conn,
@@ -903,7 +899,6 @@ impl Daemon {
                 key,
                 instance,
                 session,
-                partial: None,
                 seat,
                 addr,
                 dialed,
@@ -913,6 +908,7 @@ impl Daemon {
                 received: 0,
                 last_list: None,
                 quiet_until: None,
+                round: None,
             },
         );
     }
@@ -953,7 +949,8 @@ impl Daemon {
         let now = Instant::now();
         match msg.get("op").and_then(Json::as_str).unwrap_or("") {
             "sum" => {
-                let differs = msg.get("sum").and_then(Json::as_str) != Some(self.sum.as_str());
+                let differs = msg.get("sum").and_then(Json::as_str) != Some(self.sum.as_str())
+                    || msg.get("n").and_then(Json::as_u64) != Some(self.set.len() as u64);
                 let Some(c) = self.conns.get_mut(&conn) else {
                     return Ok(());
                 };
@@ -961,53 +958,40 @@ impl Daemon {
                     .last_list
                     .is_none_or(|t| now.saturating_duration_since(t) >= LIST_GAP)
                     && c.quiet_until.is_none_or(|t| now >= t);
-                if differs && due {
+                // The end that dialed starts comparing; the other answers.
+                if differs && due && c.dialed {
                     c.last_list = Some(now);
-                    let all: Vec<&String> = self
-                        .listing
-                        .keys()
-                        .filter(|p| !self.broken.contains(*p))
-                        .collect();
-                    let parts: Vec<&[&String]> = all.chunks(LIST_PART).collect();
-                    let last = parts.len().saturating_sub(1);
-                    for (n, part) in parts.iter().enumerate() {
-                        if !c
-                            .writer
-                            .send(json!({ "op": "list", "paths": part, "more": n < last }))
-                        {
+                    c.round = Some(false);
+                    for m in recon::encode(&recon::start(&self.set)) {
+                        if !c.writer.send(m) {
                             break;
                         }
                     }
-                    if parts.is_empty() {
-                        c.writer
-                            .send(json!({ "op": "list", "paths": [], "more": false }));
-                    }
                 }
             }
-            "list" => {
-                let Some(c) = self.conns.get_mut(&conn) else {
-                    return Ok(());
-                };
-                let mut theirs = c.partial.take().unwrap_or_default();
-                theirs.extend(paths("paths"));
-                if theirs.len() > LIST_LIMIT {
-                    return Err(Error::new("a list past its limit"));
-                }
-                if msg.get("more").and_then(Json::as_bool) == Some(true) {
-                    c.partial = Some(theirs);
-                    return Ok(());
-                }
-                let give: Vec<String> = self
-                    .listing
-                    .keys()
-                    .filter(|p| kind_ok(p) && !theirs.contains(*p) && !self.broken.contains(*p))
-                    .cloned()
-                    .collect();
-                let lack = self.lacking(theirs.into_iter().collect());
-                let fresh = self.give(conn, &give, true);
+            "ranges" => {
+                let parts = recon::decode(msg)?;
+                let answer = recon::answer(&self.set, &parts);
+                let fresh = self.give(conn, &answer.give, true);
+                let lack = self.lacking(answer.lack);
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    // Nothing to swap, as when one end refuses what the other holds: compare less often.
-                    c.quiet_until = (fresh == 0 && lack.is_empty()).then(|| now + QUIET);
+                    for m in recon::encode(&answer.parts) {
+                        if !c.writer.send(m) {
+                            break;
+                        }
+                    }
+                    if let Some(found) = &mut c.round {
+                        // Nothing to swap, as when one end refuses what the other holds: compare less
+                        // often. Found something: as often as ever.
+                        *found |= fresh > 0 || !lack.is_empty();
+                        c.quiet_until = if *found {
+                            None
+                        } else if answer.parts.is_empty() {
+                            Some(now + QUIET)
+                        } else {
+                            c.quiet_until
+                        };
+                    }
                 }
                 self.want(conn, lack);
             }
@@ -1156,6 +1140,8 @@ impl Daemon {
 impl Daemon {
     fn tick(&mut self, core: &mut Core) -> Result<()> {
         let now = Instant::now();
+        // Where the store is now, so what peers sent is tried on the ledger the core holds already.
+        let mut changed = self.refresh(core)?;
         let waiting = !self.pending.events.is_empty() || !self.pending.details.is_empty();
         if waiting && now >= self.next_merge {
             self.next_merge = now + MERGE_GAP;
@@ -1163,7 +1149,7 @@ impl Daemon {
                 Self::say(core, format!("keeping what peers sent: {e}"));
             }
         }
-        let mut changed = self.refresh(core)?;
+        changed |= self.refresh(core)?;
         if now >= self.next_refusals {
             self.next_refusals = now + REFUSALS_EVERY;
             let away = self.local.turned_away.swap(0, Ordering::Relaxed);
@@ -1182,7 +1168,7 @@ impl Daemon {
         }
         if now >= self.next_compare {
             self.next_compare = now + self.cfg.compare_every;
-            let sum = json!({ "op": "sum", "sum": self.sum, "n": self.listing.len() });
+            let sum = json!({ "op": "sum", "sum": self.sum, "n": self.set.len() });
             for c in self.conns.values() {
                 c.writer.send(sum.clone());
             }
@@ -1230,9 +1216,21 @@ impl Daemon {
         if head == self.head {
             return Ok(false);
         }
-        let listing = match &head {
-            Some(h) => self.store.listing(h)?,
-            None => Listing::new(),
+        // Kept in the core and advanced by what the move added, as every load in this process is.
+        let state = match head.as_deref() {
+            Some(h) => match core.state_at(Some(h)) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    Self::say(core, format!("reading the ledger: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        let listing = match (&state, &head) {
+            (Some(s), _) => s.listing.clone(),
+            (None, Some(h)) => self.store.listing(h)?,
+            (None, None) => Listing::new(),
         };
         let new: Vec<String> = listing
             .keys()
@@ -1251,36 +1249,42 @@ impl Daemon {
         }
         self.head = head;
         self.listing = listing;
-        self.sum = sum_of(&self.listing, &self.broken);
+        if let Some(s) = &state {
+            // A copy here the kernel doesn't admit counts as missing, so a peer's copy that proves
+            // itself replaces it.
+            self.broken = s
+                .unadmitted
+                .iter()
+                .filter(|(p, _)| p.starts_with("events/"))
+                .map(|(p, _)| p.clone())
+                .collect();
+        }
+        let set = recon::Set::new(
+            self.listing
+                .keys()
+                .filter(|p| kind_ok(p) && !self.broken.contains(*p)),
+            &self.set,
+        );
+        self.set = set;
+        self.sum = self.set.sum();
         if !new.is_empty() {
             let msg = json!({ "op": "new", "paths": new });
             for c in self.conns.values() {
                 c.writer.send(msg.clone());
             }
         }
-        match State::load(&self.store, self.head.as_deref()) {
-            Ok(s) => {
-                let members = members_of(&s);
-                for c in self.conns.values() {
-                    if !members.contains_key(&c.key) {
-                        c.writer.close();
-                    }
+        if let Some(s) = state {
+            let members = members_of(&s);
+            for c in self.conns.values() {
+                if !members.contains_key(&c.key) {
+                    c.writer.close();
                 }
-                *self
-                    .local
-                    .members
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner) = members;
-                self.broken = s
-                    .unadmitted
-                    .iter()
-                    .filter(|(p, _)| p.starts_with("events/"))
-                    .map(|(p, _)| p.clone())
-                    .collect();
-                self.sum = sum_of(&self.listing, &self.broken);
-                self.ledger = Some(s.ledger);
             }
-            Err(e) => Self::say(core, format!("reading the ledger: {e}")),
+            *self
+                .local
+                .members
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = members;
         }
         Ok(true)
     }
@@ -1292,10 +1296,13 @@ impl Daemon {
     /// the first the kernel admits is kept. A detail is kept once a stored or kept event names it. What
     /// can't be kept now waits to be tried again.
     fn merge(&mut self, core: &mut Core) -> Result<()> {
-        let Some(base) = &self.ledger else {
+        let Some(head) = self.head.clone() else {
             return Ok(());
         };
-        let mut ledger = base.clone();
+        // A copy of the ledger as of the version held, to try them on.
+        let Ok(mut ledger) = core.state_at(Some(&head)).map(|s| s.ledger.clone()) else {
+            return Ok(());
+        };
         let mut trying: Vec<(String, Item)> = Vec::new();
         for (path, copies) in std::mem::take(&mut self.pending.held)
             .into_iter()
@@ -1406,7 +1413,7 @@ impl Daemon {
                 return Err(Error::new("this clone has no ledger"));
             };
             let before = core.snapshot_at(Some(&h));
-            let mut listing = self.store.listing(&h)?;
+            let mut listing = core.state_at(Some(&h))?.listing.clone();
             let mut n = 0usize;
             for (p, o) in &ids {
                 // A new path, or a copy that replaces one the kernel didn't admit here.
@@ -1518,6 +1525,7 @@ impl Daemon {
                 json!({
                     "seat": c.seat, "key": c.key, "instance": c.instance, "addr": c.addr, "dialed": c.dialed,
                     "since": c.since, "received": c.received, "sent": c.sent.len(),
+                    "bytes": c.writer.stats.json(),
                 })
             })
             .collect();
@@ -1555,6 +1563,7 @@ impl Daemon {
             "dialing": dialing,
             "remote": { "name": self.cfg.remote, "last": self.remote_last, "error": self.remote_error },
             "work": self.slots.json(),
+            "warnings": self.warnings,
         });
         let tmp = self.dir.join("status.json.tmp");
         let text = serde_json::to_string_pretty(&status).unwrap_or_default();
@@ -1569,6 +1578,14 @@ impl Daemon {
 fn read_status(dir: &Path) -> Option<Json> {
     let text = std::fs::read_to_string(dir.join("status.json")).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+fn size(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{} KiB", n / 1024),
+        _ => format!("{} MiB", n / 1_048_576),
+    }
 }
 
 fn ago(ms: u64) -> String {
@@ -1638,6 +1655,14 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             n => format!(", {n} waiting for events they refer to"),
         }
     ));
+    for w in s
+        .get("warnings")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        lines.push(format!("warning: {}", w.as_str().unwrap_or("")));
+    }
     for p in s
         .get("peers")
         .and_then(Json::as_array)
@@ -1645,7 +1670,7 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
         .unwrap_or_default()
     {
         lines.push(format!(
-            "peer {} at {} ({}), connected {}, {} item(s) received, {} sent",
+            "peer {} at {} ({}), connected {}, {} item(s) received, {} sent; {} sent, {} received",
             text(&p, "/seat"),
             text(&p, "/addr"),
             if p.get("dialed").and_then(Json::as_bool) == Some(true) {
@@ -1656,6 +1681,8 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             ago(num(&p, "/since")),
             num(&p, "/received"),
             num(&p, "/sent"),
+            size(num(&p, "/bytes/sent")),
+            size(num(&p, "/bytes/received")),
         ));
     }
     for d in s

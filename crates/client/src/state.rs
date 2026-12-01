@@ -13,6 +13,9 @@ use kernel::{
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod advance;
+pub use advance::Advanced;
+
 /// The core's own kind: a proposal's revision in its commons' domain, with what the domain found
 /// around it. The kernel keeps it and gives it no effect (formats §3).
 pub const REVISION: &str = "ratchet.revision";

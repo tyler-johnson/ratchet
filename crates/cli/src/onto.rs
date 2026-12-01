@@ -8,7 +8,7 @@
 
 use crate::core::Core;
 use client::constitution::Toml;
-use client::publish::{self, Target};
+use client::publish::Target;
 use client::sign::Me;
 use client::state::{BlockInfo, State, short_rev};
 use client::{Error, Result, hex};
@@ -235,7 +235,7 @@ pub(crate) fn record(
         "exit": outcome.1,
     });
     let cbor = client::json::to_cbor(&body)?;
-    let ids = publish::publish(&core.store, me, to, |_, signer| {
+    let ids = core.publish(me, to, |_, signer| {
         signer.sign(CHECK, cbor.clone(), &[block.event])?;
         Ok(Vec::new())
     })?;
