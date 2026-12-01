@@ -171,6 +171,16 @@ The constitution can require independent sync for consequential rulings.
 has (the forge's own notifications, chat) with a link that opens the signer. A team may add a relay that carries no
 content and that nothing trusts.
 
+### Before the phone: a signer process on the laptop
+
+The trial takes a first step: `ratchet signer` ([the trial's README](../crates/cli/README.md)), a process that holds
+a person's key so the tools and agents beside it don't, and signs only what that key's policy allows, asking the
+person first for rulings and charter changes. It raises no grade by itself. Its key is still K0: in a file, or handed
+to it at start. Its question runs on the machine that asked, where other software of the same user can script the
+screen, so a yes there is P1 at best. What it adds is the seam: a key in the laptop's secure hardware, a security key
+or the phone above is another holder behind the same policy, and the policy's "confirm rulings" is where a P2 or P3
+prompt goes.
+
 ## 6. Limits
 
 - **One-time codes aren't signatures.** A code comes from a secret the checking party also holds: whoever can check

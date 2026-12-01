@@ -23,6 +23,7 @@ pub mod publish;
 pub mod rules;
 pub mod schema;
 pub mod sign;
+pub mod signer;
 pub mod state;
 pub mod store;
 pub mod summary;

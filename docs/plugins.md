@@ -350,7 +350,12 @@ feedback --lang python --role source`, then:
   whose code an agent of another member proposes is still invisible to the kernel (gap 10 in
   [the trial's README](../crates/cli/README.md)).
 - **Plugins run as the user.** Keys stay out of a plugin's environment and messages, but a plugin could read a key
-  file. A signer process, or keys only in an agent of the OS, would close that.
+  file. The signer (`ratchet signer`, in [the trial's README](../crates/cli/README.md)) holds keys in a process of
+  their own and signs with each only what its policy allows: some kinds and actions, on some ledgers, with rulings
+  and charter changes waiting on a person's yes. A key it reads from its standard input is in no file a plugin can
+  read. What stays open: a plugin reaches the signer's socket as any process of the user does, so it can ask for
+  whatever the policy allows, and a key the signer reads from a file is as readable as before. Keys in hardware, or
+  in an agent of the OS that asks the person, behind the same policy, would close the rest; none is built.
 - **A UI that plugins add to.** Ratchet's UI would have to be assembled from plugins, since
   every process lives in one. The seams there are: `ratchet serve status --json` for the daemon, `status --json` for
   a proposal's decision, and plugins' queries (as `ratchet-review`'s `queue`) for the rest. A plugin could declare
