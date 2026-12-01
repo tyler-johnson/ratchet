@@ -54,6 +54,12 @@ pub fn run(args: &[String], ctx: &mut Ctx) -> Result<()> {
     commands::run(args, ctx)
 }
 
+/// Runs one command, and gives the status to exit with: 0, or the `exit_status` a plugin's command
+/// answered with.
+pub fn run_status(args: &[String], ctx: &mut Ctx) -> Result<u8> {
+    commands::run_status(args, ctx)
+}
+
 /// The usage text.
 pub fn usage() -> &'static str {
     commands::USAGE
