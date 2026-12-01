@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `item` | The item, as a word: its action and its issue or short target, as `implement-ENG-9` |
 //! | `item_key`, `action`, `target`, `claim` | The work item's key, action, target and claim |
-//! | `proposal`, `short`, `revision`, `size`, `since`, `share`, `issue`, `respond`, `evidence` | The queue item's fields |
+//! | `proposal`, `short`, `revision`, `size`, `since`, `share`, `pass`, `issue`, `respond`, `evidence` | The queue item's fields |
 //! | `role`, `agent`, `session`, `machine`, `repo`, `run_dir` | The session's |
 //! | `worktree`, `branch`, `base`, `remote`, `push_ref`, `push` | Its worktree; `push` is the command that pushes it |
 //! | `prompt`, `settings`, `charter` | The rendered prompt's text, and the rendered files' paths |
@@ -118,7 +118,7 @@ pub fn of_item(work: &Json) -> Values {
     v.insert("action".into(), action);
     v.insert("target".into(), target);
     v.insert("claim".into(), s(work, "/claim").to_string());
-    for k in ["proposal", "revision", "size", "since", "share"] {
+    for k in ["proposal", "revision", "size", "since", "share", "pass"] {
         v.insert(k.into(), s(&d, &format!("/{k}")).to_string());
     }
     v.insert("short".into(), short);

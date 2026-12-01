@@ -242,7 +242,11 @@ pub fn reserve(
 pub fn capacity_query(p: &mut Plugin, params: &Json) -> Result<Json> {
     let cfg = Config::load(p)?;
     let action = s(params, "/action");
-    let Some(role) = cfg.role_of_action(action) else {
+    // A role given by name, as a pipeline asks for each of its steps' roles.
+    let named = Some(s(params, "/role"))
+        .filter(|r| !r.is_empty())
+        .map(str::to_string);
+    let Some(role) = named.or_else(|| cfg.role_of_action(action)) else {
         return Ok(json!({ "free": true }));
     };
     let r = cfg.role(&role);
