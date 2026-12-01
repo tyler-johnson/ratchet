@@ -16,7 +16,7 @@ git, cargo and gh extensions work.
 | `crates/kernel` | The reference kernel. Unchanged |
 | `crates/client` | The library every tool shares: keys and signing, `ratchet.toml` to genesis, the store behind a trait (its default keeps events in a git repository's objects), state, summaries, proofs, and the protocol: its types, the host that runs plugins, and the plugin's end in Rust |
 | `crates/cli` | The `ratchet` binary: the core commands, and `ratchet <name> ...` for every other |
-| `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards, issue keys, a pre-push hook |
+| `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards or onto a moved head, issue keys, a pre-push hook |
 | `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow with a job per frozen check, CI's guarded signing, and a dispatch after each sync |
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
 | `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent`, `criterion` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
@@ -168,7 +168,8 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `evidence run --obligation O [--reads P] -- <cmd...>` | Runs a command in a checkout the domain makes, signs pass or fail; `--reads` narrows it to what it read |
 | `evidence record --obligation O --result R [--reason T] [--reads P]` | Signs a result found elsewhere; `unable` may give why. `O` is a charter obligation's name or one an event added to that proposal, as `C1` |
 | `status [<p>] [--json] [--all]` | The kernel's decision and states, rulings, evidence, the grant, what is missing |
-| `land <p> [--checkpoint] [--local]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it |
+| `land <p> [--checkpoint] [--local] [--ff-only] [--no-check]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it. Onto a head that moved since the proposal, when no name it changes moved (below) |
+| `check-landed [<block>] [-- <cmd...>]` | Runs the commons' `check_after_land` on a landed tree, the head's by default, and records the outcome; fails when the check does |
 | `observe [<rev>]`, `checkpoint`, `log [--all]` | A block for where the commons is; a pin; the chain |
 | `prove <p>`, `check-proof <file>` | A proof `kernel::proof::Checker` accepts; checking one |
 | `sync [<remote>] [--pull-only]` | Fetches, joins and pushes the events |
@@ -201,9 +202,47 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
   then fail, and peers carry on.
 - **Publishing with compare-and-swap.** With `--push`, and always for `land`, an event is signed on top of what the
   remote holds and pushed atomically with whatever the domain moves with it. A refused push drops the unseen event
-  and signs it again on the union, so parallel CI runs never branch a chain.
+  and signs it again on the union, so parallel CI runs never branch a chain. A push that lost the remote's ref lock
+  to one made at the same moment is refused the same way.
 - **The core's kind** `ratchet.revision` records the revision a proposal was made from, in its domain. Anyone may
   write one, so it counts only once the domain gives that revision the proposed manifest's root.
+
+## Landing onto a moved head
+
+When something else lands first, an open proposal can still land, without being proposed and approved again:
+
+```toml
+[commons.main]
+domain = "git"
+branch = "main"
+# fast_forward_only = true      # land only onto the block a proposal was based on; `land --ff-only` for one landing
+# check_after_land = "tests"    # an obligation whose command runs on the tree such a landing makes, or a command list
+```
+
+- **What the kernel allows.** A block lands a proposal on a later head when it makes exactly the proposal's change
+  (blocks §5). A change names each file's digest before and after, so it applies to the head only where no name it
+  changes moved since its base: a file both changed, even identically, is an overlap, and `land` refuses, naming the
+  files; the author rebases and proposes again. The block is `matched` when the decision is open judged on the landed
+  tree, the head with the change (judging §7). Approvals and vetoes are on the proposal and carry. Evidence counts
+  where it was made or where it carries: a pass that names the whole tree it ran on counts only on that tree, so on a
+  moved head the decision is closed and `land` refuses, saying which obligations aren't met there. Narrowed evidence
+  (`narrow/ci` and `reads`, above) carries wherever what it read is unchanged, so a team whose checks say what they
+  read lands onto a moved head with no new run. Gap 19.
+- **The tree.** `ratchet-git` makes the landing commit: the head's tree with exactly the proposal's files, as a merge
+  whose first parent is the head and whose second is the proposal's commit, so its commits stay in the history. The
+  core takes it only if its manifest's root is the head's with the change, and pushes it with the block atomically. A
+  push that loses to another landing plans again on the head that one made.
+- **Checking after.** Nobody ran the merged tree. With `check_after_land`, `land` runs that command on it (keys kept
+  out of its environment) and records a `ratchet.check` event, pass or fail, naming the block. `status` reads checks
+  from seats that may order the commons: while the latest failed it says `broken`, naming the landing above the last
+  pass. Reverting stays a person's call: propose the revert, or a fix, and `ratchet check-landed` again. CI can run
+  `ratchet --key-env RATCHET_CI_KEY --push origin check-landed` on every push to `main`, as a step of the team's own
+  workflow.
+- **Default.** On. Nothing lands that the kernel wouldn't match, an overlap is refused before anything is signed, and
+  for a team landing many changes a day, re-proposing and re-approving every open proposal after each landing costs
+  more than the semantic conflicts it catches, which the check after landing catches too, a landing later.
+- **`status <p>`** says, for a proposal off the head, whether it lands there, overlaps (with the names), or is
+  closed on the landed tree, and why.
 
 ## The daemon: `ratchet serve`
 
@@ -286,7 +325,9 @@ respond = 1
   honestly a run reports what it read is the team's; a fail that carried wrongly is cleared by a marked set-aside.
 - **State is rebuilt on start**, and every run re-describes the plugins it uses.
 - **No strength report, no verdicts, no charter amendments** beyond checkpoints; one line followed.
-- **Fast-forward only**: a proposal lands onto the block it was based on.
+- **Overlap by name**: a proposal lands onto a moved head only when no file it changes moved there, and nothing tests
+  the merged tree before it lands; the check after landing finds a semantic conflict one landing late. Same files
+  changed identically still count as an overlap, as the kernel's change requires.
 - **What is missing** is the client's reading of the rule beside the kernel's decision, which is authoritative.
 - **Plugins run as the user.** Keys stay out of their environment and messages, but it is no sandbox.
 - **The daemon's sync is simple.** Peers send the whole list of paths when their digests differ, and items as hex;
@@ -337,6 +378,11 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     solved); that a check whose obligation isn't bound when the guarded job runs, or that the plan listed before
     its intent reached the remote, is passed over or `unable` until the workflow runs again; and, off GitHub, a key
     file the user's processes can read.
+19. **Evidence can't say "on the proposal's tree" for a landing.** At a landing the kernel judges the decision on
+   the landed tree (judging §7), and evidence on the whole proposed tree counts only there (§3). A team that accepts a
+   proposal's own tests for a landing onto a moved head, and checks `main` after, has no way to say so: only evidence
+   that narrows what it read carries. An obligation whose evidence is judged on the proposal's own version at landing
+   would say it, marked as such; until then the trial lands onto a moved head only where evidence carries.
 
 ## Tests
 
@@ -365,6 +411,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
 | `crates/cli/tests/review.rs` | Review: a reviewer granted `oblige` alone, the author refused its own review, a blocking finding closing the decision, the reviewer unable to clear it, the round, the finding bound again on a revision, the queue and a scoped round's delta, CI's reproduction clearing it, the landing |
+| `crates/cli/tests/onto.rs` | Landing onto a moved head: two proposals from one base on disjoint files landing in either order, the second `matched` and its commit exactly the head with its change; overlapping ones refused with the names, identical changes included; a pass on the whole proposed tree not counting on the landed one; `--ff-only` and `fast_forward_only`; the check after landing reporting a broken main and the landing that broke it, and a later pass clearing it; two landings racing, both on the chain |
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
