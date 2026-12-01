@@ -36,6 +36,22 @@ pub fn pull(store: &dyn Store, remote: &str) -> Result<Option<String>> {
     Ok(joined)
 }
 
+/// Joins a version into the local one, moving it only from where it was read; again if it moved.
+fn join_into_local(store: &dyn Store, version: &str) -> Result<()> {
+    for _ in 0..TRIES {
+        let ours = store.local()?;
+        let Some(joined) = store.join(ours.as_deref(), Some(version))? else {
+            return Ok(());
+        };
+        if Some(&joined) == ours.as_ref() || store.advance(&joined, ours.as_deref()).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(Error::new(
+        "the local store kept moving while keeping a published event",
+    ))
+}
+
 /// Pulls, then pushes the joined store; on a refused push, pulls and joins again.
 pub fn sync(store: &dyn Store, remote: &str) -> Result<Option<String>> {
     let mut last = String::new();
@@ -96,7 +112,11 @@ where
             }
             Some(remote) => match store.push(remote, &new, &to.also)? {
                 Pushed::Done => {
-                    store.advance(&new, state.head.as_deref())?;
+                    // The event is on the remote now. If something moved the local version meanwhile, as
+                    // a daemon keeping peers' events does, join into it rather than fail.
+                    if store.advance(&new, state.head.as_deref()).is_err() {
+                        join_into_local(store, &new)?;
+                    }
                     return Ok(ids);
                 }
                 // Never seen by anyone: dropped, and signed again on what the remote has now.

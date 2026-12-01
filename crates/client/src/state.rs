@@ -124,10 +124,19 @@ impl State {
         let charter = Charter::read(&genesis)?;
         let mut ledger = Ledger::new(genesis.clone());
         let mut pending: Vec<(String, Vec<u8>, i64)> = Vec::new();
+        let mut unadmitted_paths: Vec<(String, String)> = Vec::new();
         for (path, _) in &event_paths {
             let wire = blobs
                 .next()
                 .ok_or_else(|| Error::new("the store ended early"))?;
+            // Only at its own path: the same event under another spelling would be a second copy.
+            let canonical = Event::open(&wire).is_some_and(|(body, _)| {
+                store::event_path(&Digest::of(kernel::id::EVENT, &body)) == **path
+            });
+            if !canonical {
+                unadmitted_paths.push(((*path).clone(), "not at its own path".to_string()));
+                continue;
+            }
             let time = Event::open(&wire).map_or(0, |(body, _)| claimed_time(&body));
             pending.push(((*path).clone(), wire, time));
         }
@@ -136,12 +145,14 @@ impl State {
             let bytes = blobs
                 .next()
                 .ok_or_else(|| Error::new("the store ended early"))?;
-            if let Some(d) = path.strip_prefix("details/").and_then(hex::parse_digest) {
+            if let Some(d) = path.strip_prefix("details/").and_then(hex::parse_digest)
+                && store::detail_path(&d) == **path
+            {
                 details.insert(d, bytes);
             }
         }
         pending.sort_by_key(|(p, _, t)| (*t, p.clone()));
-        let mut unadmitted = Vec::new();
+        let mut unadmitted = unadmitted_paths;
         let mut admitted: Vec<(Digest, i64)> = Vec::new();
         loop {
             let mut progress = false;
