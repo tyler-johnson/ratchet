@@ -81,7 +81,7 @@ fn describe() -> Json {
                     "additionalProperties": false,
                     "properties": {
                         "claim": { "type": "string", "maxLength": 66 },
-                        "outcome": { "enum": ["done", "failed", "released", "held"] },
+                        "outcome": { "enum": ["done", "failed", "released", "held", "waiting"] },
                         "exit": { "type": "integer", "minimum": -1, "maximum": 255 },
                         "minutes": { "type": "integer", "minimum": 0, "maximum": 100000 }
                     }
@@ -89,7 +89,7 @@ fn describe() -> Json {
                 trust: Some("member".into()),
                 requires: None,
                 about:
-                    "a claim ended: done, failed, given back, or held on its machine for a person"
+                    "a claim ended: done, failed, given back, held on its machine for a person, or waiting on an agent that answers later"
                         .into(),
             },
         ],
@@ -352,7 +352,9 @@ fn eligible_signer(who: &Json, u: &Unit) -> bool {
 
 struct Claims {
     claims: Vec<Json>,
+    /// Each ended claim's latest outcome, and when it was signed.
     ended: BTreeMap<String, String>,
+    ended_at: BTreeMap<String, i64>,
 }
 
 /// How far ahead of this machine's clock a claim's time may be before it's ignored.
@@ -387,6 +389,7 @@ fn claims(p: &mut Plugin, units: &[Unit]) -> Result<Claims> {
         claims.push(c);
     }
     let mut ended = BTreeMap::new();
+    let mut ended_at = BTreeMap::new();
     for d in p
         .ask("events", json!({ "kind": "work.done", "trusted": true }))?
         .as_array()
@@ -400,10 +403,18 @@ fn claims(p: &mut Plugin, units: &[Unit]) -> Result<Claims> {
             .iter()
             .any(|c| s(c, "/id") == claim && s(c, "/grant") == s(&d, "/grant"))
         {
+            ended_at.insert(
+                claim.clone(),
+                d.get("time").and_then(Json::as_i64).unwrap_or(0),
+            );
             ended.insert(claim, s(&d, "/body/outcome").to_string());
         }
     }
-    Ok(Claims { claims, ended })
+    Ok(Claims {
+        claims,
+        ended,
+        ended_at,
+    })
 }
 
 impl Claims {
@@ -452,14 +463,58 @@ impl Claims {
             .collect()
     }
 
-    /// Whether an item is taken, finished, held on a machine for a person, or has failed too often to
-    /// try again.
-    fn closed(&self, key: &str, now: i64, max_failures: usize) -> bool {
+    /// Who an item waits for, and since when: the latest ended claim of it, if that one ended
+    /// `waiting`. Only its signer asks again, once `[work] wait_retry` has passed.
+    fn waiting(&self, key: &str) -> Option<(&str, i64)> {
+        self.claims
+            .iter()
+            .filter(|c| s(c, "/body/item") == key)
+            .filter_map(|c| {
+                let id = s(c, "/id");
+                Some((
+                    c,
+                    self.ended.get(id)?,
+                    self.ended_at.get(id).copied().unwrap_or(0),
+                ))
+            })
+            .max_by_key(|(_, _, t)| *t)
+            .filter(|(_, o, _)| o.as_str() == "waiting")
+            .map(|(c, _, t)| (s(c, "/grant"), t))
+    }
+
+    /// Whether an item is taken, finished, held on a machine for a person, waiting on another
+    /// signer's agent or on this one's until it is asked again, or has failed too often to try again.
+    /// Waiting is never a failure.
+    fn closed(&self, key: &str, now: i64, max_failures: usize, me: &Retry) -> bool {
         let outcomes = self.outcomes(key);
         !self.live(key, now).is_empty()
             || outcomes.contains(&"done")
             || outcomes.contains(&"held")
+            || self
+                .waiting(key)
+                .is_some_and(|(g, t)| g != me.grant || now < t.saturating_add(me.after_ms))
             || outcomes.iter().filter(|o| **o == "failed").count() >= max_failures
+    }
+}
+
+/// Who asks again for an item waiting on an agent, and after how long.
+struct Retry {
+    grant: String,
+    after_ms: i64,
+}
+
+/// This signer, and `[work] wait_retry` (300 seconds): how long an item waiting on its agent stays
+/// untaken before its signer asks again.
+fn retry_of(p: &Plugin, me: &Json) -> Retry {
+    let secs = p
+        .config()
+        .get("wait_retry")
+        .and_then(Json::as_i64)
+        .unwrap_or(300)
+        .clamp(0, 86400);
+    Retry {
+        grant: s(me, "/grant").to_string(),
+        after_ms: secs.saturating_mul(1000),
     }
 }
 
@@ -513,9 +568,10 @@ fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit,
     let c = claims(p, &all)?;
     let now = now_ms();
     let max = max_failures(p);
+    let retry = retry_of(p, &me);
     for action in &order {
         for u in all.iter().filter(|u| &u.action == action) {
-            if eligible(&me, u) && !c.closed(&u.key, now, max) {
+            if eligible(&me, u) && !c.closed(&u.key, now, max, &retry) {
                 if let Some(why) = room(p, u)? {
                     p.say(format!("work: {} waits: {why}", describe_unit(u)))?;
                     continue;
@@ -630,6 +686,9 @@ pub enum Standing {
     Held(bool),
     /// Done, or failed `[work] max_failures` times: not taken again.
     Closed,
+    /// Waiting on an agent that answers later: this signer's (true), asked again after `[work]
+    /// wait_retry`, or another's.
+    Waiting(bool),
 }
 
 /// Where the item with this key stands.
@@ -640,7 +699,13 @@ pub fn standing(p: &mut Plugin, key: &str) -> Result<Standing> {
     if let Some(w) = c.winner(key, now) {
         return Ok(Standing::Held(s(w, "/grant") == s(&me, "/grant")));
     }
-    if c.closed(key, now, max_failures(p)) {
+    let retry = retry_of(p, &me);
+    if let Some((grant, _)) = c.waiting(key)
+        && c.closed(key, now, max_failures(p), &retry)
+    {
+        return Ok(Standing::Waiting(grant == retry.grant));
+    }
+    if c.closed(key, now, max_failures(p), &retry) {
         return Ok(Standing::Closed);
     }
     Ok(Standing::Free)
@@ -688,7 +753,7 @@ pub fn claim_item(
     claim_unit(p, &u, &me, &BTreeMap::new())
 }
 
-/// Ends a claim of this signer's: `done`, `failed` or `released`.
+/// Ends a claim of this signer's: `done`, `failed`, `released`, `held` or `waiting`.
 pub fn end_claim(p: &mut Plugin, claim: &str, outcome: &str) -> Result<()> {
     p.sign(vec![
         json!({ "kind": "work.done", "body": { "claim": claim, "outcome": outcome } }),
@@ -802,14 +867,31 @@ pub fn run_env(plugin_env: &BTreeMap<String, String>, config: &Json) -> BTreeMap
 }
 
 /// The status a run's command exits with to say it is held on this machine for a person (a session
-/// runner's hold): `[work] held_exit`, 75 by default. The claim ends `held`, and nobody takes the item
+/// runner's hold): `[work] held_exit`, 76 by default. The claim ends `held`, and nobody takes the item
 /// until its machine gives it back.
 fn held_exit(p: &Plugin) -> i32 {
     p.config()
         .get("held_exit")
         .and_then(Json::as_i64)
         .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(76)
+}
+
+/// The status a run's command exits with to say its agent will answer later: `[work] waiting_exit`,
+/// 75 (`EX_TEMPFAIL`) by default, as `ratchet gate` and agents' commands use it. The claim ends
+/// `waiting`: another machine doesn't take the item, and this one asks again after `[work] wait_retry`
+/// seconds, with the last line the command printed on its standard output as `RATCHET_RESUME`.
+fn waiting_exit(p: &Plugin) -> i32 {
+    p.config()
+        .get("waiting_exit")
+        .and_then(Json::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
         .unwrap_or(75)
+}
+
+/// Where a waiting item's handle is kept, in this clone's own plugin state.
+fn resume_key(item: &str) -> String {
+    format!("resume:{item}")
 }
 
 /// Seconds after which a running claim is claimed again: half the lease, or `[work] renew` for tests.
@@ -862,7 +944,14 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     };
     let (program, args) = argv.split_first().ok_or_else(|| Error::new("no command"))?;
     let started = Instant::now();
-    let env = run_env(&p.env, p.config());
+    let mut env = run_env(&p.env, p.config());
+    if let Some(h) = p
+        .ask("kv-get", json!({ "key": resume_key(&u.key) }))?
+        .as_str()
+        .filter(|h| !h.is_empty())
+    {
+        env.insert("RATCHET_RESUME".into(), h.to_string());
+    }
     // In the repository, as a plugin started as a process runs, whatever this process's own directory.
     let mut cmd = std::process::Command::new(program);
     if let Some(root) = p.field("repo") {
@@ -890,7 +979,7 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     };
     // What the command prints is said, line by line, as this plugin's own: in a log, a terminal, or
     // the conversation of a test that runs the plugin in its own process.
-    let (tx, lines) = std::sync::mpsc::channel::<String>();
+    let (tx, lines) = std::sync::mpsc::channel::<(bool, String)>();
     let readers: Vec<_> = [
         child
             .stdout
@@ -902,8 +991,9 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
             .map(|e| Box::new(e) as Box<dyn std::io::Read + Send>),
     ]
     .into_iter()
-    .flatten()
-    .map(|r| {
+    .enumerate()
+    .filter_map(|(i, r)| r.map(|r| (i == 0, r)))
+    .map(|(out, r)| {
         let tx = tx.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
@@ -911,7 +1001,7 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
                 .lines()
                 .map_while(std::result::Result::ok)
             {
-                if tx.send(line).is_err() {
+                if tx.send((out, line)).is_err() {
                     break;
                 }
             }
@@ -922,8 +1012,12 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     let mut said = Instant::now();
     let mut claimed = Instant::now();
     let every = renew_after(p);
+    let mut last_out = String::new();
     let status = loop {
-        while let Ok(line) = lines.try_recv() {
+        while let Ok((out, line)) = lines.try_recv() {
+            if out && !line.trim().is_empty() {
+                last_out = line.trim().to_string();
+            }
             p.say(line)?;
             said = Instant::now();
         }
@@ -951,7 +1045,10 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     for r in readers {
         let _ = r.join();
     }
-    while let Ok(line) = lines.try_recv() {
+    while let Ok((out, line)) = lines.try_recv() {
+        if out && !line.trim().is_empty() {
+            last_out = line.trim().to_string();
+        }
         p.say(line)?;
     }
     let exit = status.and_then(|s| s.code()).unwrap_or(-1);
@@ -959,9 +1056,20 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
         "done"
     } else if exit == held_exit(p) {
         "held"
+    } else if exit == waiting_exit(p) {
+        "waiting"
     } else {
         "failed"
     };
+    let handle = if outcome == "waiting" {
+        json!(last_out.chars().take(400).collect::<String>())
+    } else {
+        Json::Null
+    };
+    p.ask(
+        "kv-set",
+        json!({ "key": resume_key(&u.key), "value": handle }),
+    )?;
     let minutes = i64::try_from(started.elapsed().as_secs() / 60).unwrap_or(0);
     p.sign(vec![json!({ "kind": "work.done", "body": {
         "claim": id, "outcome": outcome, "exit": exit.clamp(-1, 255), "minutes": minutes } })])?;
@@ -1037,7 +1145,10 @@ fn release(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     let [one] = hit.as_slice() else {
         return Err(Error::new(format!("`{given}` names {} claims", hit.len())));
     };
-    if c.ended.get(s(one, "/id")).is_some_and(|o| o != "held") {
+    if c.ended
+        .get(s(one, "/id"))
+        .is_some_and(|o| o != "held" && o != "waiting")
+    {
         return Err(Error::new("that claim has ended already"));
     }
     if s(one, "/grant") != s(&mine, "/grant") {

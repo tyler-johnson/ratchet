@@ -192,7 +192,8 @@ freezes them with `ratchet intent accept {draft}`{approve}.";
 
 /// Starts an issue and drafts it. Each step looks first, so running it again finishes what was cut
 /// short and redoes nothing.
-fn take(p: &mut Plugin, l: &Linear, issue_key: &str) -> Result<()> {
+/// Starts an issue and has it drafted. `true` when its drafter will answer later.
+fn take(p: &mut Plugin, l: &Linear, issue_key: &str) -> Result<bool> {
     let c = cfg(p);
     let issue = issues::full(l, issue_key)?
         .ok_or_else(|| Error::new(format!("{issue_key}: no such issue in Linear")))?;
@@ -253,7 +254,15 @@ fn take(p: &mut Plugin, l: &Linear, issue_key: &str) -> Result<()> {
     )?;
     if drafted.is_null() {
         p.say("linear: ratchet-flow isn't installed, so nothing drafts the checks")?;
-        return Ok(());
+        return Ok(false);
+    }
+    // A drafter that answers later: the issue waits on it, and isn't done.
+    if drafted
+        .get("waits")
+        .and_then(Json::as_str)
+        .is_some_and(|w| w != "person")
+    {
+        return Ok(true);
     }
     let short = s(&drafted, "/short").to_string();
     if let Some(doc) = drafted.get("text").and_then(Json::as_str)
@@ -279,7 +288,7 @@ fn take(p: &mut Plugin, l: &Linear, issue_key: &str) -> Result<()> {
         let did = issues::ensure_comment(l, &issue, &marker, &format!("{head}\n\n{doc}"))?;
         p.say(format!("linear: {issue_key}: draft {short} comment {did}"))?;
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Freezes the latest draft of each issue this member owns whose owner approved it in Linear, as this
@@ -395,9 +404,14 @@ pub fn approved(issue: &Json, approve: &Json, viewer: &str, short: &str) -> bool
     false
 }
 
+/// The status `linear intake --issue` exits with when its drafter answers later: `EX_TEMPFAIL`, which
+/// `ratchet work run` records as `waiting` (its `[work] waiting_exit` by default).
+const WAITING: u64 = 75;
+
 /// Starts one issue under a claim this run holds, or one `ratchet-work` holds for it
-/// (`RATCHET_WORK_CLAIM`), and ends a claim of its own: done, or failed.
-fn take_claimed(p: &mut Plugin, l: &Linear, issue: &str) -> Result<bool> {
+/// (`RATCHET_WORK_CLAIM`), and ends a claim of its own: done, waiting (its drafter answers later), or
+/// failed. `None` when it took nothing; `Some(true)` when the issue waits on its drafter.
+fn take_claimed(p: &mut Plugin, l: &Linear, issue: &str) -> Result<Option<bool>> {
     let by_work = p.var("RATCHET_WORK_CLAIM").is_some();
     let key = format!("intake {issue}");
     let claim = if by_work {
@@ -414,24 +428,35 @@ fn take_claimed(p: &mut Plugin, l: &Linear, issue: &str) -> Result<bool> {
                         "another machine"
                     }
                 ))?;
-                return Ok(false);
+                return Ok(None);
             }
             Standing::Closed => {
                 p.say(format!("linear: {issue} was taken in already"))?;
-                return Ok(false);
+                return Ok(None);
+            }
+            Standing::Waiting(mine) => {
+                p.say(format!(
+                    "linear: {issue} waits on {} drafter",
+                    if mine {
+                        "its; it is asked again later"
+                    } else {
+                        "another machine's"
+                    }
+                ))?;
+                return Ok(None);
             }
         }
         match ratchet_work::claim_item(p, &key, "intake", issue)? {
             Ok(id) => Some(id),
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(None),
         }
     };
     match take(p, l, issue) {
-        Ok(()) => {
+        Ok(waiting) => {
             if let Some(id) = &claim {
-                ratchet_work::end_claim(p, id, "done")?;
+                ratchet_work::end_claim(p, id, if waiting { "waiting" } else { "done" })?;
             }
-            Ok(true)
+            Ok(Some(waiting))
         }
         Err(e) => {
             if let Some(id) = &claim {
@@ -454,7 +479,7 @@ fn pass(p: &mut Plugin, l: &Linear) -> Result<usize> {
         if started >= per {
             break;
         }
-        if take_claimed(p, l, &issue)? {
+        if take_claimed(p, l, &issue)?.is_some() {
             started += 1;
         }
     }
@@ -495,7 +520,10 @@ pub fn command(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
     if let Some(issue) = opts.get("issue") {
         let issue = issue.to_ascii_uppercase();
         let took = take_claimed(p, &l, &issue)?;
-        return Ok(json!({ "started": usize::from(took) }));
+        return Ok(match took {
+            Some(true) => json!({ "started": 1, "waiting": true, "exit_status": WAITING }),
+            other => json!({ "started": usize::from(other.is_some()) }),
+        });
     }
     if opts.contains_key("once") {
         let n = pass(p, &l)?;
