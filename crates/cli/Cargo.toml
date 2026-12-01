@@ -16,6 +16,8 @@ client.workspace = true
 sha2.workspace = true
 getrandom = "0.3"
 serde_json = "1"
+toml = "0.9"
+snow = "0.10.3"
 
 [dev-dependencies]
 tempfile = "3"

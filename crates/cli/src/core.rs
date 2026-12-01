@@ -964,10 +964,15 @@ impl<'a> Core<'a> {
     }
 
     pub(crate) fn snapshot(&mut self) -> Option<Snapshot> {
+        self.snapshot_at(None)
+    }
+
+    /// What hooks compare against, at a version of the store (the local one if none).
+    pub(crate) fn snapshot_at(&mut self, at: Option<&str>) -> Option<Snapshot> {
         if !self.hooks_wanted() {
             return None;
         }
-        let state = self.load().ok()?;
+        let state = State::load(&self.store, at).ok()?;
         let view = state.view().ok()?;
         let mut words = BTreeMap::new();
         for commons in state.charter.commons.clone() {
@@ -1225,7 +1230,7 @@ pub(crate) fn event_json(
     })
 }
 
-const DETAIL: &str = "application/vnd.ratchet.detail.v1+json";
+pub(crate) const DETAIL: &str = "application/vnd.ratchet.detail.v1+json";
 
 /// A kernel kind's body from what a plugin asked for: `evidence` or `share`.
 fn intent_body(

@@ -13,6 +13,7 @@ mod commands;
 mod core;
 mod intake;
 mod scaffold;
+pub mod serve;
 
 use client::host::Launcher;
 use std::io::Write;
