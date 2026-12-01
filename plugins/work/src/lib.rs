@@ -10,8 +10,10 @@
 //!
 //! Running an item is the team's command, `[work.run] <action> = [...]`, with the item's fields filled in
 //! and the whole item in `RATCHET_WORK_ITEM`: a session runner, an agent's skill, a script. It runs with
-//! the plugin's environment, which holds no key. Claims and their outcomes are on the ledger, so any
-//! machine can say who is on what.
+//! the plugin's environment, which the core has taken every key out of, and `[work] env`, and nothing
+//! else: never the environment of the process this plugin happens to run in. A run longer than half its
+//! lease renews its claim, so a long session keeps its item. Claims and their outcomes are on the ledger,
+//! so any machine can say who is on what.
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -69,14 +71,16 @@ fn describe() -> Json {
                     "additionalProperties": false,
                     "properties": {
                         "claim": { "type": "string", "maxLength": 66 },
-                        "outcome": { "enum": ["done", "failed", "released"] },
+                        "outcome": { "enum": ["done", "failed", "released", "held"] },
                         "exit": { "type": "integer", "minimum": -1, "maximum": 255 },
                         "minutes": { "type": "integer", "minimum": 0, "maximum": 100000 }
                     }
                 }),
                 trust: Some("member".into()),
                 requires: None,
-                about: "a claim ended: done, failed, or given back".into(),
+                about:
+                    "a claim ended: done, failed, given back, or held on its machine for a person"
+                        .into(),
             },
         ],
         emits: vec!["work.claim".into(), "work.done".into()],
@@ -342,7 +346,8 @@ fn claims(p: &mut Plugin, units: &[Unit]) -> Result<Claims> {
         .cloned()
         .unwrap_or_default()
     {
-        // A claim ends only by its own signer.
+        // A claim ends only by its own signer. A later outcome replaces an earlier one: a held claim
+        // that its machine gives back is released.
         let claim = s(&d, "/body/claim").to_string();
         if claims
             .iter()
@@ -400,11 +405,13 @@ impl Claims {
             .collect()
     }
 
-    /// Whether an item is taken, finished, or has failed too often to try again.
+    /// Whether an item is taken, finished, held on a machine for a person, or has failed too often to
+    /// try again.
     fn closed(&self, key: &str, now: i64, max_failures: usize) -> bool {
         let outcomes = self.outcomes(key);
         !self.live(key, now).is_empty()
             || outcomes.contains(&"done")
+            || outcomes.contains(&"held")
             || outcomes.iter().filter(|o| **o == "failed").count() >= max_failures
     }
 }
@@ -417,7 +424,41 @@ fn max_failures(p: &Plugin) -> usize {
         .unwrap_or(2)
 }
 
-/// The next unit this machine may take, in its order of actions.
+/// The plugin asked whether this machine has room for an item before it is claimed: `[work] capacity`,
+/// else `session`; `""` asks nobody. It answers the query `capacity` with `{ "free": bool, "why": text }`.
+/// One that isn't installed has room for everything.
+fn capacity_plugin(p: &Plugin) -> Option<String> {
+    let name = p
+        .config()
+        .get("capacity")
+        .and_then(Json::as_str)
+        .unwrap_or("session");
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Whether this machine has room for a unit now, and if not, why.
+fn room(p: &mut Plugin, u: &Unit) -> Result<Option<String>> {
+    let Some(plugin) = capacity_plugin(p) else {
+        return Ok(None);
+    };
+    let answer = p.ask(
+        "query",
+        json!({ "plugin": plugin, "method": "capacity",
+                "params": { "action": u.action, "item": u.key, "detail": u.item } }),
+    )?;
+    if answer.get("free").and_then(Json::as_bool) == Some(false) {
+        return Ok(Some(
+            answer
+                .get("why")
+                .and_then(Json::as_str)
+                .unwrap_or("no room")
+                .to_string(),
+        ));
+    }
+    Ok(None)
+}
+
+/// The next unit this machine may take, in its order of actions, that it has room for.
 fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit, Json)>> {
     let me = p.ask("may", json!({ "action": "propose" }))?;
     let order = actions(p, opts);
@@ -428,6 +469,10 @@ fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit,
     for action in &order {
         for u in all.iter().filter(|u| &u.action == action) {
             if eligible(&me, u) && !c.closed(&u.key, now, max) {
+                if let Some(why) = room(p, u)? {
+                    p.say(format!("work: {} waits: {why}", describe_unit(u)))?;
+                    continue;
+                }
                 return Ok(Some((u.clone(), me)));
             }
         }
@@ -593,8 +638,69 @@ fn command_for(p: &Plugin, u: &Unit) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The environment a run's command gets: the plugin's own, which the core made from its own with every
+/// key taken out, and `[work] env`. Nothing of the process this plugin runs in, which in a test is the
+/// test runner's and on a machine may be a multiplexer's.
+pub fn run_env(plugin_env: &BTreeMap<String, String>, config: &Json) -> BTreeMap<String, String> {
+    let mut env = plugin_env.clone();
+    if let Some(extra) = config.get("env").and_then(Json::as_object) {
+        for (k, v) in extra {
+            if let Some(v) = v.as_str() {
+                env.insert(k.clone(), v.to_string());
+            }
+        }
+    }
+    env
+}
+
+/// The status a run's command exits with to say it is held on this machine for a person (a session
+/// runner's hold): `[work] held_exit`, 75 by default. The claim ends `held`, and nobody takes the item
+/// until its machine gives it back.
+fn held_exit(p: &Plugin) -> i32 {
+    p.config()
+        .get("held_exit")
+        .and_then(Json::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(75)
+}
+
+/// Seconds after which a running claim is claimed again: half the lease, or `[work] renew` for tests.
+fn renew_after(p: &Plugin) -> Duration {
+    let half = u64::try_from(lease(p) / 2).unwrap_or(1800);
+    Duration::from_secs(
+        p.config()
+            .get("renew")
+            .and_then(Json::as_u64)
+            .unwrap_or(half)
+            .clamp(1, half.max(1)),
+    )
+}
+
+/// Signs a claim for the same item that has seen the one before, so it defers to that one until its
+/// lease runs out and holds after. Gives the new claim's id.
+fn renew(
+    p: &mut Plugin,
+    u: &Unit,
+    before: &str,
+    opts: &BTreeMap<String, String>,
+) -> Result<String> {
+    let body = json!({
+        "item": u.key, "action": u.action, "target": u.target,
+        "machine": machine(p, opts), "lease": lease(p),
+    });
+    let made = p.sign(vec![
+        json!({ "kind": "work.claim", "body": body, "refs": [before] }),
+    ])?;
+    Ok(made
+        .get(0)
+        .and_then(|r| r.get("id"))
+        .and_then(Json::as_str)
+        .unwrap_or(before)
+        .to_string())
+}
+
 fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
-    let Some((u, id)) = claim(p, opts)? else {
+    let Some((u, mut id)) = claim(p, opts)? else {
         return Ok(json!({ "ran": false }));
     };
     let argv = match command_for(p, &u) {
@@ -608,16 +714,24 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     };
     let (program, args) = argv.split_first().ok_or_else(|| Error::new("no command"))?;
     let started = Instant::now();
-    let child = std::process::Command::new(program)
+    let env = run_env(&p.env, p.config());
+    // In the repository, as a plugin started as a process runs, whatever this process's own directory.
+    let mut cmd = std::process::Command::new(program);
+    if let Some(root) = p.field("repo") {
+        cmd.current_dir(root);
+    }
+    let child = cmd
         .args(args)
+        .env_clear()
+        .envs(&env)
         .env(
             "RATCHET_WORK_ITEM",
             json!({ "item": u.key, "action": u.action, "target": u.target, "claim": id, "detail": u.item }).to_string(),
         )
         .env("RATCHET_WORK_CLAIM", &id)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(std::io::stderr()))
-        .stderr(std::process::Stdio::from(std::io::stderr()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn();
     let mut child = match child {
         Ok(c) => c,
@@ -626,8 +740,45 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
             return Err(Error::new(format!("couldn't start {program}: {e}")));
         }
     };
+    // What the command prints is said, line by line, as this plugin's own: in a log, a terminal, or
+    // the conversation of a test that runs the plugin in its own process.
+    let (tx, lines) = std::sync::mpsc::channel::<String>();
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|r| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(r)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    })
+    .collect();
+    drop(tx);
     let mut said = Instant::now();
+    let mut claimed = Instant::now();
+    let every = renew_after(p);
     let status = loop {
+        while let Ok(line) = lines.try_recv() {
+            p.say(line)?;
+            said = Instant::now();
+        }
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {}
@@ -642,10 +793,27 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
             ))?;
             said = Instant::now();
         }
+        // A run longer than its lease would lose its item to another machine: it claims it again.
+        if claimed.elapsed() >= every {
+            id = renew(p, &u, &id, opts)?;
+            claimed = Instant::now();
+        }
         std::thread::sleep(Duration::from_millis(200));
     };
+    for r in readers {
+        let _ = r.join();
+    }
+    while let Ok(line) = lines.try_recv() {
+        p.say(line)?;
+    }
     let exit = status.and_then(|s| s.code()).unwrap_or(-1);
-    let outcome = if exit == 0 { "done" } else { "failed" };
+    let outcome = if exit == 0 {
+        "done"
+    } else if exit == held_exit(p) {
+        "held"
+    } else {
+        "failed"
+    };
     let minutes = i64::try_from(started.elapsed().as_secs() / 60).unwrap_or(0);
     p.sign(vec![json!({ "kind": "work.done", "body": {
         "claim": id, "outcome": outcome, "exit": exit.clamp(-1, 255), "minutes": minutes } })])?;
@@ -653,7 +821,7 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
         "work: {} {outcome} (exit {exit})",
         describe_unit(&u)
     ))?;
-    Ok(json!({ "ran": true, "outcome": outcome, "exit": exit }))
+    Ok(json!({ "ran": true, "outcome": outcome, "exit": exit, "claim": id }))
 }
 
 fn list(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
@@ -721,6 +889,9 @@ fn release(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     let [one] = hit.as_slice() else {
         return Err(Error::new(format!("`{given}` names {} claims", hit.len())));
     };
+    if c.ended.get(s(one, "/id")).is_some_and(|o| o != "held") {
+        return Err(Error::new("that claim has ended already"));
+    }
     if s(one, "/grant") != s(&mine, "/grant") {
         return Err(Error::new("only the claim's own signer gives it back"));
     }
