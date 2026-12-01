@@ -1,0 +1,28 @@
+[package]
+name = "ratchet-gate"
+description = "The ratchet-gate plugin: per-machine resource gates and leases, with a library for runners"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_gate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-gate"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+
+[lints]
+workspace = true
