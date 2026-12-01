@@ -22,6 +22,7 @@ git, cargo and gh extensions work.
 | `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent`, `criterion` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
 | `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
 | `plugins/work` | `ratchet-work`: takes items from the queue, claims them on the ledger, and runs the team's command for each |
+| `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -37,6 +38,7 @@ cargo install --path plugins/linear      # optional
 cargo install --path plugins/flow        # optional: signals, intents and frozen checks
 cargo install --path plugins/review      # optional: findings, rounds and the work queue
 cargo install --path plugins/work        # optional: a machine that takes work from the queue
+cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -314,7 +316,9 @@ respond = 1
 - **Work slots.** A free slot starts `ratchet work run --actions <action>` as its own process, at once when the ledger
   moved, else every `work_every` (60 s); each run's output goes to `<git dir>/ratchet/serve/logs/`. A run still going
   when the daemon stops goes on and ends its own claim. With no remote to order claims, runs wait `settle` seconds
-  before reading claims back, so two machines that claimed one item at once agree on its holder.
+  before reading claims back, so two machines that claimed one item at once agree on its holder. With
+  `ratchet mux run` as the `[work.run]` command ([`plugins/mux`](../../plugins/mux/README.md)), each run's agent
+  is a session in the machine's tmux, Rex or Herdr, which a person can attach to while the log has the rest.
 - **Status.** A lock in `<git dir>/ratchet/serve/` held while the daemon runs, so one clone runs one daemon;
   `<git dir>/ratchet/serve/status.json`, rewritten every second: the seat, the address, each peer and
   what it sent and received, each address being dialed and why it failed, the remote's last sync, each slot. `serve
@@ -517,6 +521,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/copies.rs` | A member who can push: a forged copy ground to sort below an honest event, and an agent's, judged by the share's key; a forged detail; events dropped from the remote; each put right by the next sync and pushed back; joins in any order agreeing, and two forgeries keeping the lower; a clone that only saw the forged copy put right by a peer's daemon |
 | `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
+| `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/signer.rs` | The signer in a thread on a temp directory's socket: an approval signed through it only once a stand-in dialog says yes, and pushed with compare-and-swap; CI's signer, through a key file naming it, signing evidence and refusing another kind; refusals of a kind not allowed, another ledger, bytes the kernel can't read, another purpose, a ruling unconfirmed or unanswered; one question for a decision signed again; the socket 0600 in a 0700 directory, and a directory others may open refused; a daemon proving itself to its peer with a handshake the signer signed, and handshakes for another key or ledger refused (Unix only) |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
