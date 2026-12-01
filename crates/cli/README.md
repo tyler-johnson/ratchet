@@ -25,6 +25,7 @@ git, cargo and gh extensions work.
 | `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
 | `plugins/session` | `ratchet-session`: runs a claimed item's agents unattended, from room on the machine and a worktree per role to holds and teardown; agents are plugins of the `agent` role |
 | `plugins/agent-claude` | `ratchet-agent-claude`: one agent plugin, Claude Code, through the same interface as any other |
+| `plugins/pipeline` | `ratchet-pipeline`: the brief, respond and implement pipelines, each step a session-runner role, signed through the existing commands |
 | `plugins/gate` | `ratchet-gate`: per-machine resources a process takes a slot of (gates), and heavier ones brought up, shared and brought down when idle (leases), with a library a runner calls |
 | `plugins/live` | `ratchet-live`: runs the frozen criteria marked `live:<tool>` under their gates and leases, signs one evidence event per criterion, and keeps their artifacts in a store |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
@@ -45,6 +46,7 @@ cargo install --path plugins/work        # optional: a machine that takes work f
 cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
 cargo install --path plugins/session     # optional: a role's agents run unattended, held and torn down
 cargo install --path plugins/agent-claude   # optional: one agent plugin among any; none is built in
+cargo install --path plugins/pipeline    # optional: the brief, respond and implement pipelines over session roles
 cargo install --path plugins/gate        # optional: per-machine resource gates and leases
 cargo install --path plugins/live        # optional: live checks of frozen criteria, and their artifacts
 ratchet plugins                          # what this repository can run, with each protocol version
@@ -158,13 +160,26 @@ so a rerun edits and never duplicates, and `--dry-run` says each write and makes
 last round (failed checks, a conflict after the base moved, people's reviews and comments, unanswered blocking
 threads, a label asking for a sweep) into `review.signals` events, which `review queue` makes `respond`, `recheck`,
 `reply` or `mechanical` work for the author; each records its watermark and why the round happens, and none
-changes a ruling. `[github.approvals] mode` is `off` by default; with `mirror`, `ratchet github approvals --once` on
+changes a ruling. A failed check that fails on the base's current head too is pre-existing: said, shown in the
+brief, and no round (`[github.signals.ci] base`). `[github.approvals] mode` is `off` by default; with `mirror`, `ratchet github approvals --once` on
 each member's own machine signs that member's own GitHub approval of the exact head with their own key, the GitHub
 login set in a file of their own, never in `ratchet.toml`; with `reflect`, ledger approvals show on GitHub as a status
 or a COMMENT review. `[github] land` is `ratchet` (the default: `ratchet land` pushes the branch and GitHub marks the
 pull request merged) or `github` (people merge there, and CI's `observe` records the landing where the kernel matches
 it, onto a moved head too). Both polls run after each sync with `on_sync = true`, so `ratchet serve` runs them. The
 [plugin's README](../../plugins/github/README.md) has the settings and the trust argument.
+
+**Pipelines.** [`ratchet-pipeline`](../../plugins/pipeline/README.md) is the `[work.run]` command that produces
+these events: for a review, the configured reviewer roles run at once, their findings are merged, placed on the
+diff, deduplicated against the line's and stripped of nits, an independent verifier role checks each (with a
+reproduction where a test shows it), and they are signed with `finding add` and the round with `review done`; a
+later round stays on the delta, and a finding on code unchanged since the first round is counted as a first-round
+miss and reaches the author only at or above a configured severity. A second opinion is a later pass on the same
+proposal, verified by another role, and the queue holds the author's work until every pass due has answered. For a
+response, the responder role takes the items in a configured order, its replies go through `github reply` and its
+decisions on the brief's asks through `finding decide`, once each; a round that shrinks neither the open findings
+nor the delta is held for a person. For an intent, a planner role plans and the author role implements, self-checks
+and proposes.
 
 ### 5. Linear
 
@@ -700,6 +715,23 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     attempt counts as fully as a clean one. Gap 12 is the other half: a fail, once signed, stays. A result a rule
     could weigh, or an outcome for "passed on a retry", isn't in the formats.
 
+40. **The author's decision binds nothing.** A `review.decision` (fix, defer, won't fix on a finding that doesn't
+    block) is an unknown kind the kernel admits from any key; that it counts only from the voice of the finding's
+    line, and only the first, is the reader's rule, as for every process kind (gap 15). It clears nothing, as it
+    must; but nothing in the formats lets a rule see that the author declined a finding with a reason, so a human
+    reviewer's approval is the only place that judgment lands. A ruling-like event an author may sign on their own
+    work, counted by no rule but checkable by its kind and its target, would let a constitution name it.
+41. **Where a finding is isn't checkable.** `where` (on the delta, on code an earlier round changed, a first-round
+    miss) comes from the reviewer's machine diffing the revisions by line; a change in the formats names files and
+    digests, not lines, so a reader can recheck it only by file, and a finding's lines don't follow the work (gap
+    29). Scoring first rounds by their misses rests on the reviewer's word for where each later finding was.
+42. **Verification and batching are the reviewer's report.** A finding's `verdict` and the reproduction behind it
+    are what the reviewer's verifier role said, rerun on the reviewer's machine; only CI's `repro` evidence is
+    checked by anyone else. And that a round left a pass due (`then`), which holds the author's work until it
+    answers, is a field of a `round` event anyone who isn't the author can sign: it only makes work, but it can
+    delay it. A pre-existing CI failure is read from the forge by the signals poller, and counts for nothing in the
+    kernel either way (gap 35).
+
 ## Tests
 
 All offline: git repositories in temp directories with a bare local remote; GitHub and Linear through fakes that
@@ -744,4 +776,6 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/live.rs` | Live checks through `ratchet`, against stand-in scripts for a stack and a browser runner: CI's `intent check` skipping a live criterion and `live check` refusing a key in the environment; the plan; deferred (75) while another process holds the only browser, run once it is gone and its slot reclaimed, under the gate's port and the lease's slot; one event for the one criterion run, naming its reads and its screenshot's digest and link, kept in a local bare repository; a docs-only revision carrying it with no run; a regression failing twice and passing on main, then not run again; a flaky pass on its retry; the lease down with its cleanup told the slot's name; `gate run` passing on its command's status and deferring when full |
 | `plugins/gate/tests/gates.rs`, `plugins/live/tests/store.rs` | Gates and leases through the library (`plugins/gate/README.md`); artifact stores: a directory, a local bare repository, a forge's API through the HTTP fake, a command |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
+| `crates/cli/tests/pipeline.rs` | The brief and respond pipelines through the binaries, against `fake_agent.py` and the fake tmux: two reviewer roles at once merged into one list, a nit dropped and a shared finding kept once at its higher severity, the verifier's verdicts, a confirmed high blocking and the unverified mediums asked; the author's decision refused from a reviewer, on a blocking finding and without a reason; a respond round's items in the configured order, replies through a stand-in reply command, its decision recorded once, its head proposed, the watermark moved; the re-brief on the delta, the decided finding not raised or asked again, a first-round miss counted and not asked; the second opinion due and the author's work batched until it answers; a round that changed nothing held |
+| `crates/cli/tests/signals_base.rs` | A failed check against the base's current head through a fake GitHub: failing there too, pre-existing and no round; passing there, a round; no result there, a round by default and none with `base = "passed"`; the base turning green making the head's failure a round |
 | `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |
