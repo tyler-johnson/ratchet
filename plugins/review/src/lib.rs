@@ -125,7 +125,7 @@ fn describe() -> Json {
             "evidence".into(),
             "share".into(),
         ],
-        queries: vec!["queue".into(), "repros".into()],
+        queries: vec!["queue".into(), "repros".into(), "history".into()],
     })
 }
 
@@ -154,6 +154,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
         "query" if p.field("method") == Some("repros") => query_repros(p),
+        "query" if p.field("method") == Some("history") => query_history(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"
@@ -617,6 +618,51 @@ fn query_repros(p: &mut Plugin) -> Result<Json> {
     }
     let top = proposal(p, &given)?;
     Ok(json!({ "repros": repros_of(p, &top)? }))
+}
+
+/// The query `history`, for `{ "proposal": <id> }`: the line of work it belongs to, every finding on
+/// that line with its obligation's state on the latest proposal, and every round: what a session that
+/// starts another round needs to know so it doesn't try again what failed.
+fn query_history(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "line": [], "findings": [], "rounds": [] }));
+    }
+    let top = proposal(p, &given)?;
+    let line = line_of(p, &top)?;
+    let latest = line.last().cloned().unwrap_or(top);
+    let mut findings = Vec::new();
+    for f in findings_of(p, &line)? {
+        let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
+        let found_on = line
+            .iter()
+            .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
+            .map(|x| s(x, "/short").to_string())
+            .unwrap_or_default();
+        findings.push(json!({
+            "name": s(&f, "/body/name"), "severity": s(&f, "/body/severity"),
+            "verdict": s(&f, "/body/verdict"), "blocking": blocking(&f),
+            "summary": s(&f, "/body/summary"), "path": s(&f, "/body/path"),
+            "lines": s(&f, "/body/lines"), "found_on": found_on, "by": s(&f, "/seat"),
+            "state": if blocking(&f) { state_by_id(&latest, &ob).unwrap_or("") } else { "" },
+        }));
+    }
+    let ids: Vec<&str> = line.iter().map(|x| s(x, "/id")).collect();
+    let rounds: Vec<Json> = events(p, "round")?
+        .into_iter()
+        .filter(|r| ids.contains(&s(r, "/body/proposal")))
+        .map(|r| json!({ "by": s(&r, "/seat"), "body": r.get("body") }))
+        .collect();
+    Ok(json!({
+        "line": line.iter().map(|x| json!({ "id": s(x, "/id"), "short": s(x, "/short"), "state": s(x, "/state") })).collect::<Vec<_>>(),
+        "latest": s(&latest, "/id"), "obligations": latest.get("obligations"), "missing": latest.get("missing"),
+        "findings": findings, "rounds": rounds,
+    }))
 }
 
 /// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`

@@ -18,6 +18,7 @@ A plugin has one or more **roles**:
 | `service` | An outside system it mirrors decisions to | `ratchet-github`, `ratchet-linear` |
 | `source` | Outside data it brings in as signals | `examples/feedback-source` |
 | `process` | Kinds of the process layer, as signals and intents | `ratchet-flow` |
+| `agent` | How an agent does a role's work: run here in a session, or handed to one hosted elsewhere (section 8a) | `ratchet-agent-claude` |
 
 The core knows keys, the constitution, the ledger's store and this protocol. It knows no outside system. The one
 thing close to one is storage: the default store keeps events in a git repository's objects, as a shared folder
@@ -34,6 +35,7 @@ The core writes one request line. Every request has `protocol` (1), `op`, `confi
 | `command` | `ratchet <plugin> <command> ...`, or a command the plugin declared | `command`, `args` |
 | `hook` | A hook (section 7) | `hook`, `data` |
 | `domain` | A domain method (section 8) | `method`, `params`, `settings` (the commons' table), `remote` |
+| `agent` | An agent method (section 8a), for the plugin that asked the core's `agent` | `method`, `params` |
 | `query` | An answer for another plugin, through the core | `method`, `params` |
 | `intake` | A pushed payload, for a source | `payload` |
 | `signal-resolved` | That a signal's proposal landed, for its source | `signal`, `proposal` |
@@ -142,6 +144,7 @@ it is no sandbox. Install plugins you would run yourself.
 | `kv-get`, `kv-set` | A plugin's own small state in this clone, never synced: a source's cursor |
 | `resolve-signal` | Asks a signal's source to report it addressed (section 9) |
 | `may` | Whether the signer holds `action` on `commons` over every name, or over the `names` given: so a hook drafts only what its signer can sign |
+| `agent` | An agent plugin's method (section 8a), forwarded to the `plugin` named if it declares the `agent` role |
 
 Plugins read state only this way, or by `ratchet status --json`; never by reading the store.
 
@@ -176,6 +179,57 @@ A commons names its domain: `[commons.main] domain = "git"`. The core asks it:
 
 The core keeps a proposal's revision in a `ratchet.revision` event and believes it only when the domain gives that
 revision the proposed manifest's root.
+
+## 8a. Agents
+
+An agent is something that does a role's work: a coding agent run in a session on this machine, or one hosted
+elsewhere (a tracker's or a workspace's own agents). Every agent is a plugin with the `agent` role, and none is
+built in or preferred: the core and the session runner (`ratchet-session`) know no agent by name. A team names
+which agents do which roles (`[session.role.<role>] agents`), one, several (each in turn, a second opinion), or
+none, and then a person does it. Roles include `author`, `reviewer`, `responder`, `drafter` and `plan-reviewer`.
+
+The runner asks an agent through the core: `{"ask": "agent", "params": {"plugin": <name>, "method": <m>, "params":
+{...}}}`, which the core sends to that plugin, if it declares the role, as `{"op": "agent", "method": <m>,
+"params": {...}}`. The plugin gets its own section of `ratchet.toml` as `config`, as for any request.
+
+| Method | Given | Answers |
+| --- | --- | --- |
+| `describe` | | `kind` (`local` or `hosted`), and each of `resume`, `status`, `usage`, `prompt`, `asks`, `stop` true when it does that |
+| `check` | | `ok`, `installed`, `logged_in` (true, false or null), `why`, and `limits` it can report: `{ "exhausted": bool, "resets": text, ... }`. A spent limit defers work on the gate `agent:<name>` rather than failing it |
+| `launch` | the session (below) | local: `{ "argv": [...], "env": {...} }`, run inside a `ratchet mux` session in the worktree; hosted: `{ "handle": any, "url": text }` |
+| `resume` | the session, its `handle`, and `prompt`: what to carry on with | as `launch`: the agent's continue command, or a hosted agent's new handle |
+| `status` | the session and its `handle` | `state`: `running`, `waiting` (on a person, with `question` if it has one), `idle`, `done` (with `result`: `{ "branch", "remote", "ref" }` or `{ "text" }`), `failed` (with `why`), or `unknown` |
+| `usage` | the session and its `handle` | `input_tokens`, `output_tokens`, `cost` (text), as far as it records them |
+| `prompt` | the `handle` and `text` | hosted only: gives a running agent a line, as an answer |
+| `stop` | the `handle` | hosted only: calls the work off |
+| `ask` | `role`, `issue`, `prompt`, `input`, and `resume` (a handle, or null) | a document task, for roles that answer with text (a drafter's checks, a plan review): `{ "text" }`, or `{ "waiting": handle }` to be asked again with it |
+
+A session's parameters: `session` (its id), `role`, `item`, `work` (the work item), `values` (every template value),
+`worktree` and `cwd`, `branch`, `prompt` and `prompt_file`, `settings` and `charter` (files the runner rendered for
+this session, read-only, outside the worktree; null when the role names none), `memory` (the earlier rounds' file,
+or null), `env` (what the session's environment adds: `RATCHET_SESSION`, `RATCHET_SESSION_DIR`, the role's `env`),
+`run_dir`, and `handle`.
+
+**Local and hosted.** A local agent's session is a multiplexer session with a worktree: the runner types prompts
+into it, reads its screen for idle time, and tears both down. A hosted agent's is a handle: the runner polls its
+`status` and `usage`, says its URL where a local one says how to attach, and has no worktree or session to tear
+down; its liveness is its own report, and its result is a branch the runner fetches, or text. Holds, the caps on
+room, `ratchet session report` (with `--session`, from a relay or a person) and release are the same for both.
+
+**Writing an agent plugin.** Start from `ratchet plugins new <name> --lang python|typescript|rust` and:
+
+1. Describe it with roles `["agent"]` and a `config` section; it defines and emits no kinds.
+2. Answer `op == "agent"`: `describe` with your kind and what you do, `check` honestly (a `false` keeps work off a
+   machine where you can't run; `null` is unknown), `launch` and, if you can, `resume`.
+3. Local: give an argv, never a shell line, that runs your agent interactively in the session's `cwd`, with the
+   `settings` and `charter` files and the `prompt` as your agent takes them; read nothing else of the runner's.
+   The session tells the runner how it goes with `ratchet session report` (the prompt and charter say how).
+4. Hosted: hand the work over and give a handle the runner keeps; answer `status` from your system, and `prompt`
+   and `stop` if it has them; give the result as a branch you pushed, or text.
+5. Report `usage` if your agent records it. Leave out what you can't do and say so in `describe`: the runner falls
+   back (the screen's idle time for `status`, a fresh `launch` for `resume`).
+
+`plugins/agent-claude` is one implementation, `crates/cli/tests/fake_agent.py` (local or hosted) another, for tests.
 
 ## 9. Sources
 
@@ -249,6 +303,10 @@ it.
 - `ratchet mux run --label <label> -- <command...>` (`ratchet-mux`) runs a command in a tmux session, a Rex session
   or a Herdr workspace and exits with its status, so a `[work.run]` command can be an agent's session a person
   watches and types into ([its README](../plugins/mux/README.md)).
+- `ratchet session run` (`ratchet-session`) is the `[work.run]` command that drives a role's agents unattended:
+  room on the machine, worktrees per role, settings the session can't edit, re-prompts and restarts, questions
+  to a person and back, gates, holds and teardown ([its README](../plugins/session/README.md)). Agents are
+  plugins (section 8a).
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
   plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
   nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by

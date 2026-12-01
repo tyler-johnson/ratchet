@@ -8,6 +8,8 @@
     reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
 )]
 
+pub mod ask;
+
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
 use client::{Error, Result};
@@ -74,18 +76,23 @@ fn describe() -> Json {
             about: "a proposal linked to a Linear issue, by hand".into(),
         }],
         emits: vec!["linear.link".into(), "flow.link".into()],
-        queries: vec!["issue".into()],
+        queries: vec![
+            "issue".into(),
+            "ask.post".into(),
+            "ask.poll".into(),
+            "ask.answered".into(),
+        ],
     })
 }
 
-struct Linear<'a> {
+pub(crate) struct Linear<'a> {
     http: &'a dyn Http,
     key: String,
     url: String,
 }
 
 impl Linear<'_> {
-    fn call(&self, query: &str, variables: Json) -> Result<Json> {
+    pub(crate) fn call(&self, query: &str, variables: Json) -> Result<Json> {
         let request = Request {
             method: "POST".into(),
             url: self.url.clone(),
@@ -109,7 +116,7 @@ impl Linear<'_> {
     }
 }
 
-fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
+pub(crate) fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
     Ok(Linear {
         http,
         key: p
@@ -133,6 +140,11 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
             match p.field("method") {
                 Some("issue") if p.var("LINEAR_API_KEY").is_some() => {
                     Ok(linear(p, http)?.issue(&key)?.unwrap_or(Json::Null))
+                }
+                Some(m @ ("ask.post" | "ask.poll" | "ask.answered")) => {
+                    let m = m.to_string();
+                    let params = p.request.get("params").cloned().unwrap_or(Json::Null);
+                    crate::ask::query(p, http, &m, &params)
                 }
                 _ => Ok(Json::Null),
             }
