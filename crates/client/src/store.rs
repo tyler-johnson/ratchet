@@ -391,7 +391,11 @@ impl Store for GitRefs {
             "stale info",
             "atomic push failed",
         ];
-        if !text.contains("[remote rejected]") && moved.iter().any(|m| text.contains(m)) {
+        // Two pushes at once: the remote checked both against the old value, and the second lost the
+        // race for the ref's lock. That is the remote moving too, though it says `[remote rejected]`.
+        let raced = text.contains("cannot lock ref") && text.contains("but expected");
+        if raced || (!text.contains("[remote rejected]") && moved.iter().any(|m| text.contains(m)))
+        {
             return Ok(Pushed::Rejected(text.trim().to_string()));
         }
         Err(Error::new(format!(
