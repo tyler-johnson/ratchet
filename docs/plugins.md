@@ -234,6 +234,19 @@ room, `ratchet session report` (with `--session`, from a relay or a person) and 
    back (the screen's idle time for `status`, a fresh `launch` for `resume`).
 
 `plugins/agent-claude` is one implementation, `crates/cli/tests/fake_agent.py` (local or hosted) another, for tests.
+Others: `plugins/agent-codex` (local, with its rate limits and a team's budget under them), `plugins/agent-command`
+(any command-line agent, local or hosted, configured by templates: how a team runs an agent nobody wrote a plugin
+for) and `plugins/agent-linear` (hosted: an agent in a Linear workspace, handed the issue). None is a default.
+
+**Two agents on one role.** A role's `agents` run in turn, each a pass of its own with its own worktree, and each
+pass's answer is kept (`results/<id>.json`, or for a text role its own `flow.review`), so a second opinion is one
+more name: `agents = ["agent-codex", "second-opinion"]`. Each name is a plugin, and the same plugin may be installed
+under several names, each reading its own section: `second-opinion = ["ratchet-agent-command", "--name",
+"second-opinion"]`. The agent plugins here all take `--name`.
+
+**An agent with no plugin yet**, such as a workspace tool's own agent (a Notion agent, say, for a team with no Notion
+plugin), plugs in either as a hosted `agent-command` whose commands call that tool's API (`launch` prints a handle,
+`status` its state), or as a plugin of its own modeled on `agent-linear`: hand over, poll, prompt, stop.
 
 ## 9. Sources
 
