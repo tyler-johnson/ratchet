@@ -2585,6 +2585,7 @@ name = "ratchet-session"
 version = "0.0.0"
 dependencies = [
  "client",
+ "ratchet-gate",
  "serde_json",
  "toml",
 ]

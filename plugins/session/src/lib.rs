@@ -22,6 +22,7 @@ pub mod gate;
 pub mod manage;
 pub mod record;
 pub mod report;
+pub mod resources;
 pub mod rounds;
 pub mod runner;
 pub mod values;

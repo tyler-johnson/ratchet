@@ -539,7 +539,7 @@ fn with_no_drafter_a_person_writes_the_checks() {
     let next = ok(&a, &t.a, &http, &["work", "next", "--actions", "intake"]);
     assert!(next.contains("next: intake ENG-9"), "{next}");
     let out = ok(&a, &t.a, &http, &["linear", "intake", "--once"]);
-    assert!(out.contains("no drafter configured"), "{out}");
+    assert!(out.contains("no agent does the drafter role"), "{out}");
     assert!(out.contains("ratchet intent ready ENG-9 --checks"), "{out}");
     assert!(ok(&a, &t.a, &http, &["intent", "drafts"]).contains("no drafts"));
     let next = ok(&a, &t.a, &http, &["work", "next", "--actions", "intake"]);

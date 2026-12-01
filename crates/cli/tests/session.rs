@@ -347,7 +347,7 @@ fn an_author_session_runs_from_its_claim_to_its_teardown() {
 
 #[test]
 fn a_session_that_keeps_stopping_is_held_until_released_and_remembered_after() {
-    let Some(r) = rig("grace = 1\nresend = 1", "memory = true", "", json!({})) else {
+    let Some(r) = rig("grace = 2\nresend = 1", "memory = true", "", json!({})) else {
         return;
     };
     // It reports `started` only once the prompt is typed again, then stops without `ready`, twice.
@@ -358,16 +358,17 @@ fn a_session_that_keeps_stopping_is_held_until_released_and_remembered_after() {
     r.intent(&[]);
     let out = r.work();
     assert!(
-        out.contains("no `started` within 1 s; sending the prompt again"),
+        out.contains("no `started` within 2 s; sending the prompt again"),
         "{out}"
     );
     assert!(out.contains("starting it again (1 of 1)"), "{out}");
-    assert!(out.contains("held (exit 75)"), "{out}");
+    assert!(out.contains("held (exit 76)"), "{out}");
     assert!(
         r.mux_calls()
             .iter()
             .any(|c| c.get(1).map(String::as_str) == Some("send-keys")),
-        "the prompt was typed into the session"
+        "the prompt was typed into the session: {:?}\n{out}",
+        r.mux_calls()
     );
     let list = r.agent.ok(r.a(), &["session", "list"]);
     assert!(
@@ -536,7 +537,7 @@ fn a_dirty_worktree_is_held_and_released_only_by_force() {
     };
     r.intent(&[]);
     let out = r.work();
-    assert!(out.contains("held (exit 75)"), "{out}");
+    assert!(out.contains("held (exit 76)"), "{out}");
     assert!(out.contains("uncommitted change"), "{out}");
     let id = r.sessions()[0]["session"].as_str().unwrap().to_string();
     let wt = r.sessions()[0]["worktree"].as_str().unwrap().to_string();
@@ -924,9 +925,114 @@ fn a_role_with_no_agent_is_a_persons() {
             String::from_utf8_lossy(&o.stdout).into_owned(),
         )
     };
-    assert_eq!(code, Some(75), "{out}");
+    assert_eq!(code, Some(76), "{out}");
     assert!(
         out.contains("no agent does the drafter role here: a person does it"),
         "{out}"
     );
+}
+
+#[test]
+fn a_drafter_is_named_like_any_role_and_asked_through_its_agent_plugin() {
+    let Some(r) = rig("", "", "", json!({})) else {
+        return;
+    };
+    let toml = r.a().join("ratchet.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "[fake-agent]\n",
+        "[session.role.drafter]\nagents = [\"fake-agent\"]\n\n[fake-agent]\nask_waits = true\n\
+         ask_answer = \"- **C1** (unit test) It starts in a second\\n\\n# Plan\\n\\nCache the index.\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    let issue = r.dir.path().join("issue.md");
+    write(
+        &issue,
+        "# ENG-12: Faster start\n\nIt should start faster.\n",
+    );
+    let issue = issue.to_string_lossy().into_owned();
+    let a = &r.t.dev_a;
+    // The agent answers later: the draft waits, and its handle is used the next time.
+    let out = a.ok(r.a(), &["intent", "draft", "ENG-12", "--text", &issue]);
+    assert!(out.contains("waiting on drafter `fake-agent`"), "{out}");
+    let out = a.ok(r.a(), &["intent", "draft", "ENG-12", "--text", &issue]);
+    assert!(out.contains("`fake-agent` drafted 1 check(s)"), "{out}");
+    let asks = r.calls("ask");
+    assert_eq!(asks.len(), 2);
+    assert_eq!(asks[0]["params"]["role"], "drafter");
+    assert!(asks[0]["params"]["resume"].is_null());
+    assert_eq!(asks[1]["params"]["resume"], "fake-handle");
+    assert!(
+        asks[0]["params"]["input"]
+            .as_str()
+            .unwrap()
+            .contains("Faster start")
+    );
+}
+
+#[test]
+fn a_session_holds_its_gate_resources_and_waits_while_they_are_taken() {
+    let gate = bin("ratchet-gate");
+    let Some(r) = rig(
+        "",
+        "",
+        "\n[gate.agent]\nslots = 1\nvalues = [\"slot-a\"]\n",
+        json!({}),
+    ) else {
+        return;
+    };
+    let env_file = r.dir.path().join("env.json");
+    r.scenario(json!({ "launch": [
+        ["env", env_file.to_string_lossy()], ["report", "started"], ["report", "ready"]
+    ] }));
+    let toml = r.a().join("ratchet.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("[plugins]\n", &format!("[plugins]\ngate = '{gate}'\n"))
+        .replace(
+            "[session.role.reviewer]\n",
+            "[session.role.reviewer]\nresources = [\"agent\"]\n",
+        );
+    std::fs::write(&toml, text).unwrap();
+    // A person's process holds the only slot first.
+    let me = std::process::id().to_string();
+    let took = r
+        .agent
+        .ok(r.a(), &["gate", "acquire", "agent", "--pid", &me]);
+    let token = took.split_whitespace().next().unwrap().to_string();
+    let child = Command::new(bin("ratchet"))
+        .args([
+            "session",
+            "run",
+            "--role",
+            "reviewer",
+            "--action",
+            "review",
+            "item=gated",
+        ])
+        .current_dir(r.a())
+        .env_clear()
+        .envs(&r.agent.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        r.calls("launch").is_empty(),
+        "nothing starts while the slot is taken"
+    );
+    r.agent.ok(r.a(), &["gate", "release", &token]);
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("waits for agent"), "{text}");
+    let env: Json = serde_json::from_str(&std::fs::read_to_string(&env_file).unwrap()).unwrap();
+    assert_eq!(env["RATCHET_GATE_AGENT_VALUE"], "slot-a");
+    // Released with the pass: the slot is free again.
+    let again = r
+        .agent
+        .ok(r.a(), &["gate", "acquire", "agent", "--pid", &me]);
+    let token = again.split_whitespace().next().unwrap().to_string();
+    r.agent.ok(r.a(), &["gate", "release", &token]);
 }

@@ -69,12 +69,22 @@ of what is frozen.
 | Query `accept` | `{ draft, agent, names, events }`: a tracker's plugin mirroring an approval, on the approver's machine |
 
 **Roles, not agents.** Every agent is configured, and none is built in or preferred. A role names none, one or
-several:
+several, where every role's agents are named ([`ratchet-session`](../session/README.md)), and each is an agent
+plugin ([plugins](../../docs/plugins.md) §8a), asked its `ask` method through the core:
+
+```toml
+[session.role.drafter]
+agents = ["agent-one"]                     # tried in order until one answers; none: a person writes the checks
+[session.role.plan-reviewer]
+agents = ["agent-two", "agent-three"]      # none: no plan review
+```
+
+`[flow.roles]` and `[flow.agents]` stay as an alias: where `[flow.roles] <role>` is set it names the role's agents
+instead, and a name with a `[flow.agents.<name>] command` is that command rather than a plugin:
 
 ```toml
 [flow.roles]
-drafter = ["agent-one"]                    # tried in order until one answers; none: a person writes the checks
-plan-reviewer = ["agent-two", "agent-three"]   # none: no plan review
+drafter = ["agent-one"]
 
 [flow.agents.agent-one]
 command = ["my-drafting-agent", "--issue", "{issue}"]   # {issue}, {role}, {input} (a file holding the document)
@@ -86,7 +96,9 @@ review_mode = "turn"           # each reviewer reviews the last one's version; "
 # tracker = "linear"           # the plugin whose `issue-text` query `intent draft` asks
 ```
 
-An agent's command reads the prompt and then the document on its standard input, with `RATCHET_ROLE`,
+An agent plugin's `ask` is given the role, the issue, the prompt and the document, and answers `{ "text" }`, or
+`{ "waiting": handle }` to be asked again with `resume` set to it. An alias command reads the prompt and then the
+document on its standard input, with `RATCHET_ROLE`,
 `RATCHET_ISSUE` and `RATCHET_INPUT` in its environment, and writes its answer: the checks in the checks-file format,
 then a heading `# Plan` and the plan. A reviewer may answer `APPROVED` instead. A command that exits 75 will answer
 later: its output is a handle, and the next run resumes it with `RATCHET_RESUME`, as a hosted agent answering by a
