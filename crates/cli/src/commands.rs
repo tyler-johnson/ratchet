@@ -78,6 +78,12 @@ const CORE: &[&str] = &[
 ];
 
 pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
+    run_status(raw, ctx).map(|_| ())
+}
+
+/// Runs a command, and gives the status `ratchet` exits with: 0, or what a plugin's command asked for
+/// with `exit_status`, as `ratchet mux run` passes on its session's.
+pub(crate) fn run_status(raw: &[String], ctx: &mut Ctx) -> Result<u8> {
     // Global options before the command, so a plugin's own arguments stay its own.
     let mut lead: Vec<String> = Vec::new();
     let mut rest = raw.iter().peekable();
@@ -105,7 +111,7 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
     }
     let tail: Vec<String> = rest.cloned().collect();
     let Some(cmd) = tail.first().cloned() else {
-        return ctx.say(USAGE);
+        return ctx.say(USAGE).map(|()| 0);
     };
     let is_core = CORE.contains(&cmd.as_str());
     let all: Vec<String> = if is_core {
@@ -125,7 +131,7 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
     if !is_core {
         return plugin_command(ctx, &a, &cmd, tail.get(1..).unwrap_or_default());
     }
-    match cmd.as_str() {
+    let done = match cmd.as_str() {
         "help" => ctx.say(USAGE),
         "key" => key(ctx, a),
         "init" => init(ctx, a),
@@ -148,11 +154,13 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
         "serve" => crate::serve::run(ctx, a),
         "signer" => crate::signer::run(ctx, a),
         other => Err(Error::new(format!("no command `{other}`"))),
-    }
+    };
+    done.map(|()| 0)
 }
 
-/// `ratchet <name> ...`: the plugin of that name, or the one that declares the command.
-fn plugin_command(ctx: &mut Ctx, a: &Args, cmd: &str, args: &[String]) -> Result<()> {
+/// `ratchet <name> ...`: the plugin of that name, or the one that declares the command. Gives the
+/// status its result asks `ratchet` to exit with, `exit_status` (0 to 255), else 0.
+fn plugin_command(ctx: &mut Ctx, a: &Args, cmd: &str, args: &[String]) -> Result<u8> {
     let mut core = Core::open(ctx, a)?;
     let (plugin, command, args) = if core.installed(cmd) {
         let sub = args.first().cloned().unwrap_or_default();
@@ -192,7 +200,12 @@ fn plugin_command(ctx: &mut Ctx, a: &Args, cmd: &str, args: &[String]) -> Result
         &signing,
     )?;
     let synced = done.get("synced").cloned();
-    core.fire(before, None, synced)
+    core.fire(before, None, synced)?;
+    Ok(done
+        .get("exit_status")
+        .and_then(Json::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .unwrap_or(0))
 }
 
 // ---- keys
