@@ -125,7 +125,7 @@ fn describe() -> Json {
             "evidence".into(),
             "share".into(),
         ],
-        queries: vec!["queue".into()],
+        queries: vec!["queue".into(), "repros".into()],
     })
 }
 
@@ -153,6 +153,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         }
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
+        "query" if p.field("method") == Some("repros") => query_repros(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"
@@ -518,6 +519,106 @@ fn release_dir(p: &mut Plugin, dir: &str) {
     );
 }
 
+/// The reproductions a proposal's line of work has to run, if it is the line's latest: each open
+/// blocking finding a reproduction can clear, whose program `[review] repro_programs` allows with plain
+/// arguments, and whose found-on proposal's revision is known. Each is `{ finding, obligation, proposal,
+/// found_on, revision, command }`: what `finding repro` runs, and what `ratchet-github` runs as two jobs
+/// per finding on GitHub, the first on `found_on`, where it must fail, the second on the latest.
+fn repros_of(p: &mut Plugin, top: &Json) -> Result<Vec<Json>> {
+    let allowed: Vec<String> = p
+        .config()
+        .get("repro_programs")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let line = line_of(p, top)?;
+    let Some(latest) = line.last().cloned() else {
+        return Ok(Vec::new());
+    };
+    if s(&latest, "/id") != s(top, "/id") {
+        return Ok(Vec::new());
+    }
+    let Some(revision) = latest
+        .get("revision")
+        .and_then(Json::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for f in findings_of(p, &line)? {
+        if !blocking(&f) || !clears(&f).iter().any(|k| k == "repro") {
+            continue;
+        }
+        let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
+        if !matches!(
+            state_by_id(&latest, &ob),
+            Some("unmet" | "refuted" | "disputed")
+        ) {
+            continue;
+        }
+        let argv: Vec<String> = f
+            .pointer("/body/repro")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name = s(&f, "/body/name").to_string();
+        let Some(program) = argv.first() else {
+            continue;
+        };
+        if !allowed.iter().any(|a| a == program) || !argv.iter().all(|a| safe_arg(a)) {
+            p.say(format!(
+                "review: {name}'s reproduction runs `{program}`, which [review] repro_programs doesn't allow, or takes options: not run"
+            ))?;
+            continue;
+        }
+        let found_on = line
+            .iter()
+            .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
+            .and_then(|x| x.get("revision").and_then(Json::as_str))
+            .map(str::to_string);
+        let Some(found_on) = found_on else {
+            p.say(format!(
+                "review: {name}: the proposal it was found on isn't here"
+            ))?;
+            continue;
+        };
+        out.push(json!({
+            "finding": name, "obligation": ob, "proposal": s(&latest, "/id"),
+            "found_on": found_on, "revision": revision, "command": argv,
+        }));
+    }
+    Ok(out)
+}
+
+/// The query `repros`, for `{ "proposal": <id> }`: `repros_of` it, or none while reproductions are off.
+fn query_repros(p: &mut Plugin) -> Result<Json> {
+    if p.config().get("repro").and_then(Json::as_bool) != Some(true) {
+        return Ok(json!({ "repros": [] }));
+    }
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "repros": [] }));
+    }
+    let top = proposal(p, &given)?;
+    Ok(json!({ "repros": repros_of(p, &top)? }))
+}
+
 /// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`
 /// evidence, runs each open blocking finding's reproduction, if `[review] repro_programs` allows its
 /// program. It must fail on the proposal it was found on, so a reproduction that never reproduced
@@ -535,17 +636,6 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
              run reproductions where no key is, not with --key-env",
         ));
     }
-    let allowed: Vec<String> = p
-        .config()
-        .get("repro_programs")
-        .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
     let tops: Vec<Json> = match given {
         Some(g) => vec![proposal(p, g)?],
         None => p
@@ -556,33 +646,9 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     };
     let mut drafts = Vec::new();
     for top in &tops {
-        let line = line_of(p, top)?;
-        let Some(latest) = line.last().cloned() else {
-            continue;
-        };
-        if s(&latest, "/id") != s(top, "/id") {
-            continue;
-        }
-        let Some(revision) = latest
-            .get("revision")
-            .and_then(Json::as_str)
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        for f in findings_of(p, &line)? {
-            if !blocking(&f) || !clears(&f).iter().any(|k| k == "repro") {
-                continue;
-            }
-            let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
-            if !matches!(
-                state_by_id(&latest, &ob),
-                Some("unmet" | "refuted" | "disputed")
-            ) {
-                continue;
-            }
-            let argv: Vec<String> = f
-                .pointer("/body/repro")
+        for r in repros_of(p, top)? {
+            let argv: Vec<String> = r
+                .get("command")
                 .and_then(Json::as_array)
                 .map(|a| {
                     a.iter()
@@ -591,28 +657,8 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let name = s(&f, "/body/name").to_string();
-            let Some(program) = argv.first() else {
-                continue;
-            };
-            if !allowed.iter().any(|a| a == program) || !argv.iter().all(|a| safe_arg(a)) {
-                p.say(format!(
-                    "review: {name}'s reproduction runs `{program}`, which [review] repro_programs doesn't allow, or takes options: not run"
-                ))?;
-                continue;
-            }
-            let found_on = line
-                .iter()
-                .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
-                .and_then(|x| x.get("revision").and_then(Json::as_str))
-                .map(str::to_string);
-            let Some(found_on) = found_on else {
-                p.say(format!(
-                    "review: {name}: the proposal it was found on isn't here"
-                ))?;
-                continue;
-            };
-            let dir = checkout(p, &found_on)?;
+            let (name, revision) = (s(&r, "/finding"), s(&r, "/revision"));
+            let dir = checkout(p, s(&r, "/found_on"))?;
             let before = run_in(&dir, &argv);
             release_dir(p, &dir);
             if before != "fail" {
@@ -621,12 +667,12 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                 ))?;
                 continue;
             }
-            let dir = checkout(p, &revision)?;
+            let dir = checkout(p, revision)?;
             let result = run_in(&dir, &argv);
             release_dir(p, &dir);
             p.say(format!(
                 "review: {name} on {}: reproduction {}",
-                s(&latest, "/short"),
+                s(top, "/short"),
                 if result == "pass" {
                     "passes: fixed"
                 } else {
@@ -634,12 +680,13 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                 }
             ))?;
             let mut d = json!({
-                "kind": "evidence", "obligation": ob, "proposal": s(&latest, "/id"),
+                "kind": "evidence", "obligation": s(&r, "/obligation"), "proposal": s(&r, "/proposal"),
                 "result": result, "revision": revision, "note": argv.join(" "),
             });
             if result == "unable"
                 && let Some(o) = d.as_object_mut()
             {
+                let program = argv.first().map_or("", String::as_str);
                 o.insert("reason".into(), json!(format!("couldn't start {program}")));
             }
             drafts.push(d);

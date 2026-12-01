@@ -181,7 +181,7 @@ fn describe() -> Json {
             "obligation".into(),
             "evidence".into(),
         ],
-        queries: Vec::new(),
+        queries: vec!["checks".into()],
     })
 }
 
@@ -207,6 +207,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 (c, s) => Err(Error::new(format!("no `{c} {}`", s.unwrap_or("")))),
             }
         }
+        "query" if p.field("method") == Some("checks") => query_checks(p),
         "hook" if p.field("hook") == Some("after-land") => after_land(p),
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "hook" => Ok(json!({})),
@@ -655,10 +656,7 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             ))?;
             continue;
         };
-        let runnable: Vec<&Json> = checks
-            .iter()
-            .filter(|c| c.pointer("/body/command").is_some())
-            .collect();
+        let runnable = runnable(p, &summary, &checks)?;
         if runnable.is_empty() {
             continue;
         }
@@ -667,9 +665,9 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             json!({ "method": "checkout", "params": { "revision": revision } }),
         )?;
         let dir = s(&out, "/dir").to_string();
-        for c in runnable {
+        for c in &runnable {
             let argv: Vec<String> = c
-                .pointer("/body/command")
+                .get("command")
                 .and_then(Json::as_array)
                 .map(|a| {
                     a.iter()
@@ -695,13 +693,12 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             };
             p.say(format!(
                 "flow: {} {} on {}: {result}",
-                s(c, "/body/id"),
+                s(c, "/id"),
                 argv.join(" "),
                 s(&summary, "/short")
             ))?;
-            let ob = criteria::obligation_id(p, s(&summary, "/commons"), c)?;
             let mut d = json!({
-                "kind": "evidence", "obligation": ob, "proposal": s(&summary, "/id"),
+                "kind": "evidence", "obligation": s(c, "/obligation"), "proposal": s(&summary, "/id"),
                 "result": result, "revision": revision, "note": argv.join(" "),
             });
             if result == "unable"
@@ -721,6 +718,49 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
         p.sign(drafts)?;
     }
     Ok(json!({ "checked": n }))
+}
+
+/// The frozen checks of an intent that name a command, each as `{ id, obligation, command }`: the
+/// check's id (`C1`), the id of the obligation it becomes on the proposal's commons, and its argv. What
+/// `intent check` runs, and what `ratchet-github` runs as one job per check on GitHub.
+fn runnable(p: &mut Plugin, summary: &Json, checks: &[Json]) -> Result<Vec<Json>> {
+    let mut out = Vec::new();
+    for c in checks {
+        let Some(command) = c.pointer("/body/command").filter(|v| v.is_array()) else {
+            continue;
+        };
+        let command = command.clone();
+        let ob = criteria::obligation_id(p, s(summary, "/commons"), c)?;
+        out.push(json!({ "id": s(c, "/body/id"), "obligation": ob, "command": command }));
+    }
+    Ok(out)
+}
+
+/// The query `checks`, for `{ "proposal": <id> }`: the frozen checks of the intent it works under that
+/// name a command, as `runnable` gives them; none when it works under no intent.
+fn query_checks(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "checks": [] }));
+    }
+    let summary = p.ask("status", json!({ "proposal": given }))?;
+    let Some(share) = summary
+        .get("share")
+        .and_then(Json::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(json!({ "checks": [] }));
+    };
+    let Some((intent, checks)) = criteria::of_share(p, &share)? else {
+        return Ok(json!({ "checks": [] }));
+    };
+    let list = runnable(p, &summary, &checks)?;
+    Ok(json!({ "intent": s(&intent, "/body/issue"), "checks": list }))
 }
 
 /// A proposal appeared or moved: bind it to its intent's checks if the signer may, quietly.
