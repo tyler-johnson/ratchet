@@ -71,7 +71,7 @@ The plugin may then write any number of these, and must end with `done` or `erro
 `name` must be the name the plugin is installed under. `commands` become `ratchet <name>`, and a plugin may declare
 commands that aren't its own name: `ratchet-flow` declares `signal` and `intent`. `config` names the section of
 `ratchet.toml` it is given. `kinds` are the event kinds it **defines**, each with a JSON schema; `emits` the kinds it
-**drafts**, its own or others'. `queries` are what it answers for other plugins.
+**drafts**, its own or others'. `queries` are what it answers for other plugins; `ui` is the board's (section 13a).
 
 **Schemas** use a small subset of JSON Schema, which the core checks: `type`, `properties`, `required`,
 `additionalProperties` (false only), `enum`, `minLength`, `maxLength`, `minimum`, `maximum`, `items`, `maxItems`,
@@ -328,6 +328,8 @@ it.
   command runs, and `ratchet lease up <name>` brings a heavier one up once and shares it; both exit 75 when a
   resource won't open in time, which a runner reads as deferral. `ratchet live check` (`ratchet-live`) runs the
   frozen criteria marked `live:<tool>` under them and signs each one's evidence ([its README](../plugins/live/README.md)).
+- `ratchet board` opens the board `ratchet serve` serves with `[serve.board]`, assembled from the core's panels and
+  every plugin's that answers `ui` (section 13a); `ratchet board data` prints what it shows.
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
   plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
   nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by
@@ -424,6 +426,119 @@ feedback --lang python --role source`, then:
 6. **Configure it.** A seat for the source in the constitution, `[source.<name>]` with its key's variable and kinds,
    `[plugins] <name> = ["python", "<path>"]`, and your section, as `[feedback] api = "..."`.
 
+## 13a. Writing a board panel
+
+`ratchet serve` with `[serve.board]` serves a board on `127.0.0.1` ([the daemon](../crates/cli/README.md#the-board)),
+and every process of the team lives in some plugin, so the board is assembled from them. A plugin adds to it by
+declaring the query `ui` in `describe` and answering it with **panels**: data, never markup or script. The core
+asks every plugin in `[plugins]` that declares it, adds its own panels (lines of work, machines and peers, recent
+history, usage), checks each against the schema below, and orders and hides them as `[serve.board]` says. The page
+renders what it is given, as text; a plugin can't put anything on it that runs.
+
+The request is `{"op": "query", "method": "ui", "params": {"viewer": <seat or null>, "people": [<seat>...]}}`:
+whose board it is, and the seats that are people (`[serve.board] people`, by default every seat that may approve and
+isn't a source's). The answer is `{"panels": [...]}`.
+
+**The core is read-only while it composes.** A plugin answering `ui`, and anything it asks in turn, can't have
+anything signed (a `sign` ask or drafts in its answer are refused), can't start an agent or resolve a signal, and
+can ask the domain only `head`, `manifest`, `blob` and `file`. Reading the board, which needs no token, changes
+nothing on the ledger. A plugin should read only, and keep what it asks outside systems for cheap: the board is
+composed at most every `refresh` seconds, and on the daemon's board a plugin that says nothing for `[serve.board]
+timeout` seconds (20) is passed over, with a note.
+
+### A panel
+
+| Field | Is |
+| --- | --- |
+| `id` | Lowercase letters, digits, `_ - .`, at most 40; the board calls it `<plugin>.<id>` (the core's are `ratchet.<id>`) |
+| `type` | `board` (cards in columns), `table`, `list`, `details`, `timeline`, `links` or `actions` |
+| `title`, `about` | A name (80 characters) and a line about it (300) |
+| `order` | Where it goes, 0 to 1000 (50): the core's lines of work are 10, history 40 |
+| `columns` | `board` and `table`: `[{ "id", "title" }]`, at most 16 |
+| `items` | `board`, `table`, `list`, `timeline`: rows, below; at most 200 |
+| `fields` | Key-value details, `[{ "label", "value" }]`, for any type (a `details` panel is only these) |
+| `links` | `[{ "label", "url" }]` |
+| `actions` | The actions its rows may offer, declared once (below), at most 16 |
+| `buttons` | References to its actions not on any row: an `actions` panel is these |
+| `empty` | What to say when it has no rows |
+
+**An item** has a `title` (140 characters; required, but for a table's rows), and any of:
+
+| Field | Is |
+| --- | --- |
+| `column` | `board`: the column's `id` it is in |
+| `cells` | `table`: a value for each column's `id` |
+| `time` | `timeline`: milliseconds since the epoch |
+| `detail` | A paragraph, 600 characters |
+| `tone` | `agent` (blue: waits on agents or CI), `person` (amber: waits on a person), `ok`, `fail`, `neutral` |
+| `waits` | `[{ "on": "agents" or "person", "who": [<seat>...], "text" }]`: each thing it waits on, and on whom |
+| `badges` | `[{ "text", "tone" }]`, at most 8 |
+| `fields`, `links` | As a panel's |
+| `people` | The seats it concerns. The board's filter (everyone, mine, one person) keeps a row that names the person, or names nobody |
+| `actions` | `[{ "action": <id>, "values": {...}, "label" }]`: which of the panel's actions this row offers, with the values it binds |
+
+A value (a cell, a field's) is text or a number, or `{ "text", "url", "tone" }`. A `url` is `http://` or `https://`
+with no space; anything else is dropped. Text is cut to its length and loses control characters. A row that doesn't
+fit (a card in no column, a timeline entry with no time) is left out and counted in the board's notes; a panel that
+doesn't fit (an unknown type, a bad id, an action that breaks a rule below) is refused whole, and the notes say why.
+
+### Actions
+
+An action names a Ratchet command, typed as the person would type it:
+
+```json
+{ "id": "release", "label": "Give back", "command": ["work", "release", "{claim}"],
+  "args": { "claim": { "type": "id", "maxLength": 66 } },
+  "confirm": "Give this claim back?", "tone": "person" }
+```
+
+- **The command** is a list of words: each a literal, or exactly one `{arg}` that the argument fills as one word, so
+  no value can become two words or join a literal. Its first word is a plugin's command or a core command that rules
+  or records (`approve`, `veto`, `waive`, `set-aside`, `evidence`, `status`, `land`, `check-landed`, `observe`,
+  `checkpoint`, `sync`); never `key`, `init`, `propose`, `log`, `prove`, `check-proof`, `plugins`, `intake`,
+  `serve`, `signer`, `board` or `help`. No word is `--`, which would hand a command line on, or an option that picks
+  a key or a place (`-C`, `--key`, `--key-env`, `--signer`, `--push`): the board gives those, as the daemon's own.
+- **Arguments**, each used in the command: `type` is `id` (letters, digits and `_ . : / # @ + = -`, no `..`, at most
+  `maxLength`, 200 at most), `text` (at most `maxLength`, 2,000 at most, no control character but a newline),
+  `enum` (one of `values`) or `integer` (from `minimum` to `maximum`). No value may start with `-`, so none is read
+  as an option. `"input": true` makes it one a person types when they run the action; the others a row binds.
+- **A row offers it** with `{"action": "release", "values": {"claim": "<id>"}}`, binding every argument that isn't
+  an input. The board runs an action only as some row (or button) of the panel, as composed now, offers it: the
+  bound values exactly that row's, the typed ones fitting their shapes. Then the core runs `ratchet <command>` with
+  the board's person's identity, the daemon's, and every rule and refusal of the core holds, as if typed: an
+  approval by the author doesn't count, a release by anyone but the claim's signer is refused. Each run is logged
+  in `<git dir>/ratchet/serve/board.log`.
+- `confirm` is asked before it runs; `tone` colors its button.
+
+### Writing one
+
+Start from `ratchet plugins new <name> --lang ...`, then:
+
+1. Add `"ui"` to `queries` in `describe`.
+2. Answer `op == "query"` with `method == "ui"`: read what you know (`p.ask("events", ...)`, `proposals`, your
+   system), and return `{"panels": [...]}`. Name the people each row concerns, and say what a row waits on and
+   whom, with `waits` and `tone`, so the board colors it as it does the core's.
+3. Offer only commands you have, or the core's, each with the narrowest shapes that fit.
+4. See it with `ratchet board data` (or `--json`, `--who <seat>`): every panel, and a note for each one refused.
+
+```json
+{ "panels": [{
+  "id": "deploys", "type": "table", "title": "Deploys", "order": 50,
+  "columns": [{ "id": "env", "title": "Environment" }, { "id": "state", "title": "State" }],
+  "actions": [{ "id": "promote", "label": "Promote", "command": ["deploy", "promote", "{env}"],
+                "args": { "env": { "type": "enum", "values": ["staging", "production"] } },
+                "confirm": "Promote this build?" }],
+  "items": [{ "title": "staging", "tone": "person", "people": ["dev/a"],
+              "waits": [{ "on": "person", "who": ["dev/a"], "text": "a promotion" }],
+              "cells": { "env": "staging", "state": { "text": "healthy", "tone": "ok" } },
+              "actions": [{ "action": "promote", "values": { "env": "staging" } }] }]
+}] }
+```
+
+The shipped plugins are examples: `ratchet-review` (findings and the queue), `ratchet-work` (claims, with a release),
+`ratchet-github` (pull requests and their statuses), `ratchet-linear` (linked issues and intake) and
+`ratchet-session` (sessions, holds, questions with an answer, usage).
+
 ## 14. Open questions
 
 - **Obligations on a share.** An intent's checks bind a proposal only once some clone with `oblige` signs the
@@ -460,11 +575,9 @@ feedback --lang python --role source`, then:
   read. What stays open: a plugin reaches the signer's socket as any process of the user does, so it can ask for
   whatever the policy allows, and a key the signer reads from a file is as readable as before. Keys in hardware, or
   in an agent of the OS that asks the person, behind the same policy, would close the rest; none is built.
-- **A UI that plugins add to.** Ratchet's UI would have to be assembled from plugins, since
-  every process lives in one. The seams there are: `ratchet serve status --json` for the daemon, `status --json` for
-  a proposal's decision, and plugins' queries (as `ratchet-review`'s `queue`) for the rest. A plugin could declare
-  views in `describe`, naming a query and how to show its rows (a list, a board by a field, a detail), so a generic
-  UI renders them with no code of the plugin's own; actions would be the plugin's commands, signed by the core as
-  always. Not built.
+- **A board shows what plugins say.** The core checks a panel's shape, never its truth: a row saying a claim holds,
+  or that a pull request's checks pass, is the plugin's word. Actions still go through the core, so nothing a
+  panel claims is signed on its say-so, but a misleading panel can lead a person to approve. Panels built only from
+  the core's own answers (`status`, `events`) are as true as those (gap 46 in [the trial's README](../crates/cli/README.md)).
 - **Atomic landings.** A domain names refs the store moves with the block (`prepare-landing`); that works because the
   default store is git. Another store would need its own way, or landings would lose atomicity.

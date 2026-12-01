@@ -22,6 +22,7 @@ mod labels;
 mod reviewers;
 mod surface;
 mod threads;
+mod ui;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, VERSION};
@@ -93,6 +94,7 @@ fn describe() -> Json {
             "ruling/veto".into(),
             "share".into(),
         ],
+        queries: vec!["ui".into()],
         ..Default::default()
     })
 }
@@ -102,6 +104,7 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
         "describe" => Ok(describe()),
         "hook" if p.field("hook") == Some("after-sync") => after_sync(p, http),
         "hook" => Ok(json!({})),
+        "query" if p.field("method") == Some("ui") => ui::panels(p, http),
         "command" => {
             let (pos, opts) =
                 plugin::flags(&p.args(), &["force", "checks", "no-checks", "once", "mark"]);

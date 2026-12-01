@@ -15,7 +15,7 @@ git, cargo and gh extensions work.
 | --- | --- |
 | `crates/kernel` | The reference kernel. Unchanged |
 | `crates/client` | The library every tool shares: keys and signing, `ratchet.toml` to genesis, the store behind a trait (its default keeps events in a git repository's objects), state, summaries, proofs, and the protocol: its types, the host that runs plugins, and the plugin's end in Rust |
-| `crates/cli` | The `ratchet` binary: the core commands, and `ratchet <name> ...` for every other |
+| `crates/cli` | The `ratchet` binary: the core commands, `ratchet <name> ...` for every other, the daemon and the board it serves, assembled from plugins' panels |
 | `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards or onto a moved head, issue keys, a pre-push hook |
 | `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow with a job per frozen check, CI's guarded signing, and a dispatch after each sync |
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
@@ -230,6 +230,7 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `serve status [--json]`, `serve stop` | What the daemon is doing, from its status file, each peer's transport and node id included; asks it to stop |
 | `serve ticket [--json]` | This machine's iroh ticket (node id, direct addresses, relay if any), as the running daemon has it, to paste where the team will see it |
 | `serve peers`, `serve peers add <ticket\|host:port>...`, `serve peers remove <ticket\|node id\|host:port>...` | This clone's own peers file, which nothing commits; a running daemon reads it again when it changes |
+| `board`, `board url`, `board data [--json] [--who me\|<seat>]` | Opens the board the daemon serves with `[serve.board]`; prints its address; composes it once and prints its panels |
 | `signer serve [--config F] [--socket P]`, `signer status [--json]`, `signer stop` | The signer: holds keys in a process of their own, each signing only what its policy allows; what it holds and has signed and refused; asks it to stop |
 | `<plugin> ...`, or a command a plugin declares | Runs the plugin: `github status`, `linear sync`, `signal list`, `intent ready` |
 
@@ -422,8 +423,52 @@ respond = 1
 - **Status.** A lock in `<git dir>/ratchet/serve/` held while the daemon runs, so one clone runs one daemon;
   `<git dir>/ratchet/serve/status.json`, rewritten every second: the seat, the address, the iroh node id and
   ticket, each peer, the transport it came over (and its node id, over iroh), and what it sent and received, in items and in bytes (in all, and of comparing), each address being dialed and why it
-  failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and anything else that shows the
-  daemon, as a UI, can too. `serve stop` asks the daemon to stop.
+  failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and so does the board (below). `serve stop` asks the daemon to stop.
+
+### The board
+
+A page on this machine that shows the team's work, assembled from plugins: every process lives in one, so the board
+does too. Off by default; `[serve.board]` turns it on, and `ratchet board` opens it.
+
+```toml
+[serve.board]             # serve the board on 127.0.0.1 while `ratchet serve` runs
+port = 7418               # on 127.0.0.1 only, never another address; 0 for any free port; RATCHET_BOARD_PORT overrides
+refresh = 15              # it is composed at most this often, however many pages ask
+# actions = false         # read-only: no panel's action runs
+# order = ["ratchet.lines", "review", "work.claims"]   # panel ids, or a plugin's name for all of its panels, first
+# hide = ["ratchet.history", "linear.intake"]
+# people = ["dev/*"]      # the seats the filter offers; by default those that may approve and aren't a source's
+# queue = "review"        # whose `queue` answers lines of work; by default the first plugin that declares it
+# timeout = 20            # seconds a plugin has to answer `ui`
+# frame_ancestors = ["chrome-extension:"]   # what may frame the page; nothing by default
+```
+
+- **Panels.** The core's own: **lines of work**, a card for each in a column by what it waits on first (implement,
+  review, respond, evidence, decide, land), each wait named, blue when on agents or CI and amber when on a person,
+  with which person; **machines and peers**, from this daemon's status; **recent history**, the ledger's latest
+  events; **usage and cost**, what review rounds recorded. Then every `[plugins]` plugin's that answers the `ui`
+  query: `ratchet-review`'s findings and queue, `ratchet-work`'s claims, `ratchet-github`'s pull requests and their
+  statuses, `ratchet-linear`'s linked issues and intake, `ratchet-session`'s sessions, holds, questions and usage.
+  A panel is data in the schema of [plugins](../../docs/plugins.md) §13a, which the core checks; the page renders it
+  as text, with no code of the plugin's. `ratchet board data [--json] [--who me|<seat>]` prints the same, and a note
+  for each panel or row refused.
+- **Filters.** Everyone, mine, or one person: rows that name the person, and rows that name nobody.
+- **Actions.** A panel declares each as a Ratchet command and the shape of each argument (`docs/plugins.md` §13a):
+  `Approve` on a line waiting on a decision, `Land` on one that may land, `Give back` on a claim, `Release` on a held
+  session, `Answer` on a session's question. One runs only as a row of the board as composed now offers it, with its
+  bound values and typed values that fit, as `ratchet <command>` with the daemon's own key options, so every rule and
+  refusal of the core holds. Each is logged in `<git dir>/ratchet/serve/board.log`.
+- **Why a page on loopback can't be turned against its person.** It listens on `127.0.0.1` only. Every request's
+  `Host` must be the board's own, so a site that rebinds its own name to 127.0.0.1 gets nothing; an API request with
+  another site's `Sec-Fetch-Site` or `Origin` is refused. Reads need no token: they show what `ratchet board data`
+  shows anyone on the machine, and composing signs nothing (the core is read-only while plugins answer `ui`). An
+  action is a POST that must carry this run's token (random, written at mode 0600 to
+  `<git dir>/ratchet/serve/board.token` and put in the page), `X-Ratchet-Board: 1`, a JSON body and the board's own
+  `Origin`: a form on another site can send none of those headers, a script there can't read the page to learn the
+  token, and no preflight is ever answered. The page loads only its own embedded script and style, under a policy
+  of `default-src 'none'` and `frame-ancestors 'none'` unless the team names sources.
+- **Composition** runs as `ratchet board data` in a process of its own, as work slots do, so a slow plugin never
+  holds the daemon's peers.
 
 ## The signer: `ratchet signer`
 
@@ -719,6 +764,18 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     is the agent's for a hand-over is matched by agent, issue and time, and the branch it produced by an attachment's
     metadata or the issue's branch name. Each document can be replaced from config, but a hosted agent's result
     naming the commit it produced, which the runner could check after fetching, would make the match exact.
+46. **A board shows what plugins say.** The core checks a panel's shape (`docs/plugins.md` §13a), never its truth: a
+    row saying a claim holds or a pull request's checks pass is its plugin's word. An action still goes through the
+    core, so nothing is signed on a panel's say-so, but a panel that misleads can lead a person to approve. A panel
+    could cite the events its rows come from, for the page to check against `status`; none does yet.
+47. **Who a line waits on is inferred.** The kernel says what is missing (an obligation's evidence kinds, a count of
+    approvals apart from the author), not which person is asked. The board's "a decision by someone other than dev/a"
+    is the seats that may approve, less the author; a team's reviewer rota or an owner per path isn't on the record
+    (gap 30), so "which person" is only as narrow as the constitution makes it.
+48. **A page's yes isn't a signature's.** An action's confirmation is the page's own dialog, and any process of the
+    user that reads the 0600 token file can act as the page. The token keeps other sites out, not the user's own
+    processes, which could run `ratchet` themselves. With the signer (`--signer`), a ruling still asks the person in
+    the signer's own dialog; with a key file, the board's POST is the last question asked.
 
 ## Tests
 
@@ -750,6 +807,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/src/serve/ticket.rs` | Tickets read back as written (IPv4, IPv6, a relay, a node id alone) with only shell-safe characters; what isn't a ticket refused: TCP addresses, capitals, short ids, bad base32, unknown versions and records, a relay that isn't a URL |
 | `crates/cli/tests/scale.rs` | A state advanced by new events, a command's approval, an event waiting for one held back and then taken, the same as a load of each version; rounds of events claiming times before, between and after those held, two in one millisecond and later ones on a chain claiming earlier times, put where a load puts them; a version that drops a path loaded in full. Ignored: the timing of a load and of commands on 10,000 and 50,000 events |
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
+| `crates/cli/tests/board.rs`, `crates/cli/src/board/` | The board: the core's panels and a fake plugin's composed, a refused panel and row noted, a link that isn't one dropped, the plugin's signing refused while it answers, order, hiding and filters; the page and its reads from loopback, a rebound `Host` and another site's reads refused, the token at 0600; actions refused without the token, the header, the `Origin` or a JSON body, a preflight unanswered, undeclared actions and values no row offered refused, a declared one run and logged, a read-only board running nothing; an approval through the core; the shipped plugins' panels against fakes, a claim given back; the daemon serving it; the page naming only embedded assets, with no inline script or style |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, two machines that claimed one item unseen agreeing on its holder, a run's environment only the identity's and `[work] env`, and an item waiting on its agent taken again with its handle, never failed |
 | `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
 | `crates/cli/tests/agents.rs` | Two agents on one role through the binaries: `agent-codex` against a stand-in Codex and `agent-command` against a stand-in script, both ready in `session doctor`, each run in turn in its own worktree in the fake tmux, both answers kept with each one's usage |

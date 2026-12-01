@@ -17,6 +17,7 @@
 )]
 
 pub mod queue;
+mod ui;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -165,7 +166,12 @@ fn describe() -> Json {
             "evidence".into(),
             "share".into(),
         ],
-        queries: vec!["queue".into(), "repros".into(), "findings".into()],
+        queries: vec![
+            "queue".into(),
+            "repros".into(),
+            "findings".into(),
+            "ui".into(),
+        ],
     })
 }
 
@@ -195,6 +201,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
         "query" if p.field("method") == Some("repros") => query_repros(p),
         "query" if p.field("method") == Some("findings") => query_findings(p),
+        "query" if p.field("method") == Some("ui") => ui::panels(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"
