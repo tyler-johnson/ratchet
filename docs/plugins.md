@@ -227,8 +227,13 @@ conversation out of the ledger." So by default a signal holds:
 | `summary` | At most 140 characters the plugin writes: "crash feedback, app 2.3", never a customer's words |
 | `severity`, `tags`, `key` | Optional: how bad, what about, and a key repeated signals share |
 | `observed` | When the source saw it |
+| `about`, `replay`, `sensitivity` | Optional: what it is about, whether the scenario can be replayed (`exact` can become a check, `none` only informs), and how sensitive the content it digests is |
 
-Customer text and anything that identifies a person stay in the source system. A field marked
+Customer text and anything that identifies a person stay in the source system. Where a report can't be read
+without that content, a feedback bundle or a recording, it is diagnosed where it is kept, and only typed fields cross:
+`examples/triage-source` runs the team's own triage command there and builds each signal from values on closed
+lists, writing the summary itself. A member then frames signals as a `problem` (`ratchet problem open`): a verdict,
+where it lies, how it replays, and a reference to a minimized reproduction, never the original. A field marked
 `"x-ratchet-opt-in": "store_content"` in the schema (the signal's `content`) is refused unless the source's table sets
 `store_content = true`: a plugin can store more only when the team opts in, in its constitution file, where review sees
 it.
@@ -252,6 +257,8 @@ landing. Each step names who signs.
    `signal-added` reaches `ratchet-linear`, which, with `[linear] signals = { open = true, team_id = "..." }`, finds the
    issue earlier signals with the same `key` went to, or opens one, and drafts a `flow.link`, signed with the CI key.
    Repeated feedback gathers on one issue. Off by default.
+   Reports that carry personal data come in through a triage source instead, and a member frames the signals as one
+   problem linked to the issue: `ratchet problem open <key> --signals a,b --verdict confirmed --issue ENG-9`.
 2. **A person refines it.** In Linear: the description, the acceptance criteria, the priority: value and taste. Linear
    is context; nothing there is signed.
 3. **The intent is marked ready, its checks frozen, and the agent granted the work.** A member whose seat holds

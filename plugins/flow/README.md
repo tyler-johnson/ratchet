@@ -5,7 +5,8 @@ Roles: `process`. Not normative.
 
 | Kind | Holds | Trusted from |
 | --- | --- | --- |
-| `signal` | `source`, `external_id`, `digest`, a `summary` the source writes, optional `severity`, `tags`, `key`, and `observed`; `content` only if the source sets `store_content` | A seat whose `[source]` lists `signal` |
+| `signal` | `source`, `external_id`, `digest`, a `summary` the source writes, optional `severity`, `tags`, `key`, `observed`, `about` (what it is about), `replay` (exact, partial, none: whether the scenario can be replayed) and `sensitivity` (public, internal, personal); `content` only if the source sets `store_content` | A seat whose `[source]` lists `signal` |
+| `problem` | Signals framed as one: a `key`, the signals, a `summary` its framer writes, a `verdict` (confirmed, suspected, not-a-bug, duplicate, unclear), and optionally `layer`, `replay`, a `reproduction` reference and digest, the `issue` and what it duplicates | Any member |
 | `intent` | The issue, linked signals, a digest of the criteria, the agent's key, its names and events, and its share. Its signer must hold `refine` | Any member |
 | `criterion` | One acceptance check frozen with an intent: its issue, id (`C1`), method (test, analysis, inspection, demonstration), a digest of its text and its first 140 characters, the command that runs it if it names one, and the obligation it becomes. Its signer must hold `refine` | The intent's own signer, for that intent |
 | `flow.link` | A signal and a target: an issue key or a proposal | Any member |
@@ -14,6 +15,8 @@ Roles: `process`. Not normative.
 | --- | --- |
 | `signal list [--all]` | Trusted signals and what they're linked to; `--all` shows the untrusted, marked |
 | `signal show <id>`, `signal link <signal> <proposal or issue>` | One signal; a link |
+| `problem open <KEY> --signals a,b --summary T --verdict V [--layer L] [--replay R] [--reproduction REF] [--issue ISSUE]` | Frames signals as one problem; with an issue, links each signal to it |
+| `problem list`, `problem show <KEY>` | The problems framed, latest per key |
 | `intent ready <ISSUE> --agent <key> [--names P] [--events N] [--notes T] [--checks FILE]` | Signs a share for the agent's key with `propose` only on the names, ending after N events, a criterion per check in the file, and the intent naming them |
 | `intent show <ISSUE>` | Its intents, who refined them, and their checks |
 | `intent bind [<proposal>]` | Binds each proposal under an intent's share to its checks, by `obligation` events; needs `oblige` |
