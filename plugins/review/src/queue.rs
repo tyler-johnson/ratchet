@@ -23,12 +23,15 @@ use client::plugin::Plugin;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The rounds on any proposal of a line of work, in record order.
+/// The rounds on any proposal of a line of work, in record order. A round its proposal's own author's
+/// voice recorded isn't one.
 pub fn rounds_of(p: &mut Plugin, line: &[Json]) -> Result<Vec<Json>> {
-    let ids: Vec<&str> = line.iter().map(|x| s(x, "/id")).collect();
     Ok(events(p, "round")?
         .into_iter()
-        .filter(|r| ids.contains(&s(r, "/body/proposal")))
+        .filter(|r| {
+            line.iter()
+                .any(|x| s(x, "/id") == s(r, "/body/proposal") && s(x, "/author") != s(r, "/seat"))
+        })
         .collect())
 }
 
@@ -207,11 +210,10 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
             detail.insert("delta".into(), json!(delta));
         }
         let findings = findings_of(p, &line)?;
-        let blocking: BTreeSet<String> = findings
-            .iter()
-            .filter(|f| f.pointer("/body/blocking").and_then(Json::as_bool) == Some(true))
-            .map(|f| s(f, "/body/name").to_string())
-            .collect();
+        let mut blocking: BTreeSet<String> = BTreeSet::new();
+        for f in findings.iter().filter(|f| crate::blocking(f)) {
+            blocking.insert(crate::obligation_id(p, s(&latest, "/commons"), f)?);
+        }
         let mut respond: Vec<String> = Vec::new();
         let mut ci: Vec<String> = Vec::new();
         let mut decide: Vec<String> = Vec::new();
@@ -223,7 +225,7 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
         {
             let name = s(&o, "/name").to_string();
             let st = s(&o, "/state");
-            let is_finding = blocking.contains(&name);
+            let is_finding = blocking.contains(s(&o, "/id"));
             match st {
                 "refuted" | "disputed" => respond.push(name),
                 "unmet" if is_finding => {

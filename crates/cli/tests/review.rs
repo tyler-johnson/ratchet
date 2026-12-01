@@ -25,7 +25,7 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
         )
         .replace(
             "# repro_programs = [\"cargo\"]",
-            "repro_programs = [\"git\"]",
+            "repro = true\nrepro_programs = [\"git\"]",
         )
     });
     let (a, b, c) = (&t.a, &t.b, &t.c);
@@ -121,13 +121,11 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
             "--reviewer",
             "security",
             "--repro",
-            "git ls-files --error-unmatch src/fix.txt",
+            "git show HEAD:src/fix.txt",
         ],
     );
-    assert!(
-        out.contains("finding F1") && out.contains("blocking"),
-        "{out}"
-    );
+    let f1 = finding_name(&out);
+    assert!(out.contains(", blocking"), "{out}");
     let out = reviewer.ok(
         b,
         &[
@@ -142,10 +140,9 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
             "a name could be clearer",
         ],
     );
-    assert!(
-        out.contains("finding F2") && !out.contains("unverified, blocking"),
-        "{out}"
-    );
+    let f2 = finding_name(&out);
+    assert!(!out.contains("unverified, blocking"), "{out}");
+    assert_ne!(f1, f2);
     let out = reviewer.ok(
         b,
         &[
@@ -168,7 +165,7 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
             "evidence",
             "record",
             "--obligation",
-            "F1",
+            &f1,
             "--result",
             "pass",
             "--proposal",
@@ -180,20 +177,22 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
     t.dev_a.ok(a, &["sync"]);
     let status = t.dev_a.ok(a, &["status", &p1]);
     assert!(
-        status.contains("obligation F1: unmet (the fix leaves the session token unchecked)"),
+        status.contains(&format!(
+            "obligation {f1}: unmet (the fix leaves the session token unchecked)"
+        )),
         "{status}"
     );
     let list = t.dev_a.ok(a, &["finding", "list", &p1]);
     assert!(
-        list.contains("F1") && list.contains("high") && list.contains("(src/login.txt:1)"),
+        list.contains(&f1) && list.contains("high") && list.contains("(src/login.txt:1)"),
         "{list}"
     );
     assert!(
-        list.contains("F2") && list.contains("not blocking"),
+        list.contains(&f2) && list.contains("not blocking"),
         "{list}"
     );
     let queue = t.dev_a.ok(a, &["review", "queue"]);
-    assert!(queue.contains("respond (F1)"), "{queue}");
+    assert!(queue.contains(&format!("respond ({f1})")), "{queue}");
     assert!(!queue.contains("waits on review"), "{queue}");
 
     // The agent revises: a new proposal, bound again to F1 by the first member's clone to see it.
@@ -207,8 +206,11 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
     assert!(out.contains("bound to 1 open blocking finding(s)"), "{out}");
     t.dev_a.ok(a, &["sync"]);
     let status = t.dev_a.ok(a, &["status", &p2]);
-    assert!(status.contains("obligation F1: unmet"), "{status}");
-    assert!(!status.contains("obligation F2"), "{status}");
+    assert!(
+        status.contains(&format!("obligation {f1}: unmet")),
+        "{status}"
+    );
+    assert!(!status.contains(&format!("obligation {f2}")), "{status}");
     let queue = t.dev_a.ok(a, &["review", "queue", "--json"]);
     let items: serde_json::Value =
         serde_json::from_str(queue.lines().find(|l| l.starts_with('[')).unwrap()).unwrap();
@@ -225,19 +227,11 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
     // CI shows F1 fixed by its reproduction, and passes the tests; dev/b approves; it lands.
     common::git(c, &["fetch", "--quiet", "origin", "+agent-work:agent-work"]);
     t.ci.ok(c, &["sync"]);
-    let out = t.ci.ok(
-        c,
-        &[
-            "--key-env",
-            "RATCHET_CI_KEY",
-            "--push",
-            "origin",
-            "finding",
-            "repro",
-            &p2,
-        ],
-    );
-    assert!(out.contains("F1") && out.contains("passes: fixed"), "{out}");
+    let err =
+        t.ci.fails(c, &["--key-env", "RATCHET_CI_KEY", "finding", "repro", &p2]);
+    assert!(err.contains("in this process's environment"), "{err}");
+    let out = t.ci.ok(c, &["--push", "origin", "finding", "repro", &p2]);
+    assert!(out.contains(&f1) && out.contains("passes: fixed"), "{out}");
     t.ci.ok(
         c,
         &[
@@ -260,7 +254,7 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
     t.dev_a.ok(a, &["sync"]);
     let status = t.dev_a.ok(a, &["status", &p2]);
     assert!(
-        status.contains("obligation F1: met") && status.contains(": open"),
+        status.contains(&format!("obligation {f1}: met")) && status.contains(": open"),
         "{status}"
     );
     let queue = t.dev_a.ok(a, &["review", "queue"]);
@@ -270,6 +264,11 @@ fn findings_only_escalate_and_follow_the_work_across_revisions() {
     );
     let out = t.dev_a.ok(a, &["land", &p2]);
     assert!(out.contains("landed"), "{out}");
+}
+
+fn finding_name(out: &str) -> String {
+    let at = out.find("finding F").unwrap();
+    out[at + 8..].split_whitespace().next().unwrap().to_string()
 }
 
 fn p2_full(t: &Team, short: &str) -> String {

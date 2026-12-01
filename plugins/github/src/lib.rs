@@ -299,6 +299,24 @@ fn headline(s: &Json) -> String {
     format!("{cut}...")
 }
 
+/// Text someone else wrote, as Markdown that shows it as text: no links, images, HTML, emphasis or
+/// table breaks of theirs.
+fn markdown_text(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().take(140) {
+        match c {
+            '\n' | '\r' | '\t' => out.push(' '),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '(' | ')' | '<' | '>' | '#' | '|' | '!' | '~' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn markdown(s: &Json, intent: Option<&str>, proof: Option<&str>) -> String {
     let get = |k: &str| s.get(k).and_then(Json::as_str).unwrap_or("");
     let state = match get("state") {
@@ -360,7 +378,7 @@ fn markdown(s: &Json, intent: Option<&str>, proof: Option<&str>) -> String {
                 .get("about")
                 .and_then(Json::as_str)
                 .filter(|a| !a.is_empty())
-                .map(|a| format!(": {}", a.replace('|', "\\|").replace('\n', " ")))
+                .map(|a| format!(": {}", markdown_text(a)))
                 .unwrap_or_default();
             out.push(format!(
                 "| `{}`{about} | {}{} | {} |",

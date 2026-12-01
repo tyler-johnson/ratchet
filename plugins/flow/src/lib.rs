@@ -629,6 +629,13 @@ fn intent_bind(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
 /// proposal's revision, and signs what it found toward that check's obligation. Only a signer whose
 /// seat may give the check's evidence kind can: CI's, for `ci`.
 fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
+    if p.var("RATCHET_SIGNING_KEY_IN_ENV").is_some() {
+        return Err(Error::new(
+            "the signing key is in this process's environment, where the proposal's code could read it: \
+             run checks where no key is (CI's unprivileged job, or a member's machine with a key file), \
+             not with --key-env",
+        ));
+    }
     let mut drafts = Vec::new();
     for summary in targets(p, given)? {
         let Some(share) = summary.get("share").and_then(Json::as_str) else {
@@ -692,8 +699,9 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                 argv.join(" "),
                 s(&summary, "/short")
             ))?;
+            let ob = criteria::obligation_id(p, s(&summary, "/commons"), c)?;
             let mut d = json!({
-                "kind": "evidence", "obligation": s(c, "/body/id"), "proposal": s(&summary, "/id"),
+                "kind": "evidence", "obligation": ob, "proposal": s(&summary, "/id"),
                 "result": result, "revision": revision, "note": argv.join(" "),
             });
             if result == "unable"

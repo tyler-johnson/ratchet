@@ -140,13 +140,22 @@ impl<'a> Core<'a> {
         let mut hidden: BTreeSet<String> = ["RATCHET_KEY".to_string()].into_iter().collect();
         hidden.extend(self.pick.env.clone());
         hidden.extend(self.toml.source.values().filter_map(|s| s.key_env.clone()));
-        self.ctx
+        let mut env: BTreeMap<String, String> = self
+            .ctx
             .env
             .vars
             .iter()
             .filter(|(k, _)| !hidden.contains(*k))
             .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
+            .collect();
+        // A key in this process's environment can be read by any process of the same user, so a
+        // plugin that would run someone else's code must know: it refuses to.
+        let in_env = self.pick.env.is_some() || self.ctx.env.var("RATCHET_KEY").is_some();
+        env.remove("RATCHET_SIGNING_KEY_IN_ENV");
+        if in_env {
+            env.insert("RATCHET_SIGNING_KEY_IN_ENV".into(), "1".into());
+        }
+        env
     }
 
     /// How to start a plugin: `[plugins]`, else `ratchet-<name>` on the `PATH`.
@@ -410,6 +419,36 @@ impl<'a> Core<'a> {
                 Ok(Json::Bool(true))
             }
             "resolve-signal" => self.resolve_signal(params),
+            "event-info" => {
+                // Who signed an event of any kind, and whether that grant holds an action.
+                let state = self.load()?;
+                let given = params.get("id").and_then(Json::as_str).unwrap_or("");
+                let Ok(id) = state.event_by_prefix(given) else {
+                    return Ok(Json::Null);
+                };
+                let Some(l) = state.event(&id) else {
+                    return Ok(Json::Null);
+                };
+                let action = params.get("action").and_then(Json::as_str).unwrap_or("");
+                let holds = !action.is_empty()
+                    && state
+                        .caps_of(&l.event.under)
+                        .iter()
+                        .any(|c| c.holds(action, &commons));
+                Ok(json!({
+                    "id": hex::digest(&id), "kind": l.event.kind, "grant": hex::digest(&l.event.under),
+                    "seat": state.who(&l.event.under), "share": state.is_share(&l.event.under),
+                    "holds": holds,
+                }))
+            }
+            "obligation-id" => {
+                // The id an obligation definition has on a commons, as an `obligation` draft takes it.
+                let def = params.get("obligation").cloned().unwrap_or(Json::Null);
+                let (value, _) = obligation_t(&commons, &def).value()?;
+                let ob = kernel::Obligation::read(value)
+                    .ok_or_else(|| Error::new("that definition breaks formats §8"))?;
+                Ok(json!({ "id": hex::digest(&ob.id) }))
+            }
             "may" => {
                 // Whether the signer holds an action on a commons, over every name or the ones given:
                 // so a hook drafts only what its signer can sign.
@@ -836,6 +875,14 @@ impl<'a> Core<'a> {
                             .into_iter()
                             .find(|a| a.obligation.id == o.id)
                         {
+                            // Bound already, perhaps by a share first: a seat still names it.
+                            if let Some(name) = &o.name
+                                && !state.is_share(&me.grant)
+                                && !state.named_by_seat(&o.id)
+                            {
+                                let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about });
+                                signer.sign(state::NAME, json::to_cbor(&named)?, &[a.event])?;
+                            }
                             made.push(a.event);
                             results.push(json!({ "id": hex::digest(&a.event), "skipped": true, "obligation": hex::digest(&o.id) }));
                             continue;
@@ -1044,6 +1091,31 @@ struct Obliged {
     about: String,
 }
 
+/// An obligation's table from a draft's definition, on a commons.
+fn obligation_t(commons: &str, def: &Json) -> client::constitution::ObligationT {
+    let s = |k: &str| def.get(k).and_then(Json::as_str).map(str::to_string);
+    client::constitution::ObligationT {
+        commons: commons.to_string(),
+        names: s("names"),
+        kinds: def
+            .get("kinds")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        by: s("by"),
+        at_least: def.get("at_least").and_then(Json::as_i64),
+        apart: s("apart"),
+        question: s("question"),
+        command: None,
+        reads: None,
+    }
+}
+
 /// Builds an `obligation` event from a draft: `proposal` (full id), `name` and `about` for people, and
 /// `obligation`, as an `[obligation.*]` table has it but without `commons` (the proposal's) or
 /// `command`. Its `question` is kept by digest; its text only with `keep_question`. The signer must
@@ -1062,27 +1134,7 @@ fn obligation_body(state: &State, me: &Me, draft: &Json) -> Result<Obliged> {
         .get("obligation")
         .cloned()
         .ok_or_else(|| Error::new("an obligation draft has its definition in `obligation`"))?;
-    let s = |k: &str| def.get(k).and_then(Json::as_str).map(str::to_string);
-    let t = client::constitution::ObligationT {
-        commons: commons.clone(),
-        names: s("names"),
-        kinds: def
-            .get("kinds")
-            .and_then(Json::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Json::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        by: s("by"),
-        at_least: def.get("at_least").and_then(Json::as_i64),
-        apart: s("apart"),
-        question: s("question"),
-        command: None,
-        reads: None,
-    };
+    let t = obligation_t(&commons, &def);
     let (value, question) = t.value()?;
     let ob = kernel::Obligation::read(value.clone())
         .ok_or_else(|| Error::new("an obligation draft breaks formats §8"))?;

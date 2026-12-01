@@ -229,6 +229,11 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
 17. **A share can't carry obligations.** An intent's frozen checks reach the agent's proposals only by `obligation`
     events someone with `oblige` signs after each proposal exists, so a proposal is briefly bound to less than its
     intent froze. Obligations a share's proposals must carry, checked by the kernel, would close it.
+18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
+    readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`,
+    `finding repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
+    environment; the rest is where they run. On GitHub, the per-check split ratchet-github makes for `tests` isn't
+    built yet.
 
 ## Tests
 
@@ -251,6 +256,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
+| `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
 | `crates/cli/tests/review.rs` | Review: a reviewer granted `oblige` alone, the author refused its own review, a blocking finding closing the decision, the reviewer unable to clear it, the round, the finding bound again on a revision, the queue and a scoped round's delta, CI's reproduction clearing it, the landing |
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |

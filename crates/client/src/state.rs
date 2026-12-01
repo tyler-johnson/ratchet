@@ -508,8 +508,32 @@ impl State {
         out
     }
 
-    /// The name and about line a `ratchet.name` event gives an obligation, from a grant that added that
-    /// definition by an `obligation` event.
+    /// The capabilities a grant holds: a seat's from genesis, or a share's from its event.
+    pub fn caps_of(&self, grant: &Digest) -> Vec<crate::constitution::CapInfo> {
+        if let Some(seat) = self.charter.seats.iter().find(|s| s.id == *grant) {
+            return seat.caps.clone();
+        }
+        match self.event(grant).map(|l| &l.event.body) {
+            Some(Body::Share(share)) => share
+                .caps
+                .iter()
+                .map(crate::constitution::CapInfo::of)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn names_seat(&self, grant: &Digest) -> bool {
+        !self.is_share(grant)
+            && self
+                .caps_of(grant)
+                .iter()
+                .any(|c| c.actions.contains(b"oblige"))
+    }
+
+    /// The name and about line a `ratchet.name` event gives an obligation. A seat's name counts if the
+    /// seat holds `oblige`; a share's only if that share added the definition. A seat's comes first,
+    /// so a share that bound a definition before its owner can't name it for good; of each, the first.
     pub fn added_name(&self, ob: &Digest) -> Option<(String, String)> {
         let want = hex::digest(ob);
         let adders: BTreeSet<Digest> = self
@@ -520,21 +544,37 @@ impl State {
                 _ => None,
             })
             .collect();
-        self.domain(NAME).into_iter().find_map(|(l, b)| {
-            (adders.contains(&l.event.under)
-                && b.get("obligation").and_then(Json::as_str) == Some(want.as_str()))
-            .then(|| {
-                (
-                    b.get("name")
-                        .and_then(Json::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    b.get("about")
-                        .and_then(Json::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                )
-            })
+        let named: Vec<(&Loaded, Json)> = self
+            .domain(NAME)
+            .into_iter()
+            .filter(|(_, b)| b.get("obligation").and_then(Json::as_str) == Some(want.as_str()))
+            .collect();
+        let (_, b) = named
+            .iter()
+            .find(|(l, _)| self.names_seat(&l.event.under))
+            .or_else(|| {
+                named
+                    .iter()
+                    .find(|(l, _)| self.is_share(&l.event.under) && adders.contains(&l.event.under))
+            })?;
+        Some((
+            b.get("name")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+            b.get("about")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ))
+    }
+
+    /// Whether a seat's name counts for an obligation already: see `added_name`.
+    pub fn named_by_seat(&self, ob: &Digest) -> bool {
+        let want = hex::digest(ob);
+        self.domain(NAME).into_iter().any(|(l, b)| {
+            b.get("obligation").and_then(Json::as_str) == Some(want.as_str())
+                && self.names_seat(&l.event.under)
         })
     }
 
@@ -545,25 +585,30 @@ impl State {
             return Some(o.clone());
         }
         let lower = name.to_ascii_lowercase();
+        let by_id = |id: &Digest| {
+            (lower.len() >= 6 && hex::hash_part(id).starts_with(&lower)) || hex::digest(id) == lower
+        };
         if let Some(p) = p {
             let added = self.added_on(p);
-            if let Some(a) = added.iter().find(|a| {
-                self.added_name(&a.obligation.id)
-                    .is_some_and(|(n, _)| n == name)
-            }) {
-                return Some(a.obligation.clone());
-            }
-            if let Some(a) = added
+            let named: Vec<&Added> = added
                 .iter()
-                .find(|a| lower.len() >= 6 && hex::hash_part(&a.obligation.id).starts_with(&lower))
-            {
+                .filter(|a| {
+                    self.added_name(&a.obligation.id)
+                        .is_some_and(|(n, _)| n == name)
+                })
+                .collect();
+            // A name two obligations share names neither: address them by id.
+            if let [one] = named.as_slice() {
+                return Some(one.obligation.clone());
+            }
+            if let Some(a) = added.iter().find(|a| by_id(&a.obligation.id)) {
                 return Some(a.obligation.clone());
             }
         }
         self.charter
             .obligations
             .iter()
-            .find(|(_, o)| !lower.is_empty() && hex::hash_part(&o.id).starts_with(&lower))
+            .find(|(_, o)| by_id(&o.id))
             .map(|(_, o)| o.clone())
     }
 

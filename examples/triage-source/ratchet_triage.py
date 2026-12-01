@@ -19,6 +19,12 @@ since a cursor and prints, per report:
 outside its list is replaced by `other`, or the item is skipped when it can't be read at all, and the
 plugin says how many were skipped without echoing them.
 
+Nothing free-form crosses, not even in an id. The report's id is kept only as a keyed digest
+(`h:<hex>`), so `resolved_command` gets that digest and the team's tool maps it back. The key that
+gathers repeated reports is built here, `<kind>:<about>:<layer>`, and the item's own `key` is ignored.
+`created` must be an ISO 8601 time. With a secret in `$RATCHET_TRIAGE_SALT` (or `[triage] salt_env`),
+digests are HMACs, so a short text, as an address, can't be found by trying guesses against it.
+
 Configure, in ratchet.toml:
 
     [plugins]
@@ -46,6 +52,7 @@ Configure, in ratchet.toml:
 """
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -60,15 +67,34 @@ from ratchet_plugin import describe, draft, serve  # noqa: E402
 SEVERITIES = ("low", "medium", "high", "critical")
 REPLAYS = ("exact", "partial", "none")
 SENSITIVITIES = ("public", "internal", "personal")
-DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-KEY = re.compile(r"^[a-z0-9][a-z0-9:._/-]{0,119}$")
-TIME = re.compile(r"^[0-9][0-9T:.Z+-]{0,39}$")
-ID = re.compile(r"^[A-Za-z0-9._:/-]{1,200}$")
+DIGEST = re.compile(r"(?:sha256|hmac-sha256):[0-9a-f]{64}")
+WORD = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})")
+HASHED = re.compile(r"h:[0-9a-f]{40}")
+
+
+def salt(cfg):
+    name = cfg.get("salt_env") or "RATCHET_TRIAGE_SALT"
+    value = os.environ.get(str(name), "")
+    return value.encode("utf-8") if value else None
+
+
+def keyed(cfg, data):
+    """A digest of `data`: an HMAC under the team's secret when there is one."""
+    s = salt(cfg)
+    if s:
+        return "hmac-sha256:" + hmac.new(s, data, hashlib.sha256).hexdigest()
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def hashed_id(cfg, ident):
+    s = salt(cfg) or b"ratchet-triage-id"
+    return "h:" + hmac.new(s, str(ident).encode("utf-8"), hashlib.sha256).hexdigest()[:40]
 
 
 def config_list(cfg, name):
     v = cfg.get(name) or []
-    return [str(x) for x in v if isinstance(x, str) and KEY.match(x)]
+    return [str(x) for x in v if isinstance(x, str) and WORD.fullmatch(x)]
 
 
 def pick(value, allowed, fallback="other"):
@@ -81,33 +107,32 @@ def to_signal(cfg, item):
     if not isinstance(item, dict):
         return None
     ident = item.get("id")
-    if not isinstance(ident, (str, int)) or not ID.match(str(ident)):
+    if not isinstance(ident, (str, int)) or not str(ident) or len(str(ident)) > 400:
         return None
     digest = item.get("digest")
-    if not (isinstance(digest, str) and DIGEST.match(digest)):
+    if not (isinstance(digest, str) and DIGEST.fullmatch(digest)):
         text = item.get("text")
         if not isinstance(text, str):
             return None
-        digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+        digest = keyed(cfg, text.encode("utf-8"))
     kind = pick(item.get("kind"), config_list(cfg, "kinds"))
     about = pick(item.get("about"), config_list(cfg, "abouts"))
     layer = pick(item.get("layer"), config_list(cfg, "layers"), fallback="unknown")
-    summary = "%s report on %s, %s" % (kind, about, layer)
+    created = item.get("created")
     body = {
         "source": str(cfg.get("source") or "triage")[:64],
-        "external_id": str(ident),
+        "external_id": hashed_id(cfg, ident),
         "digest": digest,
-        "summary": summary[:140],
+        "summary": ("%s report on %s, %s" % (kind, about, layer))[:140],
         "tags": [kind, layer],
         "about": about,
+        "key": "%s:%s:%s" % (kind, about, layer),
         "replay": pick(item.get("replay"), REPLAYS, fallback="none"),
         "sensitivity": pick(cfg.get("sensitivity"), SENSITIVITIES, fallback="personal"),
-        "observed": item["created"] if isinstance(item.get("created"), str) and TIME.match(item["created"]) else "",
+        "observed": created if isinstance(created, str) and TIME.fullmatch(created) else "",
     }
     if item.get("severity") in SEVERITIES:
         body["severity"] = item["severity"]
-    if isinstance(item.get("key"), str) and KEY.match(item["key"]):
-        body["key"] = item["key"]
     return draft("signal", body, dedupe=["source", "external_id"])
 
 
@@ -159,7 +184,7 @@ def resolved(p):
     if not cfg.get("resolved_command"):
         return {"resolved": False}
     external = ((p.request.get("signal") or {}).get("body") or {}).get("external_id", "")
-    if not ID.match(str(external)):
+    if not HASHED.fullmatch(str(external)):
         return {"resolved": False}
     out = subprocess.run(command(cfg, "resolved_command", id=external), stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, timeout=300)

@@ -10,7 +10,7 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 
 | Kind | Holds | Trusted from |
 | --- | --- | --- |
-| `finding` | The proposal, a name in its line of work (`F1`), `severity`, `verdict` (confirmed, unverified, refuted), whether it blocks, a `summary` of at most 140 characters, a digest of the whole claim, and optionally `category`, `path`, `lines`, `repro` (a command that passes once it is fixed) and which `reviewer` found it | Any member, or a share under one |
+| `finding` | The proposal, a name made from the finding (`F3a9c`, so two reviewers who didn't see each other never share one), `severity`, `verdict` (confirmed, unverified, refuted), whether it blocks, a `summary` of at most 140 characters, a digest of the whole claim, and optionally `category`, `path`, `lines`, `repro` (a command that fails while it holds and passes once it's fixed), which `reviewer` found it, and `clears`: the evidence kinds its obligation takes | Any member, or a share under one |
 | `round` | That a reviewer looked at a proposal: `scope` (full, scoped, mechanical), `since` (the earlier proposal of the same work), the `delta` in files, how many findings and blocking, the reviewers, and a cost | The same |
 
 | Command | Does |
@@ -18,8 +18,8 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 | `review grant --agent <key> [--events N]` | A member's share for a reviewer agent: `oblige` on the commons and nothing else |
 | `finding add <proposal> --severity S --summary T [--verdict V] [--blocking \| --no-block] [--path P] [--lines L] [--category C] [--reviewer R] [--claim TEXT] [--repro CMD]` | Signs a finding; a confirmed high or critical, or one marked `--blocking`, also adds an obligation named like it. Refused when the signer is the proposal's own voice, unless `--own` |
 | `finding list [<proposal>] [--json]` | The findings on a line of work, with each blocking one's state on its latest proposal |
-| `finding repro [<proposal>]` | On a seat that gives `repro` evidence, as CI's: runs each open blocking finding's reproduction in a checkout, if `[review] repro_programs` allows its program, and signs the result |
-| `review done <proposal> --scope S [--reviewers a,b] [--cost C]` | Records the round |
+| `finding repro [<proposal>]` | With `[review] repro = true`, on a seat that gives `repro` evidence: runs each open blocking finding's reproduction, if `[review] repro_programs` allows its program, first on the proposal it was found on, where it must fail, then on the latest, and signs that result. Refused where the signing key is in the environment |
+| `review done <proposal> --scope S [--reviewers a,b] [--cost C]` | Records the round. Refused on the signer's own voice's work; such a round wouldn't count anyway |
 | `review queue [--json]` | What each open line of work waits on: `implement`, `review` (with the round's size), `respond`, `evidence`, `decide`, `land` |
 | Hook `status-changed` | Binds a new proposal to each blocking finding still open on the one before it, when the signer may |
 
@@ -32,6 +32,15 @@ between them. With no round yet, a delta past `[review] scoped_max` (20 files), 
 past `[review] drift_budget` (60): full. A smaller delta: scoped. None at all: no review, only evidence. Sizing
 decides effort, never acceptance: the kernel still needs evidence valid for the final version on every obligation.
 
-**Answering.** A member other than the author records `ratchet evidence record --obligation F1 --result pass`
+**What clears a finding.** By default only a member other than the author (`answer`) or a marked waiver. With
+`[review] repro = true`, a finding signed with a reproduction can also be cleared by CI's `repro` evidence, but only
+from a reproduction that failed on the proposal it was found on: one that never reproduced shows nothing. Its
+arguments are plain words, never options, and the program must be on `[review] repro_programs`. A reproduction
+names a test in the author's tree, so the author can still change what it runs: turn it on where that's acceptable.
+
+**Re-binding** doesn't depend on the order of a line of work: a new proposal is bound to every blocking finding of
+its line that no proposal of the line has met or waived.
+
+**Answering.** A member other than the author records `ratchet evidence record --obligation F3a9c --result pass`
 with their `evidence/answer` capability; CI's `evidence/repro` comes from `finding repro`; a member's `ratchet waive
-<p> --obligation F1 -m <why>` gets past one, marked wherever it counts.
+<p> --obligation F3a9c -m <why>` gets past one, marked wherever it counts.

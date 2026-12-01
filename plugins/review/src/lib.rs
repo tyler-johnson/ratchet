@@ -45,7 +45,7 @@ fn finding_schema() -> Json {
         "additionalProperties": false,
         "properties": {
             "proposal": { "type": "string", "maxLength": 66 },
-            "name": { "type": "string", "minLength": 2, "maxLength": 16, "description": "F1, F2, ... in its line of work" },
+            "name": { "type": "string", "minLength": 2, "maxLength": 16, "description": "F and hex from the finding, as F3a9c" },
             "severity": { "enum": SEVERITIES },
             "verdict": { "enum": VERDICTS },
             "blocking": { "type": "boolean" },
@@ -55,7 +55,8 @@ fn finding_schema() -> Json {
             "summary": { "type": "string", "minLength": 1, "maxLength": 140 },
             "claim": { "type": "string", "maxLength": 100, "description": "a digest of the whole finding, kept where the review is" },
             "repro": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 400 }, "description": "a command that passes once it is fixed" },
-            "reviewer": { "type": "string", "maxLength": 32, "description": "which reviewer found it: code, security, intent" }
+            "reviewer": { "type": "string", "maxLength": 32, "description": "which reviewer found it: code, security, intent" },
+            "clears": { "type": "array", "maxItems": 2, "items": { "enum": ["answer", "repro"] }, "description": "the evidence kinds its obligation takes" }
         }
     })
 }
@@ -196,7 +197,8 @@ pub(crate) fn line_key(summary: &Json) -> String {
     }
 }
 
-/// Every proposal of a line of work, oldest first, by when its revision was first recorded.
+/// Every proposal of a line of work, oldest first: by where its first `ratchet.revision` was admitted,
+/// which follows what each event had seen, never a time its signer claims.
 pub(crate) fn line_of(p: &mut Plugin, summary: &Json) -> Result<Vec<Json>> {
     let key = line_key(summary);
     let all = p
@@ -204,19 +206,14 @@ pub(crate) fn line_of(p: &mut Plugin, summary: &Json) -> Result<Vec<Json>> {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mut first: BTreeMap<String, i64> = BTreeMap::new();
-    for e in events_any(p, "ratchet.revision")? {
-        let id = s(&e, "/body/proposal").to_string();
-        let t = e.get("time").and_then(Json::as_i64).unwrap_or(0);
-        first
-            .entry(id)
-            .and_modify(|x| *x = (*x).min(t))
-            .or_insert(t);
+    let mut first: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, e) in events_any(p, "ratchet.revision")?.iter().enumerate() {
+        first.entry(s(e, "/body/proposal").to_string()).or_insert(i);
     }
     let mut line: Vec<Json> = all.into_iter().filter(|x| line_key(x) == key).collect();
     line.sort_by_key(|x| {
         (
-            first.get(s(x, "/id")).copied().unwrap_or(0),
+            first.get(s(x, "/id")).copied().unwrap_or(usize::MAX),
             s(x, "/id").to_string(),
         )
     });
@@ -239,32 +236,76 @@ pub(crate) fn findings_of(p: &mut Plugin, line: &[Json]) -> Result<Vec<Json>> {
         .collect())
 }
 
-/// The obligation a blocking finding adds: answered by a member other than the author, or shown fixed
-/// by its reproduction on CI. Its question is the finding's id, so every proposal it binds gets the same
+/// What clears a finding's obligation: a member's `answer`, and CI's `repro` only where the team turned
+/// reproductions on and the finding has one. Fixed when the finding is signed.
+fn clears(f: &Json) -> Vec<String> {
+    f.pointer("/body/clears")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| vec!["answer".into()])
+}
+
+/// The definition of a blocking finding's obligation: kept from the author, cleared by the kinds the
+/// finding names. Its question is the finding's id, so every proposal it binds gets the same
 /// definition, and evidence that carries carries.
-pub(crate) fn obligation(proposal: &str, finding_id: &str, name: &str, summary: &str) -> Json {
+fn definition(finding_id: &str, kinds: &[String]) -> Json {
+    json!({ "kinds": kinds, "apart": "author", "question": finding_id, "keep_question": true })
+}
+
+/// The draft of a blocking finding's obligation on a proposal.
+pub(crate) fn obligation(
+    proposal: &str,
+    finding_id: &str,
+    kinds: &[String],
+    name: &str,
+    summary: &str,
+) -> Json {
     json!({
         "kind": "obligation",
         "proposal": proposal,
         "name": name,
         "about": summary,
-        "obligation": {
-            "kinds": ["answer", "repro"],
-            "apart": "author",
-            "question": finding_id,
-            "keep_question": true,
-        },
+        "obligation": definition(finding_id, kinds),
     })
 }
 
-/// The state of a named obligation in a summary.
-pub(crate) fn state_of<'a>(summary: &'a Json, name: &str) -> Option<&'a str> {
+/// The id of a finding's obligation on a commons, from the core.
+pub(crate) fn obligation_id(p: &mut Plugin, commons: &str, f: &Json) -> Result<String> {
+    let r = p.ask(
+        "obligation-id",
+        json!({ "commons": commons, "obligation": definition(s(f, "/id"), &clears(f)) }),
+    )?;
+    Ok(s(&r, "/id").to_string())
+}
+
+/// The state of an obligation in a summary, by its id.
+pub(crate) fn state_by_id<'a>(summary: &'a Json, id: &str) -> Option<&'a str> {
     summary
         .get("obligations")
         .and_then(Json::as_array)?
         .iter()
-        .find(|o| s(o, "/name") == name)
+        .find(|o| s(o, "/id") == id)
         .map(|o| s(o, "/state"))
+}
+
+fn blocking(f: &Json) -> bool {
+    f.pointer("/body/blocking").and_then(Json::as_bool) == Some(true)
+}
+
+/// A value safe as a reproduction's argument: no option, no shell, no path out.
+fn safe_arg(a: &str) -> bool {
+    !a.is_empty()
+        && !a.starts_with('-')
+        && !a.contains("..")
+        && a.len() <= 200
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '/' | '='))
 }
 
 fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) -> Result<Json> {
@@ -288,7 +329,7 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
             "--summary is at most 140 characters; put the rest in --claim",
         ));
     }
-    let blocking = if opts.contains_key("no-block") {
+    let is_blocking = if opts.contains_key("no-block") {
         false
     } else {
         opts.contains_key("blocking")
@@ -302,24 +343,56 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
             s(&may, "/seat")
         )));
     }
-    if blocking && may.get("may").and_then(Json::as_bool) != Some(true) {
+    if is_blocking && may.get("may").and_then(Json::as_bool) != Some(true) {
         return Err(Error::new(format!(
             "`{}` doesn't hold `oblige {commons}`, so it can't add a blocking finding; record it with --no-block",
             s(&may, "/seat")
         )));
     }
-    let line = line_of(p, &summary)?;
-    let n = findings_of(p, &line)?.len() + 1;
-    let name = format!("F{n}");
+    let repro: Option<Vec<String>> = match opts.get("repro") {
+        Some(cmd) => {
+            let argv: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+            if argv.is_empty() || !argv.iter().all(|a| safe_arg(a)) {
+                return Err(Error::new(
+                    "--repro is a program and plain arguments: no options, no shell, no `..`",
+                ));
+            }
+            Some(argv)
+        }
+        None => None,
+    };
+    let repro_on = p.config().get("repro").and_then(Json::as_bool) == Some(true);
+    let kinds: Vec<String> = if repro_on && repro.is_some() {
+        vec!["answer".into(), "repro".into()]
+    } else {
+        vec!["answer".into()]
+    };
     let claim_text = opts.get("claim").cloned().unwrap_or_else(|| text.clone());
+    let claim = client::hmac::content_digest(claim_text.as_bytes());
+    // A name from the finding itself, so two reviewers who didn't see each other don't both make F1.
+    let line = line_of(p, &summary)?;
+    let taken: Vec<String> = findings_of(p, &line)?
+        .iter()
+        .map(|f| s(f, "/body/name").to_string())
+        .collect();
+    let seed = client::hmac::content_digest(
+        format!("{} {} {}", s(&summary, "/id"), s(&may, "/grant"), claim).as_bytes(),
+    );
+    let hexpart = seed.get(7..).unwrap_or("0000000000");
+    let name = [4, 6, 8, 10]
+        .iter()
+        .map(|n| format!("F{}", hexpart.get(..*n).unwrap_or(hexpart)))
+        .find(|n| !taken.contains(n))
+        .ok_or_else(|| Error::new("this finding is recorded already"))?;
     let mut body = json!({
         "proposal": s(&summary, "/id"),
         "name": name,
         "severity": severity,
         "verdict": verdict,
-        "blocking": blocking,
+        "blocking": is_blocking,
         "summary": text,
-        "claim": client::hmac::content_digest(claim_text.as_bytes()),
+        "claim": claim,
+        "clears": kinds,
     });
     if let Some(o) = body.as_object_mut() {
         for k in ["category", "path", "lines", "reviewer"] {
@@ -327,23 +400,35 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
                 o.insert(k.into(), json!(v));
             }
         }
-        if let Some(cmd) = opts.get("repro") {
-            let argv: Vec<&str> = cmd.split_whitespace().collect();
-            if !argv.is_empty() {
-                o.insert("repro".into(), json!(argv));
-            }
+        if let Some(argv) = &repro {
+            o.insert("repro".into(), json!(argv));
         }
     }
     let mut drafts = vec![json!({ "kind": "finding", "body": body, "refs": [s(&summary, "/id")] })];
-    if blocking {
-        drafts.push(obligation(s(&summary, "/id"), "$draft:0", &name, text));
+    if is_blocking {
+        drafts.push(obligation(
+            s(&summary, "/id"),
+            "$draft:0",
+            &kinds,
+            &name,
+            text,
+        ));
     }
     p.say(format!(
         "finding {name} on {}: {severity}, {verdict}{}",
         s(&summary, "/short"),
-        if blocking { ", blocking" } else { "" }
+        if is_blocking { ", blocking" } else { "" }
     ))?;
     Ok(json!({ "drafts": drafts }))
+}
+
+/// A finding's state on a proposal: its obligation's, by id, when it blocks.
+fn finding_state(p: &mut Plugin, on: &Json, f: &Json) -> Result<String> {
+    if !blocking(f) {
+        return Ok("not blocking".into());
+    }
+    let id = obligation_id(p, s(on, "/commons"), f)?;
+    Ok(state_by_id(on, &id).unwrap_or("not bound here").to_string())
 }
 
 fn list(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) -> Result<Json> {
@@ -365,17 +450,10 @@ fn list(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
         }
         for f in findings_of(p, &line)? {
             let name = s(&f, "/body/name").to_string();
-            let blocking = f.pointer("/body/blocking").and_then(Json::as_bool) == Some(true);
-            let state = if blocking {
-                state_of(&latest, &name)
-                    .unwrap_or("not bound here")
-                    .to_string()
-            } else {
-                "not blocking".to_string()
-            };
+            let state = finding_state(p, &latest, &f)?;
             if !opts.contains_key("json") {
                 p.say(format!(
-                    "{} {name:<4} {:<8} {:<10} {:<14} {}{}  by {}",
+                    "{} {name:<6} {:<8} {:<10} {:<14} {}{}  by {}",
                     s(&latest, "/short"),
                     s(&f, "/body/severity"),
                     s(&f, "/body/verdict"),
@@ -392,7 +470,7 @@ fn list(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
             out.push(json!({
                 "proposal": s(&latest, "/id"), "found_on": s(&f, "/body/proposal"), "name": name,
                 "severity": s(&f, "/body/severity"), "verdict": s(&f, "/body/verdict"),
-                "blocking": blocking, "state": state, "summary": s(&f, "/body/summary"),
+                "blocking": blocking(&f), "state": state, "summary": s(&f, "/body/summary"),
                 "path": s(&f, "/body/path"), "lines": s(&f, "/body/lines"), "by": s(&f, "/seat"),
                 "event": s(&f, "/id"),
             }));
@@ -407,10 +485,56 @@ fn list(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
     Ok(json!({ "findings": out }))
 }
 
-/// `finding repro [<proposal>]`: on a seat that may give `repro` evidence, runs each open blocking
-/// finding's reproduction in a checkout, if its program is one `[review] repro_programs` allows, and
-/// signs the result: a pass means it is fixed.
+fn run_in(dir: &str, argv: &[String]) -> &'static str {
+    let Some((program, args)) = argv.split_first() else {
+        return "unable";
+    };
+    match std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(st) if st.success() => "pass",
+        Ok(_) => "fail",
+        Err(_) => "unable",
+    }
+}
+
+fn checkout(p: &mut Plugin, revision: &str) -> Result<String> {
+    let out = p.ask(
+        "domain",
+        json!({ "method": "checkout", "params": { "revision": revision } }),
+    )?;
+    Ok(s(&out, "/dir").to_string())
+}
+
+fn release_dir(p: &mut Plugin, dir: &str) {
+    let _ = p.ask(
+        "domain",
+        json!({ "method": "release", "params": { "dir": dir } }),
+    );
+}
+
+/// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`
+/// evidence, runs each open blocking finding's reproduction, if `[review] repro_programs` allows its
+/// program. It must fail on the proposal it was found on, so a reproduction that never reproduced
+/// can't pass, and then pass on the latest one: that is the `repro` pass. Never where the signing key is
+/// in the environment, since the code it runs could read it.
 fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
+    if p.config().get("repro").and_then(Json::as_bool) != Some(true) {
+        return Err(Error::new(
+            "reproductions are off: set [review] repro = true to let CI clear a finding by its reproduction",
+        ));
+    }
+    if p.var("RATCHET_SIGNING_KEY_IN_ENV").is_some() {
+        return Err(Error::new(
+            "the signing key is in this process's environment, where the proposal's code could read it: \
+             run reproductions where no key is, not with --key-env",
+        ));
+    }
     let allowed: Vec<String> = p
         .config()
         .get("repro_programs")
@@ -439,20 +563,6 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
         if s(&latest, "/id") != s(top, "/id") {
             continue;
         }
-        let open: Vec<Json> = findings_of(p, &line)?
-            .into_iter()
-            .filter(|f| f.pointer("/body/blocking").and_then(Json::as_bool) == Some(true))
-            .filter(|f| f.pointer("/body/repro").is_some())
-            .filter(|f| {
-                matches!(
-                    state_of(&latest, s(f, "/body/name")),
-                    Some("unmet" | "refuted" | "disputed")
-                )
-            })
-            .collect();
-        if open.is_empty() {
-            continue;
-        }
         let Some(revision) = latest
             .get("revision")
             .and_then(Json::as_str)
@@ -460,12 +570,17 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
         else {
             continue;
         };
-        let out = p.ask(
-            "domain",
-            json!({ "method": "checkout", "params": { "revision": revision } }),
-        )?;
-        let dir = s(&out, "/dir").to_string();
-        for f in open {
+        for f in findings_of(p, &line)? {
+            if !blocking(&f) || !clears(&f).iter().any(|k| k == "repro") {
+                continue;
+            }
+            let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
+            if !matches!(
+                state_by_id(&latest, &ob),
+                Some("unmet" | "refuted" | "disputed")
+            ) {
+                continue;
+            }
             let argv: Vec<String> = f
                 .pointer("/body/repro")
                 .and_then(Json::as_array)
@@ -476,28 +591,39 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let Some((program, args)) = argv.split_first() else {
+            let name = s(&f, "/body/name").to_string();
+            let Some(program) = argv.first() else {
                 continue;
             };
-            let name = s(&f, "/body/name").to_string();
-            if !allowed.iter().any(|a| a == program) {
+            if !allowed.iter().any(|a| a == program) || !argv.iter().all(|a| safe_arg(a)) {
                 p.say(format!(
-                    "review: {name}'s reproduction runs `{program}`, which [review] repro_programs doesn't allow: not run"
+                    "review: {name}'s reproduction runs `{program}`, which [review] repro_programs doesn't allow, or takes options: not run"
                 ))?;
                 continue;
             }
-            let status = std::process::Command::new(program)
-                .args(args)
-                .current_dir(&dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            let result = match status {
-                Ok(st) if st.success() => "pass",
-                Ok(_) => "fail",
-                Err(_) => "unable",
+            let found_on = line
+                .iter()
+                .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
+                .and_then(|x| x.get("revision").and_then(Json::as_str))
+                .map(str::to_string);
+            let Some(found_on) = found_on else {
+                p.say(format!(
+                    "review: {name}: the proposal it was found on isn't here"
+                ))?;
+                continue;
             };
+            let dir = checkout(p, &found_on)?;
+            let before = run_in(&dir, &argv);
+            release_dir(p, &dir);
+            if before != "fail" {
+                p.say(format!(
+                    "review: {name}'s reproduction doesn't fail where it was found ({before}): it shows nothing; a member answers it"
+                ))?;
+                continue;
+            }
+            let dir = checkout(p, &revision)?;
+            let result = run_in(&dir, &argv);
+            release_dir(p, &dir);
             p.say(format!(
                 "review: {name} on {}: reproduction {}",
                 s(&latest, "/short"),
@@ -508,7 +634,7 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                 }
             ))?;
             let mut d = json!({
-                "kind": "evidence", "obligation": name, "proposal": s(&latest, "/id"),
+                "kind": "evidence", "obligation": ob, "proposal": s(&latest, "/id"),
                 "result": result, "revision": revision, "note": argv.join(" "),
             });
             if result == "unable"
@@ -518,10 +644,6 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             }
             drafts.push(d);
         }
-        let _ = p.ask(
-            "domain",
-            json!({ "method": "release", "params": { "dir": dir } }),
-        );
     }
     let n = drafts.len();
     if n > 0 {
@@ -553,6 +675,17 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
     let given =
         given.ok_or_else(|| Error::new("review done <proposal> --scope full|scoped|mechanical"))?;
     let summary = proposal(p, given)?;
+    let me = p.ask(
+        "may",
+        json!({ "action": "oblige", "commons": s(&summary, "/commons") }),
+    )?;
+    if s(&me, "/seat") == s(&summary, "/author") && !opts.contains_key("own") {
+        return Err(Error::new(format!(
+            "{} is `{}`'s work: its review is someone else's to record",
+            s(&summary, "/short"),
+            s(&me, "/seat")
+        )));
+    }
     let scope = opts.get("scope").map_or("full", String::as_str);
     if !SCOPES.contains(&scope) {
         return Err(Error::new(format!("--scope is one of {SCOPES:?}")));
@@ -568,10 +701,7 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
         .into_iter()
         .filter(|f| s(f, "/body/proposal") == s(&summary, "/id"))
         .collect();
-    let blocking = found
-        .iter()
-        .filter(|f| f.pointer("/body/blocking").and_then(Json::as_bool) == Some(true))
-        .count();
+    let blocking = found.iter().filter(|f| blocking(f)).count();
     let mut body = json!({
         "proposal": s(&summary, "/id"),
         "scope": scope,
@@ -611,8 +741,8 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
     Ok(json!({ "drafts": [ { "kind": "round", "body": body, "refs": [s(&summary, "/id")] } ] }))
 }
 
-/// A new proposal in a line of work: bind it to each blocking finding the one before left open, if the
-/// signer may. Quietly otherwise.
+/// A new proposal in a line of work: bind it to each blocking finding still open, if the signer may.
+/// Quietly otherwise.
 fn status_changed(p: &mut Plugin) -> Result<Json> {
     let summary = p
         .request
@@ -627,7 +757,9 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
     Ok(json!({ "bound": n }))
 }
 
-/// Binds a proposal to the blocking findings still open on the proposal before it in its line.
+/// Binds a proposal to every blocking finding of its line that no proposal settled: one whose
+/// obligation is met or waived on some proposal of the line is answered, and every other binds. It
+/// doesn't depend on the order of the line, which an author could shape.
 pub fn rebind(p: &mut Plugin, summary: &Json) -> Result<usize> {
     let commons = s(summary, "/commons").to_string();
     let may = p.ask("may", json!({ "action": "oblige", "commons": commons }))?;
@@ -636,37 +768,31 @@ pub fn rebind(p: &mut Plugin, summary: &Json) -> Result<usize> {
     }
     let line = line_of(p, summary)?;
     let id = s(summary, "/id").to_string();
-    let Some(at) = line.iter().position(|x| s(x, "/id") == id) else {
-        return Ok(0);
-    };
-    let Some(prev) = at.checked_sub(1).and_then(|i| line.get(i)) else {
-        return Ok(0);
-    };
     let mut drafts = Vec::new();
     for f in findings_of(p, &line)? {
-        if f.pointer("/body/blocking").and_then(Json::as_bool) != Some(true) {
+        if !blocking(&f) {
             continue;
         }
-        let name = s(&f, "/body/name");
-        let open = match state_of(prev, name) {
-            Some(st) => !matches!(st, "met" | "waived"),
-            None => line
-                .iter()
-                .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
-                .and_then(|x| state_of(x, name))
-                .is_some_and(|st| !matches!(st, "met" | "waived")),
-        };
-        if open && state_of(summary, name).is_none() {
-            drafts.push(obligation(&id, s(&f, "/id"), name, s(&f, "/body/summary")));
+        let ob = obligation_id(p, &commons, &f)?;
+        let settled = line
+            .iter()
+            .any(|x| matches!(state_by_id(x, &ob), Some("met" | "waived")));
+        if !settled && state_by_id(summary, &ob).is_none() {
+            drafts.push(obligation(
+                &id,
+                s(&f, "/id"),
+                &clears(&f),
+                s(&f, "/body/name"),
+                s(&f, "/body/summary"),
+            ));
         }
     }
     let n = drafts.len();
     if n > 0 {
         p.sign(drafts)?;
         p.say(format!(
-            "review: {} bound to {n} open blocking finding(s) from {}",
-            s(summary, "/short"),
-            s(prev, "/short")
+            "review: {} bound to {n} open blocking finding(s)",
+            s(summary, "/short")
         ))?;
     }
     Ok(n)
