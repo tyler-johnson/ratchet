@@ -36,8 +36,8 @@ fn run_scripts(yml: &str) -> Vec<String> {
 fn rendered() -> (String, String) {
     let command = vec!["cargo".to_string(), "test".to_string(), "--all".to_string()];
     (
-        workflow::render_test("tests", &command),
-        workflow::render_main("main", "tests", "origin", "ratchet-ci"),
+        workflow::render_test("tests", &command, "main", true),
+        workflow::render_main("main", "tests", "origin", "ratchet-ci", true),
     )
 }
 
@@ -51,7 +51,8 @@ fn the_test_workflow_runs_pull_requests_with_nothing_to_steal() {
         "schedule",
         "secrets.",
         ": write",
-        "run: ratchet",
+        "--key-env",
+        "RATCHET_CI_KEY",
     ] {
         assert!(!test.contains(absent), "{absent}");
     }
@@ -147,7 +148,7 @@ fn secrets_live_only_in_jobs_of_the_default_branch_environment() {
     for (_, body) in jobs(&test) {
         assert!(!body.contains("environment:") && !body.contains("secrets."));
     }
-    let other = workflow::render_main("trunk", "tests", "origin", "ci-keys");
+    let other = workflow::render_main("trunk", "tests", "origin", "ci-keys", true);
     assert_eq!(other.matches("    environment: ci-keys\n").count(), 3);
     assert!(!other.contains("ratchet-ci"));
 }
@@ -202,4 +203,117 @@ fn remote_urls_name_their_repository() {
         Some("team/project")
     );
     assert_eq!(slug_of_url("../remote.git"), None);
+}
+
+#[test]
+fn each_check_runs_as_a_job_of_its_own_listed_by_a_plan_that_runs_no_pull_request_code() {
+    let (test, _) = rendered();
+    let all = jobs(&test);
+    let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["test", "plan", "check"]);
+    let body = |name: &str| all.iter().find(|(n, _)| n == name).unwrap().1.clone();
+    let (plan, check) = (body("plan"), body("check"));
+    for (name, job) in [("plan", &plan), ("check", &check)] {
+        assert!(
+            job.contains("    permissions:\n      contents: read\n"),
+            "{name}"
+        );
+        assert!(
+            !job.contains("secrets.") && !job.contains("environment:"),
+            "{name}"
+        );
+    }
+    // The plan checks out the default branch, never the pull request's code, and installs ratchet from
+    // the pinned revision with no cache, which an earlier run of the pull request's code could have
+    // written. It runs ratchet only to read: no key, nothing pushed.
+    assert_eq!(plan.matches("ref: ").count(), 1);
+    assert!(plan.contains("          ref: main\n"));
+    assert!(!plan.contains("actions/cache") && !plan.contains("matrix."));
+    assert!(plan.contains(
+        "run: cargo install --locked --git \"$RATCHET_GIT\" --rev \"$RATCHET_REV\" cli ratchet-git ratchet-github ratchet-linear ratchet-flow ratchet-review"
+    ));
+    assert!(plan.contains("HEAD_SHA: ${{ github.event.pull_request.head.sha }}"));
+    let ratchet: Vec<String> = run_scripts(&plan)
+        .into_iter()
+        .filter(|l| l.contains("ratchet "))
+        .map(|l| l.trim().trim_start_matches("- ").to_string())
+        .collect();
+    assert_eq!(
+        ratchet,
+        [
+            "run: ratchet sync --pull-only",
+            "run: ratchet github checks --sha \"$HEAD_SHA\" --output \"$GITHUB_OUTPUT\""
+        ]
+    );
+    assert!(plan.contains("matrix: ${{ steps.plan.outputs.matrix }}"));
+    // Each check is its own job, named by the plan, at the revision it names, with nothing to steal:
+    // a failing one doesn't cancel the others, and the command comes in by env.
+    assert!(check.contains("    needs: plan\n    if: needs.plan.outputs.count != '0'\n"));
+    assert!(check.contains("      fail-fast: false\n"));
+    assert!(check.contains("persist-credentials: false"));
+    assert!(
+        !check.contains("ratchet "),
+        "the check job runs only the check"
+    );
+    for line in workflow::CHECK_LINES {
+        assert!(test.lines().any(|l| l.trim() == line), "{line}");
+    }
+    // Without checks, the test workflow is the one job.
+    let bare = workflow::render_test("tests", &["cargo".into(), "test".into()], "main", false);
+    assert_eq!(
+        jobs(&bare).into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        ["test"]
+    );
+}
+
+#[test]
+fn the_signing_job_reads_the_runs_jobs_and_signs_each_check() {
+    let (_, main) = rendered();
+    let (_, sign) = jobs(&main).into_iter().find(|(n, _)| n == "sign").unwrap();
+    assert!(sign.contains("    permissions:\n      actions: read\n      contents: write\n"));
+    assert!(sign.contains("RUN_ID: ${{ github.event.workflow_run.id }}"));
+    let at = sign.find("github sign --checks").unwrap();
+    assert!(sign[at..].starts_with(
+        "github sign --checks --run-id \"$RUN_ID\"\n          --sha \"$HEAD_SHA\" --guard-workflow .github/workflows/ratchet-test.yml --run-path \"$RUN_PATH\" --pr-head \"$PR_HEAD\""
+    ));
+    assert!(sign.contains(
+        "ratchet --key-env RATCHET_CI_KEY --push \"$RATCHET_REMOTE\" github sign --checks"
+    ));
+    // After the tests' signature and before the status is mirrored; binding first, which may find
+    // nothing to do, or no ratchet-flow, and stops nothing.
+    let tests = sign.find("github sign --obligation").unwrap();
+    let bind = sign.find("intent bind \"$HEAD_SHA\"").unwrap();
+    let mirror = sign.find("Mirror the status to GitHub").unwrap();
+    assert!(tests < bind && bind < at && at < mirror);
+    assert!(sign[..bind].ends_with(
+        "continue-on-error: true\n        env:\n          RATCHET_CI_KEY: ${{ secrets.RATCHET_CI_KEY }}\n        run: ratchet --key-env RATCHET_CI_KEY --push \"$RATCHET_REMOTE\" "
+    ));
+    // Every job installs the plugins the checks need, under a cache key of their own.
+    assert_eq!(
+        main.matches("ratchet-linear ratchet-flow ratchet-review\n")
+            .count(),
+        3
+    );
+    assert_eq!(
+        main.matches("key: ratchet-${{ vars.RATCHET_REV }}-checks\n")
+            .count(),
+        3
+    );
+    assert_eq!(main.matches("~/.cargo/bin/ratchet-review\n").count(), 3);
+    // Without checks: none of it.
+    let bare = workflow::render_main("main", "tests", "origin", "ratchet-ci", false);
+    for absent in [
+        "--checks",
+        "actions: read",
+        "ratchet-flow",
+        "intent bind",
+        "-checks",
+    ] {
+        assert!(!bare.contains(absent), "{absent}");
+    }
+    assert_eq!(
+        bare.matches("key: ratchet-${{ vars.RATCHET_REV }}\n")
+            .count(),
+        3
+    );
 }
