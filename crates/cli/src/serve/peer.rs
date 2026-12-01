@@ -20,7 +20,7 @@
 //! from peers still to read, and a writer with a queue of its own, so a peer that stops reading is dropped
 //! rather than holding the daemon up.
 
-use client::keys::{self, Key};
+use client::keys::{self, KeyHolder};
 use client::store::{GitRefs, Store};
 use client::{Error, Result, hex};
 use serde_json::{Value as Json, json};
@@ -93,8 +93,8 @@ fn psk(ledger: &str) -> [u8; 32] {
 pub(crate) struct Local {
     /// The ledger's id, in hex.
     pub(crate) ledger: String,
-    /// The key it proves itself with.
-    pub(crate) key: Key,
+    /// What holds the key it proves itself with: a key file, or the signer process.
+    pub(crate) key: Box<dyn KeyHolder>,
     /// Its public half, as text.
     pub(crate) public: String,
     /// This run of the daemon, so two machines with one key, or a restart, are told apart.
@@ -116,7 +116,7 @@ pub(crate) struct Local {
 impl Local {
     pub(crate) fn new(
         ledger: String,
-        key: Key,
+        key: Box<dyn KeyHolder>,
         members: BTreeMap<String, String>,
         idle: Duration,
         store: PathBuf,
@@ -759,11 +759,11 @@ pub struct Session {
 
 impl Session {
     /// Dials `addr` for the ledger with id `ledger` (hex).
-    pub fn connect(addr: &str, key: Key, ledger: &str) -> Result<Session> {
+    pub fn connect(addr: &str, key: impl KeyHolder + 'static, ledger: &str) -> Result<Session> {
         let mut stream = TcpStream::connect(addr)?;
         let local = Local::new(
             ledger.to_string(),
-            key,
+            Box::new(key),
             BTreeMap::new(),
             Duration::from_secs(30),
             PathBuf::new(),

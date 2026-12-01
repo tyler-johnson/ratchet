@@ -42,12 +42,15 @@ Core commands:
   intake serve --source S --listen ADDR --secret-env VAR   receive signed pushes for a source
   serve [--listen ADDR|tailscale] [--peer ADDR]... [--work review=2,...]   the daemon: peers, sync, work
   serve status [--json] | serve stop       what the daemon is doing; stop it
+  signer serve [--config F] | signer status [--json] | signer stop
+                                           hold keys in a process of their own, each signing only what its policy allows
 
 Anything else runs a plugin: `ratchet <name> ...` starts ratchet-<name> (or [plugins] in ratchet.toml),
 or the plugin that declares the command, as `ratchet signal list` from ratchet-flow.
 
 Options before a plugin's name, anywhere for core commands: -C <dir>, --key <name|path>, --key-env <VAR>,
---push <remote>, --commons <name>. Plugins never see a key: the core signs what they draft.";
+--signer <socket|default> (or RATCHET_SIGNER), --push <remote>, --commons <name>. Plugins never see a key:
+the core signs what they draft.";
 
 const CORE: &[&str] = &[
     "help",
@@ -71,6 +74,7 @@ const CORE: &[&str] = &[
     "plugins",
     "intake",
     "serve",
+    "signer",
 ];
 
 pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
@@ -78,7 +82,14 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
     let mut lead: Vec<String> = Vec::new();
     let mut rest = raw.iter().peekable();
     while let Some(a) = rest.peek() {
-        let takes = ["-C", "--key", "--key-env", "--push", "--commons"];
+        let takes = [
+            "-C",
+            "--key",
+            "--key-env",
+            "--signer",
+            "--push",
+            "--commons",
+        ];
         if takes.contains(&a.as_str()) {
             lead.push((*a).clone());
             rest.next();
@@ -135,6 +146,7 @@ pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
         "plugins" => crate::scaffold::plugins(ctx, a),
         "intake" => crate::intake::run(ctx, a),
         "serve" => crate::serve::run(ctx, a),
+        "signer" => crate::signer::run(ctx, a),
         other => Err(Error::new(format!("no command `{other}`"))),
     }
 }
@@ -208,6 +220,7 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             let mut p = keys::Pick {
                 key: a.opt("key").map(str::to_string),
                 env: a.opt("key-env").map(str::to_string),
+                signer: a.opt("signer").map(str::to_string),
             };
             if a.has("name") {
                 p.key = Some(name);
@@ -275,6 +288,7 @@ fn init(ctx: &mut Ctx, a: Args) -> Result<()> {
         let pick = keys::Pick {
             key: a.opt("key").map(str::to_string),
             env: a.opt("key-env").map(str::to_string),
+            signer: a.opt("signer").map(str::to_string),
         };
         let me = keys::load(&ctx.env, &pick)
             .ok()
