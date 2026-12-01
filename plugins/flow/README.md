@@ -22,7 +22,8 @@ Roles: `process`. Not normative.
 | `intent bind [<proposal>]` | Binds each proposal under an intent's share to its checks, by `obligation` events; needs `oblige` |
 | `intent check [<proposal>]` | Runs each check that names a command in a checkout of the proposal, and signs the result toward it |
 | Hook `status-changed` | Binds a new proposal under an intent's share to its checks, when the signer may |
-| Query `checks` | For `{ proposal }`: the checks of its intent that name a command, each with its id, its obligation's id and the command; what `intent check` runs, and `ratchet-github` runs a job for each |
+| Query `checks` | For `{ proposal }`: the checks of its intent that name a command, live ones aside, each with its id, its obligation's id and the command; what `intent check` runs, and `ratchet-github` runs a job for each |
+| Query `criteria` | For `{ proposal }`: every check of its intent, with its method, obligation id and kinds, its command, and for a live one its tool and the command after it; what `ratchet live` reads |
 | Hook `after-land` | Asks the source of each signal linked to the landed proposal, or to its intent's issue, to report it addressed |
 
 An intent counts only if the grant that made its share signed it, holding `refine`, and of those the first: anyone
@@ -103,3 +104,10 @@ draft's text is kept in the clone that drafted it, by digest, and in the tracker
 `--checks <file>` gives it, and a file equal to the draft's checks is the draft. Checks that drop or edit any of the
 draft's freeze only with `--allow-removal`, the member saying so, and the intent records the draft (`draft`) and what
 was dropped (`dropped`). An agent's own share can't freeze anything: it holds no `refine`.
+
+**Live checks.** A check whose command starts with `live:<tool>`, as `` run: `live:browser specs/sign-in.spec` ``,
+needs a machine's resources (a running stack, a browser) rather than a clean checkout. `intent check` and the
+`checks` query leave it out, so CI never runs it, and [`ratchet live check`](../live/README.md) runs it on a machine
+that has the tool, under the tool's gates and lease. `[flow.live]` (`kinds`, `by`, `apart`, `at_least`, `names`)
+says what a live check becomes when frozen, as `kinds = ["live"]`, `by = "dev/*"`, `apart = "author"`; without it,
+its method's. The tool is letters, digits, `-` and `_`.
