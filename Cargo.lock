@@ -2496,6 +2496,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratchet-agent-codex"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "ratchet-agent-command",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ratchet-agent-command"
 version = "0.0.0"
 dependencies = [
