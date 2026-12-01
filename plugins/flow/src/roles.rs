@@ -2,10 +2,12 @@
 //! (`plan-reviewer`). A role names agents, none, one or several, and no agent is built in or preferred:
 //! with none, a person does the step.
 //!
-//! [`runners`] is the one seam between a role and what answers for it. Today an agent is a command,
-//! `[flow.agents.<name>] command = [...]`; an agent plugin, or an agent hosted elsewhere (a tracker's own
-//! agents, answering by a comment or a document found by polling), is another [`Runner`] behind the same
-//! function. What a runner gives back is an [`Answer`]: a document now, or a handle to come back with.
+//! [`runners`] is the one seam between a role and what answers for it. A role's agents are named where
+//! every role's are, `[session.role.<role>] agents` (`ratchet-session`'s query `roles`), and each is an
+//! agent plugin (`docs/plugins.md` §8a), local or hosted, asked its `ask` method through the core. Kept
+//! as an alias: `[flow.roles] <role>` names the agents instead, and a name with `[flow.agents.<name>]
+//! command` is a command on this machine rather than a plugin. What a runner gives back is an
+//! [`Answer`]: a document now, or a handle to come back with.
 
 use client::plugin::Plugin;
 use client::{Error, Result};
@@ -47,12 +49,44 @@ pub trait Runner: Send + Sync {
     fn ask(&self, task: &Task) -> Result<Answer>;
     /// Comes back for an answer it said it would give.
     fn resume(&self, task: &Task, handle: &str) -> Result<Answer>;
+    /// The agent plugin it is, if it is one: asked through the core, on the plugin's own thread.
+    fn plugin(&self) -> Option<&str> {
+        None
+    }
 }
 
-/// The runners configured for a role, in order. **The seam**: an agent plugin or a hosted agent is
-/// wired in here, and nothing else in the plugin knows how an agent runs. Today each name in
-/// `[flow.roles] <role>` is `[flow.agents.<name>] command`. A role naming no agents gives none.
-pub fn runners(config: &Json, role: &str) -> Result<Vec<Box<dyn Runner>>> {
+/// The agents `ratchet-session` names for a role, `[session.role.<role>] agents`; none when it isn't
+/// installed.
+pub fn session_agents(p: &mut Plugin, role: &str) -> Result<Vec<String>> {
+    let a = p.ask(
+        "query",
+        json!({ "plugin": "session", "method": "roles", "params": { "role": role } }),
+    )?;
+    Ok(a.get("agents")
+        .and_then(Json::as_array)
+        .map(|v| {
+            v.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// The runners for a role, in order. **The seam**: nothing else in the plugin knows how an agent runs.
+/// Names come from `[session.role.<role>] agents`, or from `[flow.roles] <role>` where that is set; a
+/// name with `[flow.agents.<name>] command` is that command, and any other an agent plugin. A role
+/// naming no agents gives none, and a person does the step.
+pub fn runners(p: &mut Plugin, config: &Json, role: &str) -> Result<Vec<Box<dyn Runner>>> {
+    if config.pointer(&format!("/roles/{role}")).is_none() {
+        let names = session_agents(p, role)?;
+        return runners_named(config, role, names);
+    }
+    runners_of(config, role)
+}
+
+/// The runners `[flow.roles]` names.
+fn runners_of(config: &Json, role: &str) -> Result<Vec<Box<dyn Runner>>> {
     if !ROLES.contains(&role) {
         return Err(Error::new(format!("no role `{role}`")));
     }
@@ -71,26 +105,84 @@ pub fn runners(config: &Json, role: &str) -> Result<Vec<Box<dyn Runner>>> {
             )));
         }
     };
+    runners_named(config, role, names)
+}
+
+/// A runner for each name: `[flow.agents.<name>] command` where it has one, else the agent plugin of
+/// that name.
+fn runners_named(config: &Json, role: &str, names: Vec<String>) -> Result<Vec<Box<dyn Runner>>> {
+    if !ROLES.contains(&role) {
+        return Err(Error::new(format!("no role `{role}`")));
+    }
     let mut out: Vec<Box<dyn Runner>> = Vec::new();
     for name in names {
-        let argv: Vec<String> = config
-            .pointer(&format!("/agents/{name}/command"))
-            .and_then(Json::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Json::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if argv.is_empty() {
-            return Err(Error::new(format!(
-                "[flow.roles] {role} names `{name}`, and [flow.agents.{name}] has no command"
-            )));
+        if let Some(table) = config.pointer(&format!("/agents/{name}")) {
+            let argv: Vec<String> = table
+                .get("command")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if argv.is_empty() {
+                return Err(Error::new(format!(
+                    "{role} names `{name}`, and [flow.agents.{name}] has no command"
+                )));
+            }
+            out.push(Box::new(Local { name, argv }));
+        } else {
+            out.push(Box::new(PluginAgent { name }));
         }
-        out.push(Box::new(Local { name, argv }));
     }
     Ok(out)
+}
+
+/// An agent plugin, asked its `ask` method through the core: `{ role, issue, prompt, input, resume }`,
+/// answered `{ text }`, or `{ waiting: handle }` to be asked again with it.
+struct PluginAgent {
+    name: String,
+}
+
+impl Runner for PluginAgent {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn ask(&self, _: &Task) -> Result<Answer> {
+        Err(Error::new(format!(
+            "agent plugin `{}` is asked through the core",
+            self.name
+        )))
+    }
+
+    fn resume(&self, task: &Task, _: &str) -> Result<Answer> {
+        self.ask(task)
+    }
+
+    fn plugin(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+}
+
+/// Asks an agent plugin a task through the core.
+fn ask_plugin(p: &mut Plugin, agent: &str, task: &Task, resume: Option<&str>) -> Result<Answer> {
+    let a = p.ask(
+        "agent",
+        json!({ "plugin": agent, "method": "ask", "params": {
+            "role": task.role, "issue": task.issue, "prompt": task.prompt, "input": task.input,
+            "resume": resume,
+        } }),
+    )?;
+    if let Some(h) = a.get("waiting").and_then(Json::as_str) {
+        return Ok(Answer::Waiting(h.to_string()));
+    }
+    a.get("text")
+        .and_then(Json::as_str)
+        .map(|t| Answer::Ready(t.to_string()))
+        .ok_or_else(|| Error::new(format!("agent `{agent}` gave neither text nor a handle")))
 }
 
 /// The exit status a command gives to say it will answer later, with a handle on its stdout
@@ -217,10 +309,19 @@ pub fn ask_all(
     p: &mut Plugin,
     jobs: &[(&dyn Runner, Task, Option<String>)],
 ) -> Vec<Result<Answer>> {
+    // Agent plugins are asked through the core, on this thread, first; commands then run at once.
+    let mut through_core: Vec<Option<Result<Answer>>> = jobs
+        .iter()
+        .map(|(r, task, resume)| {
+            r.plugin()
+                .map(|name| ask_plugin(p, name, task, resume.as_deref()))
+        })
+        .collect();
     let started = std::time::Instant::now();
-    std::thread::scope(|scope| {
+    let local: Vec<Result<Answer>> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
+            .filter(|(r, _, _)| r.plugin().is_none())
             .map(|(r, task, resume)| {
                 scope.spawn(move || match resume {
                     Some(h) => r.resume(task, h),
@@ -248,7 +349,19 @@ pub fn ask_all(
                     .unwrap_or_else(|_| Err(Error::new("an agent's runner panicked")))
             })
             .collect()
-    })
+    });
+    // Back in the jobs' order.
+    let mut local = local.into_iter();
+    through_core
+        .iter_mut()
+        .map(|slot| {
+            slot.take().unwrap_or_else(|| {
+                local
+                    .next()
+                    .unwrap_or_else(|| Err(Error::new("an agent gave no answer")))
+            })
+        })
+        .collect()
 }
 
 /// The default prompts. A team replaces them with `[flow.draft] drafter_prompt` or
@@ -300,22 +413,26 @@ mod tests {
                 "three": { "command": ["c", "{issue}"] }
             }
         });
-        let d = runners(&cfg, "drafter").unwrap();
+        let d = runners_of(&cfg, "drafter").unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].name(), "one");
-        let r = runners(&cfg, "plan-reviewer").unwrap();
+        assert!(d[0].plugin().is_none(), "a command, by [flow.agents]");
+        let r = runners_of(&cfg, "plan-reviewer").unwrap();
         assert_eq!(
             r.iter().map(|x| x.name()).collect::<Vec<_>>(),
             ["two", "three"]
         );
-        assert!(runners(&json!({}), "drafter").unwrap().is_empty());
+        assert!(runners_of(&json!({}), "drafter").unwrap().is_empty());
         assert!(
-            runners(&json!({ "roles": { "drafter": [] } }), "drafter")
+            runners_of(&json!({ "roles": { "drafter": [] } }), "drafter")
                 .unwrap()
                 .is_empty()
         );
-        let missing = json!({ "roles": { "drafter": ["nobody"] } });
-        assert!(runners(&missing, "drafter").is_err());
-        assert!(runners(&cfg, "author").is_err());
+        // A name with no command is an agent plugin, asked through the core.
+        let plugin = runners_named(&json!({}), "drafter", vec!["agent-x".into()]).unwrap();
+        assert_eq!(plugin[0].plugin(), Some("agent-x"));
+        let empty = json!({ "roles": { "drafter": ["nobody"] }, "agents": { "nobody": {} } });
+        assert!(runners_of(&empty, "drafter").is_err());
+        assert!(runners_of(&cfg, "author").is_err());
     }
 }

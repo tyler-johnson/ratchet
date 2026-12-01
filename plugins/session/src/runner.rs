@@ -1,5 +1,5 @@
 //! `ratchet session run`: drives one work item's role through each of its agents in turn, from room
-//! on this machine to teardown, and exits 0 when every pass was ready, `[session] held_exit` (75) when
+//! on this machine to teardown, and exits 0 when every pass was ready, `[session] held_exit` (76) when
 //! one is held for a person, or 1 when one failed. `ratchet work run` records those as `done`, `held`
 //! and `failed`.
 //!
@@ -55,7 +55,7 @@ pub enum Outcome {
 }
 
 fn held_exit(cfg: &Config) -> u64 {
-    cfg.num("held_exit", 75).min(255)
+    cfg.num("held_exit", 76).min(255)
 }
 
 /// The values a run is given: the work item's, then `name=value` arguments.
@@ -265,6 +265,19 @@ fn pass(
             String::new()
         }
     ))?;
+    // The machine's resources the role's sessions hold while they run (`ratchet-gate`).
+    match crate::resources::take(p, cfg, &crate::resources::of(cfg, role), &id) {
+        Ok(Some(held)) => {
+            rec.set("resources", json!(held.tokens));
+            rec.set("resource_env", json!(held.env));
+            rec.save()?;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            hold(p, &mut rec, &e.0)?;
+            return Ok(Outcome::Held(e.0));
+        }
+    }
     let machine = machine(p, cfg);
     for (k, v) in [
         ("role", role.name.clone()),
@@ -516,6 +529,13 @@ impl<'a> Drive<'a> {
     /// role's `env`.
     fn session_env(&self) -> BTreeMap<String, String> {
         let mut env = self.role.env();
+        if let Some(o) = self.rec.data.get("resource_env").and_then(Json::as_object) {
+            for (k, v) in o {
+                if let Some(v) = v.as_str() {
+                    env.insert(k.clone(), v.to_string());
+                }
+            }
+        }
         env.insert("RATCHET_SESSION".into(), self.id());
         env.insert(
             "RATCHET_SESSION_DIR".into(),
@@ -1072,6 +1092,9 @@ impl<'a> Drive<'a> {
                 ))?;
                 let text = s(&self.rec.data, "/values/prompt").to_string();
                 if let Err(e) = self.send(p, &text) {
+                    // Not open yet, say: it isn't counted, and `mux run` itself gives up on a session
+                    // that never starts.
+                    self.resends -= 1;
                     p.say(format!("session {}: {e}", self.id()))?;
                 }
                 return Ok(Phase::Running);
@@ -1191,6 +1214,9 @@ impl<'a> Drive<'a> {
 
     fn finish(&mut self, p: &mut Plugin, phase: Phase) -> Result<Outcome> {
         self.stop(p)?;
+        let tokens = crate::strs(self.rec.data.get("resources"));
+        crate::resources::release(p, self.cfg, &tokens);
+        self.rec.set("resources", Json::Null);
         let params = self.params("");
         if let Some(u) = self.agent.usage(p, params) {
             p.say(format!("session {}: {}", self.id(), usage_line(&u)))?;

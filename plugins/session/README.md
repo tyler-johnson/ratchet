@@ -5,7 +5,7 @@ Runs a claimed work item's agent unattended, from room on the machine to teardow
 of the `agent` role ([plugins](../../docs/plugins.md) §8a), and a role names the agents that do it, or none.
 
 It is the `[work.run]` command: `ratchet work run` claims an item and runs `ratchet session run`, which drives each
-of the role's agents in turn and exits 0 (`done`), 75 (`held`, for a person) or 1 (`failed`).
+of the role's agents in turn and exits 0 (`done`), 76 (`held`, for a person) or 1 (`failed`).
 
 | Command | Does |
 | --- | --- |
@@ -47,9 +47,10 @@ poll_ms = 1000               # how often the runner looks
 status_poll = 15             # seconds between asking an agent's status
 answer_poll = 30             # seconds between looking for an answer
 gate_poll = 60               # seconds between looking at a gate
-held_exit = 75               # the status for a hold; `[work] held_exit` must match
+held_exit = 76               # the status for a hold; `[work] held_exit` must match (75 is waiting)
 ask = "ledger"               # where questions go: "ledger", or a plugin answering ask.* ("linear")
 cleanup = [["sh", "-c", "my-stack drop {session}"]]   # run in the worktree before it's removed
+resources = ["agent"]        # ratchet-gate resources a session holds a slot of while it runs; a role's own replace these
 # worktrees = "../wt"        # default <git common dir>/ratchet/session/worktrees
 # backend = "tmux"           # passed to `mux run --backend`; unset, [mux]'s choice
 # ratchet = ["ratchet"]      # how the runner calls ratchet for `mux run`, `send`, `show`, `close`
@@ -89,9 +90,8 @@ env = { STACK_PREFIX = "agent" }
 [session.role.reviewer]
 agents = ["agent-claude", "another-agent"]
 
-[session.gates.stack-slot]   # a gate; with no table, a local flag `session gate open` sets
-check = ["my-stack", "has-free-slot"]
-# plugin = "stacks"          # or a plugin answering the query `gate`
+# Gates a deferred session waits on: `agent:<plugin>` (its limits), a ratchet-gate resource
+# ([gate.<name>], `gate check`), or else one a person opens with `ratchet session gate open <name>`.
 
 [session.prompts]            # what the runner types; each has a default
 answer = "A person answered: {answer}"
@@ -124,6 +124,10 @@ that pushes it); `prompt`, `settings`, `charter`, `memory`; and in the runner's 
 5. **Launch.** The agent's `launch`: a local agent's argv runs as `ratchet mux run --label <session> --cwd
    <worktree> -- <argv>`, with `RATCHET_SESSION`, `RATCHET_SESSION_DIR` and the role's `env`; a hosted agent is
    handed the work and gives a handle and a URL.
+5a. **Resources.** A slot of each of the role's `resources`, `ratchet-gate`'s (`gate acquire --pid <runner>`),
+   waited for like room, given to the agent as `RATCHET_GATE_<NAME>_VALUE`, and released when the pass ends. The
+   runner's own caps stay its own: a held session keeps its worktree after its runner exits, which a slot freed
+   with its process can't count.
 6. **Watch** (below), and **teardown**: the session closed; if the worktree has changes, or its branch commits the
    remote ref doesn't hold, the pass is held; else the cleanup commands run, the worktree and the pushed private
    branch go, and the session's directory too. What it did is kept in `results/<id>.json`.

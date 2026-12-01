@@ -1,21 +1,17 @@
-//! Gates: named resources a session waits for. A session that reports `deferred <gate>` is stopped, and
+//! Gates: what a deferred session waits for. A session that reports `deferred <gate>` is stopped, and
 //! started again (its agent's `resume`, with the `gate` prompt) once the gate is open. The interface is
-//! one question, whether a gate of a name is open now, so richer gates (a stack slot, a budget, a time
-//! window) plug in without the runner changing:
+//! one question, whether a gate of a name is open now, answered by the first of these that knows it:
 //!
-//! | `[session.gates.<name>]` | Open when |
+//! | A gate named | Open when |
 //! | --- | --- |
-//! | `check = ["cmd", ...]` | The command exits 0. It runs in the repository with the plugin's environment and `RATCHET_GATE` |
-//! | `plugin = "<name>"` | That plugin answers the query `gate` with `{ "open": true }`; it is given `{ "name": <gate> }` |
-//! | (nothing) | A local flag is set: `ratchet session gate open <name>`, until `ratchet session gate close <name>` |
-//!
-//! A gate named `agent:<plugin>` is built in: open when that agent's `check` says it is ready and its
-//! limits aren't spent, so work an agent has no budget for waits instead of failing.
+//! | `agent:<plugin>` | That agent's `check` says it is ready and its limits aren't spent, so work an agent has no budget for waits instead of failing |
+//! | a resource of `ratchet-gate` (`[gate.<name>]`) | `ratchet gate check <name>` says it would open: a free slot, memory, its conditions. Resources are `ratchet-gate`'s, and the runner keeps no second mechanism for them |
+//! | anything else | A person opened it: `ratchet session gate open <name>`, until `ratchet session gate close <name>` |
 //!
 //! A gate's name is 1 to 64 letters, digits, `-`, `_`, `.` and `:`.
 
 use crate::config::Config;
-use crate::{repo, s, state_dir, strs};
+use crate::{repo, state_dir};
 use client::plugin::{self, Plugin};
 use client::{Error, Result};
 use serde_json::{Value as Json, json};
@@ -48,19 +44,17 @@ pub fn open(p: &mut Plugin, cfg: &Config, name: &str) -> Result<bool> {
         return Ok(c.get("ok").and_then(Json::as_bool) == Some(true)
             && c.pointer("/limits/exhausted").and_then(Json::as_bool) != Some(true));
     }
-    let def = cfg
-        .raw
-        .pointer(&format!("/gates/{name}"))
-        .cloned()
+    let known = p
+        .ask("query", json!({ "plugin": "gate", "method": "config" }))
         .unwrap_or(Json::Null);
-    let check = strs(def.get("check"));
-    if let Some((program, args)) = check.split_first() {
-        let ok = Command::new(program)
-            .args(args)
+    if known.pointer(&format!("/section/{name}")).is_some() {
+        let argv = cfg.ratchet();
+        let ok = Command::new(argv.first().map_or("ratchet", String::as_str))
+            .args(argv.get(1..).unwrap_or_default())
+            .args(["gate", "check", name])
             .current_dir(repo(p)?)
             .env_clear()
             .envs(&p.env)
-            .env("RATCHET_GATE", name)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -68,18 +62,10 @@ pub fn open(p: &mut Plugin, cfg: &Config, name: &str) -> Result<bool> {
             .is_ok_and(|st| st.success());
         return Ok(ok);
     }
-    let by = s(&def, "/plugin");
-    if !by.is_empty() {
-        let a = p.ask(
-            "query",
-            json!({ "plugin": by, "method": "gate", "params": { "name": name } }),
-        )?;
-        return Ok(a.get("open").and_then(Json::as_bool) == Some(true));
-    }
     Ok(flag(p, name)?.exists())
 }
 
-/// `session gate open|close <name>`, `session gate list`.
+/// `session gate open|close <name>`, `session gate list`: the gates a person opens.
 pub fn command(p: &mut Plugin, args: &[String]) -> Result<Json> {
     let (pos, _) = plugin::flags(args, &[]);
     let verb = pos.first().map_or("list", String::as_str);
@@ -94,7 +80,7 @@ pub fn command(p: &mut Plugin, args: &[String]) -> Result<Json> {
             .unwrap_or_default();
         open.sort();
         if open.is_empty() {
-            p.say("session: no local gate is open")?;
+            p.say("session: no gate a person opens is open")?;
         } else {
             p.say(format!("session: open: {}", open.join(", ")))?;
         }

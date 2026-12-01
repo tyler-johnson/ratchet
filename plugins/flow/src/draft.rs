@@ -279,10 +279,10 @@ pub fn run(
     let cfg = p.config().clone();
     let have = drafts_of(p, issue)?;
     if have.is_empty() || again {
-        let drafters = roles::runners(&cfg, "drafter")?;
+        let drafters = roles::runners(p, &cfg, "drafter")?;
         if drafters.is_empty() {
             p.say(format!(
-                "flow: no drafter configured ([flow.roles] drafter): a person writes {issue}'s checks, then \
+                "flow: no agent does the drafter role ([session.role.drafter] agents): a person writes {issue}'s checks, then \
                  `ratchet intent ready {issue} --checks <file>`"
             ))?;
             return Ok(json!({ "issue": issue, "draft": Json::Null, "waits": "person" }));
@@ -368,7 +368,7 @@ pub fn run(
 /// a review cut short goes on from the last round recorded.
 fn review(p: &mut Plugin, issue: &str) -> Result<()> {
     let cfg = p.config().clone();
-    let reviewers = roles::runners(&cfg, "plan-reviewer")?;
+    let reviewers = roles::runners(p, &cfg, "plan-reviewer")?;
     if reviewers.is_empty() {
         return Ok(());
     }
