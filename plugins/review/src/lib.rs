@@ -74,7 +74,38 @@ fn round_schema() -> Json {
             "findings": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "blocking": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "reviewers": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
-            "cost": { "type": "string", "maxLength": 64 }
+            "cost": { "type": "string", "maxLength": 64 },
+            "cause": { "type": "array", "maxItems": 6, "items": { "enum": CAUSES }, "description": "why the round happened" }
+        }
+    })
+}
+
+/// What a signals event asks of its proposal's author: a round, a sweep of the whole change, only a
+/// reply with no push, or a mechanical round that applies suggested edits as they are.
+pub const ACTIONS: [&str; 4] = ["respond", "recheck", "reply", "mechanical"];
+
+/// Why a round happens, on its signals event and its `round` record: a person's review, an agent's
+/// finding, a failed check, a conflict with the base, the author's own push, a request for a sweep.
+pub const CAUSES: [&str; 6] = ["review", "finding", "ci", "conflict", "push", "request"];
+
+/// What `review.signals` holds: outside events since a pull request's (or a forge's equivalent's) last
+/// round, which give its proposal's author work. Any service plugin may draft it; the queue reads it
+/// only to make work, and nothing judges by it. No text and no names: an item is a type and an opaque
+/// id, as `ci:<head>:<check>`, `conflict:<base>`, `comment:<id>`, `thread:<id>`.
+fn signals_schema() -> Json {
+    json!({
+        "type": "object",
+        "required": ["proposal", "source", "ref", "action", "items", "read_to"],
+        "additionalProperties": false,
+        "properties": {
+            "proposal": { "type": "string", "maxLength": 66 },
+            "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "the plugin that read them, as github" },
+            "ref": { "type": "string", "minLength": 1, "maxLength": 200, "description": "what they are about in the source, as owner/name#12" },
+            "action": { "enum": ACTIONS },
+            "causes": { "type": "array", "maxItems": 6, "items": { "enum": CAUSES }, "description": "why the round happens" },
+            "items": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 160 } },
+            "read_to": { "type": "integer", "minimum": 0, "maximum": 100_000_000_000_000_i64, "description": "the watermark: milliseconds since the epoch the source was read up to" },
+            "base": { "type": "string", "maxLength": 64, "description": "the base's revision when read" }
         }
     })
 }
@@ -96,7 +127,7 @@ fn describe() -> Json {
             ),
             c(
                 "review",
-                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical; review queue [--json]",
+                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical [--cause C]; review queue [--json]",
             ),
         ],
         hooks: vec!["status-changed".into()],
@@ -111,6 +142,14 @@ fn describe() -> Json {
                     .into(),
             },
             KindDef {
+                name: "review.signals".into(),
+                schema: signals_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "outside events since the last round that give a proposal's author work; none judges anything"
+                    .into(),
+            },
+            KindDef {
                 name: "round".into(),
                 schema: round_schema(),
                 trust: Some("member".into()),
@@ -121,6 +160,7 @@ fn describe() -> Json {
         emits: vec![
             "finding".into(),
             "round".into(),
+            "review.signals".into(),
             "obligation".into(),
             "evidence".into(),
             "share".into(),
@@ -822,6 +862,19 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
         }
         if let Some(c) = opts.get("cost") {
             o.insert("cost".into(), json!(c));
+        }
+        if let Some(c) = opts.get("cause") {
+            let causes: Vec<&str> = c
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            if let Some(bad) = causes.iter().find(|x| !CAUSES.contains(x)) {
+                return Err(Error::new(format!(
+                    "--cause is some of {CAUSES:?}, not `{bad}`"
+                )));
+            }
+            o.insert("cause".into(), json!(causes));
         }
     }
     p.say(format!(

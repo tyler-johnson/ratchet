@@ -13,6 +13,7 @@ items it is set up for and allowed to:
 | `respond` | Only the author's voice: the agent working under its grant, or the member |
 | `evidence` | Anyone; in practice CI |
 | `intake` | Anyone: an issue the plugin `[work] intake_from` (`linear`) offers by its `intake` query, so two machines never start one issue ([ratchet-linear](../linear/README.md#intake-from-a-groomed-issue-to-a-draft-a-member-freezes)) |
+| `recheck`, `reply`, `mechanical` | Only the author's voice, as `respond`: from outside signals ([`ratchet-review`](../review/README.md)) |
 
 To take one it signs a `work.claim`, publishes it, and reads the claims back. Every machine reads the same claims and
 picks the same holder: a claim that saw another live claim of the item defers to it, and of claims that didn't see
@@ -55,7 +56,8 @@ implement = ["my-session-runner", "implement", "{issue}"]
 ```
 
 Fields: `{action}`, `{item}`, `{target}`, `{proposal}`, `{short}`, `{revision}`, `{size}`, `{since}`, `{share}`,
-`{issue}`, `{respond}` and `{evidence}`. Each must be made of letters, digits and `-_.:/,`, or the item isn't run.
+`{issue}`, `{respond}`, `{evidence}`, `{signals}` (the outside items) and `{cause}` (why the round happens: `push` for
+a review, else the signals' causes, for `review done --cause`). Each must be made of letters, digits and `-_.:/,`, or the item isn't run.
 The whole item is in `RATCHET_WORK_ITEM` as JSON, and the claim's id in `RATCHET_WORK_CLAIM`. The command runs with
 the plugin's environment, from which the core removes every key, and its output goes to stderr. The machine's name is
 `RATCHET_MACHINE`, `[work] machine` or the host's.

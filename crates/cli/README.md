@@ -146,6 +146,18 @@ contexts, areas and people all come from `[github.*]` and a reviewers file; ever
 so a rerun edits and never duplicates, and `--dry-run` says each write and makes none. The
 [plugin's README](../../plugins/github/README.md#the-review-surface) has the commands and the configuration.
 
+**Signals, approvals and landing.** `ratchet github signals --once` turns what happened on a pull request since its
+last round (failed checks, a conflict after the base moved, people's reviews and comments, unanswered blocking
+threads, a label asking for a sweep) into `review.signals` events, which `review queue` makes `respond`, `recheck`,
+`reply` or `mechanical` work for the author; each records its watermark and why the round happens, and none
+changes a ruling. `[github.approvals] mode` is `off` by default; with `mirror`, `ratchet github approvals --once` on
+each member's own machine signs that member's own GitHub approval of the exact head with their own key, the GitHub
+login set in a file of their own, never in `ratchet.toml`; with `reflect`, ledger approvals show on GitHub as a status
+or a COMMENT review. `[github] land` is `ratchet` (the default: `ratchet land` pushes the branch and GitHub marks the
+pull request merged) or `github` (people merge there, and CI's `observe` records the landing where the kernel matches
+it, onto a moved head too). Both polls run after each sync with `on_sync = true`, so `ratchet serve` runs them. The
+[plugin's README](../../plugins/github/README.md) has the settings and the trust argument.
+
 ### 5. Linear
 
 `[git] issue_prefixes = ["ENG"]` finds keys in branch names and commit messages; `ratchet linear link <p> ENG-123`
@@ -278,6 +290,9 @@ branch = "main"
 - **Default.** On. Nothing lands that the kernel wouldn't match, an overlap is refused before anything is signed, and
   for a team landing many changes a day, re-proposing and re-approving every open proposal after each landing costs
   more than the semantic conflicts it catches, which the check after landing catches too, a landing later.
+- **A merge made elsewhere.** `observe` names a proposal in the block it reports when the branch's tree is the
+  proposal's own, or exactly a moved head with the proposal's change and the decision open there (unless
+  `fast_forward_only`), so a merge button's commit onto a moved `main` is matched as `land` would have made it.
 - **`status <p>`** says, for a proposal off the head, whether it lands there, overlaps (with the names), or is
   closed on the landed tree, and why.
 
@@ -615,6 +630,23 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     a draft only with its checks file in hand. A detail purpose for plugin kinds, opted into in the constitution as
     `store_content` is, would let the text travel with the draft.
 
+25. **An approval can't be withdrawn.** A set-aside of a ruling counts for nothing in `none` and changes no count
+    or `by` (judging §4), and nothing undoes a set-aside, so a member who approved and changed their mind can only
+    veto, which only a member who may set it aside clears. GitHub lets a reviewer move from approving to requesting
+    changes and back; mirrored, the first move is a veto and the move back can't be. A ruling that withdraws its own
+    maker's earlier ruling on a proposal (counting for nothing from then on, for that voice only, and itself
+    withdrawable) would mirror it.
+26. **A rule can't tell how an approval was signed.** A mirror key is a share under the member's seat, so its
+    approvals are the member's voice, as they must be; but a rule can't ask for one approval a person confirmed
+    beside mirrored ones, since it reads seats, not grants. And a signer can't know which program asks it: a
+    policy that let "the mirror" sign unconfirmed would let any process of the user. A share that holds a ruling
+    only with a confirmation the kernel can check (a person-signing grade, person-signing §3), or rule terms over a
+    grant's kind, would let a team say "mirrored approvals count, but not alone".
+27. **Outside time.** A quiet window, a settle wait and a signals event's watermark (`read_to`) are the poller's
+    clock and GitHub's timestamps, which the kernel never reads; a member's poller could claim any watermark. They
+    only make work, so a wrong one costs a round or delays one; a watermark the kernel could check waits on attested
+    time (O11), as gap 14 does.
+
 ## Tests
 
 All offline: git repositories in temp directories with a bare local remote; GitHub and Linear through fakes that
@@ -630,6 +662,8 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/client/src/tests.rs` | Rules and capabilities as the kernel reads them, the default constitution as a genesis, schemas, JSON and CBOR, HMAC against RFC 4231, namespaces, union in either order |
 | `crates/cli/tests/e2e.rs` | Init, propose, failing and passing CI, approvals that count and don't, land and fast-forward, proofs; sync in both orders; two CI clones at once |
 | `crates/cli/tests/cli.rs` | A merge on the host observed `matched`, a push past the process `uncertified`, a flaky fail set aside, keys out of repositories, a refused constitution, a large tree |
+| `crates/cli/tests/signals.rs` | GitHub signals through a fake: a failed check waiting for the quiet window and the head's other checks, advisory and ignored checks, the author's machine taking the work and another's not, an item counted once; people's comments and a review's lines as one round, never a bot's, the agent's or marked output; a conflict once per base; an unanswered blocking thread; a label's sweep; a question's reply, by marker or a team's classifier; suggested edits as a mechanical round and the next review sized so; causes on the event and the round; a watermark answering what came before; sources turned off reading nothing; no text or login in the ledger, and no decision changed |
+| `crates/cli/tests/approvals.rs` | GitHub approvals per team: a member's own approval of the exact head mirrored as their voice, and not one of an older commit, someone unmapped's, or the member's own work's; landing by `ratchet land` as a fast-forward to the head; a later request for changes a veto that approving again can't undo, a dismissal only said; `off` reading nothing; `reflect` posting one COMMENT review and never an approval; through the signer, the member's key refused without their yes and a mirror key's grant signing approvals unasked and refused a proposal; a merge on GitHub onto a moved main recorded as the landing only where the kernel matches it |
 | `crates/cli/tests/github.rs` | Status and comment request shapes, the guard, a run from another path or head, after-sync dispatch |
 | `crates/cli/tests/github_surface.rs` | The review surface through a fake GitHub: a dry run writing nothing; the brief's sections from real findings and a round, one COMMENT review with the blocking finding on the diff's right side and the head read again before it, the lineless one only in the brief, labels added and removed, contexts, a covered area asked again after new commits; a rerun writing nothing; a moved head getting no review; a finding answered, so the brief edited, a note posted and the earlier one minimized, the thread replied to and resolved; marked replies kept to one; reviewers picked the same way twice, the away skipped for a backup; labels checked and created |
 | `crates/cli/tests/ci_jobs.rs` | A job per check on GitHub: the plan's matrix for an intent's checks and a finding's reproduction; CI signing each from a fake run's jobs, passing, failing, missing, named twice, impostors named like a check, another run's, cancelled; a reproduction that never reproduced; a run of another workflow or head signing nothing; a changed test workflow, or one without check jobs, signing `unable` |
