@@ -30,7 +30,9 @@ answered = "**Taken**:"      # how the session's reply starts; replies starting 
 ```
 
 It speaks GraphQL to `https://api.linear.app/graphql` (or `LINEAR_API_URL`) with `LINEAR_API_KEY` as the
-`Authorization` header: `issue`, `commentCreate`, `commentUpdate`, `issueUpdate` and `issueCreate`.
+`Authorization` header: `issue`, `commentCreate`, `commentUpdate`, `issueUpdate` and `issueCreate`. Its client and key
+handling are also `ratchet-agent-linear`'s, which hands an issue to an agent in the workspace
+([agent-linear](../agent-linear/README.md)).
 
 ## Intake: from a groomed issue to a draft a member freezes
 

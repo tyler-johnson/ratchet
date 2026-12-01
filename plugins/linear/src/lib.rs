@@ -133,7 +133,9 @@ impl Linear<'_> {
     }
 }
 
-pub(crate) fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
+/// The client, with the key this machine gets for the plugin's section (`key::api_key`): what
+/// `ratchet-agent-linear` reuses.
+pub fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
     Ok(Linear {
         http,
         key: key::api_key(p)?,
