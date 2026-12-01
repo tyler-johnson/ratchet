@@ -40,8 +40,11 @@ Core commands:
   plugins [list]                           the plugins this repository can run, with their protocol version
   plugins new <name> --lang python|typescript|rust   write a working plugin to start from
   intake serve --source S --listen ADDR --secret-env VAR   receive signed pushes for a source
-  serve [--listen ADDR|tailscale] [--peer ADDR]... [--work review=2,...]   the daemon: peers, sync, work
+  serve [--listen ADDR|tailscale] [--peer ADDR|TICKET]... [--transport tcp,iroh] [--work review=2,...]
+                                           the daemon: peers, sync, work
   serve status [--json] | serve stop       what the daemon is doing; stop it
+  serve ticket [--json]                    this machine's iroh ticket, for teammates' peers files
+  serve peers [add|remove <ticket>...]     this clone's own peers file (iroh tickets, host:port)
   signer serve [--config F] | signer status [--json] | signer stop
                                            hold keys in a process of their own, each signing only what its policy allows
 

@@ -182,8 +182,10 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `sync [<remote>] [--pull-only]` | Fetches, joins and pushes the events |
 | `plugins [list]`, `plugins new <name> --lang python\|typescript\|rust [--role R]` | The plugins here; a working one to start from |
 | `intake serve --source S --listen ADDR --secret-env VAR` | Receives pushes for a source, each checked by its HMAC |
-| `serve [--listen ADDR\|tailscale] [--peer ADDR]... [--remote R] [--work review=2,...] [--for SECS]` | The daemon: carries events between member machines, syncs the remote, fires hooks on what arrives, runs work slots |
-| `serve status [--json]`, `serve stop` | What the daemon is doing, from its status file; asks it to stop |
+| `serve [--listen ADDR\|tailscale] [--peer ADDR\|TICKET]... [--transport tcp,iroh] [--iroh-bind ADDR] [--remote R] [--work review=2,...] [--for SECS]` | The daemon: carries events between member machines, over TCP, iroh or both, syncs the remote, fires hooks on what arrives, runs work slots |
+| `serve status [--json]`, `serve stop` | What the daemon is doing, from its status file, each peer's transport and node id included; asks it to stop |
+| `serve ticket [--json]` | This machine's iroh ticket (node id, direct addresses, relay if any), as the running daemon has it, to paste where the team will see it |
+| `serve peers`, `serve peers add <ticket\|host:port>...`, `serve peers remove <ticket\|node id\|host:port>...` | This clone's own peers file, which nothing commits; a running daemon reads it again when it changes |
 | `signer serve [--config F] [--socket P]`, `signer status [--json]`, `signer stop` | The signer: holds keys in a process of their own, each signing only what its policy allows; what it holds and has signed and refused; asks it to stop |
 | `<plugin> ...`, or a command a plugin declares | Runs the plugin: `github status`, `linear sync`, `signal list`, `intent ready` |
 
@@ -271,19 +273,28 @@ listen = "tailscale"      # this machine's tailnet address; or an address, as "1
 port = 7417               # the team's port, for "tailscale" and for peers found there
 discover = "tailscale"    # dial the machines `tailscale status --json` names that match below
 tag = "tag:ratchet"       # and/or hosts = ["build-box"], users = ["someone@example.com"]; one is required
-peers = []                # addresses always dialed, as "build-box:7417"
+peers = []                # TCP addresses always dialed, as "build-box:7417"; iroh tickets go in the peers file
+transports = ["tcp"]      # "tcp", "iroh", or both: what this daemon listens on and dials over
 # remote = "origin"       # the git remote synced every remote_every seconds; [sync]'s by default; "" for none
 remote_every = 60
 compare_every = 30        # how often each pair compares what it holds
 settle = 3                # with no remote, seconds a work claim waits for others' before it is read back
+
+[serve.iroh]              # when "iroh" is among the transports
+bind = ["0.0.0.0:7417", "[::]:7417"]   # the UDP addresses it binds; by default every interface, on `port`
+relay = "none"            # "none"; "default", iroh's public relays (n0 runs them); or a team's own, as "https://relay.example.org"
+discovery = "none"        # "none"; or "n0": publish this node's addresses to n0's DNS (pkarr), and look node ids up there
+portmap = false           # ask the router to forward a port (UPnP, NAT-PMP, PCP)
+external = []             # addresses this machine is reachable at that it can't see itself, as a forwarded port
 
 [serve.work]              # slots per action; RATCHET_SERVE_WORK or --work override per machine
 review = 2
 respond = 1
 ```
 
-`RATCHET_SERVE_LISTEN`, `RATCHET_SERVE_PEERS` (comma-separated) and the flags override per machine;
-`RATCHET_TAILSCALE` (or `[serve] tailscale`) names the `tailscale` binary when it isn't on the `PATH`.
+`RATCHET_SERVE_LISTEN`, `RATCHET_SERVE_PEERS` (comma-separated), `RATCHET_SERVE_TRANSPORTS`,
+`RATCHET_SERVE_IROH_BIND` and the flags override per machine; `RATCHET_TAILSCALE` (or `[serve] tailscale`) names the
+`tailscale` binary when it isn't on the `PATH`.
 
 - **Peers.** Each connection is first a Noise `NNpsk0` handshake (X25519, ChaCha20-Poly1305, SHA-256) whose
   pre-shared key is derived from the ledger id, which gives the two ends keys of their own and a hash naming the
@@ -333,14 +344,37 @@ respond = 1
   `ratchet mux run` as the `[work.run]` command ([`plugins/mux`](../../plugins/mux/README.md)), each run's agent
   is a session in the machine's tmux, Rex or Herdr, which a person can attach to while the log has the rest.
 - **Transports.** The encrypted channel runs over any duplex byte stream with a way to dial and to accept
-  (`serve/transport.rs`); TCP is the one so far, and another, as iroh's, sits beside it without the protocol or the
-  daemon changing.
+  (`serve/transport.rs`): TCP, and iroh, each address dialed over its own (a ticket over iroh, `host:port` over
+  TCP), with `transports` choosing which this daemon listens on and dials over. Two connections to one run of a
+  peer, one over each, end as one, as two over TCP do.
+- **iroh**, for teams without a tailnet or a VPN, or that want to be less known to one: QUIC between nodes
+  addressed by a node id, the public half of a key of the endpoint's own in `<git dir>/ratchet/serve/iroh.key`
+  (made at mode 0600 the first time, refused when others may read it; never in `ratchet.toml` or the ledger), so
+  a restart keeps it. A node id is only an address: iroh's TLS proves the other end holds it, and everything above
+  is as over TCP, the Noise handshake, the signed `hello`, membership from the ledger and every bound, on one
+  bidirectional stream of one QUIC connection. `ratchet serve ticket` prints where this machine is now,
+  `iroh:<node id>.<addresses>` (the node id in hex as `serve status` shows it, then the direct addresses and the
+  relay, packed in base32, with nothing a shell or a chat treats specially), for a teammate to add with `ratchet
+  serve peers add <ticket>` to their clone's own peers file, `<git dir>/ratchet/serve/peers`: never committed,
+  since a ticket names a machine's addresses, which change, and which a team that wants to stay less known keeps
+  out of its history. `[serve] peers` refuses tickets for that reason; `--peer` and `RATCHET_SERVE_PEERS` take them.
+  A running daemon reads the file again when it changes. Nothing is contacted that isn't configured: no relay, no
+  discovery and no port mapping by default. Without a relay, a peer is reached only at the addresses its ticket
+  names, so at least one end of each pair must be reachable directly (a public address, a forwarded port given as
+  `external`, `portmap`, or one network); with one, connections start through it and iroh punches a direct path
+  where the NATs allow, the relay carrying only bytes the Noise channel sealed. Before a QUIC connection has
+  opened its stream it gets five seconds, at most 32 may be at it at once, and until the other end proves itself
+  the connection holds at most 64 KiB of its bytes; the caps on connections proving themselves count a direct
+  connection by its IP address, one through a relay by its node id. The transport runs a small async runtime of
+  its own; its streams are blocking `Read` and `Write`, and the rest of the daemon is threads as before. Cargo's
+  `iroh` feature, on by default, builds it: about 200 more crates, a clean release build about 2.5 times as long,
+  and a binary of 16 MB stripped where it is 5 MB without; `--no-default-features` builds without it.
 - **One key, two machines.** A peer proving itself with this machine's own key, from another run, is warned of once,
   in the log and in `serve status`: two machines signing with one key can fork its chain when no git remote orders
   them (gap 4). Give each machine a key of its own, as a share under the seat.
 - **Status.** A lock in `<git dir>/ratchet/serve/` held while the daemon runs, so one clone runs one daemon;
-  `<git dir>/ratchet/serve/status.json`, rewritten every second: the seat, the address, each peer and
-  what it sent and received, in items and in bytes (in all, and of comparing), each address being dialed and why it
+  `<git dir>/ratchet/serve/status.json`, rewritten every second: the seat, the address, the iroh node id and
+  ticket, each peer, the transport it came over (and its node id, over iroh), and what it sent and received, in items and in bytes (in all, and of comparing), each address being dialed and why it
   failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and anything else that shows the
   daemon, as a UI, can too. `serve stop` asks the daemon to stop.
 
@@ -461,9 +495,11 @@ another `KeyHolder`, named by another field of `[key.<name>]`, behind the same p
 - **Plugins run as the user.** Keys stay out of their environment and messages, but it is no sandbox: a plugin can
   read a key file the user can, and reach the signer's socket, where it gets what the key's policy allows.
 - **The daemon's framing is simple.** Messages are JSON and items go as hex; a binary framing would halve what
-  items take. Items over 16 MiB travel only by the git remote. Peers
-  need to reach each other's port, on a tailnet or a VPN; an iroh transport, which dials by key across NAT, is the
-  way for teams without one.
+  items take. Items over 16 MiB travel only by the git remote. Over TCP, peers need to reach each other's port, on a
+  tailnet or a VPN; over iroh with no relay, one end of each pair must still be reachable at an address its ticket
+  names, and only a relay (iroh's public ones or a team's own) gets two machines behind NATs to each other.
+  Tickets travel by hand, in a team's chat; nothing finds a peer whose addresses changed but discovery, which
+  publishes them to n0.
 
 ## Gaps the trial found
 
@@ -553,7 +589,8 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
 | `crates/cli/tests/copies.rs` | A member who can push: a forged copy ground to sort below an honest event, and an agent's, judged by the share's key; a forged detail; events dropped from the remote; each put right by the next sync and pushed back; joins in any order agreeing, and two forgeries keeping the lower; a clone that only saw the forged copy put right by a peer's daemon |
-| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers; two stores of 5,000 paths differing by five agreeing in about 13 KB of comparing, counted by both ends; a machine meeting its own key on another warning once |
+| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers; two stores of 5,000 paths differing by five agreeing in about 13 KB of comparing, counted by both ends; a machine meeting its own key on another warning once. Over iroh (`tests/serve/over_iroh.rs`, loopback only, no relay, no discovery, no port mapping): two daemons gossiping by ticket, each peer's transport and node id in the status; TCP and iroh side by side on one daemon, a proposal carried from a TCP peer to an iroh one, and a TCP-only daemon saying why it doesn't dial a ticket; a stranger that is a valid iroh node told only `refused`, another ledger not finishing the handshake; a restart keeping its node id (key file at 0600, refused at 0644) and the old ticket reaching the new run; `serve ticket` into another clone's peers file, dialed while running, replaced and removed, refused as not a ticket and in `ratchet.toml`; junk and silence on the stream dropped, a connection that opens no stream dropped, another ALPN unanswered, and strangers holding connections proving themselves while the daemon's own dial goes through |
+| `crates/cli/src/serve/ticket.rs` | Tickets read back as written (IPv4, IPv6, a relay, a node id alone) with only shell-safe characters; what isn't a ticket refused: TCP addresses, capitals, short ids, bad base32, unknown versions and records, a relay that isn't a URL |
 | `crates/cli/tests/scale.rs` | A state advanced by new events, a command's approval, an event waiting for one held back and then taken, the same as a load of each version; rounds of events claiming times before, between and after those held, two in one millisecond and later ones on a chain claiming earlier times, put where a load puts them; a version that drops a path loaded in full. Ignored: the timing of a load and of commands on 10,000 and 50,000 events |
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |

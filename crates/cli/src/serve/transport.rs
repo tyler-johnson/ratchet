@@ -35,6 +35,24 @@ pub(crate) trait Duplex: Read + Write + Send {
     fn split_writer(&mut self) -> io::Result<(Box<dyn Write + Send>, Closer)>;
     /// Ends both directions.
     fn close(&mut self);
+    /// The other end has proven itself a member: a transport that kept what it buffers for a stranger
+    /// small may give it more now.
+    fn proven(&mut self) {}
+    /// What carries it, for the status: the transport's name and, for one that dials by key, the other
+    /// end's key there (iroh's node id). Only an address: who the peer is, its `hello` proves.
+    fn via(&self) -> Via {
+        Via {
+            transport: "tcp",
+            node: None,
+        }
+    }
+}
+
+/// What carries a stream.
+#[derive(Clone, Debug)]
+pub(crate) struct Via {
+    pub(crate) transport: &'static str,
+    pub(crate) node: Option<String>,
 }
 
 /// A connection that arrived.
@@ -42,7 +60,8 @@ pub(crate) struct Incoming {
     pub(crate) stream: Box<dyn Duplex>,
     /// Where it came from, for the log.
     pub(crate) from: String,
-    /// What the caps on connections still proving themselves count it under: for TCP, its IP address.
+    /// What the caps on connections still proving themselves count it under: for TCP, its IP address;
+    /// for iroh, the IP address it came from, or the node id a relay vouches for.
     pub(crate) origin: String,
 }
 
@@ -60,6 +79,46 @@ pub(crate) trait Transport: Send + Sync {
     fn dial(&self, addr: &str, timeout: Duration) -> std::result::Result<Box<dyn Duplex>, String>;
     /// Listens at an address in this transport's form.
     fn listen(&self, addr: &str) -> Result<Box<dyn Listener>>;
+    /// Ends what the transport holds open, as the daemon stops.
+    fn shutdown(&self) {}
+}
+
+/// The transports a daemon uses, each address dialed over its own: an iroh ticket (`iroh:...`) over
+/// iroh, anything else over TCP.
+pub(crate) struct Mux {
+    pub(crate) tcp: bool,
+    pub(crate) iroh: Option<Arc<dyn Transport>>,
+}
+
+impl Transport for Mux {
+    fn dial(&self, addr: &str, timeout: Duration) -> std::result::Result<Box<dyn Duplex>, String> {
+        if super::ticket::is_iroh(addr) {
+            return match &self.iroh {
+                Some(i) => i.dial(addr, timeout),
+                None if cfg!(feature = "iroh") => {
+                    Err("iroh isn't among [serve] transports".to_string())
+                }
+                None => Err("this ratchet was built without iroh".to_string()),
+            };
+        }
+        if !self.tcp {
+            return Err("tcp isn't among [serve] transports".to_string());
+        }
+        Tcp.dial(addr, timeout)
+    }
+
+    fn listen(&self, addr: &str) -> Result<Box<dyn Listener>> {
+        match &self.iroh {
+            Some(i) if super::ticket::is_iroh(addr) || addr == "iroh" => i.listen(addr),
+            _ => Tcp.listen(addr),
+        }
+    }
+
+    fn shutdown(&self) {
+        if let Some(i) = &self.iroh {
+            i.shutdown();
+        }
+    }
 }
 
 /// TCP: addresses are `host:port`.

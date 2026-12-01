@@ -1,7 +1,8 @@
 //! `ratchet serve`: daemons in this process, on loopback, carrying the ledger between clones with no git
 //! remote between them; refusing strangers and forged items; finding peers through a stand-in for
 //! `tailscale status --json`; syncing the remote; starting work runs in slots; and firing hooks on what
-//! peers send, so a binding made on one machine reaches the agent's.
+//! peers send, so a binding made on one machine reaches the agent's. The same over iroh
+//! (`serve/over_iroh.rs`), on loopback with no relay and no discovery.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,6 +13,9 @@
 )]
 
 mod common;
+#[cfg(feature = "iroh")]
+#[path = "serve/over_iroh.rs"]
+mod over_iroh;
 
 use cli::serve::peer::Session;
 use client::keys::Key;
