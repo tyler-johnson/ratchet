@@ -11,6 +11,7 @@
     reason = "counts, sizes and offsets in I/O code; nothing here is judged, and the kernel judges"
 )]
 
+pub mod cache;
 pub mod constitution;
 pub mod hex;
 pub mod hmac;

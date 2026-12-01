@@ -12,6 +12,8 @@
     reason = "test scaffolding"
 )]
 
+pub mod ledger;
+
 use client::host::{InProcess, Launcher, Serve};
 use ratchet_http::{Fake, Http, Log, Request, Response};
 use serde_json::json;
@@ -120,6 +122,8 @@ impl Who {
             "RATCHET_CONFIG_DIR".to_string(),
             config.to_string_lossy().into_owned(),
         );
+        // Every state a command advances is compared with a load of the same version.
+        env.insert("RATCHET_CHECK_STATE".to_string(), "1".to_string());
         Who { config, env }
     }
 
