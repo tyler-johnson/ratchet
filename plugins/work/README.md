@@ -33,7 +33,8 @@ Run it with `--push <remote>`, so a claim is published, with compare-and-swap, b
 ratchet sync && ratchet --push origin work run --actions review,respond
 ```
 
-A loop of that, from launchd, cron or a terminal, is a daemon.
+`ratchet serve` runs it in slots (`[serve.work]`, in [the trial's README](../../crates/cli/README.md)); a loop of it
+from launchd, cron or a terminal works too.
 
 ```toml
 [plugins]
@@ -43,6 +44,7 @@ work = ""
 [work]
 actions = ["review", "respond", "implement"]   # this machine's, in order; RATCHET_WORK_ACTIONS overrides
 lease = 3600                                   # seconds a claim lives without a work.done
+settle = 0                                     # seconds before a claim is read back; ratchet serve sets 3 with no git remote
 max_failures = 2
 
 [work.run]
