@@ -329,6 +329,7 @@ dependencies = [
  "ratchet-linear",
  "ratchet-mux",
  "ratchet-review",
+ "ratchet-session",
  "ratchet-work",
  "serde",
  "serde_json",
@@ -2485,6 +2486,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratchet-agent-claude"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "serde_json",
+]
+
+[[package]]
 name = "ratchet-flow"
 version = "0.0.0"
 dependencies = [
@@ -2542,6 +2551,15 @@ version = "0.0.0"
 dependencies = [
  "client",
  "serde_json",
+]
+
+[[package]]
+name = "ratchet-session"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

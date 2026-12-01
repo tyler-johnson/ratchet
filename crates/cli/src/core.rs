@@ -449,6 +449,7 @@ impl<'a> Core<'a> {
                     signing,
                 )
             }
+            "agent" => self.ask_agent(params, signing),
             "sign" => {
                 let drafts = params
                     .get("drafts")
@@ -545,6 +546,34 @@ impl<'a> Core<'a> {
             }
             other => Err(Error::new(format!("the core has no `{other}` for plugins"))),
         }
+    }
+
+    /// An agent plugin's method, for the plugin that runs sessions (`docs/plugins.md` §8a): the core
+    /// knows no agent, only that the plugin named declares the `agent` role.
+    fn ask_agent(&mut self, params: &Json, signing: &Signing) -> Result<Json> {
+        let target = params
+            .get("plugin")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !self.installed(&target) {
+            return Err(Error::new(format!(
+                "no agent plugin `{target}`: install `ratchet-{target}` on the PATH, or name it in [plugins]"
+            )));
+        }
+        if !self.describe(&target)?.is("agent") {
+            return Err(Error::new(format!(
+                "plugin `{target}` isn't an agent: its describe lacks the `agent` role"
+            )));
+        }
+        let m = params.get("method").and_then(Json::as_str).unwrap_or("");
+        let p = params.get("params").cloned().unwrap_or(json!({}));
+        self.call(
+            &target,
+            "agent",
+            json!({ "method": m, "params": p }),
+            signing,
+        )
     }
 
     fn ask_status(&mut self, commons: &str, params: &Json) -> Result<Json> {

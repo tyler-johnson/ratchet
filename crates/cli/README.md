@@ -23,6 +23,8 @@ git, cargo and gh extensions work.
 | `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
 | `plugins/work` | `ratchet-work`: takes items from the queue, claims them on the ledger, and runs the team's command for each |
 | `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
+| `plugins/session` | `ratchet-session`: runs a claimed item's agents unattended, from room on the machine and a worktree per role to holds and teardown; agents are plugins of the `agent` role |
+| `plugins/agent-claude` | `ratchet-agent-claude`: one agent plugin, Claude Code, through the same interface as any other |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -39,6 +41,8 @@ cargo install --path plugins/flow        # optional: signals, intents and frozen
 cargo install --path plugins/review      # optional: findings, rounds and the work queue
 cargo install --path plugins/work        # optional: a machine that takes work from the queue
 cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
+cargo install --path plugins/session     # optional: a role's agents run unattended, held and torn down
+cargo install --path plugins/agent-claude   # optional: one agent plugin among any; none is built in
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -566,6 +570,19 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
     divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
     in the order of claimed time and path, and readers that take the first of something depend on it.
+22. **A session is not a grant.** Every session an agent's machine runs signs under the one share its key holds, on
+    one chain, so two sessions at once contend for it (gap 4) and nothing on the ledger says which session signed
+    what. Claims and questions carry the session's id in their bodies, which anyone can write. A share made per
+    session, scoped to its item and ending when it does, would say it, if making one weren't itself an event on the
+    granting member's chain for every session.
+23. **The ledger can't forget.** A blocked session's question, on the default channel, is text in an event that
+    every clone keeps for good, as is its answer: conversation, which [building on](../../docs/building-on.md)
+    keeps out. The trial bounds it (2,000 characters) and lets a team send questions elsewhere (Linear); a detail
+    that may be dropped once answered, its digest kept, would let a question travel by the ledger and not stay in it.
+24. **A hosted agent has no key.** A hosted agent's work arrives as a branch the runner fetches; the runner's key
+    (the agent's share on that machine) proposes it, so the ledger says the share's voice made work that someone
+    else wrote. That is "on behalf of" again (gap 10), from the other side: the agent that wrote it can't sign, and
+    nothing binds the branch to the hand-over.
 
 ## Tests
 
@@ -595,6 +612,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
+| `crates/cli/tests/session.rs` | The session runner through the binary, against a fake agent plugin (`fake_agent.py`, local or hosted) and the fake tmux: an author's private branch pushed and torn down, settings and charter rendered read-only, the prompt sent again, restarts then a hold that closes the item until released, the memory of earlier attempts, a question on the ledger answered and typed in, a deferral until a gate opens, a dirty worktree held, the self-check refusing `ready` until a frozen check passes, the cap on sessions, an agent not ready and one out of budget, a hosted agent from hand-over to a fetched branch, Linear as the ask channel (in-process, through the fake), a role with no agent |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/signer.rs` | The signer in a thread on a temp directory's socket: an approval signed through it only once a stand-in dialog says yes, and pushed with compare-and-swap; CI's signer, through a key file naming it, signing evidence and refusing another kind; refusals of a kind not allowed, another ledger, bytes the kernel can't read, another purpose, a ruling unconfirmed or unanswered; one question for a decision signed again; the socket 0600 in a 0700 directory, and a directory others may open refused; a daemon proving itself to its peer with a handshake the signer signed, and handshakes for another key or ledger refused (Unix only) |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
