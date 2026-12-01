@@ -110,7 +110,10 @@ drafts name kinds the kernel knows, and the core builds their bodies: `evidence`
 and `obligation`: `names`, `kinds`, `by`, `apart`, `at_least`, `question`, `keep_question`, as an `[obligation.*]`
 table has them). An `obligation` draft needs `oblige` over its whole region; the core skips one whose definition the
 proposal already has, and signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can
-call it by its name. A name counts only from the grant that added that definition.
+call it by its name. A name counts only from the grant that added that definition. A fourth, `ruling`
+(`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares `ruling/approve` or
+`ruling/veto` in `emits`, never with a source's key, and only where the signer holds `rule/<action>`: `ratchet-github`
+mirrors a member's own GitHub approval with it, and a signer that confirms rulings asks the person first.
 
 Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
 

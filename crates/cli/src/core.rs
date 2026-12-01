@@ -816,6 +816,13 @@ impl<'a> Core<'a> {
                 plan.push(Planned::Oblige(draft.clone()));
                 continue;
             }
+            if kind == "ruling" {
+                plan.push(Planned::Ruling(
+                    ruling_draft(plugin, d, draft, &me, &state, &commons, source.is_some())?,
+                    draft.clone(),
+                ));
+                continue;
+            }
             if kind == "evidence" || kind == "share" {
                 if source.is_some() {
                     return Err(refuse(
@@ -898,6 +905,13 @@ impl<'a> Core<'a> {
                 let shown: String = body.to_string().chars().take(400).collect();
                 self.say(format!("signing {kind} for `{plugin}` as {label}: {shown}"))?;
             }
+            if let Planned::Ruling(action, draft) = p {
+                self.say(format!(
+                    "signing {action} for `{plugin}` as {label}: proposal {}, {}",
+                    draft.get("proposal").and_then(Json::as_str).unwrap_or(""),
+                    draft.get("reason").and_then(Json::as_str).unwrap_or("")
+                ))?;
+            }
             if let Planned::Oblige(draft) = p {
                 let shown: String = draft
                     .get("obligation")
@@ -962,6 +976,14 @@ impl<'a> Core<'a> {
                         }
                         made.push(id);
                         results.push(json!({ "id": hex::digest(&id), "skipped": false, "obligation": hex::digest(&o.id) }));
+                    }
+                    Planned::Ruling(action, draft) => {
+                        let draft = substitute(draft, &id_of);
+                        let (body, on, reason) = ruling_body(state, action, &draft)?;
+                        let id = signer.sign("ruling", body, &[on])?;
+                        kept.push(reason);
+                        made.push(id);
+                        results.push(json!({ "id": hex::digest(&id), "skipped": false }));
                     }
                     Planned::Intent(kind, draft) => {
                         let draft = substitute(draft, &id_of);
@@ -1151,6 +1173,8 @@ enum Planned {
     Have(Digest),
     /// An obligation on one proposal, and its name: built by the core.
     Oblige(Json),
+    /// A ruling a plugin asked for, `approve` or `veto` only: its action, and the draft.
+    Ruling(String, Json),
 }
 
 /// An `obligation` event's body, built from a draft.
@@ -1298,6 +1322,76 @@ pub(crate) fn event_json(
 }
 
 pub(crate) use client::copies::DETAIL;
+
+/// Whether a plugin may have a ruling signed, and which: only `approve` or `veto`, only by a plugin that
+/// declares it emits `ruling/<action>`, never with a source's key, and only where the signer holds
+/// `rule/<action>`. A ruling decides, so the core asks this much more than of a plugin's own kinds; the
+/// signer, where one holds the key, asks its person too when its policy says to.
+fn ruling_draft(
+    plugin: &str,
+    d: &Describe,
+    draft: &Json,
+    me: &Me,
+    state: &State,
+    commons: &str,
+    from_source: bool,
+) -> Result<String> {
+    let refuse = |why: String| Error::new(format!("refused `{plugin}`'s draft of a ruling: {why}"));
+    let action = draft.get("action").and_then(Json::as_str).unwrap_or("");
+    if !matches!(action, "approve" | "veto") {
+        return Err(refuse(format!(
+            "a plugin may draft `approve` or `veto`, not `{action}`"
+        )));
+    }
+    if from_source {
+        return Err(refuse("a source never rules".into()));
+    }
+    if !d.emits.iter().any(|e| *e == format!("ruling/{action}")) {
+        return Err(refuse(format!(
+            "`{plugin}` doesn't declare that it emits `ruling/{action}`"
+        )));
+    }
+    if !me.may(&format!("rule/{action}"), commons) {
+        return Err(refuse(format!(
+            "`{}` may not {action} on `{commons}`",
+            me.label(state)
+        )));
+    }
+    Ok(action.to_string())
+}
+
+/// A ruling's body from a plugin's draft: the action on the proposal it names by full id, and its
+/// reason, kept as a detail.
+fn ruling_body(
+    state: &State,
+    action: &str,
+    draft: &Json,
+) -> Result<(Value, Digest, (Digest, Vec<u8>))> {
+    let p = draft
+        .get("proposal")
+        .and_then(Json::as_str)
+        .and_then(hex::parse_digest)
+        .ok_or_else(|| Error::new("a ruling draft names its proposal by full id"))?;
+    if state.proposal(&p).is_none() {
+        return Err(Error::new(format!(
+            "a ruling draft names {}, which is no proposal here",
+            hex::short(&p)
+        )));
+    }
+    let text = draft
+        .get("reason")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .as_bytes()
+        .to_vec();
+    let rd = Digest::of(client::copies::REASON, &text);
+    let body = client::constitution::fields([
+        (0, Value::Bytes(action.as_bytes().to_vec())),
+        (1, Value::Array(vec![Value::Int(0), p.value()])),
+        (2, rd.value()),
+    ]);
+    Ok((body, p, (rd, text)))
+}
 
 /// A kernel kind's body from what a plugin asked for: `evidence` or `share`.
 fn intent_body(
