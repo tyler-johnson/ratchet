@@ -16,6 +16,8 @@ const SWITCHES: &[&str] = &[
     "pull-only",
     "checkpoint",
     "json",
+    "ff-only",
+    "no-check",
 ];
 
 #[derive(Debug, Default)]

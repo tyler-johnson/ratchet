@@ -136,7 +136,7 @@ impl<'a> Core<'a> {
 
     /// What plugins see of the environment: everything but keys. A key passed with `--key-env`, and each
     /// source's, stays with the core.
-    fn plugin_env(&self) -> BTreeMap<String, String> {
+    pub(crate) fn plugin_env(&self) -> BTreeMap<String, String> {
         let mut hidden: BTreeSet<String> = ["RATCHET_KEY".to_string()].into_iter().collect();
         hidden.extend(self.pick.env.clone());
         hidden.extend(self.toml.source.values().filter_map(|s| s.key_env.clone()));
@@ -337,7 +337,7 @@ impl<'a> Core<'a> {
                 let all = params.get("all").and_then(Json::as_bool).unwrap_or(false);
                 let mut out = Vec::new();
                 for (id, _, _) in state.proposals(&commons) {
-                    let s = Summary::of(&state, &view, &chain, &commons, &id)?;
+                    let s = crate::onto::summary(&self.toml, &state, &view, &chain, &commons, &id)?;
                     if all || (s.landed.is_none() && s.based) {
                         out.push(s.json());
                     }
@@ -501,7 +501,9 @@ impl<'a> Core<'a> {
             None
         };
         match id {
-            Some(id) => Ok(Summary::of(&state, &view, &chain, commons, &id)?.json()),
+            Some(id) => {
+                Ok(crate::onto::summary(&self.toml, &state, &view, &chain, commons, &id)?.json())
+            }
             None => Ok(Json::Null),
         }
     }
@@ -1024,7 +1026,7 @@ impl<'a> Core<'a> {
             let from = before.words.get(id).map(|(_, w)| w.as_str());
             if from != Some(word.as_str()) {
                 let chain = state.chain(&view, commons)?;
-                let s = Summary::of(&state, &view, &chain, commons, id)?;
+                let s = crate::onto::summary(&self.toml, &state, &view, &chain, commons, id)?;
                 calls.push((
                     "status-changed",
                     json!({ "proposal": s.json(), "from": from, "to": word }),
