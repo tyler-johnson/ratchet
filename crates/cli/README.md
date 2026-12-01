@@ -144,6 +144,16 @@ issue to `[linear] landed_state` once its proposal lands; its hooks do the same 
 `[linear] signals = { open = true, team_id = "..." }`, each new signal opens an issue, or gathers on the issue an
 earlier signal with the same `key` went to. Linear is context: nothing in it changes a ruling.
 
+**Intake.** With `[linear.intake]` (labels, an assignee rule, state types, a team or a project), `ratchet linear
+intake --once` finds groomed issues no open issue blocks, claims one on the ledger (`work.claim`), moves it to its
+started state with a "picked up" comment, and has the configured `drafter` agent draft its acceptance checks and plan
+and the `plan-reviewer` agents review the plan, which may add and tighten checks but never drop or edit one. The
+draft is a `flow.draft`, frozen only when a member holding `refine` runs `ratchet intent accept <draft>`, or, if the
+team turns it on, by the owner's own comment in Linear, mirrored by their own machine with their own key. `ratchet
+serve` runs it as the work action `intake`. The API key comes from `LINEAR_API_KEY`, a `key_command` or the macOS
+keychain, never `ratchet.toml` ([ratchet-linear](../../plugins/linear/README.md#intake-from-a-groomed-issue-to-a-draft-a-member-freezes),
+[ratchet-flow](../../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
+
 ### 6. Signals, intents and agents
 
 A source brings outside data in as signals and signs with its own seat's key ([plugins](../../docs/plugins.md) §9):
@@ -566,6 +576,21 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
     divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
     in the order of claimed time and path, and readers that take the first of something depend on it.
+31. **A member's machine signing on an outside trigger looks like the member.** Mirroring an approval made in
+    Linear, a member's machine signs the intent with the member's key because their Linear user commented; the
+    kernel sees the member's signature either way. Nothing in the formats says "signed by this member's machine on a
+    rule" apart from "signed by the person", and no grant narrower than `refine` on a commons can be given to that
+    rule: a share holding `refine` for one intent, or a mark on a signature naming the policy that made it
+    (person-signing's grades), would let a reader weigh such a freeze for what it is.
+32. **A freeze isn't held to its draft.** The kernel admits an intent whatever criteria it names. That a freeze keeps
+    every check of the reviewed draft, or names in `dropped` what it left out, and that a review only added and
+    tightened checks, are the client's rules; a reader can recheck them from the drafts' digests, but a constitution
+    can't require them. A kernel rule over unknown kinds (gap 15) could.
+33. **A plugin's kind can't carry a detail.** The store keeps content behind digests only for the kernel's own
+    purposes (an evidence's detail, a ruling's reason, an obligation's question). A draft's checks and plan are held
+    by digest, their text in the clone that drafted them and in the tracker, so a member on another machine freezes
+    a draft only with its checks file in hand. A detail purpose for plugin kinds, opted into in the constitution as
+    `store_content` is, would let the text travel with the draft.
 
 ## Tests
 
@@ -585,6 +610,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/github.rs` | Status and comment request shapes, the guard, a run from another path or head, after-sync dispatch |
 | `crates/cli/tests/ci_jobs.rs` | A job per check on GitHub: the plan's matrix for an intent's checks and a finding's reproduction; CI signing each from a fake run's jobs, passing, failing, missing, named twice, impostors named like a check, another run's, cancelled; a reproduction that never reproduced; a run of another workflow or head signing nothing; a changed test workflow, or one without check jobs, signing `unable` |
 | `crates/cli/tests/linear.rs` | Keys from branches and by hand, the exact GraphQL requests, Done on a landing |
+| `crates/cli/tests/intake.rs` | Intake against a fake Linear that keeps state and Python stand-ins for agents: the configured query, a blocked issue passed over, a start cut short finished and not redone, another machine not taking it again, the drafter reading the rendered issue, a reviewer tightening and one that drops a check refused, a seat without `refine` refused, a member's removal needing `--allow-removal`, the freeze; the owner's own comment naming the draft freezing on their machine and others' or a stale one's not; the key from a command; no drafter leaving it to a person; parallel reviewers folded; a drafter answering later |
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |

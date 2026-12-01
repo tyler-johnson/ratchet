@@ -283,6 +283,13 @@ landing. Each step names who signs.
    member and named in the intent: its method (test, analysis, inspection or demonstration, from the tag), a digest of
    its text and its first 140 characters, the command if it names one, and the obligation it becomes, read once from
    `[flow.methods]`. The agent can add nothing to them and drop nothing: the examinee doesn't write the exam.
+
+   Or an agent drafts them and a member freezes them. `ratchet linear intake` finds groomed issues by a configured
+   query, claims one (`work.claim`), starts it in Linear, and has the `drafter` role draft its checks and plan and
+   the `plan-reviewer` role review them, which may add and tighten checks but never drop or edit one. Each version is
+   a `flow.draft` and each answer a `flow.review`, signed by the member's machine and binding nothing. `ratchet
+   intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
+   intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
    its names before signing, and links the proposal to its revision. The first clone with `oblige main` that sees the
    proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
