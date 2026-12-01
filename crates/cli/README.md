@@ -195,7 +195,14 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
 - **The store** is behind a trait. Its default keeps a commit under `refs/ratchet/events` whose tree holds `genesis`,
   every event's wire bytes at `events/<id>`, and the content behind digests at `details/<digest>`. Paths are names of
   content, so two stores join by the union of their trees, in any order, to the same tree.
-- **State is rebuilt on every run** by admitting every stored event into `kernel::Ledger`.
+- **State is loaded once per process.** A run admits every stored event into `kernel::Ledger` once, the first time
+  it needs the state, and keeps it while the store's version stays. When something moves the store, as its own
+  publish, a hook's or a peer's events, the state is advanced: when the new version only adds paths, only those are
+  read and admitted, and the events are put in the order a load gives them; anything changed or dropped loads it in
+  full. Every load and advance is the state `State::load` gives for that version, which the tests check on every
+  advance they make (`RATCHET_CHECK_STATE`). A run's first load reads the store's content through a cache in
+  `<git dir>/ratchet/cache/blobs`, each entry checked against its git id, so it reads one file rather than asking
+  git for every object.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
   No server beyond the git remote.
 - **Two copies at one path.** An event's path is the digest of its signed body, so two copies can differ only in
@@ -283,7 +290,7 @@ respond = 1
   session; everything after is sealed with those keys. A machine that doesn't know the ledger can't finish it,
   so it learns nothing, not even which key would have answered. Then
   the dialer sends `hello`: the protocol, the ledger id, its public key, an id of this run of its daemon, and a
-  signature, for a purpose of its own (`application/vnd.ratchet.peer-hello.v3+text`), over those, its role and the
+  signature, for a purpose of its own (`application/vnd.ratchet.peer-hello.v4+text`), over those, its role and the
   session's hash. A relay reads nothing, and a machine that runs a handshake of its own with each end holds two
   sessions, so no signature carries from one to the other. The dialed end answers only when the dialer's key is a
   live member's in its own copy of the ledger (a seat's, or a share that may still sign) and its signature holds;
@@ -293,17 +300,23 @@ respond = 1
   all; at most 32 that arrived may be proving themselves at once, four from one address, and the daemon's own
   dials have places of their own, so strangers holding connections open can't cut it off.
 - **What peers swap.** `new` announces paths as soon as they are stored, `want` asks for them and `items` carries
-  them; every `compare_every`, a `sum` (a digest of the paths held) that differs brings the full `list`, and each
-  side sends what the other lacks. An item is kept only at its own path: an event whose digest is its path's and
+  them. Every `compare_every` each end sends a `sum`: a fingerprint of the paths it holds (the XOR of a hash of each,
+  with their count). When the two differ, the end that dialed starts a set reconciliation over the sorted paths:
+  `ranges` carries ranges of paths, each with its fingerprint, or its list of paths when it holds at most 16. The
+  other end answers each range whose fingerprint isn't its own, split in 16 by its own paths, or as its list when
+  small; they go back and forth until every range differing is a list, and an end that gets a list gives what the
+  other lacks there and asks for what it lacks. Two peers holding 5,000 paths and differing by five exchange about
+  13 KB comparing, where one list of them all is 380 KB; on 50,000 paths, a few KB for each path one side lacks,
+  against 3.8 MB for the list. An item is kept only at its own path: an event whose digest is its path's and
   which the kernel admits on a copy of this machine's ledger (one that refers to events not here yet waits, up to an
   hour, the oldest kept); a detail whose digest is its path's under a purpose details are kept for (an evidence's
   detail, a ruling's reason, an obligation's question), once a stored event names it. A genesis is never taken,
   nothing already held is replaced, and a forged copy of an event waiting beside the honest one can't keep the
   honest one out. What waits is bounded in all (512 MiB) and for each member's key (64 MiB), so one member can't
-  fill the daemon for the rest. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
-  a list goes in parts, and one key may hold four connections. Each connection's writer has a queue of its own
-  and says `ping` when quiet, so a peer that stops reading is dropped rather than holding the daemon up, and a
-  daemon busy with a long hook keeps its peers.
+  fill the daemon for the rest. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once, a
+  `ranges` message holds at most 4,096 ranges and lists of at most 16, and one key may hold four connections. Each
+  connection's writer has a queue of its own and says `ping` when quiet, so a peer that stops reading is dropped
+  rather than holding the daemon up, and a daemon busy with a long hook keeps its peers.
 - **Tailscale.** `listen = "tailscale"` listens on this machine's tailnet address; `discover = "tailscale"` dials the
   online machines a tag, host name or owner picks, so tailnet ACLs decide who can reach the port and the ledger
   decides who gets past `hello`. A filter is required, so a daemon never dials a whole company's tailnet. Tailscale's
@@ -319,10 +332,17 @@ respond = 1
   before reading claims back, so two machines that claimed one item at once agree on its holder. With
   `ratchet mux run` as the `[work.run]` command ([`plugins/mux`](../../plugins/mux/README.md)), each run's agent
   is a session in the machine's tmux, Rex or Herdr, which a person can attach to while the log has the rest.
+- **Transports.** The encrypted channel runs over any duplex byte stream with a way to dial and to accept
+  (`serve/transport.rs`); TCP is the one so far, and another, as iroh's, sits beside it without the protocol or the
+  daemon changing.
+- **One key, two machines.** A peer proving itself with this machine's own key, from another run, is warned of once,
+  in the log and in `serve status`: two machines signing with one key can fork its chain when no git remote orders
+  them (gap 4). Give each machine a key of its own, as a share under the seat.
 - **Status.** A lock in `<git dir>/ratchet/serve/` held while the daemon runs, so one clone runs one daemon;
   `<git dir>/ratchet/serve/status.json`, rewritten every second: the seat, the address, each peer and
-  what it sent and received, each address being dialed and why it failed, the remote's last sync, each slot. `serve
-  status` reads it, and anything else that shows the daemon, as a UI, can too. `serve stop` asks the daemon to stop.
+  what it sent and received, in items and in bytes (in all, and of comparing), each address being dialed and why it
+  failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and anything else that shows the
+  daemon, as a UI, can too. `serve stop` asks the daemon to stop.
 
 ## The signer: `ratchet signer`
 
@@ -384,7 +404,7 @@ RATCHET_SIGNER=default ratchet evidence run --obligation tests -- cargo test
   takes a subject when it is `*`, the subject, the subject up to a `/` (`ruling` takes every ruling), or a prefix
   ending in `*` (`flow.*`). The event must be on a listed ledger, its subject must match `allow`, and if it matches
   `confirm` the person must say yes first. The only other bytes it signs are a peer's handshake under the daemon's
-  purpose (`application/vnd.ratchet.peer-hello.v3+text`), for a key with `peer = true`: exactly the daemon's
+  purpose (`application/vnd.ratchet.peer-hello.v4+text`), for a key with `peer = true`: exactly the daemon's
   transcript, naming this key and a listed ledger.
 - **Confirmation.** The question is what the signer decoded, never what the requester says: the action and its
   target's id, the grant, the place on the chain, the ledger. One question at a time; a request while one waits is
@@ -426,7 +446,13 @@ another `KeyHolder`, named by another field of `[key.<name>]`, behind the same p
   (repeatable, or `--reads-from <file>`, or `reads` in the obligation's table), and its evidence then carries to every
   version where those names are unchanged: a rebase onto a moved `main`, or a revision that touched other files. How
   honestly a run reports what it read is the team's; a fail that carried wrongly is cleared by a marked set-aside.
-- **State is rebuilt on start**, and every run re-describes the plugins it uses.
+- **State is loaded in full once per process**, and every run re-describes the plugins it uses. Across processes
+  only the store's bytes are cached: a run checks every signature again, which is most of a load (gap 21). On 50,000
+  events a load takes about 1.8 s on a laptop: 1.07 s of it signature checks, 0.35 s the rest of admission, 0.25 s
+  reading objects from git (0.09 s through the cache), 0.08 s CBOR, 0.04 s listing. Advancing by ten new events
+  takes 0.05 s. `ratchet approve`, which loaded four times, took 7.8 s and takes 1.9 s; `ratchet status` took 1.9 s
+  and takes 1.7 s once the cache is filled. At 10,000 events `approve` went from 1.6 s to 0.5 s, and `status` stays
+  at 0.4 s. `cargo test --release -p cli --test scale -- --ignored --nocapture` measures it.
 - **No strength report, no verdicts, no charter amendments** beyond checkpoints; one line followed.
 - **Overlap by name**: a proposal lands onto a moved head only when no file it changes moved there, and nothing tests
   the merged tree before it lands; the check after landing finds a semantic conflict one landing late. Same files
@@ -434,9 +460,8 @@ another `KeyHolder`, named by another field of `[key.<name>]`, behind the same p
 - **What is missing** is the client's reading of the rule beside the kernel's decision, which is authoritative.
 - **Plugins run as the user.** Keys stay out of their environment and messages, but it is no sandbox: a plugin can
   read a key file the user can, and reach the signer's socket, where it gets what the key's policy allows.
-- **The daemon's sync is simple.** Peers send the whole list of paths when their digests differ, and items as hex;
-  every move of the store reloads the ledger to know its members. Set reconciliation, a binary framing and an
-  incremental state would each be faster on a large ledger. Items over 16 MiB travel only by the git remote. Peers
+- **The daemon's framing is simple.** Messages are JSON and items go as hex; a binary framing would halve what
+  items take. Items over 16 MiB travel only by the git remote. Peers
   need to reach each other's port, on a tailnet or a VPN; an iroh transport, which dials by key across NAT, is the
   way for teams without one.
 
@@ -496,6 +521,15 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     holds no ledger can show "approve proposal 1a2b3c4d5e" but not what that proposal changes, what its evidence
     says, or why. Showing the decision, as a phone signer would (person-signing §5), takes the ledger, or a proof of
     the target the signer can check alone; nothing in the formats carries a ruling's context to a signer.
+21. **A ledger can't be kept between runs.** `Ledger` can only be built by admitting every event, each signature
+    checked again, so no process starts from what the last one admitted. Any one of these would let a client keep
+    it: `Ledger` written to bytes and read back (`to_bytes`/`from_bytes`, bound to the genesis and the set of event
+    ids, so a reader checks it holds what the store does); or an admission that takes an event's id as already
+    verified (`admit_verified(wire, &Verified)`, with `Verified` made only by the kernel's own check, as
+    `Event::verify(wire, &key)`, so a client can check signatures in parallel or keep a keyed record of which it
+    checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
+    divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
+    in the order of claimed time and path, and readers that take the first of something depend on it.
 
 ## Tests
 
@@ -519,7 +553,9 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
 | `crates/cli/tests/copies.rs` | A member who can push: a forged copy ground to sort below an honest event, and an agent's, judged by the share's key; a forged detail; events dropped from the remote; each put right by the next sync and pushed back; joins in any order agreeing, and two forgeries keeping the lower; a clone that only saw the forged copy put right by a peer's daemon |
-| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers |
+| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers; two stores of 5,000 paths differing by five agreeing in about 13 KB of comparing, counted by both ends; a machine meeting its own key on another warning once |
+| `crates/cli/tests/scale.rs` | A state advanced by new events, a command's approval, an event waiting for one held back and then taken, the same as a load of each version; rounds of events claiming times before, between and after those held, two in one millisecond and later ones on a chain claiming earlier times, put where a load puts them; a version that drops a path loaded in full. Ignored: the timing of a load and of commands on 10,000 and 50,000 events |
+| `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |

@@ -16,8 +16,10 @@ use client::{Error, Result, hex, json, schema};
 use kernel::cbor::Value;
 use kernel::{Digest, Manifest, Root};
 use serde_json::{Value as Json, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// A revision a domain found: its canonical name, root and manifest.
@@ -43,6 +45,9 @@ pub(crate) struct Core<'a> {
     pub(crate) push: Option<String>,
     describes: BTreeMap<String, Describe>,
     roots: BTreeMap<(String, String), Option<Found>>,
+    /// The state of the version last loaded, kept while nothing moves the store, and advanced when
+    /// something does: see [`Core::state_at`].
+    memo: RefCell<Option<Rc<State>>>,
 }
 
 /// What hooks compare: each proposal's state, and the trusted signals.
@@ -94,6 +99,7 @@ impl<'a> Core<'a> {
             ctx,
             describes: BTreeMap::new(),
             roots: BTreeMap::new(),
+            memo: RefCell::new(None),
         })
     }
 
@@ -101,8 +107,61 @@ impl<'a> Core<'a> {
         self.ctx.say(line)
     }
 
-    pub(crate) fn load(&self) -> Result<State> {
-        State::load(&self.store, None)
+    /// The state of the store's local version.
+    pub(crate) fn load(&self) -> Result<Rc<State>> {
+        self.state_at(None)
+    }
+
+    /// The state of a version of the store (the local one if none), loaded once per version in this
+    /// process. The state kept is reused while the version asked for is the one it is of; for another, it
+    /// is advanced to it, which reads only what the version adds when that is all it does, and loads it in
+    /// full otherwise ([`State::advance`]). Either way it is what [`State::load`] gives for that version.
+    pub(crate) fn state_at(&self, at: Option<&str>) -> Result<Rc<State>> {
+        let head = match at {
+            Some(v) => Some(v.to_string()),
+            None => self.store.local()?,
+        };
+        let Some(head) = head else {
+            // No ledger here: the load says so.
+            return State::load(&self.store, None).map(Rc::new);
+        };
+        let mut memo = self.memo.borrow_mut();
+        if let Some(s) = memo.as_ref()
+            && s.head.as_deref() == Some(head.as_str())
+        {
+            return Ok(s.clone());
+        }
+        // A full load reads the store's content through the cache other processes left.
+        let store = client::cache::Cached::new(&self.store);
+        let state = match memo.take() {
+            Some(kept) => {
+                // Still held by a caller: that one keeps its version, and this advances a copy.
+                let mut s = Rc::try_unwrap(kept).unwrap_or_else(|shared| (*shared).clone());
+                let how = s.advance(&store, &head)?;
+                // For tests: every advance compared with a load of the same version.
+                if self.ctx.env.var("RATCHET_CHECK_STATE").is_some()
+                    && matches!(how, state::Advanced::Added { .. })
+                    && let Some(why) = s.differs(&State::load(&self.store, Some(&head))?)
+                {
+                    return Err(Error::new(format!(
+                        "a state advanced to {head} differs from a load of it: {why}"
+                    )));
+                }
+                s
+            }
+            None => State::load(&store, Some(&head))?,
+        };
+        let state = Rc::new(state);
+        *memo = Some(state.clone());
+        Ok(state)
+    }
+
+    /// Publishes as [`publish::publish`] does, on the state kept here.
+    pub(crate) fn publish<F>(&self, me: &Me, to: &Target, make: F) -> Result<Vec<Digest>>
+    where
+        F: FnMut(&State, &mut client::sign::Signer) -> Result<Vec<(Digest, Vec<u8>)>>,
+    {
+        publish::publish_on(&self.store, me, to, || self.load(), make)
     }
 
     /// With `--push`, joins the remote's events first, so what was made there is found here.
@@ -856,7 +915,7 @@ impl<'a> Core<'a> {
         let mut results: Vec<Json> = Vec::new();
         let to = self.target();
         let commons_for = commons.clone();
-        let ids = publish::publish(&self.store, &me, &to, |state, signer| {
+        let ids = self.publish(&me, &to, |state, signer| {
             results.clear();
             let mut made: Vec<Digest> = Vec::new();
             let mut kept = Vec::new();
@@ -980,7 +1039,7 @@ impl<'a> Core<'a> {
         if !self.hooks_wanted() {
             return None;
         }
-        let state = State::load(&self.store, at).ok()?;
+        let state = self.state_at(at).ok()?;
         let view = state.view().ok()?;
         let mut words = BTreeMap::new();
         for commons in state.charter.commons.clone() {

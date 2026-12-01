@@ -72,6 +72,17 @@ pub trait Store {
     fn has_remote(&self, remote: &str) -> Result<bool>;
     /// A local directory for caches and plugins' own state, never synced.
     fn local_dir(&self) -> Result<PathBuf>;
+    /// What a version adds to another, if that is all it does: each path it holds that `from` doesn't,
+    /// with its content id. None when it changes or drops any path `from` holds.
+    fn added(&self, from: &str, to: &str) -> Result<Option<Listing>> {
+        let (a, b) = (self.listing(from)?, self.listing(to)?);
+        if a.iter().any(|(p, id)| b.get(p) != Some(id)) {
+            return Ok(None);
+        }
+        Ok(Some(
+            b.into_iter().filter(|(p, _)| !a.contains_key(p)).collect(),
+        ))
+    }
 }
 
 /// The union of two listings, the lower content id where they differ at a path. One ledger only: two
@@ -459,6 +470,10 @@ impl Store for GitRefs {
             || Path::new(remote).exists())
     }
 
+    fn added(&self, from: &str, to: &str) -> Result<Option<Listing>> {
+        self.added_paths(from, to)
+    }
+
     fn local_dir(&self) -> Result<PathBuf> {
         let dir = PathBuf::from(self.run(&["rev-parse", "--git-common-dir"])?);
         let dir = if dir.is_absolute() {
@@ -467,5 +482,44 @@ impl Store for GitRefs {
             self.dir.join(dir)
         };
         Ok(dir.join("ratchet"))
+    }
+}
+
+impl GitRefs {
+    /// [`Store::added`] from git's own comparison of the two trees, which skips what they share: on a
+    /// large store, much less than listing both.
+    fn added_paths(&self, from: &str, to: &str) -> Result<Option<Listing>> {
+        let raw = self.checked(
+            &["diff-tree", "-r", "-z", "--raw", "--no-renames", from, to],
+            None,
+        )?;
+        let mut out = Listing::new();
+        let mut fields = raw.split(|b| *b == 0);
+        while let Some(head) = fields.next() {
+            if head.is_empty() {
+                continue;
+            }
+            let path = fields
+                .next()
+                .ok_or_else(|| Error::new("git diff-tree gave a change without a path"))?;
+            // `:<old mode> <new mode> <old id> <new id> <status>`
+            let head = String::from_utf8_lossy(head);
+            let parts: Vec<&str> = head.trim_start_matches(':').split(' ').collect();
+            let [_, mode, _, oid, status] = parts.as_slice() else {
+                return Err(Error::new("git diff-tree gave a line it shouldn't"));
+            };
+            if *status != "A" {
+                return Ok(None);
+            }
+            // A listing holds blobs only, as `ls-tree` names them.
+            if *mode == "160000" {
+                continue;
+            }
+            out.insert(
+                String::from_utf8_lossy(path).into_owned(),
+                (*oid).to_string(),
+            );
+        }
+        Ok(Some(out))
     }
 }

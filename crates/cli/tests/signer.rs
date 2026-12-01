@@ -289,14 +289,14 @@ fn ruling(action: &str, on: &Digest) -> Value {
 
 fn handshake(ledger: &str, key: &str) -> Vec<u8> {
     format!(
-        "ratchet peer v3\nrole dialer\nledger {ledger}\nkey {key}\ninstance {}\nsession {}\n",
+        "ratchet peer v4\nrole dialer\nledger {ledger}\nkey {key}\ninstance {}\nsession {}\n",
         "ab".repeat(16),
         "cd".repeat(32)
     )
     .into_bytes()
 }
 
-const PEER: &str = "application/vnd.ratchet.peer-hello.v3+text";
+const PEER: &str = "application/vnd.ratchet.peer-hello.v4+text";
 
 #[test]
 fn the_signer_signs_only_what_its_policy_allows() {

@@ -456,7 +456,7 @@ fn report_revision(
         ))
     })?;
     let mut said = String::new();
-    publish::publish(&core.store, me, to, |state, signer| {
+    core.publish(me, to, |state, signer| {
         let view = state.view()?;
         let chain = state.chain(&view, commons)?;
         let head = chain
@@ -594,7 +594,7 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let before = core.snapshot();
     let mut said = String::new();
     let to = core.target();
-    publish::publish(&core.store, &me, &to, |state, signer| {
+    core.publish(&me, &to, |state, signer| {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let head = chain
@@ -713,7 +713,7 @@ fn sign_ruling(
     let me = core.me(&state)?;
     let before = core.snapshot();
     let to = core.target();
-    let ids = publish::publish(&core.store, &me, &to, |_, signer| {
+    let ids = core.publish(&me, &to, |_, signer| {
         signer.sign("ruling", body.clone(), &[refers])?;
         Ok(vec![(rd, rt.clone())])
     })?;
@@ -969,7 +969,7 @@ fn evidence(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let before = core.snapshot();
     let words = ["pass", "fail", "unable"];
     let to = core.target();
-    let ids = publish::publish(&core.store, &me, &to, |state, signer| {
+    let ids = core.publish(&me, &to, |state, signer| {
         let (body, kept) =
             evidence_body(state, &commons, &p, ob_id, result, &kind, &detail, &reads)?;
         signer.sign("evidence", body, &[p])?;
@@ -1283,7 +1283,7 @@ fn checkpoint(ctx: &mut Ctx, a: Args) -> Result<()> {
         remote: Some(core.push.clone().unwrap_or_else(|| core.toml.remote())),
         also: Vec::new(),
     };
-    let ids = publish::publish(&core.store, &me, &to, |state, signer| {
+    let ids = core.publish(&me, &to, |state, signer| {
         let view = state.view()?;
         signer.sign("charter", checkpoint_body(state, &view, &[])?, &[])?;
         Ok(Vec::new())
@@ -1434,7 +1434,7 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         let mut said = String::new();
         let mut made = None;
         let mut moved = false;
-        publish::publish(&core.store, &me, &to, |state, signer| {
+        core.publish(&me, &to, |state, signer| {
             let view = state.view()?;
             let chain = state.chain(&view, &commons)?;
             let head = chain
