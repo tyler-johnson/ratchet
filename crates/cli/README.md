@@ -21,6 +21,7 @@ git, cargo and gh extensions work.
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
 | `plugins/flow` | `ratchet-flow`, the process layer: `signal`, `intent`, `criterion` and `flow.link`, `ratchet signal ...` and `ratchet intent ...` |
 | `plugins/review` | `ratchet-review`: findings that only escalate, review rounds, re-binding across revisions, and the work queue |
+| `plugins/work` | `ratchet-work`: takes items from the queue, claims them on the ledger, and runs the team's command for each |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -35,6 +36,7 @@ cargo install --path plugins/github      # optional
 cargo install --path plugins/linear      # optional
 cargo install --path plugins/flow        # optional: signals, intents and frozen checks
 cargo install --path plugins/review      # optional: findings, rounds and the work queue
+cargo install --path plugins/work        # optional: a machine that takes work from the queue
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -248,6 +250,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/protocol.rs` | The fake plugin as a process: describe and its version, missing and slow plugins, declared commands, drafts refused by schema and constitution, keys kept from plugins, hook order |
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
+| `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
 | `crates/cli/tests/review.rs` | Review: a reviewer granted `oblige` alone, the author refused its own review, a blocking finding closing the decision, the reviewer unable to clear it, the round, the finding bound again on a revision, the queue and a scoped round's delta, CI's reproduction clearing it, the landing |
 | `crates/cli/tests/narrow.rs` | Narrowed evidence: CI's pass on `src/*` carrying to the proposal rebased onto a moved `main`, and not past a change under `src/`; a seat without `narrow/ci` refused |

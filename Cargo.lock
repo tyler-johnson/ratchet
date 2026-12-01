@@ -82,6 +82,7 @@ dependencies = [
  "ratchet-http",
  "ratchet-linear",
  "ratchet-review",
+ "ratchet-work",
  "serde_json",
  "sha2",
  "tempfile",
@@ -612,6 +613,14 @@ dependencies = [
 
 [[package]]
 name = "ratchet-review"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "serde_json",
+]
+
+[[package]]
+name = "ratchet-work"
 version = "0.0.0"
 dependencies = [
  "client",

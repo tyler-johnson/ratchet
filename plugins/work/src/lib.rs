@@ -1,0 +1,679 @@
+//! `ratchet-work`: takes work from the queue, claims it on the ledger, and runs it.
+//!
+//! The queue (`ratchet-review`'s `queue` query) says what each piece of work waits on. A machine takes
+//! the items it is configured for and allowed: an agent implements only an intent that granted its own
+//! key, reviews only work that isn't its own voice's, and responds only on its own. To take one it signs
+//! a `work.claim`, published with compare-and-swap, then reads the claims back. Every machine reads the
+//! same claims and picks the same winner: a claim that saw another live claim of the same item defers to
+//! it, and of claims that didn't see each other the lowest id wins. A claim lives until a `work.done`
+//! names it or its lease runs out by its own claimed time, so a machine that went away frees its work.
+//!
+//! Running an item is the team's command, `[work.run] <action> = [...]`, with the item's fields filled in
+//! and the whole item in `RATCHET_WORK_ITEM`: a session runner, an agent's skill, a script. It runs with
+//! the plugin's environment, which holds no key. Claims and their outcomes are on the ledger, so any
+//! machine can say who is on what.
+
+use client::plugin::{self, Io, Plugin};
+use client::protocol::{CommandDef, Describe, KindDef, VERSION};
+use client::{Error, Result};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Serves one request.
+pub fn serve(io: &mut dyn Io, env: &BTreeMap<String, String>) {
+    plugin::serve(io, env, handle);
+}
+
+/// What a machine can take.
+pub const ACTIONS: [&str; 4] = ["review", "respond", "implement", "evidence"];
+
+fn describe() -> Json {
+    plugin::describe(&Describe {
+        protocol: VERSION,
+        name: "work".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        roles: vec!["service".into()],
+        commands: vec![CommandDef {
+            name: "work".into(),
+            about:
+                "work next|claim|run|list|release: take work from the queue, claimed on the ledger"
+                    .into(),
+        }],
+        hooks: Vec::new(),
+        config: Some("work".into()),
+        kinds: vec![
+            KindDef {
+                name: "work.claim".into(),
+                schema: json!({
+                    "type": "object",
+                    "required": ["item", "action", "target", "machine", "lease"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "item": { "type": "string", "maxLength": 200 },
+                        "action": { "enum": ACTIONS },
+                        "target": { "type": "string", "maxLength": 66 },
+                        "machine": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "lease": { "type": "integer", "minimum": 60, "maximum": 86400, "description": "seconds, from the claim's own time" }
+                    }
+                }),
+                trust: Some("member".into()),
+                requires: None,
+                about: "a machine took an item of the queue".into(),
+            },
+            KindDef {
+                name: "work.done".into(),
+                schema: json!({
+                    "type": "object",
+                    "required": ["claim", "outcome"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "claim": { "type": "string", "maxLength": 66 },
+                        "outcome": { "enum": ["done", "failed", "released"] },
+                        "exit": { "type": "integer", "minimum": -1, "maximum": 255 },
+                        "minutes": { "type": "integer", "minimum": 0, "maximum": 100000 }
+                    }
+                }),
+                trust: Some("member".into()),
+                requires: None,
+                about: "a claim ended: done, failed, or given back".into(),
+            },
+        ],
+        emits: vec!["work.claim".into(), "work.done".into()],
+        queries: Vec::new(),
+    })
+}
+
+fn handle(p: &mut Plugin) -> Result<Json> {
+    match p.op() {
+        "describe" => Ok(describe()),
+        "command" => {
+            let (mut pos, opts) = plugin::flags(&p.args(), &["json", "once"]);
+            let mut command = p.field("command").unwrap_or("").to_string();
+            if command == "work" {
+                command = if pos.is_empty() {
+                    "next".into()
+                } else {
+                    pos.remove(0)
+                };
+            }
+            match command.as_str() {
+                "next" => next(p, &opts),
+                "claim" => claim_cmd(p, &opts),
+                "run" => run(p, &opts),
+                "list" => list(p, &opts),
+                "release" => release(p, pos.first()),
+                other => Err(Error::new(format!("no `work {other}`"))),
+            }
+        }
+        "hook" => Ok(json!({})),
+        other => Err(Error::new(format!("ratchet-work doesn't answer `{other}`"))),
+    }
+}
+
+fn s<'a>(v: &'a Json, path: &str) -> &'a str {
+    v.pointer(path).and_then(Json::as_str).unwrap_or("")
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// This machine's name: `--machine`, `RATCHET_MACHINE`, `[work] machine`, the host's name.
+fn machine(p: &Plugin, opts: &BTreeMap<String, String>) -> String {
+    let raw = opts
+        .get("machine")
+        .cloned()
+        .or_else(|| p.var("RATCHET_MACHINE").map(str::to_string))
+        .or_else(|| {
+            p.config()
+                .get("machine")
+                .and_then(Json::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| p.var("HOSTNAME").map(str::to_string))
+        .or_else(|| p.var("COMPUTERNAME").map(str::to_string))
+        .unwrap_or_else(|| "machine".into());
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "machine".into()
+    } else {
+        clean
+    }
+}
+
+/// The actions this machine takes, in the order it prefers them: `--actions`, `RATCHET_WORK_ACTIONS`,
+/// `[work] actions`, else review, then respond, then implement.
+fn actions(p: &Plugin, opts: &BTreeMap<String, String>) -> Vec<String> {
+    let given = opts
+        .get("actions")
+        .cloned()
+        .or_else(|| p.var("RATCHET_WORK_ACTIONS").map(str::to_string));
+    let list: Vec<String> = match given {
+        Some(g) => g.split(',').map(|x| x.trim().to_string()).collect(),
+        None => p
+            .config()
+            .get("actions")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["review".into(), "respond".into(), "implement".into()]),
+    };
+    list.into_iter()
+        .filter(|a| ACTIONS.contains(&a.as_str()))
+        .collect()
+}
+
+fn lease(p: &Plugin) -> i64 {
+    p.config()
+        .get("lease")
+        .and_then(Json::as_i64)
+        .unwrap_or(3600)
+        .clamp(60, 86400)
+}
+
+/// One unit of work: an action on a target, from a queue item. Its key changes when what it answers
+/// does, so a new finding is a new `respond`, and a new proposal a new `review`.
+#[derive(Clone, Debug)]
+struct Unit {
+    key: String,
+    action: String,
+    target: String,
+    item: Json,
+}
+
+fn units(p: &mut Plugin) -> Result<Vec<Unit>> {
+    let q = p.ask(
+        "query",
+        json!({ "plugin": "review", "method": "queue", "params": {} }),
+    )?;
+    if q.is_null() {
+        return Err(Error::new(
+            "the queue comes from ratchet-review: install it and list it in [plugins]",
+        ));
+    }
+    let mut out = Vec::new();
+    for item in q
+        .get("items")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let waits: Vec<String> = item
+            .get("waits")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for w in waits {
+            let (target, what) = match w.as_str() {
+                "implement" => (s(&item, "/share").to_string(), String::new()),
+                "review" => (
+                    s(&item, "/proposal").to_string(),
+                    s(&item, "/size").to_string(),
+                ),
+                "respond" => (s(&item, "/proposal").to_string(), list_of(&item, "respond")),
+                "evidence" => (
+                    s(&item, "/proposal").to_string(),
+                    list_of(&item, "evidence"),
+                ),
+                _ => continue,
+            };
+            if target.is_empty() {
+                continue;
+            }
+            let key = if what.is_empty() {
+                format!("{w} {target}")
+            } else {
+                let d = client::hmac::content_digest(what.as_bytes());
+                format!("{w} {target} {}", d.get(7..19).unwrap_or(""))
+            };
+            out.push(Unit {
+                key,
+                action: w,
+                target,
+                item: item.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn list_of(item: &Json, k: &str) -> String {
+    item.get(k)
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default()
+}
+
+/// Whether this signer may take a unit: an agent implements only its own intent, nobody reviews
+/// their own voice's work, and only the author's voice responds.
+fn eligible(me: &Json, u: &Unit) -> bool {
+    let seat = s(me, "/seat");
+    match u.action.as_str() {
+        "implement" => s(&u.item, "/agent") == s(me, "/key"),
+        "review" => s(&u.item, "/author") != seat,
+        "respond" => s(&u.item, "/author") == seat,
+        _ => true,
+    }
+}
+
+struct Claims {
+    claims: Vec<Json>,
+    ended: BTreeMap<String, String>,
+}
+
+fn claims(p: &mut Plugin) -> Result<Claims> {
+    let claims = p
+        .ask("events", json!({ "kind": "work.claim", "trusted": true }))?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut ended = BTreeMap::new();
+    for d in p
+        .ask("events", json!({ "kind": "work.done", "trusted": true }))?
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        // A claim ends only by its own signer.
+        let claim = s(&d, "/body/claim").to_string();
+        if claims
+            .iter()
+            .any(|c| s(c, "/id") == claim && s(c, "/grant") == s(&d, "/grant"))
+        {
+            ended.insert(claim, s(&d, "/body/outcome").to_string());
+        }
+    }
+    Ok(Claims { claims, ended })
+}
+
+impl Claims {
+    fn live(&self, key: &str, now: i64) -> Vec<&Json> {
+        self.claims
+            .iter()
+            .filter(|c| s(c, "/body/item") == key)
+            .filter(|c| !self.ended.contains_key(s(c, "/id")))
+            .filter(|c| {
+                let t = c.get("time").and_then(Json::as_i64).unwrap_or(0);
+                let l = c.pointer("/body/lease").and_then(Json::as_i64).unwrap_or(0);
+                now < t.saturating_add(l.saturating_mul(1000))
+            })
+            .collect()
+    }
+
+    /// The claim every machine agrees holds an item: of the live ones, those that saw no other live
+    /// one, and of those the lowest id.
+    fn winner(&self, key: &str, now: i64) -> Option<&Json> {
+        let live = self.live(key, now);
+        let ids: Vec<&str> = live.iter().map(|c| s(c, "/id")).collect();
+        let mut first: Vec<&Json> = live
+            .iter()
+            .copied()
+            .filter(|c| {
+                !c.get("seen").and_then(Json::as_array).is_some_and(|seen| {
+                    seen.iter()
+                        .filter_map(Json::as_str)
+                        .any(|x| ids.contains(&x))
+                })
+            })
+            .collect();
+        if first.is_empty() {
+            first = live;
+        }
+        first
+            .into_iter()
+            .min_by(|a, b| s(a, "/id").cmp(s(b, "/id")))
+    }
+
+    fn outcomes(&self, key: &str) -> Vec<&str> {
+        self.claims
+            .iter()
+            .filter(|c| s(c, "/body/item") == key)
+            .filter_map(|c| self.ended.get(s(c, "/id")).map(String::as_str))
+            .collect()
+    }
+
+    /// Whether an item is taken, finished, or has failed too often to try again.
+    fn closed(&self, key: &str, now: i64, max_failures: usize) -> bool {
+        let outcomes = self.outcomes(key);
+        !self.live(key, now).is_empty()
+            || outcomes.contains(&"done")
+            || outcomes.iter().filter(|o| **o == "failed").count() >= max_failures
+    }
+}
+
+fn max_failures(p: &Plugin) -> usize {
+    p.config()
+        .get("max_failures")
+        .and_then(Json::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(2)
+}
+
+/// The next unit this machine may take, in its order of actions.
+fn pick(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit, Json)>> {
+    let me = p.ask("may", json!({ "action": "propose" }))?;
+    let order = actions(p, opts);
+    let all = units(p)?;
+    let c = claims(p)?;
+    let now = now_ms();
+    let max = max_failures(p);
+    for action in &order {
+        for u in all.iter().filter(|u| &u.action == action) {
+            if eligible(&me, u) && !c.closed(&u.key, now, max) {
+                return Ok(Some((u.clone(), me)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn next(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let found = pick(p, opts)?;
+    match &found {
+        Some((u, _)) if opts.contains_key("json") => {
+            p.say(
+                json!({ "item": u.key, "action": u.action, "target": u.target, "detail": u.item })
+                    .to_string(),
+            )?;
+        }
+        Some((u, _)) => p.say(format!("next: {}", describe_unit(u)))?,
+        None => p.say("work: nothing this machine may take")?,
+    }
+    Ok(json!({ "item": found.map(|(u, _)| u.key) }))
+}
+
+fn describe_unit(u: &Unit) -> String {
+    let short = s(&u.item, "/short");
+    match u.action.as_str() {
+        "implement" => format!("implement intent {}", s(&u.item, "/issue")),
+        "review" => format!(
+            "review {short} ({}, {} file(s))",
+            s(&u.item, "/size"),
+            u.item.get("delta").and_then(Json::as_u64).unwrap_or(0)
+        ),
+        "respond" => format!("respond on {short} ({})", list_of(&u.item, "respond")),
+        "evidence" => format!("evidence on {short} ({})", list_of(&u.item, "evidence")),
+        _ => u.key.clone(),
+    }
+}
+
+/// Claims the next unit, and reads the claims back. `Some` when this machine holds it.
+fn claim(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Option<(Unit, String)>> {
+    let Some((u, me)) = pick(p, opts)? else {
+        p.say("work: nothing this machine may take")?;
+        return Ok(None);
+    };
+    let body = json!({
+        "item": u.key, "action": u.action, "target": u.target,
+        "machine": machine(p, opts), "lease": lease(p),
+    });
+    let made = p.sign(vec![json!({ "kind": "work.claim", "body": body })])?;
+    let id = made
+        .get(0)
+        .and_then(|r| r.get("id"))
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    let c = claims(p)?;
+    let winner = c.winner(&u.key, now_ms()).map(|w| s(w, "/id").to_string());
+    if winner.as_deref() == Some(id.as_str()) {
+        p.say(format!(
+            "work: claimed {} as {} on {}",
+            describe_unit(&u),
+            s(&me, "/seat"),
+            machine(p, opts)
+        ))?;
+        Ok(Some((u, id)))
+    } else {
+        let holder = winner
+            .and_then(|w| c.claims.iter().find(|x| s(x, "/id") == w).cloned())
+            .map(|w| s(&w, "/body/machine").to_string())
+            .unwrap_or_default();
+        p.sign(vec![
+            json!({ "kind": "work.done", "body": { "claim": id, "outcome": "released" } }),
+        ])?;
+        p.say(format!(
+            "work: {} went to {holder} first; given back",
+            describe_unit(&u)
+        ))?;
+        Ok(None)
+    }
+}
+
+fn claim_cmd(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let got = claim(p, opts)?;
+    Ok(json!({ "claim": got.as_ref().map(|(_, id)| id.clone()), "item": got.map(|(u, _)| u.key) }))
+}
+
+/// A value safe to put in a command: ids, keys, sizes. Anything else stops the run.
+fn safe(v: &str) -> bool {
+    v.len() <= 200
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | ','))
+}
+
+fn issue_of(item: &Json) -> String {
+    let own = s(item, "/issue");
+    if !own.is_empty() {
+        return own.to_string();
+    }
+    item.get("issues")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn command_for(p: &Plugin, u: &Unit) -> Result<Vec<String>> {
+    let argv: Vec<String> = p
+        .config()
+        .pointer(&format!("/run/{}", u.action))
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .ok_or_else(|| {
+            Error::new(format!(
+                "set [work.run] {} to the command that does it",
+                u.action
+            ))
+        })?;
+    let fields: BTreeMap<&str, String> = [
+        ("action", u.action.clone()),
+        ("item", u.key.replace(' ', ":")),
+        ("target", u.target.clone()),
+        ("proposal", s(&u.item, "/proposal").to_string()),
+        ("short", s(&u.item, "/short").to_string()),
+        ("revision", s(&u.item, "/revision").to_string()),
+        ("size", s(&u.item, "/size").to_string()),
+        ("since", s(&u.item, "/since").to_string()),
+        ("share", s(&u.item, "/share").to_string()),
+        ("issue", issue_of(&u.item)),
+        ("respond", list_of(&u.item, "respond")),
+        ("evidence", list_of(&u.item, "evidence")),
+    ]
+    .into_iter()
+    .collect();
+    let mut out = Vec::new();
+    for a in argv {
+        let mut arg = a.clone();
+        for (k, v) in &fields {
+            let hole = format!("{{{k}}}");
+            if arg.contains(&hole) {
+                if !safe(v) {
+                    return Err(Error::new(format!(
+                        "the item's `{k}` isn't safe to pass to a command: not run"
+                    )));
+                }
+                arg = arg.replace(&hole, v);
+            }
+        }
+        out.push(arg);
+    }
+    if out.is_empty() {
+        return Err(Error::new(format!("[work.run] {} is empty", u.action)));
+    }
+    Ok(out)
+}
+
+fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let Some((u, id)) = claim(p, opts)? else {
+        return Ok(json!({ "ran": false }));
+    };
+    let argv = match command_for(p, &u) {
+        Ok(a) => a,
+        Err(e) => {
+            p.sign(vec![
+                json!({ "kind": "work.done", "body": { "claim": id, "outcome": "released" } }),
+            ])?;
+            return Err(e);
+        }
+    };
+    let (program, args) = argv.split_first().ok_or_else(|| Error::new("no command"))?;
+    let started = Instant::now();
+    let child = std::process::Command::new(program)
+        .args(args)
+        .env(
+            "RATCHET_WORK_ITEM",
+            json!({ "item": u.key, "action": u.action, "target": u.target, "claim": id, "detail": u.item }).to_string(),
+        )
+        .env("RATCHET_WORK_CLAIM", &id)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(std::io::stderr()))
+        .stderr(std::process::Stdio::from(std::io::stderr()))
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            p.sign(vec![json!({ "kind": "work.done", "body": { "claim": id, "outcome": "failed", "exit": -1 } })])?;
+            return Err(Error::new(format!("couldn't start {program}: {e}")));
+        }
+    };
+    let mut said = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        // The core stops a plugin that says nothing for a while; a long session keeps saying it runs.
+        if said.elapsed() > Duration::from_secs(60) {
+            p.say(format!(
+                "work: {} still running ({} min)",
+                describe_unit(&u),
+                started.elapsed().as_secs() / 60
+            ))?;
+            said = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let exit = status.and_then(|s| s.code()).unwrap_or(-1);
+    let outcome = if exit == 0 { "done" } else { "failed" };
+    let minutes = i64::try_from(started.elapsed().as_secs() / 60).unwrap_or(0);
+    p.sign(vec![json!({ "kind": "work.done", "body": {
+        "claim": id, "outcome": outcome, "exit": exit.clamp(-1, 255), "minutes": minutes } })])?;
+    p.say(format!(
+        "work: {} {outcome} (exit {exit})",
+        describe_unit(&u)
+    ))?;
+    Ok(json!({ "ran": true, "outcome": outcome, "exit": exit }))
+}
+
+fn list(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
+    let c = claims(p)?;
+    let now = now_ms();
+    let mut rows = Vec::new();
+    for cl in &c.claims {
+        let id = s(cl, "/id");
+        let state = match c.ended.get(id) {
+            Some(o) => o.clone(),
+            None if c
+                .winner(s(cl, "/body/item"), now)
+                .is_some_and(|w| s(w, "/id") == id) =>
+            {
+                "holds".into()
+            }
+            None if c
+                .live(s(cl, "/body/item"), now)
+                .iter()
+                .any(|x| s(x, "/id") == id) =>
+            {
+                "deferred".into()
+            }
+            None => "lapsed".into(),
+        };
+        rows.push(json!({
+            "claim": id, "item": s(cl, "/body/item"), "machine": s(cl, "/body/machine"),
+            "by": s(cl, "/seat"), "state": state, "time": cl.get("time"),
+        }));
+    }
+    if opts.contains_key("json") {
+        p.say(Json::Array(rows.clone()).to_string())?;
+    } else if rows.is_empty() {
+        p.say("work: no claims")?;
+    } else {
+        for r in &rows {
+            p.say(format!(
+                "{}  {:<9} {:<40} {} as {}",
+                s(r, "/claim").get(2..12).unwrap_or(""),
+                s(r, "/state"),
+                s(r, "/item"),
+                s(r, "/machine"),
+                s(r, "/by")
+            ))?;
+        }
+    }
+    Ok(json!({ "claims": rows }))
+}
+
+fn release(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
+    let given = given
+        .ok_or_else(|| Error::new("work release <claim>"))?
+        .to_ascii_lowercase();
+    let c = claims(p)?;
+    let mine = p.ask("may", json!({ "action": "propose" }))?;
+    let hit: Vec<&Json> = c
+        .claims
+        .iter()
+        .filter(|x| {
+            s(x, "/id").get(2..).is_some_and(|h| h.starts_with(&given)) || s(x, "/id") == given
+        })
+        .collect();
+    let [one] = hit.as_slice() else {
+        return Err(Error::new(format!("`{given}` names {} claims", hit.len())));
+    };
+    if s(one, "/grant") != s(&mine, "/grant") {
+        return Err(Error::new("only the claim's own signer gives it back"));
+    }
+    let id = s(one, "/id").to_string();
+    p.sign(vec![
+        json!({ "kind": "work.done", "body": { "claim": id, "outcome": "released" } }),
+    ])?;
+    p.say(format!("work: gave back {}", s(one, "/body/item")))?;
+    Ok(json!({ "released": id }))
+}

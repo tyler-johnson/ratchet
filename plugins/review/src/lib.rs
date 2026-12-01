@@ -124,7 +124,7 @@ fn describe() -> Json {
             "evidence".into(),
             "share".into(),
         ],
-        queries: Vec::new(),
+        queries: vec!["queue".into()],
     })
 }
 
@@ -151,6 +151,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
             }
         }
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
+        "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"

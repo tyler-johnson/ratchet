@@ -1,0 +1,60 @@
+# `ratchet-work`
+
+Takes work from the queue, claims it on the ledger, and runs it ([plugins](../../docs/plugins.md) §12). Roles:
+`service`. Not normative.
+
+The queue comes from `ratchet-review` (`review queue`): what each open piece of work waits on. A machine takes the
+items it is set up for and allowed to:
+
+| Action | Taken by |
+| --- | --- |
+| `implement` | Only the agent whose key the intent granted |
+| `review` | Anyone whose voice isn't the work's author's |
+| `respond` | Only the author's voice: the agent working under its grant, or the member |
+| `evidence` | Anyone; in practice CI |
+
+To take one it signs a `work.claim`, publishes it, and reads the claims back. Every machine reads the same claims and
+picks the same holder: a claim that saw another live claim of the item defers to it, and of claims that didn't see
+each other the lowest id holds. A claim lives until its own signer's `work.done` names it (`done`, `failed`,
+`released`) or its lease runs out by its claimed time, so a machine that went away frees its work. A finished item
+isn't taken again, and one that failed `[work] max_failures` times (2) waits for a person.
+
+| Command | Does |
+| --- | --- |
+| `work next [--actions a,b] [--json]` | The next item this machine may take |
+| `work claim [--actions a,b]` | Claims it, and says whether this machine holds it; gives it back if not |
+| `work run [--actions a,b]` | Claims the next item and runs `[work.run] <action>` for it, saying every minute that it still runs, then records the outcome |
+| `work list [--json]` | Every claim: holds, deferred, lapsed, done, failed, released |
+| `work release <claim>` | Gives back a claim of one's own |
+
+Run it with `--push <remote>`, so a claim is published, with compare-and-swap, before the work starts:
+
+```
+ratchet sync && ratchet --push origin work run --actions review,respond
+```
+
+A loop of that, from launchd, cron or a terminal, is a daemon.
+
+```toml
+[plugins]
+review = ""
+work = ""
+
+[work]
+actions = ["review", "respond", "implement"]   # this machine's, in order; RATCHET_WORK_ACTIONS overrides
+lease = 3600                                   # seconds a claim lives without a work.done
+max_failures = 2
+
+[work.run]
+review = ["my-session-runner", "review", "{proposal}", "--size", "{size}", "--since", "{since}"]
+respond = ["my-session-runner", "respond", "{proposal}", "--items", "{respond}"]
+implement = ["my-session-runner", "implement", "{issue}"]
+```
+
+Fields: `{action}`, `{item}`, `{target}`, `{proposal}`, `{short}`, `{revision}`, `{size}`, `{since}`, `{share}`,
+`{issue}`, `{respond}` and `{evidence}`. Each must be made of letters, digits and `-_.:/,`, or the item isn't run.
+The whole item is in `RATCHET_WORK_ITEM` as JSON, and the claim's id in `RATCHET_WORK_CLAIM`. The command runs with
+the plugin's environment, from which the core removes every key, and its output goes to stderr. The machine's name is
+`RATCHET_MACHINE`, `[work] machine` or the host's.
+
+Leases use each claim's own claimed time, which the kernel never reads: they coordinate effort and decide nothing.

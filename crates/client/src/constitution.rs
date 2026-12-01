@@ -723,6 +723,7 @@ git = ""
 # linear = ""
 # flow = ""
 # review = ""
+# work = ""
 # feedback = ["python", "plugins/ratchet_feedback.py"]
 
 [git]
@@ -748,6 +749,12 @@ issue_prefixes = []   # issue key prefixes to find in branches and commits, as [
 # repro_programs = ["cargo"]   # what `finding repro` may run of a reviewer's reproduction
 # scoped_max = 20              # a round whose delta is larger than this many files is full
 # drift_budget = 60            # and so is one past this many files since the last full round
+
+[work]
+# actions = ["review", "respond", "implement"]   # what a machine takes; RATCHET_WORK_ACTIONS overrides
+# lease = 3600                                   # seconds a claim lives without an outcome
+# [work.run]                                     # the command for each, with {proposal}, {size}, {issue}, ...
+# review = ["my-session-runner", "review", "{proposal}", "--size", "{size}"]
 
 [linear]
 # landed_state = "Done"        # move a linked issue here when its proposal lands
