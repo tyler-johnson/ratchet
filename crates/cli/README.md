@@ -25,6 +25,9 @@ git, cargo and gh extensions work.
 | `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
 | `plugins/session` | `ratchet-session`: runs a claimed item's agents unattended, from room on the machine and a worktree per role to holds and teardown; agents are plugins of the `agent` role |
 | `plugins/agent-claude` | `ratchet-agent-claude`: one agent plugin, Claude Code, through the same interface as any other |
+| `plugins/agent-codex` | `ratchet-agent-codex`: the Codex CLI as an agent, with its rate limits and a team's budget under them |
+| `plugins/agent-command` | `ratchet-agent-command`: any command-line agent, local or hosted, configured by templates |
+| `plugins/agent-linear` | `ratchet-agent-linear`: an agent in a Linear workspace, hosted, handed the item's issue |
 | `plugins/gate` | `ratchet-gate`: per-machine resources a process takes a slot of (gates), and heavier ones brought up, shared and brought down when idle (leases), with a library a runner calls |
 | `plugins/live` | `ratchet-live`: runs the frozen criteria marked `live:<tool>` under their gates and leases, signs one evidence event per criterion, and keeps their artifacts in a store |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
@@ -45,6 +48,7 @@ cargo install --path plugins/work        # optional: a machine that takes work f
 cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
 cargo install --path plugins/session     # optional: a role's agents run unattended, held and torn down
 cargo install --path plugins/agent-claude   # optional: one agent plugin among any; none is built in
+cargo install --path plugins/agent-codex    # likewise; and agent-command, agent-linear
 cargo install --path plugins/gate        # optional: per-machine resource gates and leases
 cargo install --path plugins/live        # optional: live checks of frozen criteria, and their artifacts
 ratchet plugins                          # what this repository can run, with each protocol version
@@ -700,6 +704,22 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     attempt counts as fully as a clean one. Gap 12 is the other half: a fail, once signed, stays. A result a rule
     could weigh, or an outcome for "passed on a retry", isn't in the formats.
 
+43. **A sandboxed agent can't reach its runner.** An agent that sandboxes itself (Codex's `workspace-write`) writes
+    the worktree and nothing else, so `ratchet session report` (which writes the session's directory under the git
+    common dir), a commit (the common dir's objects) and a push (the network) need the sandbox widened by config.
+    Widening it to the session's directory lets the agent touch the files the runner made read-only for it. A report
+    that reached the runner by something other than a file the agent writes, as a socket the runner listens on, would
+    let the sandbox stay narrow.
+44. **An agent's budget is counted per clone.** `agent-codex`'s daily cap of runs is the core's `kv`, which is one
+    clone's: two clones on one machine, or two machines on one account, each count their own, and the account's
+    real limits are only known after a session records them (or by asking the app server). A budget shared by a
+    team would need a count every machine reads, as `ratchet-gate`'s slots are for one machine.
+45. **A hosted agent's interface is assumed, not tested.** `agent-linear` is written from Linear's public GraphQL
+    schema as known (`delegate`, `agentSessions`, their `activities`) and tested only against a fake; which session
+    is the agent's for a hand-over is matched by agent, issue and time, and the branch it produced by an attachment's
+    metadata or the issue's branch name. Each document can be replaced from config, but a hosted agent's result
+    naming the commit it produced, which the runner could check after fetching, would make the match exact.
+
 ## Tests
 
 All offline: git repositories in temp directories with a bare local remote; GitHub and Linear through fakes that
@@ -732,6 +752,8 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, two machines that claimed one item unseen agreeing on its holder, a run's environment only the identity's and `[work] env`, and an item waiting on its agent taken again with its handle, never failed |
 | `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
+| `crates/cli/tests/agents.rs` | Two agents on one role through the binaries: `agent-codex` against a stand-in Codex and `agent-command` against a stand-in script, both ready in `session doctor`, each run in turn in its own worktree in the fake tmux, both answers kept with each one's usage |
+| `plugins/agent-codex/tests/codex.rs`, `plugins/agent-command/tests/commands.rs`, `plugins/agent-linear/src/lib.rs` | Codex's unattended launch, a resume by the session it recorded in the worktree, login, limits from its session files and its app server, the threshold and the daily cap, tokens, and a read-only ask held to a schema; a command agent's templates and groups, its check three ways, a usage parser, an ask answered now and later, a hosted one's commands; a Linear agent delegated, polled (running, waiting with its question, done with a branch and text), prompted in its thread, stopped, and asked a text role's task answered later, through the HTTP fake |
 | `crates/cli/tests/session.rs` | The session runner through the binary, against a fake agent plugin (`fake_agent.py`, local or hosted) and the fake tmux: an author's private branch pushed and torn down, settings and charter rendered read-only, the prompt sent again, restarts then a hold that closes the item until released, the memory of earlier attempts, a question on the ledger answered and typed in, a deferral until a gate opens, a dirty worktree held, the self-check refusing `ready` until a frozen check passes, the cap on sessions, an agent not ready and one out of budget, a hosted agent from hand-over to a fetched branch, Linear as the ask channel (in-process, through the fake), a role with no agent, and a drafter named like any role and asked through its agent plugin, answering later |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/signer.rs` | The signer in a thread on a temp directory's socket: an approval signed through it only once a stand-in dialog says yes, and pushed with compare-and-swap; CI's signer, through a key file naming it, signing evidence and refusing another kind; refusals of a kind not allowed, another ledger, bytes the kernel can't read, another purpose, a ruling unconfirmed or unanswered; one question for a decision signed again; the socket 0600 in a 0700 directory, and a directory others may open refused; a daemon proving itself to its peer with a handshake the signer signed, and handshakes for another key or ledger refused (Unix only) |
