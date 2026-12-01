@@ -633,6 +633,26 @@ def scenarios(P=model):
         y=(led,)+w[1:]; yi=model.eid(y); Q=put(adding(without(pr,m.ids[l]),(y,model.sign('ks0',yi))),2,(yi,)); outs.append((ck.check(Q),ck.named,yi))
     ok('A315 an event whose ledger field isn\'t a digest is not an event, named at step 3; one whose field is a digest of another ledger is other-ledger, at step 4',
        acc(b.check(pr)) and outs[0][0]==('refused','not-an-event') and outs[0][1]==outs[0][2] and outs[1][0]==('refused','other-ledger'))
+    # A640: round 4's H2 as proofs (P250). Main's rule, count 1 with no certified term, tightened to count 2; a report that
+    # hasn't read the change lands one approval. From the report: matched, provisional, no second judgment. From the pin:
+    # unmatched, final, the re-judgment shown; the pin's reach holds every charter block of the span, so the proof needs
+    # nothing more; a proof that claims it still matched there is refused
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); keep=b.all()
+    tc=b.charter(s3,[('rule/main',('rule',C1),('rule',('count','approve',ALL,2,())))],s3); l=b.land(s0,p,seen=keep)
+    pre=b.st(l,[l]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(l,[cp]); lie=restate(fin,(0,0)+result(fin)[2:])
+    dec=b.prove([cp],('decision',p))
+    ok('A640 a report that left out a tightening of a rule with no certified term: matched and provisional from the report, no re-judgment; unmatched and final from the pin, judged again; a claim of matched refused',
+       None not in (tc,l,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and result(pre)[4][0][3] is None and acc(b.check(fin)) and result(fin)[:3]==(1,1,True)
+       and result(fin)[4][0][3] is not None and b.check(lie)==('refused','differs') and acc(b.check(dec)))
+    # A641: the certificate is over the certified terms of every rule on the span (P251). p made under
+    # certified(1, count 1); an honest change to count 1; a judge signs after it. A decision proof's certificate lists that
+    # verdict both ways, by the first rule's term; read off the rule in force alone, it is empty, and refused
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    hc=b.charter(s3,[('rule/main',('rule',cert(1,C1)),('rule',C1))],s3); v2=b.verdict(s2,p); z=b.say(s3,p,'note'); dec=b.prove([z],('decision',p)); d=result(dec)
+    side=lambda S: S[:3]+(S[3][:4]+((),())+S[3][6:],) if S[0]=='judged' else S
+    lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
+    ok('A641 a decision proof\'s certificate counts a verdict by a certified term of an earlier rule on the span, both ways; read off the rule in force alone, refused',
+       None not in (hc,v2,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][4:6]==((m.ids[v2],),(m.ids[v2],)) and b.check(lie)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

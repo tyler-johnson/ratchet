@@ -215,11 +215,11 @@ def verdicts_extra(m,R,c,Ws,cs,cmp,S):
         return [r]+terms(r[4]) if r[0]=='certified' else []
     t=m.twin(c); props=[p for p in bits(R) if m.E[p].kind=='proposal']
     for p in props:
-        X=m.E[p].body['commons']; br=None if t is UNKLINE else t.state.get('rule/'+X)
+        X=m.E[p].body['commons']; br=None if t is UNKLINE else m.bare_call(m.rules,p,t)   # every rule on the bare span (P251)
         if br is not None:
-            wr=[cw.state.get('rule/'+X) for cw in cs]
+            wr=[W.rules(p,cw) for W,cw in zip(Ws,cs)]
             if any(r_!=br for r_ in wr): cmp('rule',br,wr); continue                  # the bare charter is each world's
-            for i,term in enumerate(terms(br[1])):
+            for i,term in enumerate([y for r_ in br for y in terms(r_[1])]):
                 x=m.bare_certified(term,p,R,c,None,None)
                 cmp('certificate',UNK if x is UNK else sorted(x),[sorted(W.judges(term,p,R,cw,None,None)[2]) for W,cw in zip(Ws,cs)])
         if X!='charter' and X in c.pins:

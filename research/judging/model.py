@@ -1,4 +1,6 @@
-"""The rules of docs/judging.md, draft 19: obligations, evidence, rulings, counting and the rule language. Built on
+"""The rules of docs/judging.md, draft 20: obligations, evidence, rulings, counting and the rule language. A decision
+holds every rule on its proposal's span, and a report is judged again at its block's first pin whatever the rule
+(P250, P251). Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -616,33 +618,60 @@ class Model(B.Model):
         L=s.bare_call(s.landed_at,p,c.reach,t); X=s.E[p].body['commons']
         if L is None or L is UNK: return UNK
         return L if X=='charter' or s.pinned(X,s.E[L].body['height'],t) is not None else UNK
-    def status(s,R,X,b,ch=None):
-        """Blocks section 5's status, each first report's match True, False or, bare, UNK: matched if every one is,
-        uncertified if none names a proposal, unmatched if one isn't, and otherwise UNK."""
+    def own_status(s,R,X,b,ch=None):
+        """Blocks section 5's status by each first report's own judgment, its match True, False or, bare, UNK: matched if
+        every one is, uncertified if none names a proposal, unmatched if one isn't, and otherwise UNK."""
         ch=ch or s.line(R); evs=s.reports(b,len(s.back(b))-1,R,X,ch)
         if not evs: return 'unmatched'
         a=AND(s.valid[j][1] for j in evs)
         if a is True: return 'matched'
         if not any(s.valid[j][2] for j in evs): return 'uncertified'
         return UNK if a is UNK else 'unmatched'
+    def status(s,R,X,b,ch=None):
+        """And at its first pin, each first report judged again under what it left out, whatever the rule (blocks section
+        5, P250): unmatched if any is closed there, UNK bare where one is, held where a kernel lacks the version."""
+        ch=ch or s.line(R); st=s.own_status(R,X,b,ch)
+        if st!='matched': return st
+        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)
+        return 'held' if lo=='held' else 'unmatched' if lo is True else UNK if lo is UNK else st
+    def left_out(s,evs,X,h,ch,bare=False):
+        """True if some report judged again at the pin is closed there, or bare closed bare (or the block before isn't on
+        its chain); else 'held' if some re-judgment is under a version this kernel lacks. Unmatched comes first."""
+        js=s.pin_judgments(evs,X,h,ch); k='bare' if bare else 'open'
+        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)     # bare, a re-judgment may be UNK
+        if c is not False: return c
+        return 'held' if any(J=='held' for _,J in js) else False
+    def forced_call(s,forced,J_):
+        """A re-judgment over chains the pin settles, in its own memory, nested in another and restored after; its closure is
+        found the same way, when it is asked for."""
+        def call(f):
+            keep=(s.memo,s.forced,s.bmemo,s.hmemo,s._ruled)
+            s.memo,s.forced,s.bmemo,s.hmemo={},forced,{},{}
+            if s.BARE: s._ruled={}
+            try: return f()
+            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep
+        J=call(J_); got=[]
+        def clf():
+            if not got: got.append(call(lambda: s.closure(J_())))
+            return got[0]
+        return dict(J,clf=clf)
     def bare_level(s,i,R,ch):
         """An event's level bare: on the bare line, UNK where that line is unknown."""
         t=s.twin(ch); return UNK if t is UNKLINE else s.bare_call(s.level,i,R,t)
     def bare_chain(s,R,X,ch):
         t=s.twin(ch); return UNK if t is UNKLINE else s.bare_call(s.chain,R,X,t)
-    def cross(s,j):
-        """Whether a report names a proposal of another commons: it is unmatched and judged nowhere, so it adds no marks
-        (verdicts section 6). It still names a proposal, so its block isn't uncertified."""
-        p=s.E[j].body['proposal']
-        return p is not None and s.E[p].kind=='proposal' and s.E[p].body['commons']!=s.E[j].body['commons']
-    def block_marks(s,R,X,b,ch=None,kind='full'):
-        """A block's marks: the union of its first reports' own judgments' marks. A report naming another commons'
-        proposal has no judgment."""
-        ch=ch or s.line(R); h=len(s.back(b))-1; out=set()
-        for j in s.reports(b,h,R,X,ch):
+    def block_marks(s,R,X,b,ch=None,kind='full',every=False):
+        """A block's marks: over its first reports, the union of each one's own judgment's marks and, where the pin judged it
+        again, that judgment's marks, matched or not. A report naming another commons' proposal has neither (blocks
+        section 5's cross). every: their closures instead, every mark they give whatever reads them (P152)."""
+        ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch); out=set()
+        marks=lambda J: s.closure(J) if every else set(J['mark'])
+        for j in evs:
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
-            r=s.reach[j]&~(1<<j); out|=set(s.rjudge(p,r,s.line(r),h,j,kind)['mark'])
+            r=s.reach[j]&~(1<<j); out|=marks(s.rjudge(p,r,s.line(r),h,j,kind))
+        for _,J in s.pin_judgments(evs,X,h,ch,kind):
+            if J not in (None,'held'): out|=marks(J)
         return out
     def differing(s,R,X,ch,below,hit,kind='full'):
         """The marks of the blocks below whose status and bare status differ, of those hit(height, block) picks."""
@@ -663,7 +692,7 @@ class Model(B.Model):
         """A judgment's own part of its closure: its decision's mark, its states' marks, its states' own rulings either way
         and the set-asides of rulings on its proposal (P145)."""
         return set(J['mark']).union(set(),*(m for _,_,m,_ in J['states'].values()))|set(J.get('ownall',()))|set(J.get('on',()))
-    def fresh(s): return False                                                  # verdicts: in a pin's re-judgment, its own memory
+    def fresh(s): return bool(s.forced)                                         # a pin's re-judgment keeps its closures in its own memory
     def clm(s): return s.memo if s.fresh() else s.clmemo
     def closure(s,J):
         """The marks a judgment gives whatever reads it (P152): everything its decision's mark would hold were it to
@@ -694,13 +723,9 @@ class Model(B.Model):
         return out
     def verdict_marks(s,p,R,ch,below,x,kind='full'): return set()               # verdicts: the verdicts its rule reads
     def full_marks(s,R,X,b,ch,kind='full'):
-        """The closure of a block's first reports' judgments: every mark they give whatever reads them."""
-        ch=ch or s.line(R); h=len(s.back(b))-1; out=set()
-        for j in s.reports(b,h,R,X,ch):
-            p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
-            r=s.reach[j]&~(1<<j); out|=s.closure(s.rjudge(p,r,s.line(r),h,j,kind))
-        return out
+        """The closure of a block's first reports' judgments, its pin's re-judgments included: every mark they give
+        whatever reads them."""
+        return s.block_marks(R,X,b,ch,kind,True)
     def read_marks(s,p,R,ch,below,kind='full'):
         """The closure of the blocks below that a judgment reads, one making its change or one whose first reports'
         proposals have a standing obligation that would bind it: what binds and what lands. Two rulings below can cancel in
@@ -936,7 +961,7 @@ class Model(B.Model):
         rulings, current evidence)."""
         key=('judge1',p,R,ch.at,below,here,x)
         if key in s.memo: return s.memo[key]
-        X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X); out=dict(states={},own={},bown={},ball={},on=set(),open=False,done=False,V=None,below=below,x=x,nm=set())
+        X=s.E[p].body['commons']; rules=s.rules(p,ch); out=dict(states={},own={},bown={},ball={},on=set(),open=False,done=False,V=None,below=below,x=x,nm=set())
         if not s.can_judge(ch): s.memo[key]=out; return out
         if below is None and not here:                                           # carried out by its own block: as it landed
             ev=s.landed_at(p,R,ch)
@@ -959,9 +984,9 @@ class Model(B.Model):
                     out['ball'][i]=ob_                                                   # each one, changing it or not: a differing decision names them (P145)
                     sb=s.state(d,p,R,ch,V,ta,bool(wb))[0]                              # both as if it binds, where that is unsure
                     if (UNK if sb is UNKNM else sb)!=binds: out['bown'][i]=ob_
-        if rule is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out
+        if rules is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out
         out['done']=s.done(p,X,R,ch,below); out['on']={r for t,rs in A.items() if s.E[t].kind=='ruling' and s.E[t].body['target']==p for r in rs}
-        out['open']=False if out['done'] is True else AND([NOT(out['done']),s.holds(s.rule_of(rule[1],x),p,R,ch,out,True)])
+        out['open']=False if out['done'] is True else AND([NOT(out['done'])]+[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules])   # every rule on the span
         s.memo[key]=out; return out
     @staticmethod
     def unknown_judgment(Jr):

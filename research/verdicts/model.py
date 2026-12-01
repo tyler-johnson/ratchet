@@ -1,4 +1,4 @@
-"""The rules of docs/verdicts.md, draft 24: verdicts, certificates and the `certified` term. Built on
+"""The rules of docs/verdicts.md, draft 25: verdicts, certificates and the `certified` term. Built on
 research/judging/model.py, loaded as it is into a private copy (which loads the blocks model the same way), so nothing
 there changes. Five of its plain functions learn the new term and kind in that copy only.
 
@@ -77,10 +77,6 @@ class Model(J.Model):
         keep=s.ord; s.ord=s.vo(s.seat_of(n))
         try: return s.open(s.E[n].body['proposal'],r,up)
         finally: s.ord=keep
-    def fresh(s): return bool(s.forced)                                           # a pin's re-judgment keeps its closures in its own memory
-    def chain(s,R,X,ch=None):
-        f=s.forced.get((R,X)) if s.forced else None
-        return f if f is not None else super().chain(R,X,ch)
     def admit(s,e):
         if s.badk: s.E.append(None); s.reach.append(0); return None                  # genesis names a version the ledger doesn't list
         return super().admit(e)
@@ -120,14 +116,13 @@ class Model(J.Model):
         return v
     def rjudge(s,p,r,ch,h,j,kind='full'): return s.jd(p,r,ch,h,False,(s.vo(s.seat_of(j)),False),kind)
     def status(s,R,X,b,ch=None):
+        """Judging's, its pin's re-judgments included, and held where a report can't be judged in its own reach."""
         ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch)
-        lo=s.left_out(evs,X,h,ch)
         if s.unknown and any(j in s.unknown for j in evs):                         # unmatched first, from what can be judged
+            lo=s.left_out(evs,X,h,ch)
             if lo is True or any(not s.valid[j][2] or s.valid[j][1] is False for j in evs if j not in s.unknown): return 'unmatched'
             return UNK if lo is UNK or any(s.valid[j][1] is UNK for j in evs if j not in s.unknown) else 'held'
-        st=super().status(R,X,b,ch)
-        if st!='matched': return st
-        return 'held' if lo=='held' else 'unmatched' if lo is True else UNK if lo is UNK else st
+        return super().status(R,X,b,ch)
     def landed_at(s,p,R,ch):
         """Judging's, and for a kernel lacking a version: a block held on the walk, whose first reports name the proposal,
         may be where it landed, so 'held': the kernel judges none, as a proof holds (proofs A169)."""
@@ -139,84 +134,6 @@ class Model(J.Model):
                 js=[j for j in s.reports(bid,h,R,X,ch) if s.E[j].body['proposal']==p]
                 if js: return s.lowest(js) if st=='matched' else st
         return None
-    def first_pin(s,X,b,ch):
-        """The first charter block on the line whose pinned chain of X passes through block b: it pins b or one above it."""
-        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)
-    def settled(s,Rs,X,h,pin,ch_):
-        """The chains a re-judgment over Rs takes from the pin: below the report on its own commons where Rs's chain
-        doesn't hold the block before, and on every other commons where Rs's chain doesn't extend what the pin pinned, the
-        pin's chain up to the highest block Rs holds a report of. None if the report's own commons can't be settled."""
-        out={}
-        for Y in pin.pins:
-            if Y not in ch_.pins: continue
-            c,_=s.chain(Rs,Y,ch_); st=s.back(pin.pins[Y])
-            if Y==X: continue
-            if c[:len(st)]==st: continue                                                  # Rs's own chain goes past the pin
-            held=[i for i,x in enumerate(st) if x==G or any(e in s.valid and s.valid[e][0]==x for e in bits(Rs))]
-            out[(Rs,Y)]=(st[:held[-1]+1],False)
-        return out
-    def pin_judgments(s,evs,X,h,ch,kind='full'):
-        """At its first pin, each first report judged again: those that left out a charter block that changed an entry,
-        under a rule with a certified term at the report or at any block it left out. Left out, for each report alone: a
-        charter block on the line after the one in force in its reach that doesn't reach it. Each is judged as if its maker
-        had also cited the last left-out block that changed an entry: over its own reach and that block's, as of the block
-        before, its maker apart, with chains as the pin settles them where that set's own don't hold them. Gives (report,
-        judgment), or 'held' where the judgment is under a version this kernel lacks."""
-        if not evs: return []
-        pin=s.first_pin(X,s.valid[evs[0]][0],ch)
-        if pin is None: return []
-        path=s.path(ch); out=[]
-        for j in evs:
-            p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue                 # another commons': judged nowhere
-            cj=s.line(s.reach[j]&~(1<<j)); left=[c for c in path[path.index(cj)+1:path.index(pin)] if not (c.reach>>j)&1]
-            changed=[c for c in left if s.cchange(c)]                                         # bare, on the bare line
-            if not changed or not any(c.state.get('rule/'+X) is not None and has_cert(c.state['rule/'+X][1]) for c in [cj]+left): continue
-            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)
-            if s.impl is not None and s.kv(ch_) not in s.impl: out.append((j,'held')); continue
-            prev=s.E[j].body['prev']; forced=s.settled(Rs,X,h,pin,ch_)
-            c_=s.chain(Rs,X,ch_)[0] if X in ch_.pins else []
-            if not (X in ch_.pins and len(c_)>=h and c_[h-1]==prev):
-                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)                             # below the report, the chain the pin settles
-            J_=lambda: s.judge(p,Rs,ch_,h,s.vo(s.seat_of(j))) if kind=='full' else s.jd(p,Rs,ch_,h,False,(s.vo(s.seat_of(j)),False),kind)
-            if not forced: out.append((j,J_())); continue
-            out.append((j,s.forced_call(forced,J_)))
-        return out
-    def forced_call(s,forced,J_):
-        """A re-judgment over chains the pin settles, in its own memory, nested in another and restored after; its closure is
-        found the same way, when it is asked for."""
-        def call(f):
-            keep=(s.memo,s.forced,s.bmemo,s.hmemo,s._ruled)
-            s.memo,s.forced,s.bmemo,s.hmemo={},forced,{},{}
-            if s.BARE: s._ruled={}
-            try: return f()
-            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep
-        J=call(J_); got=[]
-        def clf():
-            if not got: got.append(call(lambda: s.closure(J_())))
-            return got[0]
-        return dict(J,clf=clf)
-    def block_marks(s,R,X,b,ch=None,kind='full',every=False):
-        """A block's marks: over its first reports, the union of each one's own judgment's marks and, where the pin judged it
-        again, that judgment's marks, matched or not. every: their closures instead, every mark they give whatever reads
-        them (judging's closure, P152)."""
-        ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch); out=set()
-        marks=lambda J: s.closure(J) if every else set(J['mark'])
-        for j in evs:
-            p=s.E[j].body['proposal']
-            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
-            r=s.reach[j]&~(1<<j); out|=marks(s.rjudge(p,r,s.line(r),h,j,kind))
-        for _,J in s.pin_judgments(evs,X,h,ch,kind):
-            if J not in (None,'held'): out|=marks(J)
-        return out
-    def full_marks(s,R,X,b,ch,kind='full'): return s.block_marks(R,X,b,ch,kind,True)
-    def left_out(s,evs,X,h,ch,bare=False):
-        """True if some report judged again at the pin is closed there, or bare closed bare (or the block before isn't on
-        its chain); else 'held' if some re-judgment is under a version this kernel lacks. Unmatched comes first."""
-        js=s.pin_judgments(evs,X,h,ch); k='bare' if bare else 'open'
-        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)     # bare, a re-judgment may be UNK
-        if c is not False: return c
-        return 'held' if any(J=='held' for _,J in js) else False
     def open(s,p,R,ch=None,below=None): return s.judge(p,R,ch,below,s.ord)['open']
     def could_report(s,u,R,ch,X):
         """Whether the next event on a grant's chain, reaching R, would be a valid report on X: it holds order, within
@@ -387,8 +304,8 @@ class Model(J.Model):
         bare only, and nowhere else shows; and two rulings there can cancel in its judged decision, or in one of its states,
         each alone changing what it signs."""
         if len(x)>1 and x[1]: return set()                                           # a judged decision has no certified term
-        X=s.E[p].body['commons']; cert=lambda c: c is UNKLINE or c.state.get('rule/'+X) is not None and has_cert(c.state['rule/'+X][1])
-        if not cert(ch) and (kind!='full' or not cert(s.twin(ch))): return set()   # no certified term with rulings, nor bare: no verdict counts
+        cert=lambda c,f=s.rules: c is UNKLINE or any(has_cert(r[1]) for r in f(p,c) or ())   # any rule on the span (P251)
+        if not cert(ch) and (kind!='full' or not cert(s.twin(ch),lambda p,c: s.bare_call(s.rules,p,c))): return set()   # no certified term with rulings, nor bare: no verdict counts
         out=set()
         for j in bits(R):
             if s.E[j].kind!='verdict' or s.E[j].body['p']!=p or s.true(j) is None: continue

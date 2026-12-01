@@ -122,14 +122,14 @@ def here(m,p,R,c,below=None,o=None,stripped=False):
     return out
 def certs(m,p,R,c,below,o):
     """The verdicts each certified term counts, in pairs: the i-th, in order, holds the verdicts the i-th certified term
-    of the rule in force with rulings counts with rulings, and those the i-th certified term of the rule in force bare
-    counts bare (P153), [] where that rule has fewer terms. Bare, "unknown" where the bare line is, for each term of the
+    of the rules on the span with rulings counts with rulings, and those the i-th certified term of the rules on the bare
+    span counts bare (P153, P251), [] where those rules have fewer terms. Bare, "unknown" where the bare line is, for each term of the
     rule with rulings, or where some verdict of the term has unknown currency bare, whatever its voice (P146)."""
-    X=m.E[p].body['commons']; rule=c.state.get('rule/'+X); tw=m.twin(c)
-    rt=sim.terms(rule[1]) if rule is not None else []
+    tw=m.twin(c)                                                             # the terms of every rule on the span, in order (P251)
+    rt=[t for r_ in m.rules(p,c) or () for t in sim.terms(r_[1])]
     ruled=lambda i: sorted(m.judges(rt[i],p,R,c,below,o)[2]) if i<len(rt) else []
     if tw is model.UNKLINE: return [[ruled(i),'unknown'] for i in range(len(rt))]
-    br=tw.state.get('rule/'+X); bt=sim.terms(br[1]) if br is not None else []
+    bt=[t for r_ in m.bare_call(m.rules,p,tw) or () for t in sim.terms(r_[1])]
     def bare(i):
         if i>=len(bt): return []
         x=m.bare_certified(bt[i],p,R,c,below,o); return 'unknown' if x is model.UNK else sorted(x)

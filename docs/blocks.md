@@ -1,10 +1,15 @@
 # Blocks and the charter
 
-Status: draft 5. Proposed as normative. Draft 1 chose between rival charters by counting votes, and a review
+Status: draft 6. Proposed as normative. Draft 1 chose between rival charters by counting votes, and a review
 broke all its promises. Draft 2 stopped choosing, and two more rounds closed smaller holes. Section 9 lists them.
 Draft 5 makes two edits [proofs](proofs.md) §13 asked for: first reports are fixed by the first charter block that pins
 a block of their commons at their height or above, as the models and the kernel read it (section 5), and an outsider
-checks what follows a trusted block with proofs (section 8).
+checks what follows a trusted block with proofs (section 8). Draft 6 makes a report answer for the charter its maker
+didn't read: at its block's first pin, every first report that left out a change of an entry is judged again as if
+its maker had read the line, whatever the rule (section 5, P250). Drafts 4 to 5 did this only under a `certified` rule
+([verdicts](verdicts.md) §6), so an orderer whose key hadn't signed since `rule/main` was tightened landed one
+approval, matched and final (round 4 of the strength report, H2). A decision also holds every rule in force on its
+proposal's span, as an obligation does ([judging](judging.md) §2 and §7, P251). Modeled; not yet built.
 The bytes are in [formats](formats.md).
 
 ## 1. Promises
@@ -140,10 +145,37 @@ Once a charter block on the line pins a block of its commons at its height or ab
 in the first such block's reach, itself left out, judged there, and don't change again. Before, they're those in R. A
 revocation that isn't firm doesn't remove one.
 
-**Status.** A block is `matched` if it has first reports and all of them were matched; `uncertified` if it has
-some and none named a proposal; and `unmatched` otherwise. A report is matched when it names a proposal for
-exactly that change and that decision is open in its own reach, itself left out, as of the block before. **A
-proposal is carried out once:** its decision is closed while some `matched` block on the chain makes exactly its
+**Status.** A block is `matched` if it has first reports and all of them were matched, in their own reach and, where
+its first pin judged them again, there too; `uncertified` if it has some and none named a proposal; and `unmatched`
+otherwise. A report is matched when it names a proposal for exactly that change and that decision is open in its own
+reach, itself left out, as of the block before.
+
+**At its first pin, each report answers for what it didn't read.** A report's reach is its maker's choice, and an
+orderer whose key hasn't signed since a charter change is judged in its own reach under the charter before it: an
+easier rule, an obligation not yet added, a seat not yet ended. So:
+
+> The block's **first pin**, the first charter block on the line whose pinned chain of the commons passes through the
+> block, **judges again** each first report that names a proposal of that commons and **left out** a charter block
+> that changed an entry: one on the line after the one in force in the report's reach, and before the pin, that doesn't
+> reach the report. It is judged as if its maker had also cited the last such block: over the report's own reach and
+> that block's, as of the block before, with chains as the pin settles them. It is matched only if it was matched in
+> its own reach and its decision is open there too. This holds whatever the rule.
+
+- **Each report answers for itself.** Another report of the same block that read the change shields none that didn't.
+- **Checkpoints add nothing.** A checkpoint changes no entry, so it never triggers this, and one after the last
+  left-out change is not read.
+- **Before the pin, a status is provisional;** at it, it is fixed, and later blocks change nothing. A block off the
+  chain its pin settles has no first pin and isn't judged again.
+- **Unmatched at the pin** means what `unmatched` always means. The block stays on the chain and its change stands:
+  authority decides outcomes, never facts, and the record says honestly that it wasn't matched. It carries nothing out.
+  Propose again whatever depended on it.
+- **What counts against it** is only what the report's own reach and that left-out block held. A veto or a revocation
+  that came after the landing counts only if that block held it.
+
+The details, which chains the pin settles and what the synced set holds, are in [verdicts](verdicts.md) §6, and hold
+whatever the rule. Judging §7 says what the decision reads there: every rule on the proposal's span.
+
+**A proposal is carried out once:** its decision is closed while some `matched` block on the chain makes exactly its
 change and either the proposal hadn't seen that block reported, or a first report of that block names the proposal
 (added by [judging](judging.md) §7).
 
@@ -211,11 +243,17 @@ fork, redo lost work only from an event that cites the true line's charter block
   still approve.
 - **A veto here is absolute.** Any seat with `rule` can stop any change, its own removal included. The rule language
   ([judging](judging.md) §6) replaces this: a veto counts only where the rule names it.
-- **A charter change and a landing at the same moment** still have no common order.
+- **A charter change and a landing at the same moment** still have no common order. **The race goes to the charter:**
+  the first pin judges the landing again under the change, though its maker couldn't have seen it, since without a
+  clock "before" across two keys is only what one had seen. An honest landing that races a change it doesn't meet ends
+  unmatched at its pin, its change standing. In the model's worlds where orderers lag behind a charter change, 146
+  reports were judged again and 38 blocks ended so (section 9).
 
 **Decisions, for now.** Replaced by [judging](judging.md), now built. Before it, `rule/<commons>` was a number. A proposal's decision was open in R when it hadn't been
 carried out, the proposal was full, at least that many **live** seats had a full `approve` on it, and no full or
-closing `veto` was on it. Seats that had ended didn't count toward it. Their vetoes stood.
+closing `veto` was on it. Seats that had ended didn't count toward it. Their vetoes stood. The model keeps this rule,
+read across the proposal's span as judging §7 reads every rule: it asks for the most approvals any entry on the span
+asks, and where an entry is absent anywhere on it, nothing opens (P251).
 
 ## 9. What broke
 
@@ -256,10 +294,25 @@ Voting machinery this size is a consensus protocol, and a partial one.
 | Late revocations cut like others | An ended key settled its own fork, ended a halt and moved another seat's work |
 | Seats with branched chains don't count | It refused harmless changes, and let one seat freeze the rest by branching |
 
+**Draft 5,** from round 4 of the strength report:
+
+| Rule | What happened |
+| --- | --- |
+| A report is judged in its own reach, and again at its pin only under a `certified` rule | An orderer whose key hadn't signed since `rule/main` went from count 1 to count 2 landed one approval: matched, and final once pinned. With count 9, the same. An obligation, a seat's end or a version the charter added was dodged the same way (H2, A600, A620, A621) |
+| The rule in force where the proposal is judged | A proposal made under count 2 landed with one approval after a change to count 1, and one made under count 1 escaped a tightening and a loosening between (A601, A602) |
+
 **Checked.** A second implementation, written from each draft's text by someone who never saw the model,
 agreed with it on refusals, lines, chains, halts, levels and open decisions, except where the text was unclear;
 each of those is now settled in the text. The Rust kernel agreed with the model on 3,000 worlds and 632,618
 levels, under the decisions above; it is now checked against the judging model, whose worlds grow from this one's. The model's tests catch 85 of 87 deliberately broken rules, 15 of them only with hand-built scenarios, and the
-other two change nothing, each argued in `research/blocks/mutants.py`. The model refuses an event that lists more than
+other two change nothing, each argued in `research/blocks/mutants.py`. Draft 6 adds twelve, one for each new rule,
+each caught by its scenario (A600 to A611); every status is read again off the text, the pin's re-judgment with it, in
+the usual worlds and in a family of stale ones, where an orderer reports from the line as it stood, a charter change
+lands without seeing the report, a second orderer perhaps reports the same block, and a checkpoint pins it.
+`python research/blocks/sim.py 1000`: 30 scenarios hold and nothing fails. Its 1,000 usual worlds come out as draft
+5's within a few events (40,658 against 40,649; 1,413 blocks matched against 1,414), with one report judged again; its
+250 stale worlds judged 146 reports again, 108 of them under another rule, and 38 blocks ended unmatched at their pin.
+`mutants.py 150`: 99 mutants, 66 break a promise, 31 only change answers, and the same two change nothing. The model
+refuses an event that lists more than
 64 events it has seen, as [formats](formats.md) §3 does ([decisions](decisions.md) P151). Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
 and each now runs as intended or is a stated limit.

@@ -460,3 +460,27 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A415 | Main needs one approval and `none(approve, s1, apart subjects)`; nobody can set rulings aside | s0 needed and alone, exact; s1 a veto: off the charter nothing is bundled, so nothing spares s1 (P194, P195) |
 | A416 | The charter's rule is A415's main | s1 is neither a veto of a note nor unsure: with s1's approval made, a change that bundles s1's rotation still lands, as replayed (P195) |
 | A417 | Main is unanimity over `a` to `d`; q, a silent root, vouched for c, and o, who orders and approves the charter, then landed a charter block that saw it | a alone can't: every block cites the charter line's last block, which reaches q's vouch, though no chain of a's does; a and c can, as replayed: fewest 2, both needed (P197) |
+| A600 | The charter tightens `rule/main` from count 1 to count 2, or 9; an orderer whose key hasn't signed since lands its own proposal with its one approval; a checkpoint pins it (round 4's H2) | Matched in its own reach, unmatched at its first pin, on the chain, and the same from every later reach. With two approvals, matched (P250) |
+| A601 | A proposal made under count 2 lands with one approval after a change to count 1 | Unmatched: every rule on its span binds. One made after the change lands with one (P251) |
+| A602 | A proposal made under count 1, with two or three approvals, lands after changes to 3 and back to 1; or after main's rule is removed and restored | Matched with three only; with the rule removed on its span, never (P251) |
+| A603 | A share ending at main's height 1, and a stale report at that height unmatched at its pin | The ending fires all the same: what a block's status is never decides an ending by block |
+| A604 | A left-out charter block ends the seat of one of two approvers under count 2 | Matched in its own reach, unmatched at the pin: who may vote is read in the synced set |
+| A605 | A stale report and a second report of the same block that read a change to count 3 and a later approval | Matched before the pin, unmatched at it: no report shields another |
+| A606 | A stale report whose left-out block is a checkpoint, or a note | The checkpoint judges nothing again; the note judges it again, matched |
+| A607 | A block unmatched at its pin | Its proposal is not carried out by it |
+| A608 | A stale report left out two tightenings, to count 2 then 3, with two approvals | Judged as if synced with the last: unmatched |
+| A609 | A stale report of a block the pin doesn't follow | No first pin, not judged again: its status stays blocks §5's |
+| A610 | A stale co-report whose left-out change, a note, holds the other report of the same block | Judged as of the block before, not on a chain that holds its own block: matched |
+| A611 | Two stale reports of one block, one from a reach with both approvals a tightening needs and one without | Both judged again, one open and one closed: unmatched |
+| A620 | A600 in the rule language: `count(approve, *, 1)` tightened to 2, or 9 | Unmatched at the pin with rulings and bare, on the chain, its proposal not carried out (P250) |
+| A621 | A left-out charter block adds an obligation, under `all[count 1, met]` with no `certified` term | Unmatched at the pin: the obligation binds there |
+| A622 | A proposal made under `all[count 1, by(s1, approve)]` lands with s0's approval after a change to count 1 | Unmatched; one made after the change, matched (P251) |
+| A623 | A left-out charter block removes the root through which the only approval counts | Matched in its own reach, unmatched at the pin: the synced set's graph (P252) |
+| A624 | Main is `by(s0, approve)`, then `by(s1, approve)`; a proposal made under the first | Matched with both approvals, unmatched with s1's alone; from a stale report with s0's alone, matched until the pin, then unmatched |
+| A625 | A left-out charter block adds T, and holds a waiver of T for the proposal | Matched at the pin through the waiver, unmatched bare, the waiver in the block's marks |
+| A626 | A left-out charter block ends the only approver's seat | Matched in its own reach, unmatched at the pin |
+| A630 | A stale report leaves out a change of kernel version, under a rule with no `certified` term | Judged again under the new version, matched; a kernel that implements only the old one holds the block (P252) |
+| A631 | A proposal made under `certified(1, count 1)` lands after a change to count 1, with a verdict signed before the change, or one after | Unmatched with the first alone, matched with the second: judges sign again (P251) |
+| A632 | Only an earlier rule of the span has a `certified` term; a revoked share's waiver sits in a verdict's own reach | Open, closed bare, the waiver named through the verdict |
+| A640 | A600 as proofs | From the report: matched, provisional, no re-judgment. From the pin: unmatched, final, the re-judgment shown; a claim of matched is refused. Nothing beyond the pin's reach is needed |
+| A641 | A decision proof for A631's proposal, the verdict signed after the change | The certificate lists that verdict both ways, by the earlier rule's term; read off the rule in force alone, refused |

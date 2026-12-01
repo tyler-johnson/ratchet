@@ -1123,6 +1123,55 @@ def scenarios(M=Model):
     ok('A314 a first report naming another commons\' proposal, which judged there would be open and marked by a waiver: its block unmatched both ways, not uncertified, with no marks and no closure, and the proposal carried out by nothing',
        None not in (la,l,w,r,bid) and Jq['open'] and w in Jq['mark'] and m.valid[r][1:]==(False,True) and b.status(r)=='unmatched' and m.bstatus(R,'main',bid,ch)=='unmatched'
        and not m.block_marks(R,'main',bid,ch) and not m.full_marks(R,'main',bid,ch) and b.judge(q)['open'] and 'landed' not in b.judge(q) and inert_ok(b))
+    # ---- draft 20: a tightened rule binds like an oblige/ entry (P250, P251). At its block's first pin, a report that left
+    # out a charter block changing an entry is judged again as if synced with it, whatever the rule; and a decision holds
+    # every rule entry in force on its proposal's span
+    C2=('count','approve',ALL,2,()); C9=('count','approve',ALL,9,())
+    def stale(rules,act,change,more=(),roots=None,before_change=None):
+        """act(b) makes p and its rulings; then a charter change the report doesn't read; then the report; then a pin."""
+        b=BookR(genesis(seats,rules,roots=roots,more=more)); p=act(b); before=b.all()
+        if before_change: before_change(b,p)
+        q=b.propose(s2,change,X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter')
+        j=b.land(s0,p,seen=before); pre=b.status(j); pin=b.land(s2,None,change=[],X='charter'); return b,p,c,j,pre,pin
+    alone=lambda b: (lambda p: (b.say(s0,p,'approve'),p)[1])(b.propose(s0,[('a',None,1)]))
+    for n,Cn in ((2,C2),(9,C9)):
+        b,p,c,j,pre,pin=stale({'charter':C1,'main':C1},alone,[('rule/main',('rule',C1),('rule',Cn))]); m=b.m; R=b.R(); bid=m.valid[j][0]
+        ok('A620 round 4\'s H2: main\'s rule tightened to count %d, a report that hasn\'t read it lands one approval: matched in its own reach, unmatched at its pin and bare, on the chain, not carried out'%n,
+           None not in (c,j,pin) and pre=='matched' and b.status(j)=='unmatched' and m.bstatus(R,'main',bid,b.ch())=='unmatched' and bid in m.chain(R,'main',b.ch())[0] and not b.judge(p)['open'] and 'landed' not in b.judge(p) and inert_ok(b))
+    b,p,c,j,pre,pin=stale({'charter':C1,'main':('all',C1,('met',))},alone,[('oblige/0',None,('oblige',T))])
+    ok('A621 an obligation a left-out charter block added binds at the pin under a rule with no certified term: unmatched',None not in (c,j,pin) and pre=='matched' and b.status(j)=='unmatched' and inert_ok(b))
+    # A622: loosening helps no proposal in flight: made under all[count 1, by(s1)], landed with s0's approval alone after
+    # main's rule became count 1: unmatched; one made after the loosening lands so
+    b=BookR(genesis(seats,{'charter':C1,'main':('all',C1,('by','s1','approve'))})); p=b.propose(s0,[('a',None,1)]); b.say(s0,p,'approve')
+    q=b.propose(s2,[('rule/main',('rule',('all',C1,('by','s1','approve'))),('rule',C1))],X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter')
+    j=b.land(s0,p); p2=b.propose(s0,[('b',None,1)]); b.say(s0,p2,'approve'); j2=b.land(s0,p2)
+    ok('A622 a proposal made under a stricter rule, landed after a loosening, must meet both: unmatched; one made after it: matched',None not in (c,j,j2) and b.status(j)=='unmatched' and b.status(j2)=='matched' and inert_ok(b))
+    # A623: sponsorships: the approver s1 is a founder, so a root or nothing; a left-out change removes its root/ entry
+    def by1(b):
+        p=b.propose(s2,[('a',None,1)]); b.say(s1,p,'approve'); return p
+    b,p,c,j,pre,pin=stale({'charter':C1,'main':C1},by1,[('root/s1',('root',),None)],roots=['s1','s2'])
+    ok('A623 a left-out change removes the root an approval counted through: matched in its own reach, unmatched at the pin',None not in (c,j,pin) and pre=='matched' and b.status(j)=='unmatched' and inert_ok(b))
+    # A624: by terms across the span: main by(s0), then by(s1); p made under the first
+    for who,want in (((s0,s1),'matched'),((s1,),'unmatched')):
+        b=BookR(genesis(seats,{'charter':C1,'main':('by','s0','approve')})); p=b.propose(s2,[('a',None,1)])
+        for u in who: b.say(u,p,'approve')
+        q=b.propose(s2,[('rule/main',('rule',('by','s0','approve')),('rule',('by','s1','approve')))],X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter'); j=b.land(s0,p)
+        ok('A624 main by(s0), then by(s1), p made under the first and landed after, approved by %s: %s'%(' and '.join(u[2] for u in who),want),None not in (c,j) and b.status(j)==want and inert_ok(b))
+    b,p,c,j,pre,pin=stale({'charter':C1,'main':('by','s0','approve')},alone,[('rule/main',('rule',('by','s0','approve')),('rule',('by','s1','approve')))])
+    ok('A624 the same, s0 alone, from a report that hasn\'t read the change: matched, then unmatched at the pin',None not in (c,j,pin) and pre=='matched' and b.status(j)=='unmatched' and inert_ok(b))
+    # A625: marks: the left-out change adds T, and a waiver of T for p that it holds: matched at the pin through the
+    # waiver, unmatched bare, and the waiver in the block's marks
+    wv=[]
+    def waive(b,p): wv.append(b.say(s1,p,'waive',ob=oid(T)))
+    b,p,c,j,pre,pin=stale({'charter':C1,'main':('all',C1,('met',))},alone,[('oblige/0',None,('oblige',T))],before_change=waive); m=b.m; R=b.R(); bid=m.valid[j][0]
+    ok('A625 a re-judgment at the pin that rests on a waiver the left-out change held: matched, unmatched bare, the waiver in the block\'s marks',
+       None not in (c,j,pin,wv[0]) and pre=='matched' and b.status(j)=='matched' and m.bstatus(R,'main',bid,b.ch())=='unmatched' and wv[0] in m.block_marks(R,'main',bid,b.ch()) and inert_ok(b))
+    # A626: a left-out ending of the only approver's seat: who may vote is read where it is judged again
+    def by1b(b):
+        p=b.propose(s0,[('a',None,1)]); b.say(s1,p,'approve'); return p
+    b0=BookR(genesis(seats,{'charter':C1,'main':C1})); st1=b0.m.root.state['seat/s1']
+    b,p,c,j,pre,pin=stale({'charter':C1,'main':C1},by1b,[('seat/s1',st1,None),('root/s1',('root',),None)])
+    ok('A626 a left-out ending of the only approver\'s seat: matched in its own reach, unmatched at the pin',None not in (c,j,pin) and pre=='matched' and b.status(j)=='unmatched' and inert_ok(b))
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):
@@ -1154,6 +1203,14 @@ class Plain:
     def seat(s,j): return s.voice(s.m.grants[s.m.E[j].under]['path'][0])
     def living(s,c): return {s.voice(x) for x in c.live.values()}
     def made_at(s,p): return s.m.line(s.m.reach[p])
+    def span_rules(s,p,ch):
+        """Every rule/<commons> entry on the line from where p was made to ch; None if one is absent anywhere there."""
+        X=s.m.E[p].body['commons']; chP=s.made_at(p); c=ch; out=[]
+        while True:
+            out.append(c.state.get('rule/'+X))
+            if c is chP or c.up is None: break
+            c=c.up
+        return None if None in out else out[::-1]
     def roots(s,c): return {s.voice(x) for nm,x in c.live.items() if 'root/'+nm in c.state}
     def graph(s,R,ch):
         m=s.m
@@ -1296,10 +1353,12 @@ class Plain:
         if p is None or m.E[p].kind!='proposal' or m.E[p].body['commons']!=X or m.E[p].body['change']!=m.E[j].body['change']: return False
         r=m.reach[j]&~(1<<j); return s.judge(p,r,m.line(r),h)[2]
     def bst(s,R,X,b,ch):
-        """A block's status with every waiver and set-aside left out, read off the text."""
+        """A block's status with every waiver and set-aside left out, read off the text: the first reports' own judgments
+        read here, the pin's re-judgments as the model makes them, each by its bare result (P250)."""
         m=s.m; h=len(m.back(b))-1; evs=m.reports(b,h,R,X,ch)
-        if evs and all(s.bare_ok(j,X,h) for j in evs): return 'matched'
-        return 'uncertified' if evs and not any(m.valid[j][2] for j in evs) else 'unmatched'
+        if not(evs and all(s.bare_ok(j,X,h) for j in evs)): return 'uncertified' if evs and not any(m.valid[j][2] for j in evs) else 'unmatched'
+        js=m.pin_judgments(evs,X,h,ch)
+        return 'unmatched' if any(J is None or J!='held' and not J['bare'] for _,J in js) else 'held' if any(J=='held' for _,J in js) else 'matched'
     def done(s,p,X,R,ch,below,bare):
         m=s.m
         if X=='charter' or X not in ch.pins: return m.done(p,X,R,ch,below)
@@ -1323,15 +1382,15 @@ class Plain:
             if mine or mineb:
                 here_=s.judge(p,R,ch,None,True); Jr=s.judge(p,*mine[0]) if mine else here_; Jb=s.judge(p,*mineb[0]) if mineb else here_
                 return {i:(Jr[0][i][0] if i in Jr[0] else None,Jb[0][i][1] if i in Jb[0] else None) for i in set(Jr[0])|set(Jb[0])},(False if mine else Jr[1]),(False if mineb else Jb[2])
-        rule=ch.state.get('rule/'+X); V=s.version(p,R,ch,below)
+        rules=s.span_rules(p,ch); V=s.version(p,R,ch,below)
         if V is None: return {},False,False
         A=s.asides(R,ch); st={}; obs=s.obligations(p,R,ch,below); obb=s.obligations(p,R,ch,below,True)
         for i in set(obs)|set(obb):
             d=obs.get(i,obb.get(i))
             w=any(m.E[j].kind=='ruling' and m.E[j].body['say']=='waive' and m.E[j].body['target']==p and m.E[j].body['ob']==i and m.level(j,R,ch)==2 for j in bits(R))
             st[i]=(s.state(d,p,R,ch,V,set(A),w)[0] if i in obs else None,s.state(d,p,R,ch,V,set(),False)[0] if i in obb else None)
-        if rule is None or m.level(p,R,ch)<2: return st,False,False
-        return st,not s.done(p,X,R,ch,below,False) and s.holds(rule[1],p,R,ch,st,True),not s.done(p,X,R,ch,below,True) and s.holds(rule[1],p,R,ch,st,False)
+        if rules is None or m.level(p,R,ch)<2: return st,False,False
+        return st,not s.done(p,X,R,ch,below,False) and all(s.holds(r[1],p,R,ch,st,True) for r in rules),not s.done(p,X,R,ch,below,True) and all(s.holds(r[1],p,R,ch,st,False) for r in rules)
 # ---- random worlds
 NAMES=('a','b','b1','b2','c','x','y')
 def check_of(d,V):
@@ -1392,6 +1451,39 @@ class World(BS.World):
                 if r.random()<.6: honor[s.m.E[j].under]=j
             out.append(('ended/'+x,st.get('ended/'+x),('ended',ch.live[x],tuple(sorted(honor.items(),key=repr)))))
         return tuple(c for c in out if c[1]!=c[2])
+    def offer(s,A,c,gs):
+        """A proposal on main, from A, with honest evidence toward each obligation and every approval that may be given."""
+        r,m=s.r,s.m; ch=m.line(A); head=m.chain(A,'main',ch)[0][-1]; cur=m.manifest(head)
+        change=tuple(sorted({n:(n,cur.get(n),r.choice([q for q in (1,2,3,4) if q!=cur.get(n)])) for n in r.sample(NAMES,r.choice([1,1,2]))}.values()))
+        a=[g for g in gs if 'propose' in m.grants[g]['acts']]
+        if not a: return None
+        p=s.put(r.choice(a),'proposal',dict(commons='main',change=change,obliges=(),base=root_of(cur)),A)
+        if p is None: return None
+        K=A|m.reach[p]
+        for d in m.obligations(p,K,ch).values():
+            ev=[g for g in gs if any(a_.startswith('evidence/') for a_ in m.grants[g]['acts'])]
+            for g in r.sample(ev,min(len(ev),D(d)['t']+1)): s.evidence(g,p,d,K)
+        for g in gs:
+            if 'rule' in m.grants[g]['acts'] and r.random()<.75: s.put(g,'ruling',dict(target=p,say='approve'),m.on(s.main())|m.reach[p])
+        return p
+    def support(s,q,K,gs,seat):
+        """Every grant but those of one seat gives honest evidence toward the obligations on a charter proposal, and
+        approves it, from K; gives K with all of that."""
+        r,m=s.r,s.m; out=K; ch=m.line(K); mine=lambda g: m.grants[g]['path'][0]==seat
+        for d in m.obligations(q,K,ch).values():
+            ev=[g for g in gs if not mine(g) and any(a_.startswith('evidence/') for a_ in m.grants[g]['acts'])]
+            for g in r.sample(ev,min(len(ev),D(d)['t']+1)):
+                i=s.evidence(g,q,d,K)
+                if i is not None: out|=m.reach[i]
+        for g in gs:
+            if not mine(g) and r.random()<.9:
+                i=s.put(g,'ruling',dict(target=q,say='approve'),K)
+                if i is not None: out|=m.reach[i]
+        return out
+    def tighten(s,ch):
+        """A charter change that tightens main's rule: it must hold, and so must one more approval, or an obligation."""
+        r=s.r; cur=ch.state.get('rule/main'); extra=r.choice([('count','approve',ALL,r.randint(2,4),()),('count','approve',ALL,r.randint(2,4),()),('met',),('none','veto',ALL,())])
+        return (('rule/main',cur,('rule',('all',cur[1],extra) if cur else extra)),)
     def base(s,K,X):
         """A base for evidence: the head of a commons in K, as an event."""
         m=s.m; ch=m.line(K)
@@ -1504,6 +1596,13 @@ class World(BS.World):
             return
         s.act(u,K,r.random()<.7,honest=False)
 RANK={'met':2,'waived':2,None:2,'unmet':1,'refuted':0,'disputed':0}
+def statuses(m,P,R,c,St,bad,w,judge=None):
+    """Every block's status read again off the text (blocks section 5, P250): by its first reports' own judgments, and at
+    its first pin each first report naming a proposal of its commons that left out a charter block changing an entry,
+    judged again as if its maker had also cited the last of them, whatever the rule. judge(P,p,Rs,ch,h,j): open or not,
+    read off the text."""
+    judge=judge or (lambda P_,p,Rs,lR,h,j: P_.judge(p,Rs,lR,h)[1])
+    BS.statuses(m,R,c,St,bad,w,lambda p,Rs,lR,h,j: judge(P if not m.forced else type(P)(m),p,Rs,lR,h,j))
 def contexts(m,R,c):
     """Every place a decision is judged: each proposal where we stand, each landing by its first reports, each charter block."""
     out=[(p,R,c,None) for p in bits(R) if m.E[p].kind=='proposal']
@@ -1623,15 +1722,24 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
     fails={}
     def bad(k,w): fails[k]=fails.get(k,0)+1; fails.setdefault('worlds',[]).append((k,w))
     S=lambda k,n=1: stats.__setitem__(k,stats.get(k,0)+n) if stats is not None else None
-    for w in (only or range(worlds)):
-        r=random.Random(seed*100003+w); W=World(r,recorded(M)); dirty=r.random()<.6
-        for _ in range(r.randint(10,40)): W.step(dirty)
+    def grown():
+        for w in (only or range(worlds)):
+            r=random.Random(seed*100003+w); W=World(r,recorded(M)); dirty=r.random()<.6
+            for _ in range(r.randint(10,40)): W.step(dirty)
+            yield w,r,W
+        for w in ([] if only else range(worlds//4)):                       # stale worlds: orderers behind a charter change (P250)
+            r=random.Random(seed*100019+w); W=World(r,recorded(M)); dirty=r.random()<.6
+            for _ in range(r.randint(10,30)): W.step(dirty)
+            for _ in range(r.randint(1,3)): W.stale()
+            S('stale worlds'); yield 100000+w,r,W                       # numbered from 100000
+    for w,r,W in grown():
         m=W.m; c=W.main() if r.random()<.7 else r.choice(m.leaves()); R=m.on(c); P=Plain(m); A=m.asides(R,c)
         S('events',sum(e is not None for e in m.E)); S('evidence',sum(e is not None and e.kind=='evidence' for e in m.E)); S('lies',len(W.lies))
         same=lambda ch_: m.twin(ch_) is ch_                                     # the text's second reading has no bare line:
         if not same(c):                                                         # where it differs, the inert world checks bare
             ost={}; obad=[]; ORACLE.compare(m,R,c,contexts,M,ost,obad,w,False); S('random worlds whose line differs bare, against the inert world')
             for x in obad: bad('bare is not the world with rulings inert: '+x[1],w)
+        if same(c): statuses(m,P,R,c,S,bad,w)                                   # 0 every status, read again off the text
         for X_ in c.pins:                                                       # 0 every block's bare status, read again off the text
             for b_ in m.chain(R,X_,c)[0][1:]:
                 if same(c) and m.bstatus(R,X_,b_,c)!=P.bst(R,X_,b_,c): bad('a bare status differs from the text',w)

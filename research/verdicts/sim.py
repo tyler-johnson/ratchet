@@ -56,7 +56,7 @@ def scenarios(M=Model):
     J4={'s%d'%i:EVERY for i in range(4)}
     VET=('all',C1,('none','veto',ALL,()))
     for k,v in JS0.scenarios(M):                                            # bare, below too: judging's scenarios on this model
-        if k[:4] in ('A180','A181','A182','A183','A184','A290'): ok(k,v)
+        if k[:4] in ('A180','A181','A182','A183','A184','A290','A620','A621','A622','A623','A624','A625','A626'): ok(k,v)
     # A106: one orderer, s0, leaves out s3's veto. t=2: its own verdict and one other's aren't enough; two judges who
     # signed before the veto are; a judge who signed after it brings the veto in
     def omit(X,used):
@@ -405,7 +405,7 @@ def scenarios(M=Model):
     # Q31: re-judged where the block before isn't on the chain, the report is unmatched
     J3={'s0':EVERY,'s1':EVERY,'s2':EVERY}
     b=Bk(genesis(J3,{'charter':C1,'main':cert(1,C1)})); k=b.put(s1,'share',dict(acts=EVERY,may=False,max=None,at=None))
-    c=b.charter(s2,[('rule/main',('rule',cert(1,C1)),('rule',C1))],s2); a=b.land(k,None,change=[('x',None,1)],X='main',seen=[k])
+    c=b.charter(s2,[('memo',None,('memo',1))],s2); a=b.land(k,None,change=[('x',None,1)],X='main',seen=[k])   # a change of any entry (P250); a rule loosened here no longer helps p (P251)
     p=b.propose(s1,[('a',None,1)],seen=[a]); b.put(s1,'ruling',dict(target=p,say='approve'),[a,p]); v=b.verdict(s1,p,seen=[a,p]); l=b.land(s0,p,seen=[k,a,p,v])
     sn=blind(b,[l]); rev=b.put(s1,'unshare',dict(of=k,honor={}),sn); sn=blind(b,[l])
     q=b.propose(s2,[('note',None,('note',1))],X='charter',seen=sn); ap=b.put(s2,'ruling',dict(target=q,say='approve'),seen=sn+[q]); c2=b.land(s2,q,X='charter',seen=sn+[q,ap])
@@ -979,6 +979,15 @@ def scenarios(M=Model):
     b.evidence(s2,TT,'pass',p,[]); revoke(b,kk); m=b.m; J=m.judge(p,b.R(),None,None,None)
     ok('A297 a true verdict, then an honest change to a rule with no certified term, on an unknown bare line: the line is unknown, so the gate stands open and it brings its marks: closed, unknown bare, the share\'s set-aside named through it',
        None not in (w,x,v,c3) and m.twin(b.ch()) is UNKLINE and m.true(v) and not J['open'] and J['bare'] is UNK and J['mark']=={w,x} and clean(b))
+    # A297's world with p made after the change to met (P251): under A297 as it was, certified(1, met) stays on p's span,
+    # so that rule opens the gate. Here no rule on p's span with rulings has a certified term, and the unknown bare line
+    # alone opens it
+    b=Book(JS0.genesis(J4,{'charter':RC,'main':cert(1,('met',))},[TT,RV]),JS0.recorded(M)); kk=share(b); w=unknown_line(b)
+    q3=b.propose(s1,[('rule/main',b.ch().state['rule/main'],('rule',('met',)))],X='charter'); b.say(s1,q3,'approve'); b.evidence(s3,RV,'pass',q3,[(None,'rule/main','rule/main\0','full')]); c3=b.land(s0,q3,X='charter')
+    p=b.propose(s1,[('a',None,1)]); b.evidence(s1,TT,'pass',p,[]); f=b.evidence(s2,TT,'fail',p,[]); x=b.say(kk,f,'set-aside'); v=b.verdict(s3,p)
+    b.evidence(s2,TT,'pass',p,[]); revoke(b,kk); m=b.m; J=m.judge(p,b.R(),None,None,None)
+    ok('A297 the same, p made after the change, so no rule on its span has a certified term with rulings: the unknown bare line alone keeps the gate open, closed, unknown bare, the share\'s set-aside named through the verdict',
+       None not in (w,x,v,c3) and m.twin(b.ch()) is UNKLINE and m.true(v) and not J['open'] and J['bare'] is UNK and J['mark']=={w,x} and clean(b))
     SO=ob('main','b','c',kinds=('review',),standing=True); O4=ob('main','',None,kinds=('test',),q='q4'); O3=ob('main','',None,kinds=('test',),q='own'); INNER=('all',C1,('met',))
     b=Book(JS0.genesis(J4,{'charter':RC,'main':('all',C1,('met',),('by','s3','approve'))},[RV]),JS0.recorded(M)); r0=model.rdig(b.ch(),'main'); kk=share(b)
     cb,w=viaw(b,[('rule/main',b.ch().state['rule/main'],('rule',cert(1,INNER)))])
@@ -1162,9 +1171,13 @@ def scenarios(M=Model):
     m=b.m; R=b.R(); J=m.judge(p,R,None,None,None)
     def left_out(ks):
         W=JS0.ORACLE.worlds(m,M,muted=set(ks)); return None if W is None else {w.judge(p,R,w.line(R))['open'] for w in W}
-    ok('A311 two rulings that matter only together, a line ruling and a waiver in the own reach of a verdict only the rule between reads: open, closed bare, marked by the two line rulings; the waiver, which alone changes nothing, named nowhere, though left out with the second line ruling it closes the decision (P156)',
-       None not in (c1,a1,bw,v,k2,c2,a2) and m.true(v) and J['open'] and J['bare'] is False and J['mark']=={a1,a2}
-       and left_out([bw])=={True} and left_out([a2])=={True} and left_out([a2,bw])=={False} and clean(b))
+    # Draft 25 (P251): p was made under R1, so R1 stays on its span after a2 lands met, and v, signed before a2, counts for
+    # nothing after it: closed with rulings as bare, unmarked. Left out alone, a2 opens it again (A220: rulings that cancel
+    # in a decision the same both ways go unmarked); the waiver alone still changes nothing. The rule between is now one
+    # the line with rulings holds, so this world no longer shows P156's pair (O60)
+    ok('A311 a line ruling lands a rule with a certified term, and a second one replaces it after a verdict: the first stays on the proposal\'s span, the verdict counts for nothing past the second, closed with rulings as bare and unmarked; the waiver in the verdict\'s own reach changes nothing alone (P156, P251)',
+       None not in (c1,a1,bw,v,k2,c2,a2) and m.true(v) and J['open'] is False and J['bare'] is False and not J['mark']
+       and left_out([bw])=={False} and left_out([a2])=={True} and left_out([a2,bw])=={False} and clean(b))
     # A312 (the port's C16, C19 and C22): p landed bare only, at a report valid only bare, which has no stored closure.
     # Main rule all[certified(1, met), met]; a pass meets T; a share's waiver x of T for p, which changes nothing; a judge
     # signs open, true; the share revoked. A waiver lands the removal of seat s4; s4 then reports p's block, invalid with
@@ -1180,9 +1193,9 @@ def scenarios(M=Model):
             q=b.propose(s1,[('rule/main',('rule',MAINR),('rule',('met',)))],X='charter'); b.say(s1,q,'approve')
             b.evidence(s3,RV,'pass',q,[(None,'rule/main','rule/main\0','full')]); ch=b.land(s0,q,X='charter')
         m=b.m; R=b.R(); c=b.ch(); J=m.judge(p,R,c,None,None); D_=m.judge(p,R,c,None,None,True)
-        ok('A312 a proposal landed bare only, by a report valid only bare, a share\'s waiver that changes nothing in a verdict\'s own reach%s: open, closed bare, its judgment naming the waiver through its bare landing\'s closure, and its judged decision only the seat\'s removal'%(', then an honest change to met' if after else ''),
-           None not in (k1,x,v,crm,wr,ev,ch) and m.true(v) and ev not in m.valid and J['open'] and J['bare'] is False and J['mark']=={x,wr}
-           and D_['open'] and D_['bare'] is False and D_['mark']=={wr} and J.get('landed')==(None,ev)==D_.get('landed') and clean(b))
+        ok('A312 a proposal landed bare only, by a report valid only bare, a share\'s waiver that changes nothing in a verdict\'s own reach%s, and its judged decision naming only the seat\'s removal'%(', then an honest change to met: closed both ways and unmarked, the certified rule still on its span (P251)' if after else ': open, closed bare, its judgment naming the waiver through its bare landing\'s closure'),
+           None not in (k1,x,v,crm,wr,ev,ch) and m.true(v) and ev not in m.valid and (J['open'] and J['bare'] is False and J['mark']=={x,wr} if not after else J['open'] is False and J['bare'] is False and not J['mark'])
+           and D_['open'] and D_['bare'] is False and D_['mark']=={wr} and J.get('landed')==(None,ev)==D_.get('landed') and clean(b))   # after: MAINR stays on p's span, and v counts for nothing past the change (P251)
     # A313 (the port's C17, round 13's nest14 fork): a rival branch of the charter line. p with its own waiver z; an
     # honest charter change, a review pass beside one set aside (w, an own ruling that changes nothing), in force bare;
     # a fifth seat's checkpoint on genesis, seeing nothing of that block; then a checkpoint on it, not seeing the rival.
@@ -1236,6 +1249,34 @@ def scenarios(M=Model):
     ok('A314 a first report naming another commons\' proposal, which judged there would be open and marked by a waiver: unmatched, not uncertified, bare too, with no judgment and no marks, and the proposal carried out by nothing',cross(False))
     ok('A314 the same report leaving out a charter block that makes the rule certified, at its pin: judged nowhere again, still no marks',cross(True))
     ok('A314 under a version a kernel lacks: never held, its block unmatched both ways',cross(False,True))
+    # ---- draft 25: a tightened rule binds like an oblige/ entry (P250, P251)
+    # A630: a report that left out a change of kernel version, under a rule with no certified term: judged again at the
+    # pin under the new version, matched; a kernel that implements only version 1 holds the block there
+    log=[]
+    class Rec4(M):
+        def admit(s_,e): log.append(e); return super().admit(e)
+    b=Book(genesis(J4,{'charter':C1,'main':C1}),Rec4); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); keep=b.all()
+    kc=b.charter(s3,[('kernel',None,('kernel',2))],s3); l=b.land(s0,p,seen=keep); pre=b.status(l); pin=b.land(s2,None,change=[],X='charter')
+    k1=M(b.m.gen,[],{1}); idx=[k1.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
+    ok('A630 a report that left out a change of kernel version, no certified term: judged again under the new version, matched; held by a kernel lacking it',
+       None not in (kc,l,pin) and pre=='matched' and b.status(l)=='matched' and len(b.m.pin_judgments(b.m.reports(b.m.valid[l][0],1,b.R(),'main',b.ch()),'main',1,b.ch()))==1
+       and k1.status(Rk,'main',k1.valid[idx[l]][0],k1.line(Rk))=='held')
+    # A631: a proposal made under a certified rule, landed after a change to an uncertified one: the certified rule stays
+    # on its span, so judges sign again after the change; a verdict signed before it counts for nothing
+    for fresh in (False,True):
+        b=Book(genesis(J4,{'charter':C1,'main':cert(1,C1)})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); v=b.verdict(s2,p)
+        c=b.charter(s3,[('rule/main',('rule',cert(1,C1)),('rule',C1))],s3); v2=b.verdict(s3,p) if fresh else 0; l=b.land(s0,p)
+        ok('A631 a proposal made under certified(1, count 1), landed after main\'s rule became count 1, %s: %s'%('with a verdict signed after the change' if fresh else 'with only a verdict signed before it','matched' if fresh else 'unmatched'),
+           None not in (v,c,v2,l) and b.status(l)==('matched' if fresh else 'unmatched'))
+    # A632: verdict marks when only an earlier rule on the span has a certified term: p made under
+    # all[certified(1, met), met]; an honest change to met; a share's waiver of T for p, a judge signs open, the share
+    # revoked, a pass meets T. Open, closed bare, the waiver named through the verdict
+    T13=ob('main','',None,kinds=('test',)); R1=('all',cert(1,('met',)),('met',))
+    b=Book(JS0.genesis(J4,{'charter':C1,'main':R1},[T13]),JS0.recorded(M)); kk=share(b); p=b.propose(s1,[('b',None,1)])
+    c=b.charter(s3,[('rule/main',('rule',R1),('rule',('met',)))],s3); bw=b.say(kk,p,'waive',ob=oid(T13)); v=b.verdict(s3,p); revoke(b,kk); k2=b.evidence(s1,T13,'pass',p,[])
+    m=b.m; J=m.judge(p,b.R(),None,None,None)
+    ok('A632 a certified term only on an earlier rule of the span still reads verdicts: open, closed bare, a revoked share\'s waiver in the verdict\'s own reach named',
+       None not in (c,bw,v,k2) and m.true(v) and J['open'] and J['bare'] is False and bw in J['mark'] and clean(b))
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):
@@ -1285,8 +1326,8 @@ class Plain(JS.Plain):
                     out|=s.reads(p,R,ch,None)
                 else:
                     out|=s.reads(p,R,ch,below)
-                    rule=ch.state.get('rule/'+s.m.E[p].body['commons'])
-                    if not strip and rule is not None: out|=s.vmarks(p,R,ch,below,j,rule[1])
+                    rules=s.span_rules(p,ch) or ()                                    # every rule on the span (P251)
+                    if not strip and rules: out|=s.vmarks(p,R,ch,below,j,('all',)+tuple(x[1] for x in rules))
             finally: s.only=keep
             s.cl[key]=out
         return s.cl[key]
@@ -1323,14 +1364,13 @@ class Plain(JS.Plain):
         try: return s.judge(p,r,m.line(r),h,j)[1]
         finally: s.only=keep
     def bst(s,R,X,b,ch):
-        """The bare status: the first reports' own judgments read here, the pin's re-judgments as the model makes them,
-        each by its bare result."""
-        m=s.m; h=len(m.back(b))-1; evs=m.reports(b,h,R,X,ch); js=m.pin_judgments(evs,X,h,ch)
-        sunk=any(J is None or J!='held' and not J['bare'] for _,J in js); held=any(J=='held' for _,J in js)
+        """The bare status: judging's (the first reports' own judgments read here, the pin's re-judgments as the model
+        makes them, each by its bare result), and held where a report can't be judged in its own reach."""
+        m=s.m; h=len(m.back(b))-1; evs=m.reports(b,h,R,X,ch)
         if m.unknown and any(k in m.unknown for k in evs):
+            js=m.pin_judgments(evs,X,h,ch); sunk=any(J is None or J!='held' and not J['bare'] for _,J in js)
             return 'unmatched' if sunk or any(not m.valid[k][2] or not s.bare_ok(k,X,h) for k in evs if k not in m.unknown) else 'held'
-        st=super().bst(R,X,b,ch)
-        return st if st!='matched' else 'unmatched' if sunk else 'held' if held else st
+        return super().bst(R,X,b,ch)
     def changed(s,ch):
         """The last charter block on the line whose change set an entry, read off the events."""
         for c in s.m.path(ch)[::-1]:
@@ -1359,7 +1399,7 @@ class Plain(JS.Plain):
                     o,b,mk=s.judge(p,R,ch,None,j,strip,True)
                     none=(False,b,(mk|s.closure(*L,strip,False)|s.closure(p,R,ch,None,j,strip,True)) if b else set())
                 s.jm[key]=none; return none
-        rule=ch.state.get('rule/'+X); V=s.version(p,R,ch,below)
+        rules=s.span_rules(p,ch); V=s.version(p,R,ch,below)
         if V is None: s.jm[key]=none; return none
         A=s.asides(R,ch); st={}; own={}; allown={}; obs=s.obligations(p,R,ch,below); obb=s.obligations(p,R,ch,below,True)
         for i in set(obs)|set(obb):
@@ -1369,8 +1409,9 @@ class Plain(JS.Plain):
             allown[i]=ws|{x for t,xs in A.items() if m.E[t].kind=='evidence' and m.E[t].body['ob']==i and s.reaches(t,d,p,R,V) for x in xs}   # P154
             if i in obs and i not in obb and st[i][0]!=s.state(d,p,R,ch,V,set(),False)[0]: own[i]=allown[i]
             s.jo[key]=s.jo.get(key,set())|allown[i]                              # every own ruling, either way (P145)
-        if rule is None or m.level(p,R,ch)<2: s.jm[key]=none; return none
+        if rules is None or m.level(p,R,ch)<2: s.jm[key]=none; return none
         dr,db=s.done(p,X,R,ch,below,False),s.done(p,X,R,ch,below,True)
+        rule=(None,('all',)+tuple(x[1] for x in rules))                        # every rule on the span (P251)
         r=strip2(rule[1]) if strip else rule[1]
         s.ctx.append((below,j)); o=not dr and s.holds(r,p,R,ch,st,True); b=not db and s.holds(r,p,R,ch,st,False); s.ctx.pop()
         s.jsm[key]=s.smarks(p,R,ch,st,below,own,allown); s.jon[key]={x for t,xs in A.items() if m.E[t].kind=='ruling' and m.E[t].body['target']==p for x in xs}
@@ -1569,39 +1610,9 @@ def attack(W,c,stats,bad,w):
         P=Plain(m); P.only=frozenset(others); r_=m.reach[j]&~(1<<j); h=None if X=='charter' else body['height']
         if not P.judge(p,r_,m.line(r_),h,j)[0]: bad('a landing past a veto needed verdicts other than the colluders\'',w)
 def statuses(m,P,R,c,St,bad,w):
-    """Every block's status read again off the text: blocks' own, and at its first pin, each first report that left
-    out a charter block changing an entry, under a certified rule there or at the report, judged again as if its maker
-    had also cited the last of them."""
-    for X in c.pins:
-        for h,bid in enumerate(m.chain(R,X,c)[0][1:],1):
-            base=model.B.Model.status(m,R,X,bid,c); line=m.path(c); pin=next((x for x in line[1:] if X in x.pins and bid in m.back(x.pins[X])),None); out=False
-            if pin is not None:
-                for j in m.reports(bid,h,R,X,c):
-                    p=m.E[j].body['proposal']
-                    if p is None or m.E[p].kind!='proposal': continue
-                    cj=m.line(m.reach[j]&~(1<<j))
-                    left=[x for x in line[line.index(cj)+1:line.index(pin)] if not (x.reach>>j)&1]
-                    if not any(m.E[x.at].body['change'] for x in left) or not any('rule/'+X in x.state and model.has_cert(x.state['rule/'+X][1]) for x in [cj]+left): continue
-                    Rs=m.reach[j]&~(1<<j)
-                    for x in left:
-                        if m.E[x.at].body['change']: Rs|=x.reach
-                    St('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={}
-                    for Y in pin.pins:                                     # the chains the pin settles, read off the pins
-                        if Y not in lR.pins: continue
-                        cY=m.chain(Rs,Y,lR)[0]; stY=m.back(pin.pins[Y])
-                        if Y==X:
-                            if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
-                        elif cY[:len(stY)]!=stY:
-                            top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
-                    if not fz:
-                        if not P.judge(p,Rs,lR,h,j)[0]: out=True
-                    else:
-                        keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz; St('pinned reports judged on chains the pin settles')
-                        try:
-                            if not Plain(m).judge(p,Rs,lR,h,j)[0]: out=True
-                        finally: m.forced,m.memo=keepf,keep_
-            St('pinned blocks unmatched on being judged again',out)
-            if m.status(R,X,bid,c)!=('unmatched' if base=='matched' and out else base): bad('a status differs from the text',w)
+    """Every block's status read again off the text (judging's statuses, P250), each judgment with the report's maker
+    apart."""
+    JS.statuses(m,P,R,c,St,bad,w,lambda P_,p,Rs,lR,h,j: P_.judge(p,Rs,lR,h,j)[0])
 def race(M,r):
     """A world for what a pin sees: a charter change races a landing on a certified commons, and a later charter block
     pins it. After the comparison's generator: a proposal, approvals, verdicts and perhaps a veto; up to three charter

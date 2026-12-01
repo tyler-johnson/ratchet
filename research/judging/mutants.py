@@ -78,7 +78,7 @@ M=[
 # versions, decisions, kinds
 ("            M=s.manifest(c[below-1]) if len(c)>=below else None\n","            M=None\n","landings judged on their own base"),
 ("            if Y!=X: cur[Y]=s.manifest(s.chain(R,Y,ch)[0][-1])\n","            pass\n","other commons not current"),
-("if rule is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out","if rule is None: s.memo[key]=out; return out","dead proposals open"),
+("if rules is None or s.level(p,R,ch)!=2: s.memo[key]=out; return out","if rules is None: s.memo[key]=out; return out","dead proposals open"),
 ("        out['done']=s.done(p,X,R,ch,below); out['on']","        out['done']=False; out['on']","carried out twice"),
 ("for h,bid in enumerate(s.chain(R,X,ch)[0][1:below],1):","for h,bid in enumerate(s.chain(R,X,ch)[0][1:],1):","standing obligations from blocks above a landing"),
 ("and need(e) in g['acts']","","anything covered"),
@@ -221,7 +221,7 @@ M=[
 ("            c=s.chain(R,X,ch)[0] if X in ch.pins else []","            c=s.chain(R,X,ch)[0]","bare, a landing on a commons the bare charter lacks has a version"),
 # draft 17: a judgment's closure (P152), and own rulings only of evidence that reaches the proposal (P154)
 ("        if key not in M: M[key]=frozenset(s.every_mark(J)|s.read_cl(p,R,ch,below,here,x,kind,J))","        if key not in M: M[key]=frozenset(s.every_mark(J))","a judgment's closure is its own part alone"),
-("            r=s.reach[j]&~(1<<j); out|=s.closure(s.rjudge(p,r,s.line(r),h,j,kind))","            r=s.reach[j]&~(1<<j); out|=s.every_mark(s.rjudge(p,r,s.line(r),h,j,kind))","the blocks below read for their own part alone, one deep"),
+("        marks=lambda J: s.closure(J) if every else set(J['mark'])","        marks=lambda J: s.every_mark(J) if every else set(J['mark'])","the blocks below read for their own part alone, one deep"),
 ("                if p is not None and s.inforce(c) is not True: out|=s.closure(s.judge_at(s.ctx_of(p,c.at),()))","                if p is not None and s.inforce(c) is not True: out|=set(s.judge_at(s.ctx_of(p,c.at),())['mark'])","the line's marks of each charter block's decision mark alone"),
 ("        else: out|=s.verdict_marks(p,R,ch,below,x,kind)\n        out|=s.read_marks(p,R,ch,below,kind)","        else: out|=s.verdict_marks(p,R,ch,below,x,kind)","a closure without the blocks below it reads"),
 ("            if p is not None: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))","            if p is not None and s.inforce(ch) is not True: out|=s.closure(s.judge_at(s.ctx_of(p,ch.at),()))","the line's closure without charter blocks in force bare"),
@@ -232,9 +232,17 @@ M=[
 ("s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}\n        return","s.E[t].body['ob']==i for r in rs}\n        return","bare, own rulings put back of evidence anywhere"),
 ("s.E[t].body['ob']==i and s.touches(t,d,p,R,V) for r in rs}   # P154","s.E[t].body['ob']==i for r in rs}   # P154","with rulings, own rulings of evidence anywhere"),
 # draft 19: a report naming another commons' proposal is judged nowhere, so it adds no marks (verdicts section 6, A314)
-("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\n            r=s.reach[j]&~(1<<j); out|=set(","            if p is None or s.E[p].kind!='proposal': continue\n            r=s.reach[j]&~(1<<j); out|=set(","a report naming another commons' proposal marking its block"),
-("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\n            r=s.reach[j]&~(1<<j); out|=s.closure(","            if p is None or s.E[p].kind!='proposal': continue\n            r=s.reach[j]&~(1<<j); out|=s.closure(","a report naming another commons' proposal in its block's closure"),
+("            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue\n            r=s.reach[j]&~(1<<j); out|=marks(","            if p is None or s.E[p].kind!='proposal': continue\n            r=s.reach[j]&~(1<<j); out|=marks(","a report naming another commons' proposal marking its block, or in its closure"),
+# draft 20: a tightened rule binds like an oblige/ entry (P250, P251): every rule on the span, and the pin's re-judgment
+# whatever the rule, now judging's. Draft 19's two cross mutants are one, block_marks and full_marks being one function
+("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[-1:]]","only the rule in force where judged"),
+("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[:1]]","only the rule in force where the proposal was made"),
+("        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)\n","        lo=False\n","a pin judges nothing again (round 4's H2)"),
+("        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)","        c=OR(True if J is None else False for _,J in js)","a pin forgives what it knew"),
+("            if J not in (None,'held'): out|=marks(J)\n",'            pass\n',"a block's marks leave out its pin judgments"),
 ]
+# Draft 20 moved the pin's re-judgment here from the verdicts model; its mutants stay there, as mutants of this code
+# (verdicts/mutants.py jm and bm), where scenarios with certified rules and unknown bare lines catch them
 # Deleted for draft 17: draft 15's "a charter block's own rulings without set-asides of rulings on its proposal", whose
 # code went with line_rulings: a charter block's closure takes its own part from every_mark, whose "on" the mutant "the
 # blocks below without the set-asides of rulings on their proposals" removes, caught by A282 and A204's veto set-aside.

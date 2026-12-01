@@ -91,6 +91,19 @@ M=[
 ("and l==2 and ch.live.get(seat[2])==seat: yes","and l==2: yes","former seats' approvals count"),
 ("and l==2 and ch.live.get(seat[2])==seat: yes","and l>=1 and ch.live.get(seat[2])==seat: yes","closing approvals count"),
 ("yes.add(seat)","yes.add(e.under)","every share is a voice"),
+# draft 6: a report judged again at its block's first pin, under every rule on its proposal's span (P250, P251)
+("        h=len(s.back(b))-1; lo=s.left_out(s.reports(b,h,R,X,ch),X,h,ch)\n","        lo=False\n","a pin judges nothing again (round 4's H2)"),
+("            if v not in out: out.append(v)\n        return out","            if v not in out: out.append(v)\n        return out[-1:]","only the rule in force where judged"),
+("            if v is None: return None\n","            if v is None: continue\n","a rule removed on the span is passed over"),
+("        return len(yes)>=max(r[1] for r in rules)","        return len(yes)>=min(r[1] for r in rules)","the easiest rule on the span"),
+("        path=s.path(ch); return path[path.index(s.line(s.reach[p])):]","        path=s.path(ch); return path[-1:]","the span is where it is judged alone"),
+("if not (c.reach>>j)&1]\n            changed=","]\n            changed=","every charter block before the pin is left out"),
+("            changed=[c for c in left if s.cchange(c)]","            changed=left","a left-out checkpoint judges again"),
+("            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)","            Rs=(s.reach[j]&~(1<<j))|changed[0].reach; ch_=s.line(Rs)","synced with the first left-out change only"),
+("            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)","            Rs=pin.reach&~(1<<pin.at); ch_=s.line(Rs)","judged again over all the pin knew"),
+("        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)","        return next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>len(s.back(b))-1),None)","the first pin of the height on any branch judges again"),
+("            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,h,j,kind)","            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,None,j,kind)","judged again on the head, not as of the block before"),
+("        if any(J is None or J!='held' and not J['open'] for _,J in js): return True","        if js and all(J is None or J!='held' and not J['open'] for _,J in js): return True","one report judged again and matched shields the others"),
 ]
 # Two change nothing, and stay to say so. 'closes after seeing its own end': whatever reaches an event that saw a cut
 # saw it too, so nothing cites it. 'cites itself': an event under the cut grant can cite only if the cut honors it; an

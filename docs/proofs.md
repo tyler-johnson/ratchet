@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 15. Proposed as normative. Built: `crates/kernel`'s `proof` module is the prover and the checker, and
+Status: draft 16. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
 gives the model's outcome on every proof of the vectors (section 15). The model is `research/proofs/model.py`, on top
 of the verdicts model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
@@ -47,8 +47,12 @@ judging §9 (draft 18) and section 12 now say so (P156). Draft 14 changes no rul
 proposed to other documents, and section 13 now records them. One is a rule: verdicts §6 (draft 24) judges a first
 report naming another commons' proposal nowhere, which this model had taught its own copy alone, and the verdicts and
 judging models now do (A314, P158). Here, an event in a proof carries the type number 1, as formats §1 and the kernel
-have it (section 7), and an event whose `ledger` field isn't a digest isn't one, at step 3 (A315). Section 14 lists what
-broke, and section 15 what the model checked.
+have it (section 7), and an event whose `ledger` field isn't a digest isn't one, at step 3 (A315). Draft 16 follows
+blocks draft 6, judging draft 20 and verdicts draft 25 (P250, P251): a first pin judges again every first report that
+left out a change of an entry, whatever the rule (section 4), and a certificate is over the `certified` terms of every
+rule on the proposal's span (section 3). A proof needs nothing more for either: every charter block of a span, and every
+left-out block a pin syncs with, is on the line its reach holds (A640, A641). Section 14 lists what broke, and section
+15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
 (section 10, O29); the strength report (section 11); forks of a ledger.
@@ -171,8 +175,8 @@ A **judgment**, wherever an answer has one: open, open bare, its mark (judging �
 own ruling of each of its states and the closure of everything it reads, the blocks below it reads, the judged decision
 in its own reach of each verdict its rule reads and every charter block on its line, at every depth), each obligation on the proposal either way with its state, bare state and
 mark, a state being none where the obligation doesn't bind that way, on a line known bare (judging §4), and its
-certificate: every current verdict of every `certified` term in the rule, the rule with rulings for the list with
-rulings and the bare rule for the bare one (P153), wherever the term sits, inside a `changes` that doesn't apply too, as two lists, with rulings and bare (verdicts §5), each the union over
+certificate: every current verdict of every `certified` term in every rule on the proposal's span, the rules with
+rulings for the list with rulings and those on the bare span for the bare one (P153, P251), wherever the term sits, inside a `changes` that doesn't apply too, as two lists, with rulings and bare (verdicts §5), each the union over
 the terms in rising order. Every term counts toward the certificate whether or not evaluating the rule reaches it, so it
 doesn't depend on the order terms are read. The maker apart is, for a report's own judgment and its re-judgment at the
 pin, the report's maker; for a landed decision, the landing's; for an act, the actor; and for a decision where it
@@ -261,8 +265,8 @@ The candidates for what a proof can claim, and where each went:
 Blocks §5 and verdicts §6 settle a block at its pin. Its first reports are fixed at the first charter block on the line
 that pins its commons at its height or above, on any branch, and are those in that block's reach. Its first pin, if it is
 on the chain that pin settles, judges again each first report naming a proposal of that commons that left out a charter
-block changing an entry, where a `certified` term is in the rule in force at the report or at any block it left out
-(verdicts §6). Neither changes later. So:
+block changing an entry, whatever the rule (blocks §5, verdicts §6; draft 15 read "where a `certified` term is in the
+rule in force at the report or at any block it left out", the gate P250 removed). Neither changes later. So:
 
 > A status is **final** in a reach when a charter block on the reach's line pins the block's commons at the block's
 > height or above. Then its whole answer, the status, bare status, place on the chain, first reports with their
@@ -1052,7 +1056,12 @@ don't reach, or reach without changing a figure here. Draft 13's, on the same ma
 four counts of mutated proofs, each moved by one or two, where a mark the closure adds or P154 drops changed what a
 mutated question or a smaller reach answers. Draft 14's, on the same machine, came out as draft 13's in every figure: it
 changes no rule. Draft 15's, on the same machine, came out as draft 14's in every figure but its scenarios': its one
-rule is verdicts', and changes nothing in these worlds, and no mutation here changes an event's ledger field.
+rule is verdicts', and changes nothing in these worlds, and no mutation here changes an event's ledger field. Draft
+16's runs, `sim.py 100 1` and `mutants.py 100` on one machine before and after its change, are not yet in the table
+below: all 107 scenarios hold (105 before, A640 and A641 new), nothing fails, and every figure of the 291 worlds comes
+out as before but four: statuses judged again at a pin 54 (51), statuses with marks 164 (163), and provisional
+landings 50 (51), 20 of them changed on the whole line (21). Mutants: 90 of 90 caught (89 of 89), the new one, a
+certificate over the rule in force alone, by A641.
 
 | Test | Result |
 | --- | --- |

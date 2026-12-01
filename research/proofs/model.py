@@ -237,12 +237,12 @@ class Model(V.Model):
         if s.BARE or stripped: return out
         key=('pcert',p,R,ch.at,below,orderer,here)                                    # in the context it is judged in
         if key not in s.memo:
-            rule=ch.state.get('rule/'+s.E[p].body['commons']); a=set(); b=set(); t_=s.twin(ch)
-            if rule is not None and s.can_judge(ch):
-                for t in cterms(rule[1]): a|=s.judges(t,p,R,ch,below,orderer)[2]
-            rb=None if t_ is UNKLINE else t_.state.get('rule/'+s.E[p].body['commons'])   # bare, the rule of the bare line
-            if rb is not None and s.can_judge(t_):
-                for t in cterms(rb[1]):
+            rules=s.rules(p,ch) or (); a=set(); b=set(); t_=s.twin(ch)            # every rule on the span (P251)
+            if s.can_judge(ch):
+                for t in [t for r_ in rules for t in cterms(r_[1])]: a|=s.judges(t,p,R,ch,below,orderer)[2]
+            rbs=None if t_ is UNKLINE else s.bare_call(s.rules,p,t_) or ()               # bare, the rules of the bare line's span
+            if rbs is not None and s.can_judge(t_):
+                for t in [t for r_ in rbs for t in cterms(r_[1])]:
                     x=s.bare_certified(t,p,R,ch,below,orderer)
                     if x is UNK: b=None; break                                          # any verdict whose currency bare is UNK (P146)
                     b|=x
