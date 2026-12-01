@@ -23,6 +23,7 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 | `review queue [--json]` | What each open line of work waits on: `implement`, `review` (with the round's size), `respond`, `evidence`, `decide`, `land` |
 | Hook `status-changed` | Binds a new proposal to each blocking finding still open on the one before it, when the signer may |
 | Query `repros` | For `{ proposal }`, with `[review] repro = true`: what `finding repro` would run there, each finding's obligation, the revision it was found on and the command; `ratchet-github` runs two jobs for each |
+| Query `findings` | For `{ proposal }`: every finding on its line of work, with its state on the line's latest proposal, and the line's rounds; `ratchet-github`'s brief is rendered from it |
 
 **A line of work** is the proposals made under one share, or else by one author from one branch. A finding's
 obligation asks, by digest, the finding's own id, so every proposal of the line it binds gets the same definition,

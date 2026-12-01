@@ -125,7 +125,7 @@ fn describe() -> Json {
             "evidence".into(),
             "share".into(),
         ],
-        queries: vec!["queue".into(), "repros".into()],
+        queries: vec!["queue".into(), "repros".into(), "findings".into()],
     })
 }
 
@@ -154,6 +154,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
         "query" if p.field("method") == Some("repros") => query_repros(p),
+        "query" if p.field("method") == Some("findings") => query_findings(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"
@@ -617,6 +618,49 @@ fn query_repros(p: &mut Plugin) -> Result<Json> {
     }
     let top = proposal(p, &given)?;
     Ok(json!({ "repros": repros_of(p, &top)? }))
+}
+
+/// The query `findings`, for `{ "proposal": <id> }`: every finding on its line of work, each with its
+/// state on the line's latest proposal, and the line's rounds, for a service to show, as
+/// `ratchet-github`'s brief does. Null for a proposal that isn't here.
+fn query_findings(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(Json::Null);
+    }
+    let Ok(top) = proposal(p, &given) else {
+        return Ok(Json::Null);
+    };
+    let line = line_of(p, &top)?;
+    let latest = line.last().cloned().unwrap_or_else(|| top.clone());
+    let mut out = Vec::new();
+    for f in findings_of(p, &line)? {
+        let state = finding_state(p, &latest, &f)?;
+        out.push(json!({
+            "name": s(&f, "/body/name"), "found_on": s(&f, "/body/proposal"),
+            "severity": s(&f, "/body/severity"), "verdict": s(&f, "/body/verdict"),
+            "blocking": blocking(&f), "state": state, "summary": s(&f, "/body/summary"),
+            "path": s(&f, "/body/path"), "lines": s(&f, "/body/lines"),
+            "category": s(&f, "/body/category"), "reviewer": s(&f, "/body/reviewer"),
+            "clears": clears(&f), "by": s(&f, "/seat"), "event": s(&f, "/id"),
+        }));
+    }
+    let rounds: Vec<Json> = queue::rounds_of(p, &line)?
+        .iter()
+        .map(|r| {
+            let mut body = r.get("body").cloned().unwrap_or(Json::Null);
+            if let Some(o) = body.as_object_mut() {
+                o.insert("by".into(), json!(s(r, "/seat")));
+            }
+            body
+        })
+        .collect();
+    Ok(json!({ "latest": s(&latest, "/id"), "findings": out, "rounds": rounds }))
 }
 
 /// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`
