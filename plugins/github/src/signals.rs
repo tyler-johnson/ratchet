@@ -7,7 +7,7 @@
 //!
 //! | Source | Counts |
 //! | --- | --- |
-//! | `ci` | A check run or commit status on the head that failed, was cancelled or timed out, completed since the watermark. An `advisory` check counts only at `failure`; an `ignore`d one never |
+//! | `ci` | A check run or commit status on the head that failed, was cancelled or timed out, completed since the watermark. An `advisory` check counts only at `failure`; an `ignore`d one never. One that fails on the base's current head too is pre-existing: said, kept for the brief, and no round (`base`: `passed-or-missing`, the default, counts it unless the base fails it; `passed` only when the base passed it; `off` reads no base) |
 //! | `conflict` | The pull request can't merge into its base, at a base sha no earlier signal named: once per move of the base |
 //! | `comments` | A comment or review since the watermark by someone other than the agent's own logins (`agent_logins`), no bot, and not marked as bot output (`bot_markers`). A review with its line comments is one item (`per_review`); a comment that only asks (a `questions` marker, or the `classify` command saying `question`) is a `reply` item; one made only of suggested edits a `mechanical` one (`suggestions`) |
 //! | `threads` | An inline thread whose first comment carries a blocking marker and that nobody on the author's side answered |
@@ -164,6 +164,68 @@ struct Ci {
     advisory: Vec<String>,
     ignore: Vec<String>,
     settle: i64,
+    base: BaseRule,
+}
+
+/// `[github.signals.ci] base`: when a failed check on the head counts, against the same check on the
+/// base's current head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BaseRule {
+    /// `"passed-or-missing"`, the default: it counts unless the base fails it too.
+    PassedOrMissing,
+    /// `"passed"`: it counts only when the base passed it.
+    Passed,
+    /// `"off"`: the base isn't read; every failure counts.
+    Off,
+}
+
+impl BaseRule {
+    fn read(t: &Json) -> Result<BaseRule> {
+        match t.get("base").and_then(Json::as_str) {
+            None | Some("passed-or-missing") => Ok(BaseRule::PassedOrMissing),
+            Some("passed") => Ok(BaseRule::Passed),
+            Some("off") => Ok(BaseRule::Off),
+            Some(other) => Err(Error::new(format!(
+                "[github.signals.ci] base is `passed-or-missing`, `passed` or `off`, not `{other}`"
+            ))),
+        }
+    }
+}
+
+/// What the base's current head says of a check the head failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnBase {
+    Passed,
+    Failed,
+    Missing,
+}
+
+/// The latest finished result of a check of that name on the base, by the same rule as the head's.
+fn on_base(base: Option<&[Check]>, name: &str, advisory: bool) -> OnBase {
+    let Some(base) = base else {
+        return OnBase::Missing;
+    };
+    match base
+        .iter()
+        .filter(|c| c.name == name && c.done)
+        .max_by_key(|c| c.at)
+    {
+        None => OnBase::Missing,
+        Some(c) if failed(&c.conclusion, advisory) => OnBase::Failed,
+        Some(_) => OnBase::Passed,
+    }
+}
+
+/// Whether a conclusion is a failure that counts: an advisory check's only at `failure`.
+fn failed(conclusion: &str, advisory: bool) -> bool {
+    if advisory {
+        conclusion == "failure"
+    } else {
+        matches!(
+            conclusion,
+            "failure" | "cancelled" | "timed_out" | "startup_failure"
+        )
+    }
 }
 
 struct Threads {
@@ -303,6 +365,7 @@ impl Settings {
                     advisory: strings(t.get("advisory")),
                     ignore: strings(t.get("ignore")),
                     settle: minutes(t.get("settle"), 30),
+                    base: BaseRule::read(t)?,
                 })
             })
             .transpose()?;
@@ -581,6 +644,10 @@ fn observe(
     let mut items: Vec<Item> = Vec::new();
     let mut running = 0usize;
     let mut first_failure = i64::MAX;
+    // Failed checks that fail on the base's current head too: not the change's, so no round.
+    let mut pre_existing: Vec<String> = Vec::new();
+    // The base's checks, read once, the first time a failure needs them; None when unreadable.
+    let mut base_checks: Option<Option<Vec<Check>>> = None;
     if let Some(ci) = &cfg.ci {
         for c in checks(gh, &head)? {
             // Ratchet's own statuses (`ratchet`, `ratchet/approvals`) mirror the ledger: never signals.
@@ -595,14 +662,22 @@ fn observe(
                 running += 1;
                 continue;
             }
-            let counts = if ci.advisory.contains(&c.name) {
-                c.conclusion == "failure"
-            } else {
-                matches!(
-                    c.conclusion.as_str(),
-                    "failure" | "cancelled" | "timed_out" | "startup_failure"
-                )
-            };
+            let advisory = ci.advisory.contains(&c.name);
+            let mut counts = failed(&c.conclusion, advisory);
+            if counts && c.at > mark.read_to && ci.base != BaseRule::Off && base != head {
+                let read = base_checks.get_or_insert_with(|| checks(gh, &base).ok());
+                match (on_base(read.as_deref(), &c.name, advisory), ci.base) {
+                    (OnBase::Failed, _) => {
+                        counts = false;
+                        pre_existing.push(clean(&c.name));
+                    }
+                    (OnBase::Missing, BaseRule::Passed) => {
+                        counts = false;
+                        pre_existing.push(format!("{} (no result on the base)", clean(&c.name)));
+                    }
+                    _ => {}
+                }
+            }
             if counts && c.at > mark.read_to {
                 first_failure = first_failure.min(c.at);
                 items.push(Item {
@@ -739,6 +814,26 @@ fn observe(
         if !mark.seen.contains(&i.text) && !new.iter().any(|x| x.text == i.text) {
             new.push(i);
         }
+    }
+    // What fails on the base too is shown, as pre-existing, and starts nothing: kept in this clone for
+    // the brief, and said.
+    if cfg.ci.is_some() {
+        let kept = if pre_existing.is_empty() {
+            Json::Null
+        } else {
+            json!({ "head": head, "base": base, "checks": pre_existing })
+        };
+        p.ask(
+            "kv-set",
+            json!({ "key": format!("ci-preexisting:{reference}"), "value": kept }),
+        )?;
+    }
+    if !pre_existing.is_empty() {
+        p.say(format!(
+            "#{n}: pre-existing, failing on the base {} too: {}; no round for it",
+            short(&base),
+            pre_existing.join(", ")
+        ))?;
     }
     if new.is_empty() {
         return Ok(Found::Nothing(format!(
@@ -884,6 +979,43 @@ mod tests {
         );
         assert_eq!(parse_time("2026-12-01T23:59:59+02:00"), None);
         assert_eq!(parse_time("yesterday"), None);
+    }
+
+    #[test]
+    fn a_check_failing_on_the_base_too_is_pre_existing() {
+        let c = |name: &str, conclusion: &str, at: i64| Check {
+            name: name.into(),
+            done: true,
+            conclusion: conclusion.into(),
+            at,
+        };
+        let base = vec![
+            c("build", "failure", 1),
+            c("tests", "failure", 1),
+            c("tests", "success", 2),
+            c("lint", "neutral", 1),
+            Check {
+                name: "e2e".into(),
+                done: false,
+                conclusion: String::new(),
+                at: 0,
+            },
+        ];
+        let on = |name: &str| on_base(Some(&base), name, false);
+        assert_eq!(on("build"), OnBase::Failed);
+        assert_eq!(on("tests"), OnBase::Passed, "the latest result counts");
+        assert_eq!(on("lint"), OnBase::Passed);
+        assert_eq!(on("e2e"), OnBase::Missing, "still running is no result");
+        assert_eq!(on("docs"), OnBase::Missing);
+        assert_eq!(on_base(None, "build", false), OnBase::Missing);
+        // An advisory check fails only at `failure`, on the base as on the head.
+        let cancelled = vec![c("coverage", "cancelled", 1)];
+        assert_eq!(on_base(Some(&cancelled), "coverage", true), OnBase::Passed);
+        assert!(BaseRule::read(&json!({ "base": "sometimes" })).is_err());
+        assert_eq!(
+            BaseRule::read(&json!({})).unwrap(),
+            BaseRule::PassedOrMissing
+        );
     }
 
     #[test]

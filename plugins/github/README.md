@@ -77,12 +77,17 @@ each write it would make with its body, and makes none.
 | `github surface [--pr N]` | All of them, for one pull request or every open one into the commons' branch, in the order of `[github.surface] parts` |
 
 **The brief.** Above the fold: blocking findings, questions for the human, what to look hard at, what's worth a
-look, what's out of the ordinary. Collapsed: the intent and its checks, a risk map (the changed files by area, with
+look, what's out of the ordinary. Collapsed: what the author decided (each finding with its decision, `fix`,
+`defer` or `won't fix`, and the reason, folded so the human reviewer sees it without its being asked again), the
+intent and its checks, a risk map (the changed files by area, with
 lines changed and findings by severity), verified and unverified findings, low ones, cost per round where a round
 recorded one, and dropped (refuted) ones. Each finding goes to the first section, in order, whose `match` takes it,
 and one that no section takes goes to "Other findings". A `match` is a list of tables, any of which may take a
-finding, each requiring every one of `blocking`, `open` (not settled by the ledger), `severity`, `verdict`,
-`category` and `reviewer` it names. Findings reach the human sections by `category` (`question`, `look-hard`,
+finding, each requiring every one of `blocking`, `open` (not settled by the ledger), `decided` (the author decided
+it), `severity`, `verdict`, `category` and `reviewer` it names; the built-in sections above the fold take only
+undecided findings. A finding found on code unchanged since the line's first round is tagged as the first round's
+miss, and a failed check the signals pass found failing on the base too is named as pre-existing under the
+summary. Findings reach the human sections by `category` (`question`, `look-hard`,
 `worth-a-look`, `unusual`) or by severity, so a team's reviewers mark what they mean with `finding add --category`.
 
 ```toml
@@ -94,7 +99,7 @@ parts = ["inline", "brief", "threads", "labels", "contexts", "reviewers"]
 title = "Ratchet brief"
 marker = "ratchet:brief"
 above = ["blocking", "questions", "look-hard", "worth-a-look", "unusual"]
-collapsed = ["intent", "risk", "verified", "unverified", "low", "cost", "dropped"]
+collapsed = ["decided", "intent", "risk", "verified", "unverified", "low", "cost", "dropped"]
 risk_depth = 1                     # directories that make an area, where no reviewer areas are set
 # footer = "..."
 
@@ -206,6 +211,9 @@ bot_markers = ["<!-- ratchet:"]    # text that marks bot output; every comment r
 advisory = []                      # checks that count only at `failure`, never cancelled or timed out
 ignore = []                        # checks that never count; the `ratchet` status never does
 settle = 30                        # when failed CI is the only signal: minutes to wait for the head's other checks
+base = "passed-or-missing"         # a failure counts unless the same check fails on the base's current head too;
+                                   # "passed": only when the base passed it; "off": the base isn't read. A failure
+                                   # the base shares is pre-existing: said, kept for the brief, and no round
 
 [github.signals.conflict]          # can't merge into its base: once per base sha
 

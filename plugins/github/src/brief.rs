@@ -37,6 +37,12 @@ pub(crate) struct Finding {
     pub(crate) category: String,
     pub(crate) reviewer: String,
     pub(crate) clears: Vec<String>,
+    /// Where it was found against the line's earlier rounds: `first`, `delta`, `earlier`, `miss`,
+    /// `unplaced`, or empty when the reviewer didn't say.
+    pub(crate) found_where: String,
+    /// The author's decision on it (`fix`, `defer`, `wontfix`), and why; empty when undecided.
+    pub(crate) decision: String,
+    pub(crate) reason: String,
 }
 
 impl Finding {
@@ -54,7 +60,15 @@ impl Finding {
             category: s("category"),
             reviewer: s("reviewer"),
             clears: list(v, "clears").unwrap_or_default(),
+            found_where: s("where"),
+            decision: s("decision"),
+            reason: s("reason"),
         }
+    }
+
+    /// Whether the author decided it.
+    pub(crate) fn decided(&self) -> bool {
+        !self.decision.is_empty()
     }
 
     /// A blocking finding the ledger settled: its obligation met or waived, or not bound to the
@@ -86,6 +100,9 @@ pub(crate) struct Record {
     /// The latest proposal of the line, which findings' states are read on.
     pub(crate) latest: String,
     pub(crate) intent: Option<Intent>,
+    /// Checks that fail on the base's current head too, as the signals pass found them for this head:
+    /// shown, and no round started for them.
+    pub(crate) pre_existing: Vec<String>,
 }
 
 impl Record {
@@ -144,7 +161,23 @@ impl Record {
             rounds,
             latest,
             intent,
+            pre_existing: Vec::new(),
         })
+    }
+
+    /// The checks the signals pass found failing on the base too, kept in this clone, if it found them
+    /// for this head.
+    pub(crate) fn pre_existing(p: &mut Plugin, reference: &str, head: &str) -> Vec<String> {
+        let kept = p
+            .ask(
+                "kv-get",
+                json!({ "key": format!("ci-preexisting:{reference}") }),
+            )
+            .unwrap_or(Json::Null);
+        if kept.get("head").and_then(Json::as_str) != Some(head) {
+            return Vec::new();
+        }
+        list(&kept, "checks").unwrap_or_default()
     }
 
     pub(crate) fn has_proposal(&self) -> bool {
@@ -180,14 +213,15 @@ impl Record {
 struct Selector {
     blocking: Option<bool>,
     open: Option<bool>,
+    decided: Option<bool>,
     severity: Option<Vec<String>>,
     verdict: Option<Vec<String>>,
     category: Option<Vec<String>>,
     reviewer: Option<Vec<String>>,
 }
 
-const SELECTOR_KEYS: [&str; 6] = [
-    "blocking", "open", "severity", "verdict", "category", "reviewer",
+const SELECTOR_KEYS: [&str; 7] = [
+    "blocking", "open", "decided", "severity", "verdict", "category", "reviewer",
 ];
 
 impl Selector {
@@ -205,6 +239,7 @@ impl Selector {
         Ok(Selector {
             blocking: v.get("blocking").and_then(Json::as_bool),
             open: v.get("open").and_then(Json::as_bool),
+            decided: v.get("decided").and_then(Json::as_bool),
             severity: list(v, "severity"),
             verdict: list(v, "verdict"),
             category: list(v, "category"),
@@ -219,6 +254,7 @@ impl Selector {
         };
         self.blocking.is_none_or(|b| b == f.blocking)
             && self.open.is_none_or(|o| o == !f.settled())
+            && self.decided.is_none_or(|d| d == f.decided())
             && any(&self.severity, &f.severity)
             && any(&self.verdict, &f.verdict)
             && any(&self.category, &f.category)
@@ -253,7 +289,8 @@ const ABOVE: [&str; 5] = [
     "unusual",
 ];
 /// And collapsed below it.
-const COLLAPSED: [&str; 7] = [
+const COLLAPSED: [&str; 8] = [
+    "decided",
     "intent",
     "risk",
     "verified",
@@ -277,7 +314,12 @@ fn sel(pairs: &[(&str, Json)]) -> Selector {
 fn builtin(id: &str) -> Option<(&'static str, Kind, Option<&'static str>)> {
     let live = json!(["confirmed", "unverified"]);
     let above = |more: Vec<(&str, Json)>| {
-        let mut v = vec![("open", json!(true)), ("blocking", json!(false))];
+        // What the author decided is folded for the human reviewer, not put above the fold again.
+        let mut v = vec![
+            ("open", json!(true)),
+            ("blocking", json!(false)),
+            ("decided", json!(false)),
+        ];
         v.extend(more);
         sel(&v)
     };
@@ -331,6 +373,14 @@ fn builtin(id: &str) -> Option<(&'static str, Kind, Option<&'static str>)> {
             Kind::Findings(vec![above(vec![
                 ("category", json!(["unusual"])),
                 ("verdict", live.clone()),
+            ])]),
+            None,
+        ),
+        "decided" => (
+            "Decided by the author",
+            Kind::Findings(vec![sel(&[
+                ("blocking", json!(false)),
+                ("decided", json!(true)),
             ])]),
             None,
         ),
@@ -471,6 +521,9 @@ fn item(f: &Finding, placed: &Placements) -> String {
     if !f.category.is_empty() {
         tags.push(markdown_text(&f.category));
     }
+    if f.found_where == "miss" {
+        tags.push("missed by the first round".into());
+    }
     let tags = if tags.is_empty() {
         String::new()
     } else {
@@ -481,6 +534,18 @@ fn item(f: &Finding, placed: &Placements) -> String {
         location(f),
         markdown_text(&f.summary)
     );
+    if f.decided() {
+        let word = match f.decision.as_str() {
+            "fix" => "fix",
+            "defer" => "defer",
+            "wontfix" => "won't fix",
+            other => other,
+        };
+        s.push_str(&format!(" **Author: {}**", markdown_text(word)));
+        if !f.reason.is_empty() {
+            s.push_str(&format!(": {}", markdown_text(&f.reason)));
+        }
+    }
     if f.open_blocking() && !placed.has(&f.name) {
         s.push_str(" _(not on a line of this diff, so only here)_");
     }
@@ -848,6 +913,17 @@ pub(crate) fn render(
         rec.findings.len(),
         obligations.len()
     ));
+    if !rec.pre_existing.is_empty() {
+        out.push(String::new());
+        out.push(format!(
+            "Pre-existing: {} fail(s) on the base too, so no round was started for it.",
+            rec.pre_existing
+                .iter()
+                .map(|c| format!("`{}`", code(c)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     // Each finding goes to the first section, in order, that takes it.
     let all = sections(p)?;
     let mut placed_in: BTreeMap<String, Vec<&Finding>> = BTreeMap::new();
@@ -1137,6 +1213,27 @@ mod tests {
         assert_eq!(home(&q), "questions");
         q.category = "unusual".into();
         assert_eq!(home(&q), "unusual");
+    }
+
+    #[test]
+    fn what_the_author_decided_is_folded_with_its_decision() {
+        let mut d = f("F9", "high", "unverified", false, "not blocking");
+        assert_eq!(home(&d), "look-hard");
+        d.decision = "wontfix".into();
+        d.reason = "the old path is gone next release".into();
+        assert_eq!(home(&d), "decided", "decided, it leaves the fold");
+        let text = item(&d, &Placements::default());
+        assert!(
+            text.contains("**Author: won't fix**: the old path is gone next release"),
+            "{text}"
+        );
+        // A blocking finding is the ledger's to settle, decided or not.
+        let mut b = f("F8", "high", "confirmed", true, "unmet");
+        b.decision = "defer".into();
+        assert_eq!(home(&b), "blocking");
+        let mut miss = f("F7", "medium", "confirmed", false, "not blocking");
+        miss.found_where = "miss".into();
+        assert!(item(&miss, &Placements::default()).contains("missed by the first round"));
     }
 
     #[test]
