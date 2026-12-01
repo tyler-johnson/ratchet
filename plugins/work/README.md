@@ -12,6 +12,7 @@ items it is set up for and allowed to:
 | `review` | Anyone whose voice isn't the work's author's |
 | `respond` | Only the author's voice: the agent working under its grant, or the member |
 | `evidence` | Anyone; in practice CI |
+| `intake` | Anyone: an issue the plugin `[work] intake_from` (`linear`) offers by its `intake` query, so two machines never start one issue ([ratchet-linear](../linear/README.md#intake-from-a-groomed-issue-to-a-draft-a-member-freezes)) |
 
 To take one it signs a `work.claim`, publishes it, and reads the claims back. Every machine reads the same claims and
 picks the same holder: a claim that saw another live claim of the item defers to it, and of claims that didn't see
@@ -63,3 +64,6 @@ A claim counts only from a signer that may take its item, by the same rules, so 
 done; and one dated more than five minutes past the reader's clock doesn't count.
 
 Leases use each claim's own claimed time, which the kernel never reads: they coordinate effort and decide nothing.
+
+A plugin that takes work outside the queue claims it the same way through the library (`claim_item`, `standing`,
+`unfinished`, `end_claim`), as `ratchet linear intake` claims an issue by the key `intake <ISSUE>`.
