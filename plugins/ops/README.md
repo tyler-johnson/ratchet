@@ -98,6 +98,13 @@ Binaries are `RATCHET_MUX_TMUX`, `RATCHET_MUX_HERDR` and `RATCHET_MUX_REX`, as f
 `[ops.notify] tmux|herdr|rex`, else on the `PATH`. Text is one line, without control characters, at most 300
 characters.
 
+## On the board
+
+Its query `ui` answers one panel, `ops.controls`: whether this machine or the fleet is paused, with a button to
+pause or resume this machine, and each line taken by hand, with `Give back`. Where this plugin is installed the
+core's lines of work offer `Recheck`, `Take`, `Skip` and `Now` on each card, and `ratchet-session`'s holds offer
+`Release` (`ratchet hold release`) on held claims, failed items and gates.
+
 ## Tests
 
 `crates/cli/tests/ops.rs`, with stand-ins for the notifier, tmux, Herdr and Rex's terminal; `tests/describe.rs`
