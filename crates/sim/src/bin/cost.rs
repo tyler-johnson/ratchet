@@ -6,7 +6,8 @@
 //! the block. Every fortieth round the charter changes. Prints the time to admit everything, then to
 //! judge every proposal on the line, then to prove and check a decision at the last charter block, whole
 //! and as a delta against the charter block before (`docs/proofs.md` §8, §9); run it under
-//! `/usr/bin/time -l` for memory.
+//! `/usr/bin/time -l` for memory. Then each way of admitting with kept checks (formats §3), on that world and on
+//! a world of notes alone; `cost [events] [version] notes` measures only the notes.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,7 +22,9 @@ use kernel::cbor::{Map, Value, encode};
 use kernel::genesis::seat_id;
 use kernel::id::{ENTRY, OBLIGATION};
 use kernel::proof::{self, Checker, Outcome, Question};
-use kernel::{Digest, Genesis, Ledger, Manifest, Report, Root};
+use kernel::{
+    Digest, Event, Genesis, Ledger, Manifest, PublicKey, Record, Report, Root, Secret, Verified,
+};
 use sim::make::fields;
 use sim::{Draft, Signer, cap};
 use std::collections::BTreeMap;
@@ -116,6 +119,14 @@ fn main() {
     let genesis_bytes = sim::genesis_listing(&entries, vec![Value::Int(1), Value::Int(2)]);
     let genesis = Genesis::read(&genesis_bytes).unwrap();
     let gid = genesis.id;
+    if std::env::args().nth(3).as_deref() == Some("notes") {
+        kept(
+            "notes alone",
+            &genesis_bytes,
+            &notes(&genesis_bytes, target),
+        );
+        return;
+    }
     let mut w = World {
         ledger: Ledger::new(genesis),
         keys: BTreeMap::new(),
@@ -319,16 +330,130 @@ fn main() {
         Ledger::new(Genesis::read(&genesis_bytes).unwrap()),
     );
     drop(first);
-    let start = Instant::now();
-    let mut again = Ledger::new(Genesis::read(&genesis_bytes).unwrap());
-    for wire in &w.wires {
-        again.admit(wire).unwrap();
-    }
-    let replayed = start.elapsed();
+    let wires = std::mem::take(&mut w.wires);
+    let replayed = kept("the busy world", &genesis_bytes, &wires);
     println!(
         "version {version}: {} events, {} proposals, {chain} blocks landed ({matched} matched), {} charter blocks, {synced} judgments at pins in a synced set and {finals} with the blocks below as final: admitted in {admitted:.2?} as made, {replayed:.2?} replayed; judged every proposal ({states} obligation states, {open} open) in {judged:.2?}",
-        w.wires.len(),
+        wires.len(),
         proposals.len(),
         round / 40
     );
+    drop(wires);
+    let wires = notes(&genesis_bytes, target);
+    kept("notes alone", &genesis_bytes, &wires);
+}
+
+/// A world of notes alone, as a team's working ledger mostly is: `n` events from the eight seats of a
+/// genesis, each citing the last of another's, so what admitting costs is mostly checking signatures.
+fn notes(genesis_bytes: &[u8], n: usize) -> Vec<Vec<u8>> {
+    let seats = 8u64;
+    let gid = Genesis::read(genesis_bytes).unwrap().id;
+    let mut tips: Vec<Option<(i64, Digest)>> = vec![None; seats as usize];
+    let mut wires = Vec::with_capacity(n);
+    for i in 0..n {
+        let s = i % seats as usize;
+        let (seq, prev) = tips[s].map_or((0, None), |(q, p)| (q + 1, Some(p)));
+        let seen: Vec<Digest> = tips[(s + 3) % seats as usize]
+            .map(|(_, d)| d)
+            .into_iter()
+            .collect();
+        let draft = Draft {
+            ledger: gid,
+            kind: "note",
+            under: seat_id(&gid, format!("s{s}").as_bytes()),
+            seq,
+            prev,
+            seen,
+            body: Value::Text(format!("note {i}")),
+            time: i as i64,
+        };
+        wires.push(draft.wire(&Signer::new(100 + 2 * s as u64)));
+        tips[s] = Some((seq, draft.id()));
+    }
+    wires
+}
+
+/// Admits every wire as made, then again in each of the ways a caller may give the kernel a check of each
+/// signature (formats §3, Kept checks), and prints the times: plainly; with records a first run kept;
+/// with checks made on every core first; and the signatures alone. Each must give the same ledger, which
+/// `crates/sim/tests/kept.rs` proves; here the count is compared. The plain time.
+fn kept(label: &str, genesis_bytes: &[u8], wires: &[Vec<u8>]) -> std::time::Duration {
+    let fresh = || Ledger::new(Genesis::read(genesis_bytes).unwrap());
+    let start = Instant::now();
+    let mut plain = fresh();
+    for wire in wires {
+        plain.admit(wire).unwrap();
+    }
+    let replayed = start.elapsed();
+    let secret = Secret::new(&[9; 32]);
+    let ids: Vec<Digest> = wires
+        .iter()
+        .map(|w| Digest::of(kernel::id::EVENT, &Event::open(w).unwrap().0))
+        .collect();
+    let start = Instant::now();
+    let records: Vec<Record> = ids
+        .iter()
+        .map(|id| plain.record_of(id, &secret).unwrap())
+        .collect();
+    let recording = start.elapsed();
+    let keys: Vec<PublicKey> = wires
+        .iter()
+        .map(|w| {
+            let e = Event::read(&Event::open(w).unwrap().0).unwrap();
+            plain.grant(&e.under).unwrap().key
+        })
+        .collect();
+    let len = plain.len();
+    drop(plain);
+    let start = Instant::now();
+    let mut with_records = fresh();
+    for (wire, record) in wires.iter().zip(&records) {
+        with_records
+            .admit_verified(wire, &Verified::recorded(&secret, *record))
+            .unwrap();
+    }
+    let recorded = start.elapsed();
+    assert_eq!(with_records.len(), len);
+    drop(with_records);
+    let start = Instant::now();
+    for (wire, key) in wires.iter().zip(&keys) {
+        let (body, signature) = Event::open(wire).unwrap();
+        assert!(key.verify(kernel::id::EVENT, &body, &signature));
+    }
+    let signatures = start.elapsed();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let start = Instant::now();
+    let chunk = wires.len().div_ceil(threads).max(1);
+    let checks: Vec<Verified> = std::thread::scope(|scope| {
+        let handles: Vec<_> = wires
+            .chunks(chunk)
+            .zip(keys.chunks(chunk))
+            .map(|(ws, ks)| {
+                scope.spawn(move || {
+                    ws.iter()
+                        .zip(ks)
+                        .map(|(w, k)| Verified::check(w, k).unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    let checked = start.elapsed();
+    let mut apart = fresh();
+    for (wire, check) in wires.iter().zip(&checks) {
+        apart.admit_verified(wire, check).unwrap();
+    }
+    let checked_admitted = start.elapsed();
+    assert_eq!(apart.len(), len);
+    println!(
+        "kept checks, {label}: {} events admitted plainly in {replayed:.2?}, of it {signatures:.2?} checking \
+         signatures; with records a first run kept, {recorded:.2?} (records made in {recording:.2?}); with \
+         checks made first on {threads} threads in {checked:.2?}, {checked_admitted:.2?} in all",
+        wires.len(),
+    );
+    replayed
 }
