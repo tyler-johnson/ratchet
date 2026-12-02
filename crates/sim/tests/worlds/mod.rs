@@ -732,6 +732,11 @@ impl World<'_> {
     }
 }
 
+/// The version whose rules a world's model judged every version under: 1 unless it says.
+pub fn rules_of(world: &J) -> u64 {
+    world.get("judging").and_then(J::as_u64).unwrap_or(1)
+}
+
 pub fn build<'d>(world: &J, defs: &'d Defs) -> Option<World<'d>> {
     let placeholder = Genesis::read(&sim::genesis(&[(
         "p",
@@ -759,13 +764,13 @@ pub fn build<'d>(world: &J, defs: &'d Defs) -> Option<World<'d>> {
         as_given: false,
     };
     let genesis = Genesis::read(&genesis_bytes(world, &w))?;
-    w.ledger = match world.get("impl").and_then(J::as_array) {
-        Some(versions) => {
-            let versions: Vec<u64> = versions.iter().map(|v| v.as_u64().unwrap()).collect();
-            Ledger::implementing(genesis, &versions)
-        }
-        None => Ledger::new(genesis),
-    };
+    // The models know one set of rules, and judge every version under it: version 1's, or those a
+    // world names.
+    let versions: Option<Vec<u64>> = world
+        .get("impl")
+        .and_then(J::as_array)
+        .map(|v| v.iter().map(|v| v.as_u64().unwrap()).collect());
+    w.ledger = Ledger::judging_every_as(genesis, versions.as_deref(), rules_of(world));
     for (n, e) in world["events"].as_array().unwrap().iter().enumerate() {
         let (kind, body) = w.body(n, e);
         let under = w.grant(&e["under"]);
@@ -829,6 +834,12 @@ pub struct Tally {
     pub rejudged: usize,
     /// Marks in judgments a pin makes again.
     pub pin_marks: usize,
+    /// Statuses compared, and under version 2 the judgments their first pins made in a synced set and
+    /// with the blocks below read as final, and of those, how many closed (P265).
+    pub statuses: usize,
+    pub synced: usize,
+    pub finals: usize,
+    pub finals_closed: usize,
     pub marks: usize,
     pub permits: usize,
     pub held: usize,
@@ -1027,7 +1038,13 @@ pub fn check(t: &mut Tally, n: usize, world: &J, answers: &J, defs: &Defs) {
                 t.differ(n, format!("query {q}: chain of {commons}"));
             }
             for (block, status) in answer["status"][commons].as_object().unwrap() {
-                if view.status(&w.block(&J::String(block.clone()))) != status.as_str().unwrap() {
+                let id = w.block(&J::String(block.clone()));
+                let finals = view.finals(&id);
+                t.statuses += 1;
+                t.synced += view.rejudged(&id).len();
+                t.finals += finals.len();
+                t.finals_closed += finals.iter().filter(|(_, j)| !j.open).count();
+                if view.status(&id) != status.as_str().unwrap() {
                     t.differ(n, format!("query {q}: status of {block}"));
                 }
             }

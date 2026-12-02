@@ -36,6 +36,22 @@ pub fn pull(store: &dyn Store, remote: &str) -> Result<Option<String>> {
     Ok(joined)
 }
 
+/// Joins a version into the local one, moving it only from where it was read; again if it moved.
+fn join_into_local(store: &dyn Store, version: &str) -> Result<()> {
+    for _ in 0..TRIES {
+        let ours = store.local()?;
+        let Some(joined) = store.join(ours.as_deref(), Some(version))? else {
+            return Ok(());
+        };
+        if Some(&joined) == ours.as_ref() || store.advance(&joined, ours.as_deref()).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(Error::new(
+        "the local store kept moving while keeping a published event",
+    ))
+}
+
 /// Pulls, then pushes the joined store; on a refused push, pulls and joins again.
 pub fn sync(store: &dyn Store, remote: &str) -> Result<Option<String>> {
     let mut last = String::new();
@@ -55,17 +71,41 @@ pub fn sync(store: &dyn Store, remote: &str) -> Result<Option<String>> {
 
 /// Signs what `make` drafts on the store's current state and writes it, pushing it if asked. `make`
 /// may run more than once, each time on a newer state; it returns content to keep by digest.
-pub fn publish<F>(store: &dyn Store, me: &Me, to: &Target, mut make: F) -> Result<Vec<Digest>>
+pub fn publish<F>(store: &dyn Store, me: &Me, to: &Target, make: F) -> Result<Vec<Digest>>
 where
     F: FnMut(&State, &mut Signer) -> Result<Vec<(Digest, Vec<u8>)>>,
+{
+    publish_on(
+        store,
+        me,
+        to,
+        || State::load(store, None).map(Box::new),
+        make,
+    )
+}
+
+/// [`publish`], with the state of the store's local version from `load`, as a caller that keeps it
+/// loaded gives it.
+pub fn publish_on<F, L, S>(
+    store: &dyn Store,
+    me: &Me,
+    to: &Target,
+    mut load: L,
+    mut make: F,
+) -> Result<Vec<Digest>>
+where
+    F: FnMut(&State, &mut Signer) -> Result<Vec<(Digest, Vec<u8>)>>,
+    L: FnMut() -> Result<S>,
+    S: std::ops::Deref<Target = State>,
 {
     for _ in 0..TRIES {
         if let Some(remote) = &to.remote {
             pull(store, remote)?;
         }
-        let state = State::load(store, None)?;
-        let mut signer = Signer::new(&state, me)?;
-        let details = make(&state, &mut signer)?;
+        let loaded = load()?;
+        let state: &State = &loaded;
+        let mut signer = Signer::new(state, me)?;
+        let details = make(state, &mut signer)?;
         if signer.made.is_empty() {
             return Ok(Vec::new());
         }
@@ -96,7 +136,11 @@ where
             }
             Some(remote) => match store.push(remote, &new, &to.also)? {
                 Pushed::Done => {
-                    store.advance(&new, state.head.as_deref())?;
+                    // The event is on the remote now. If something moved the local version meanwhile, as
+                    // a daemon keeping peers' events does, join into it rather than fail.
+                    if store.advance(&new, state.head.as_deref()).is_err() {
+                        join_into_local(store, &new)?;
+                    }
                     return Ok(ids);
                 }
                 // Never seen by anyone: dropped, and signed again on what the remote has now.

@@ -1,0 +1,26 @@
+[package]
+name = "ratchet-agent-command"
+description = "The ratchet-agent-command plugin: any command-line agent as an agent a session runs, configured by templates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_agent_command"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-agent-command"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+
+[lints]
+workspace = true

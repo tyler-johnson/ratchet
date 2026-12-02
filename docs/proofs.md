@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 15. Proposed as normative. Built: `crates/kernel`'s `proof` module is the prover and the checker, and
+Status: draft 20. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
 gives the model's outcome on every proof of the vectors (section 15). The model is `research/proofs/model.py`, on top
 of the verdicts model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
@@ -47,8 +47,20 @@ judging §9 (draft 18) and section 12 now say so (P156). Draft 14 changes no rul
 proposed to other documents, and section 13 now records them. One is a rule: verdicts §6 (draft 24) judges a first
 report naming another commons' proposal nowhere, which this model had taught its own copy alone, and the verdicts and
 judging models now do (A314, P158). Here, an event in a proof carries the type number 1, as formats §1 and the kernel
-have it (section 7), and an event whose `ledger` field isn't a digest isn't one, at step 3 (A315). Section 14 lists what
-broke, and section 15 what the model checked.
+have it (section 7), and an event whose `ledger` field isn't a digest isn't one, at step 3 (A315). Draft 16 follows
+blocks draft 6, judging draft 20 and verdicts draft 25 (P250, P251): a first pin judges again every first report that
+left out a change of an entry, whatever the rule (section 4), and a certificate is over the `certified` terms of every
+rule on the proposal's span (section 3). A proof needs nothing more for either: every charter block of a span, and every
+left-out block a pin syncs with, is on the line its reach holds (A640, A641). Draft 17 followed blocks draft 7, judging draft 21 and verdicts draft 26 (P256 to P258), and gave a status answer's
+report a third judgment, its own made again at the pin with the blocks below as pinned. Draft 18 follows blocks draft 8,
+judging draft 22 and verdicts draft 27, which withdraw P256 (P262): a pin only closes, and the report goes back to two
+judgments (sections 3 and 7, A670); a checker still keeps each judgment at a pin once made (section 4, P258). Draft 19
+follows blocks draft 9, judging draft 23 and verdicts draft 28 (P265 to P267): the report has its third judgment back,
+its own made again at the pin with the blocks below as final, and every judgment given must be open, so a pin only
+closes (sections 3, 4 and 7, A670). Draft 20 follows blocks draft 10, judging draft 24 and verdicts draft 29 (P270,
+P271): no rule changes; section 4 names a first report of a block below added after a landing among the ways a
+provisional status changes, and A740 proves such a landing unmatched from its pin. Section 14 lists
+what broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
 (section 10, O29); the strength report (section 11); forks of a ledger.
@@ -171,8 +183,8 @@ A **judgment**, wherever an answer has one: open, open bare, its mark (judging �
 own ruling of each of its states and the closure of everything it reads, the blocks below it reads, the judged decision
 in its own reach of each verdict its rule reads and every charter block on its line, at every depth), each obligation on the proposal either way with its state, bare state and
 mark, a state being none where the obligation doesn't bind that way, on a line known bare (judging §4), and its
-certificate: every current verdict of every `certified` term in the rule, the rule with rulings for the list with
-rulings and the bare rule for the bare one (P153), wherever the term sits, inside a `changes` that doesn't apply too, as two lists, with rulings and bare (verdicts §5), each the union over
+certificate: every current verdict of every `certified` term in every rule on the proposal's span, the rules with
+rulings for the list with rulings and those on the bare span for the bare one (P153, P251), wherever the term sits, inside a `changes` that doesn't apply too, as two lists, with rulings and bare (verdicts §5), each the union over
 the terms in rising order. Every term counts toward the certificate whether or not evaluating the rule reaches it, so it
 doesn't depend on the order terms are read. The maker apart is, for a report's own judgment and its re-judgment at the
 pin, the report's maker; for a landed decision, the landing's; for an act, the actor; and for a decision where it
@@ -180,11 +192,13 @@ stands and a verdict's judged decision, nobody. A verdict's judged decision has 
 its certificate is empty, and setting anyone apart would change nothing (A197).
 
 - **First reports.** One that names no proposal, by null or by naming an event that isn't one, has null for its proposal
-  and both judgments. One that names a proposal of another commons names it, and has null for both judgments: it is
+  and all three judgments. One that names a proposal of another commons names it, and has null for all three: it is
   unmatched, no judgment of it is made, here or at the pin, and it needs no kernel version (verdicts §6, section 13).
-  Otherwise its first judgment is its own, made in its own reach, and its second is the first pin's where verdicts §6
-  judged it again with rulings, null where it didn't. Each is a whole judgment, both halves made in the
-  same set. Where the pin judged it again only bare, or the bare line's re-judgment differs, that shows in the bare
+  Otherwise its first judgment is its own, made in its own reach; its second is the first pin's in its synced set where
+  verdicts §6 judged it again there with rulings, null where it didn't; and its third is the first pin's in its own
+  reach with the blocks below as final, where blocks §5 made it, a block below reading otherwise there, null where it
+  didn't (P265). The report is matched only if each judgment given is open: a pin only closes. Each is a whole judgment, both halves
+  made in the same set. Where the pin judged it again only bare, or the bare line's re-judgment differs, that shows in the bare
   status alone, which reads the bare line's re-judgment.
 - **Bare status.** A first report is matched bare when it names a proposal of that commons whose change is exactly the
   report's, the decision in its own judgment is open bare, and, where its first pin judged it again, open bare there
@@ -198,6 +212,9 @@ its certificate is empty, and setting anyone apart would change nothing (A197).
   rules in force bare, with first reports, chains and the pin's re-judgment as the bare line has them (judging §4,
   verdicts §6): a first report is one bare when admission would find it valid on the bare line, every rule of blocks §5
   read there. Its pins stand, so first pins, and whether a status is final, have no bare reading (section 4).
+- **A landed side's judgment** is the landing report's own, made in its reach (judging §7, P267). The pin's judgments of
+  that report are its block's status's, shown in the status proof's report; a decision proof shows the landing, and
+  that it is final, through the status of the block that carried it out.
 - **A decision's two sides.** The bare side is found as the other is, by bare statuses on the bare line, so a landing
   matched only through a ruling says landed with rulings and where it stands bare, and names the ruling (A208); a
   landing only bare says where it stands with rulings and landed bare, keeping that landing's judgment, whole (A209). A
@@ -261,8 +278,8 @@ The candidates for what a proof can claim, and where each went:
 Blocks §5 and verdicts §6 settle a block at its pin. Its first reports are fixed at the first charter block on the line
 that pins its commons at its height or above, on any branch, and are those in that block's reach. Its first pin, if it is
 on the chain that pin settles, judges again each first report naming a proposal of that commons that left out a charter
-block changing an entry, where a `certified` term is in the rule in force at the report or at any block it left out
-(verdicts §6). Neither changes later. So:
+block changing an entry, whatever the rule (blocks §5, verdicts §6; draft 15 read "where a `certified` term is in the
+rule in force at the report or at any block it left out", the gate P250 removed). Neither changes later. So:
 
 > A status is **final** in a reach when a charter block on the reach's line pins the block's commons at the block's
 > height or above. Then its whole answer, the status, bare status, place on the chain, first reports with their
@@ -274,14 +291,21 @@ block changing an entry, where a `certified` term is in the rule in force at the
 > computes which; a proof can't say.
 
 - **A proof of a final status** needs that charter block in its reach. Any anchor whose reach holds it will do; the
-  block itself is the smallest. The re-judgment at the first pin reads the report's own reach and the reach of the last
-  left-out charter block that changed an entry, and the chains that pin settles. All of them are inside the pin's reach,
-  so the proof covers it, with nothing more.
+  block itself is the smallest. The judgments at the first pin read the report's own reach and the reach of the last
+  left-out charter block that changed an entry, the chains that pin settles, and the blocks below as final, each fixed
+  at its own first pin, at or before this one. All of them are inside the pin's reach, so the proof covers it, with
+  nothing more. A checker keeps each judgment at a pin and each status fixed at a pin once made, as a kernel does
+  ([blocks](blocks.md) §5, P258); otherwise checking nests, exponentially in stacked stale landings.
 - **A provisional status can still change**, both ways: another first report appears, and any that isn't matched sinks
-  the block (verdicts A137, A151 here); a revocation drops a first report; a rival halts the commons below it; or the
-  first pin judges a report again under a change it left out (A149). A provisional answer claims what it shows: these
-  first reports, each with its own judgment, which never changes because it is made in the report's own reach. It
-  doesn't claim the set is complete.
+  the block (verdicts A137, A151 here); a revocation drops a first report; a rival halts the commons below it; the
+  first pin judges a report again under a change it left out (A149); or a block below ends otherwise at its own pin
+  than the report read it, and the pin judges the report again with it as final, which can only close it (P265, A670):
+  by its status, by its bare status, or by its first reports, a revocation dropping one or another appearing, signed
+  after the landing (judging A680; judging A699, where the new one names another proposal for the same change, whose
+  standing obligation then binds the report).
+  A provisional answer claims
+  what it shows: these first reports, each with its own judgment, which never changes because it is made in the
+  report's own reach. It doesn't claim the set is complete.
 - **A provisional landing can turn out never to have happened.** From the report, a proposal landed, open; from the
   pin, its block is unmatched, the proposal was never carried out, and it is judged where it stands, closed, with its
   change already applied (A171). Once its block is final, the landing is the same from every later reach: the blocks
@@ -357,7 +381,7 @@ block changing an entry, where a `certified` term is in the rule in force at the
 Deterministic CBOR, strictly read, as formats §1. A proof isn't signed: its events are, and its answer is computed.
 
 ```
-proof      = { 0: 1, 1: genesis, 2: [+ event-id], 3: [* event], 4: question, 5: answer, ? 6: [+ event-id] }
+proof      = { 0: 2, 1: genesis, 2: [+ event-id], 3: [* event], 4: question, 5: answer, ? 6: [+ event-id] }
 genesis    = bytes                                genesis's encoding (formats §9); its digest is the ledger id
 event      = [ 1, body, signature ]               exactly as on the wire (formats §1); 1 is the event's type number
 question   = [0, commons, block-id]               status
@@ -379,7 +403,8 @@ takes away only what the two reaches share. The results:
 ```
 status     = [ status-code, status-code / null, final, on-chain, [* report], [* ruling-id] ]   the status, bare, the block's marks
 status-code = 0 matched / 1 unmatched / 2 uncertified
-report     = [ report-id, proposal-id / null, judgment / null, judgment / null ]   its own judgment, and at its first pin
+report     = [ report-id, proposal-id / null, judgment / null, judgment / null, judgment / null ]   its own judgment; at
+                                                its first pin, synced; at its first pin, its own with the blocks below as final
 decision   = [ side, side / null, [* ruling-id] ]                                   with rulings, bare, and what makes them differ
 side       = [ 0, null, false, judgment ] / [ 1, event-id, final, judgment ]       where it stands / landed, by that event
 truth      = [ bool, judgment / null ]                                              true, and the judged decision it states
@@ -417,7 +442,7 @@ A checker holds the ledger id, the kernel versions it implements, and the events
 hold its line (section 5) and a limit on size. It checks a proof in this order. The first step that fails names the
 refusal; within a step, the checks are in the order written.
 
-1. **Read** the proof strictly: one encoding, known keys, key 0 equal to 1, genesis as bytes, anchors 1 to 64 and the base
+1. **Read** the proof strictly: one encoding, known keys, key 0 equal to 2 (P279), genesis as bytes, anchors 1 to 64 and the base
    non-empty, each rising and none twice, every event `[1, bytes, bytes]`, the question one of section 7's forms, every
    anchor, base entry and id the question names, a status's block id and a seat's block included, a digest of a hash the
    kernel knows, and the answer of section 7's five parts. Otherwise `malformed` (A191). A result that doesn't
@@ -441,7 +466,7 @@ refusal; within a step, the checks are in the order written.
    the seat id of a `seat/` entry of genesis or of a charter block among those events; one that is neither that nor
    such an event is missing (A212). Admission, not this step, resolves it for good: a seat is the event's only if that
    block is in the event's own reach (step 8). A seat is no reference (section 2), nor is the ledger id, where an `at`, a base or a
-   `prev` names it: genesis is key 1 (A192). A proposal's content names
+   charter block's `prev` names it: genesis is key 1 (A192). A proposal's content names
    events only on the charter; on any other commons a manifest entry is a digest (A196). Otherwise `missing`. Then
    every anchor is in the proof, or for a proof with a base held. Otherwise `no-anchor`.
 7. **Exactly the reach.** The proof's events are the anchors' reach less the base's reach. One outside it: `extra`. Then
@@ -658,6 +683,12 @@ a bare answer, and every event is read as made, unknown bare where it read what 
 Newest first. Each draft goes to an attacker's scripts and to a second implementation written from the text alone; each
 row is now a scenario or a check in `research/proofs/sim.py` that fails if the rule comes back. "Later" marks a fix that
 a later draft replaced.
+
+**Draft 18,** from round 3 of the attack ([judging](judging.md) §10 has the rest):
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| A report with two judgments, the blocks below read as each set has them | From the pin, a landing that escaped a final block's standing obligation by leaving out its pin was proved matched and final, and accepted (round 3's R1) | Unmatched, its own judgment with the blocks below as final in the report's third place; without it, or claimed matched, refused (A670) |
 
 **Draft 14.** No attack. Writing the contract for a port (`research/proofs/dump.py`, section 15), from the text, the
 model and the kernel side by side, found three places where they said different things, which the owner settled:
@@ -1052,7 +1083,23 @@ don't reach, or reach without changing a figure here. Draft 13's, on the same ma
 four counts of mutated proofs, each moved by one or two, where a mark the closure adds or P154 drops changed what a
 mutated question or a smaller reach answers. Draft 14's, on the same machine, came out as draft 13's in every figure: it
 changes no rule. Draft 15's, on the same machine, came out as draft 14's in every figure but its scenarios': its one
-rule is verdicts', and changes nothing in these worlds, and no mutation here changes an event's ledger field.
+rule is verdicts', and changes nothing in these worlds, and no mutation here changes an event's ledger field. Draft
+16's runs, `sim.py 100 1` and `mutants.py 100` on one machine before and after its change, are not yet in the table
+below: all 107 scenarios hold (105 before, A640 and A641 new), nothing fails, and every figure of the 291 worlds comes
+out as before but four: statuses judged again at a pin 54 (51), statuses with marks 164 (163), and provisional
+landings 50 (51), 20 of them changed on the whole line (21). Mutants: 90 of 90 caught (89 of 89), the new one, a
+certificate over the rule in force alone, by A641. Draft 17's, on the same machine: all 108 scenarios hold (107 before, A670 new), nothing
+fails, and every figure of the 291 worlds comes out as draft 16's. Mutants: 91 of 91 caught (90 of 90), the new one,
+a status without its own judgment as pinned, by A670. Draft 18's: all 108 scenarios hold, A670
+changed as P262 says, nothing fails, and every figure of the 291 worlds comes out as draft 17's. Mutants: 90 of 90
+caught (91 before): the third judgment's went with it. Draft 19's: all 108 scenarios hold, A670 changed as P265 says,
+nothing fails, and every figure of the 291 worlds comes out as draft 18's. Mutants: 91 of 91 caught (90 before): the
+third judgment's is back, a status without its own judgment as final, and A670 catches it. Round 3's proof script: a
+landing that escaped a final block's obligation is proved unmatched from its pin, and a proof saying so is accepted.
+Draft 20's, on Python 3.12.10 with `PYTHONHASHSEED=0`: all 109 scenarios hold (108 before, A740 new), nothing fails, and every figure of the 291 worlds comes out as draft 19's. Mutants: 91 of 91
+caught, as before.
+Round 4's proof script: the landing a late first report sank is proved unmatched and final from its pin, the block
+below matched and final, and a proof claiming the landing matched is refused.
 
 | Test | Result |
 | --- | --- |

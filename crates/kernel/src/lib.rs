@@ -27,18 +27,22 @@ pub mod rule;
 pub mod scope;
 mod shape;
 pub mod view;
+pub mod waiting;
 
 pub use charter::{CHARTER, Seat};
 pub use event::{
     At, Body, CharterBlock, Ending, Event, Evidence, Outcome, Proposal, Report, Share, Slice,
     Target, Unshare, Verdict,
 };
-pub use genesis::Genesis;
+pub use genesis::{Genesis, NotGenesis};
 pub use id::Digest;
 pub use judge::{Judged, Judgment, State, Tri};
 pub use key::{PublicKey, Signature};
-pub use ledger::{Ledger, Refused};
+pub use ledger::{Granted, Ledger, Refused};
 pub use manifest::{Manifest, Root};
 pub use rule::{Apart, Floor, Obligation, Rule, Seats};
 pub use scope::{Cap, Need, Region};
 pub use view::{Counted, Level, View};
+pub use waiting::{
+    Bounds, COPY_CHARGE, Drained, Offered, REFERENCE_CHARGE, Unkept, Waiting, arrange,
+};

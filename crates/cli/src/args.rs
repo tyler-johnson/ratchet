@@ -16,6 +16,9 @@ const SWITCHES: &[&str] = &[
     "pull-only",
     "checkpoint",
     "json",
+    "ff-only",
+    "no-check",
+    "machine",
 ];
 
 #[derive(Debug, Default)]
@@ -73,6 +76,14 @@ impl Args {
             .map(String::as_str)
     }
 
+    /// Every value an option was given, in order.
+    pub(crate) fn all(&self, name: &str) -> Vec<&str> {
+        self.opts
+            .get(name)
+            .map(|v| v.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn has(&self, name: &str) -> bool {
         self.opts.contains_key(name)
     }
@@ -83,7 +94,7 @@ impl Args {
 
     /// Fails on options a command doesn't know.
     pub(crate) fn only(&self, known: &[&str]) -> Result<()> {
-        let global = ["C", "key", "key-env", "commons", "push"];
+        let global = ["C", "key", "key-env", "signer", "commons", "push"];
         for name in self.opts.keys() {
             if !known.contains(&name.as_str()) && !global.contains(&name.as_str()) {
                 return Err(Error::new(format!("unknown option --{name}")));

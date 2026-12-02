@@ -237,18 +237,23 @@ class Model(V.Model):
         if s.BARE or stripped: return out
         key=('pcert',p,R,ch.at,below,orderer,here)                                    # in the context it is judged in
         if key not in s.memo:
-            rule=ch.state.get('rule/'+s.E[p].body['commons']); a=set(); b=set(); t_=s.twin(ch)
-            if rule is not None and s.can_judge(ch):
-                for t in cterms(rule[1]): a|=s.judges(t,p,R,ch,below,orderer)[2]
-            rb=None if t_ is UNKLINE else t_.state.get('rule/'+s.E[p].body['commons'])   # bare, the rule of the bare line
-            if rb is not None and s.can_judge(t_):
-                for t in cterms(rb[1]):
+            rules=s.rules(p,ch) or (); a=set(); b=set(); t_=s.twin(ch)            # every rule on the span (P251)
+            if s.can_judge(ch):
+                for t in [t for r_ in rules for t in cterms(r_[1])]: a|=s.judges(t,p,R,ch,below,orderer)[2]
+            rbs=None if t_ is UNKLINE else s.bare_call(s.rules,p,t_) or ()               # bare, the rules of the bare line's span
+            if rbs is not None and s.can_judge(t_):
+                for t in [t for r_ in rbs for t in cterms(r_[1])]:
                     x=s.bare_certified(t,p,R,ch,below,orderer)
                     if x is UNK: b=None; break                                          # any verdict whose currency bare is UNK (P146)
                     b|=x
             if t_ is UNKLINE: b=None
             s.memo[key]=dict(out,cert=a,certb=b)
         return s.memo[key]
+    def rjudge(s,p,r,ch,h,j,kind='full'):
+        """Verdicts', through judge where it is whole, so a report's judgment, its own or the pin's again in its synced set
+        or as final, carries its certificate, the report's maker apart (section 3, verdicts section 5)."""
+        if kind!='full': return super().rjudge(p,r,ch,h,j,kind)
+        return s.judge(p,r,ch,h,s.vo(s.seat_of(j)))
 # ---- answers: what the kernel computes in a reach, every event by id
 def reach(m,xs):
     R=0
@@ -307,14 +312,14 @@ def final_at(m,X,h,ch): return any(X in c.pins and len(m.back(c.pins[X]))>h for 
 def status_answer(m,R,ch,X,bid,I):
     if X=='charter' or X not in ch.pins or not any(j in m.valid and m.valid[j][0]==bid and m.E[j].body['commons']==X for j in bits(R)): raise Refused('no-subject')
     h=len(m.back(bid))-1; evs=m.reports(bid,h,R,X,ch); need_status(m,X,bid,h,R,ch)
-    pins=dict(m.pin_judgments(evs,X,h,ch))
+    pins=dict(m.pin_judgments(evs,X,h,ch)); owns=dict(m.own_pinned(evs,X,h,ch))           # at the pin: synced, and its own with the blocks below as final (P265)
     st=m.status(R,X,bid,ch); reps=[]
     for j in evs:
         p=m.E[j].body['proposal']
-        if not m.valid[j][2]: reps.append((I(j),None,None,None)); continue      # names no proposal
-        if not on_commons(m,j,X): reps.append((I(j),I(p),None,None)); continue   # another commons': no judgment
+        if not m.valid[j][2]: reps.append((I(j),None,None,None,None)); continue      # names no proposal
+        if not on_commons(m,j,X): reps.append((I(j),I(p),None,None,None)); continue   # another commons': no judgment
         r=m.reach[j]&~(1<<j); Jo=m.judge(p,r,m.line(r),h,m.vo(m.seat_of(j))); Jp=pins.get(j)
-        reps.append((I(j),I(p),enc(Jo,I),None if Jp is None else enc(Jp,I)))
+        Jw=owns.get(j); reps.append((I(j),I(p),enc(Jo,I),None if Jp is None else enc(Jp,I),None if Jw is None else enc(Jw,I)))
     bst=m.bstatus(R,X,bid,ch)                                                         # as the status, each judgment bare
     on=bid in m.chain(R,X,ch)[0]
     return (STATUS.index(st),None if bst is UNK else STATUS.index(bst),final_at(m,X,h,ch),on,tuple(sorted(reps)),tuple(sorted(I(x) for x in m.block_marks(R,X,bid,ch))))

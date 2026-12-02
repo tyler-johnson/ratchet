@@ -1,0 +1,25 @@
+[package]
+name = "ratchet-review"
+description = "The ratchet-review plugin: findings that only escalate, review rounds, and the work queue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_review"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-review"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

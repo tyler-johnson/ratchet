@@ -793,7 +793,10 @@ impl<'a> View<'a> {
             let mut found = (false, false);
             for r in l.cited_by.get(q).into_iter().flatten() {
                 let names = matches!(l.record(*r).map(|r| &r.event.body), Some(Body::Block(b)) if b.proposal == id);
-                let Some(valid) = self.seen(*r).filter(|_| names && self.set.has(*r)) else {
+                // A block below read as final has its first reports as fixed at its pin, which this
+                // set may not hold (P265).
+                let held = |b: &Digest| self.set.has(*r) || self.as_final(b).is_some();
+                let Some(valid) = self.seen(*r).filter(|v| names && held(&v.block)) else {
                     continue;
                 };
                 if !on_chain(&valid.block) || !self.reports_of(&valid.block).contains(r) {
@@ -808,7 +811,13 @@ impl<'a> View<'a> {
             found
         };
         let (mut carried, mut unsure) = (Vec::new(), Vec::new());
-        for q in l.standing.iter().copied().filter(|q| self.set.has(*q)) {
+        let finals = self.reads_final();
+        for q in l
+            .standing
+            .iter()
+            .copied()
+            .filter(|q| finals || self.set.has(*q))
+        {
             if !matches!(l.record(q).map(|r| &r.event.body), Some(Body::Proposal(p)) if p.commons == commons)
             {
                 continue;
@@ -921,7 +930,13 @@ impl<'a> View<'a> {
                     .iter()
                     .any(|(n, ..)| d.region.names.contains(n))
         };
-        for q in l.standing.iter().copied().filter(|q| self.set.has(*q)) {
+        let finals = self.reads_final();
+        for q in l
+            .standing
+            .iter()
+            .copied()
+            .filter(|q| finals || self.set.has(*q))
+        {
             let Some(Body::Proposal(listing)) = l.record(q).map(|r| &r.event.body) else {
                 continue;
             };
@@ -1760,10 +1775,7 @@ impl<'a> View<'a> {
             return Closure::default();
         }
         let l = self.ledger;
-        let certified = |view: &View| {
-            let rule = view.tip().and_then(|c| c.text.rules.get(&proposal.commons));
-            rule.is_some_and(|r| !r.certified_terms().is_empty())
-        };
+        let certified = |view: &View| !view.certified_terms(p, &proposal.commons).is_empty();
         let bare = kind == Kind::Full && (l.unknown(self.line) || certified(self.sibling(kind)));
         if !certified(self) && !bare {
             return Closure::default();
@@ -2294,7 +2306,7 @@ impl<'a> View<'a> {
                 },
             );
         }
-        let Some(rule) = self.tip().and_then(|c| c.text.rules.get(&proposal.commons)) else {
+        let Some(rules) = self.rules_on(p, &proposal.commons) else {
             return out;
         };
         if self.level_at(p) != Level::Full {
@@ -2306,19 +2318,21 @@ impl<'a> View<'a> {
             out.on
                 .extend(self.ids(asides.get(w).into_iter().flatten().copied()));
         }
-        let judged;
-        let rule = if decided {
-            judged = rule.judged();
-            &judged
+        // Every rule on the span holds, judged as one conjunction (P251).
+        let judged: Vec<Rule>;
+        let rules: Vec<&Rule> = if decided {
+            judged = rules.iter().map(|r| r.judged()).collect();
+            judged.iter().collect()
         } else {
-            rule
+            rules
         };
         out.open = match done {
             Tri::True => Tri::False,
-            done => Tri::all([
-                done.not(),
-                self.holds(rule, p, proposal, &out, At { below, maker }),
-            ]),
+            done => {
+                let at = At { below, maker };
+                let holds = rules.iter().map(|r| self.holds(r, p, proposal, &out, at));
+                Tri::all([done.not()].into_iter().chain(holds.collect::<Vec<_>>()))
+            }
         };
         out
     }

@@ -237,7 +237,7 @@ def scenarios(P=model):
     r_=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=keep)
     own=b.st(r_,[r_]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(r_,[cp]); dec=b.prove([cp],('decision',p))
     ok('A170 a report naming another commons\' proposal: unmatched, naming it, with no judgment, at its pin too',r_ is not None and acc(b.check(own)) and acc(b.check(fin))
-       and result(own)[:2]==(1,1) and result(own)[4]==((m.ids[r_],m.ids[q],None,None),) and result(fin)[:3]==(1,1,True) and result(fin)[4]==result(own)[4])
+       and result(own)[:2]==(1,1) and result(own)[4]==((m.ids[r_],m.ids[q],None,None,None),) and result(fin)[:3]==(1,1,True) and result(fin)[4]==result(own)[4])
     ok('A170 a decision that reads that block is proved as usual',acc(b.check(dec)) and result(dec)[0][:3]==('landed',m.ids[l],True))
     b=Bk(g); m=b.m; b.charter(s2,[('kernel',None,('kernel',2))],s3); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p); q=b.propose(s1,[('x',None,1)],X='acts')
     r_=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=[q]+b.all())
@@ -583,7 +583,7 @@ def scenarios(P=model):
     ch=b.ch(); new=P.V.J.apply(ch.state,[('commons/side',None,('commons',))])
     cb=b.put(s0,'block',dict(commons='charter',prev=ch.at,change=(('commons/side',None,('commons',)),),root=P.V.J.root_of(new),proposal=q,pins={'main':G,'side':G}))
     p=b.propose(s1,[('a',None,1)],X='side'); l=b.land(s0,p,X='side'); z=b.say(s3,p,'note'); st=b.st(l,[z]); r_=result(st)
-    old=lambda F: (F[0],F[1],(F[2][0],True,())+F[2][3:],F[3])
+    old=lambda F: (F[0],F[1],(F[2][0],True,())+F[2][3:],F[3],F[4])
     lie=restate(st,r_[:4]+((old(r_[4][0]),),())+r_[6:])
     ok('A292 a landing on a commons only a waiver added: the status proof says matched, unmatched bare, marked by the waiver, the report open, closed bare; draft 11\'s answer, open bare and unmarked, is refused',
        None not in (cb,l,z) and acc(b.check(st)) and r_[:2]==(0,1) and r_[5]==(m.ids[w],) and r_[4][0][2][:3]==(True,False,(m.ids[w],)) and b.check(lie)==('refused','differs'))
@@ -633,6 +633,67 @@ def scenarios(P=model):
         y=(led,)+w[1:]; yi=model.eid(y); Q=put(adding(without(pr,m.ids[l]),(y,model.sign('ks0',yi))),2,(yi,)); outs.append((ck.check(Q),ck.named,yi))
     ok('A315 an event whose ledger field isn\'t a digest is not an event, named at step 3; one whose field is a digest of another ledger is other-ledger, at step 4',
        acc(b.check(pr)) and outs[0][0]==('refused','not-an-event') and outs[0][1]==outs[0][2] and outs[1][0]==('refused','other-ledger'))
+    # A640: round 4's H2 as proofs (P250). Main's rule, count 1 with no certified term, tightened to count 2; a report that
+    # hasn't read the change lands one approval. From the report: matched, provisional, no second judgment. From the pin:
+    # unmatched, final, the re-judgment shown; the pin's reach holds every charter block of the span, so the proof needs
+    # nothing more; a proof that claims it still matched there is refused
+    b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); keep=b.all()
+    tc=b.charter(s3,[('rule/main',('rule',C1),('rule',('count','approve',ALL,2,())))],s3); l=b.land(s0,p,seen=keep)
+    pre=b.st(l,[l]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(l,[cp]); lie=restate(fin,(0,0)+result(fin)[2:])
+    dec=b.prove([cp],('decision',p))
+    ok('A640 a report that left out a tightening of a rule with no certified term: matched and provisional from the report, no re-judgment; unmatched and final from the pin, judged again; a claim of matched refused',
+       None not in (tc,l,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and result(pre)[4][0][3] is None and acc(b.check(fin)) and result(fin)[:3]==(1,1,True)
+       and result(fin)[4][0][3] is not None and b.check(lie)==('refused','differs') and acc(b.check(dec)))
+    # A641: the certificate is over the certified terms of every rule on the span (P251). p made under
+    # certified(1, count 1); an honest change to count 1; a judge signs after it. A decision proof's certificate lists that
+    # verdict both ways, by the first rule's term; read off the rule in force alone, it is empty, and refused
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    hc=b.charter(s3,[('rule/main',('rule',cert(1,C1)),('rule',C1))],s3); v2=b.verdict(s2,p); z=b.say(s3,p,'note'); dec=b.prove([z],('decision',p)); d=result(dec)
+    side=lambda S: S[:3]+(S[3][:4]+((),())+S[3][6:],) if S[0]=='judged' else S
+    lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
+    ok('A641 a decision proof\'s certificate counts a verdict by a certified term of an earlier rule on the span, both ways; read off the rule in force alone, refused',
+       None not in (hc,v2,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][4:6]==((m.ids[v2],),(m.ids[v2],)) and b.check(lie)==('refused','differs'))
+    # A670: judging A650 as proofs (P265). A block below kept unmatched in the lander's reach by a throwaway share's
+    # report, revoked after the landing. From the report: matched, provisional, no judgment at a pin. From the pin:
+    # unmatched, final, the report's own judgment made again with the block below as final shown in its fifth place, no
+    # synced judgment; a proof that leaves that judgment out, or claims the block matched, as draft 18 had it, is refused
+    St=model.ob('main','a','a\0',('test',),standing=True); MM=('all',C1,('met',))
+    b=Bk(genesis(J4,{'charter':C1,'main':MM})); m=b.m; g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p1=b.propose(s1,[('x',None,1)],obliges=(St,)); b.say(s1,p1,'approve'); b.evidence(s2,St,'pass',p1,[]); before=b.all()
+    k1=b.land(s0,p1,seen=before); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+    p=b.propose(s2,[('a',None,1)]); b.say(s1,p,'approve'); j=b.land(s0,p); pre=b.st(j,[j])
+    b.put(g0,'unshare',dict(of=g,honor={}),seen=[x for x in b.all() if not (m.reach[x]>>j)&1]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(j,[cp]); rf=result(fin)
+    lie=restate(fin,rf[:4]+(tuple(x[:4]+(None,) for x in rf[4]),)+rf[5:]); lie2=restate(fin,(0,0)+rf[2:])
+    ok('A670 a status proof of a block judged at its pin with the block below as final: matched and provisional from the report; unmatched and final from the pin, its own judgment as final shown; without it, or claimed matched, refused',
+       None not in (g,k1,g1,j,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and result(pre)[4][0][4] is None and acc(b.check(fin)) and rf[:3]==(1,1,True)
+       and rf[4][0][4] is not None and rf[4][0][3] is None and b.check(lie)==('refused','differs') and b.check(lie2)==('refused','differs'))
+    # A740: judging A699 as proofs (round 4's L1, P270). After honest s1 lands p above b1, synced, s0 adds a first report
+    # of b1 naming px, the same change with a standing obligation Sx, from the reach before b1's report. From the report:
+    # b2 matched, provisional. From the pin: b1 matched and final, b2 unmatched and final, its own judgment with b1 as
+    # final shown in its fifth place and closed; a proof claiming b2 matched is refused
+    Sx=model.ob('main','',None,('test',),standing=True,q='late')
+    b=Bk(genesis(J4,{'charter':C1,'main':MM})); m=b.m
+    p1=b.propose(s2,[('x',None,1)]); b.say(s2,p1,'approve'); before=b.all(); k1=b.land(s1,p1)
+    p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve'); j=b.land(s1,p); pre=b.st(j,[j])
+    px=b.propose(s0,[('x',None,1)],seen=before,obliges=(Sx,)); a=b.put(s0,'ruling',dict(target=px,say='approve'),seen=before+[px])
+    e=b.evidence(s0,Sx,'pass',px,[],base=model.G,seen=before+[px,a]); g1=b.put(s0,'block',dict(m.E[k1].body,proposal=px),seen=before+[px,a,e])
+    cp=b.land(s2,None,change=[],X='charter'); fin=b.st(j,[cp]); rf=result(fin); r1=result(b.st(k1,[cp])); lie=restate(fin,(0,)+tuple(rf[1:]))
+    ok('A740 a status proof of a landing sunk by a first report of the block below added after it: matched and provisional from the report; from the pin, the block below matched and final, the landing unmatched and final, claimed matched, refused',
+       None not in (k1,j,px,a,e,g1,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and r1[:3]==(0,0,True) and acc(b.check(fin)) and rf[:3]==(1,1,True)
+       and rf[4][0][4] is not None and b.check(lie)==('refused','differs'))
+    # A742: the pin's re-judgment carries its certificate (section 3, verdicts section 5). Main under certified(1, count
+    # 1); s2 and the lander s0 sign verdicts; the report leaves out a charter block that changes another entry. From the
+    # pin: matched, final, judged again in its synced set, whose certificate lists s2's verdict both ways and not s0's,
+    # the report's maker being apart. A proof claiming that certificate empty, as the model had it, or with s0's verdict,
+    # is refused
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    v2=b.verdict(s2,p); v0=b.verdict(s0,p); keep=b.all(); nc=b.charter(s3,[('note',None,('note',1))],s3); l=b.land(s0,p,seen=keep)
+    cp=b.land(s2,None,change=[],X='charter'); fin=b.st(l,[cp]); rf=result(fin); want=((m.ids[v2],),(m.ids[v2],))
+    def certs(c): return restate(fin,rf[:4]+(tuple(x[:3]+(x[3][:4]+c,)+x[4:] for x in rf[4]),)+rf[5:])
+    lie=certs(((),())); lie2=certs((tuple(sorted((m.ids[v2],m.ids[v0]))),)*2)
+    ok('A742 a status proof from the pin of a report that left out a change of another entry: matched and final, judged again in its synced set with its certificate, the maker apart; claimed with none, or with the maker\'s verdict, refused',
+       None not in (v2,v0,nc,l,cp) and acc(b.check(fin)) and rf[:3]==(0,0,True) and rf[4][0][3] is not None and rf[4][0][3][4:6]==want
+       and b.check(lie)==('refused','differs') and b.check(lie2)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

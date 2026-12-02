@@ -18,6 +18,7 @@ A plugin has one or more **roles**:
 | `service` | An outside system it mirrors decisions to | `ratchet-github`, `ratchet-linear` |
 | `source` | Outside data it brings in as signals | `examples/feedback-source` |
 | `process` | Kinds of the process layer, as signals and intents | `ratchet-flow` |
+| `agent` | How an agent does a role's work: run here in a session, or handed to one hosted elsewhere (section 8a) | `ratchet-agent-claude` |
 
 The core knows keys, the constitution, the ledger's store and this protocol. It knows no outside system. The one
 thing close to one is storage: the default store keeps events in a git repository's objects, as a shared folder
@@ -34,6 +35,7 @@ The core writes one request line. Every request has `protocol` (1), `op`, `confi
 | `command` | `ratchet <plugin> <command> ...`, or a command the plugin declared | `command`, `args` |
 | `hook` | A hook (section 7) | `hook`, `data` |
 | `domain` | A domain method (section 8) | `method`, `params`, `settings` (the commons' table), `remote` |
+| `agent` | An agent method (section 8a), for the plugin that asked the core's `agent` | `method`, `params` |
 | `query` | An answer for another plugin, through the core | `method`, `params` |
 | `intake` | A pushed payload, for a source | `payload` |
 | `signal-resolved` | That a signal's proposal landed, for its source | `signal`, `proposal` |
@@ -44,7 +46,7 @@ The plugin may then write any number of these, and must end with `done` or `erro
 | --- | --- |
 | `{"say": text}` | A line for the user |
 | `{"ask": method, "id": n, "params": {...}}` | A call into the core (section 6). The core answers on stdin with `{"id": n, "result": ...}` or `{"id": n, "error": text}` |
-| `{"done": result}` | The answer. A result may hold `"drafts": [...]`, which the core checks and signs (section 5) |
+| `{"done": result}` | The answer. A result may hold `"drafts": [...]`, which the core checks and signs (section 5), and a command's `"exit_status": n` (0 to 255), which `ratchet` exits with once hooks have run, as `ratchet mux run` passes on its command's |
 | `{"error": text}` | A failure, shown to the user |
 
 - **Versions.** A plugin whose `describe` names another protocol version is refused with both versions named. A
@@ -69,7 +71,7 @@ The plugin may then write any number of these, and must end with `done` or `erro
 `name` must be the name the plugin is installed under. `commands` become `ratchet <name>`, and a plugin may declare
 commands that aren't its own name: `ratchet-flow` declares `signal` and `intent`. `config` names the section of
 `ratchet.toml` it is given. `kinds` are the event kinds it **defines**, each with a JSON schema; `emits` the kinds it
-**drafts**, its own or others'. `queries` are what it answers for other plugins.
+**drafts**, its own or others'. `queries` are what it answers for other plugins; `ui` is the board's (section 13a).
 
 **Schemas** use a small subset of JSON Schema, which the core checks: `type`, `properties`, `required`,
 `additionalProperties` (false only), `enum`, `minLength`, `maxLength`, `minimum`, `maximum`, `items`, `maxItems`,
@@ -87,7 +89,7 @@ kind name would corrupt each other's readers, so names have owners:
 | `<plugin>` or `<plugin>.<name>` | The plugin of that name: `linear.link` by `ratchet-linear` |
 | `signal`, `problem`, `intent`, `criterion`, `target`, `finding`, `round` | A plugin with the `process` role: the process layer of [building on](building-on.md) |
 | `x-<org>.<name>` | A team's own plugin, for private kinds: `x-acme.feedback` |
-| `ratchet.<name>` | The core only: `ratchet.revision` records a proposal's revision in its domain |
+| `ratchet.<name>` | The core only: `ratchet.revision` records a proposal's revision in its domain, `ratchet.name` names an obligation an event added |
 | A kernel kind (`proposal`, `evidence`, `share`, ...) | Nobody |
 
 The core refuses a plugin that defines a kind outside these, and a draft of a kind two installed plugins define.
@@ -104,9 +106,17 @@ A plugin never signs. To make an event it returns a draft, in `done` or by the `
 
 `refs` are events the new one must reach; the core puts them in its `seen`. `dedupe` names body fields: if the
 signer already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body
-may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Two
+may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Three
 drafts name kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`,
-`proposal`, `note`, `reason`) and `share` (`key`, `caps`, `max_events`).
+`proposal`, `note`, `reason`, `reads` for a signer holding `narrow/<kind>`, and `extra`, an object of at most 8 KiB
+kept in the detail, as a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
+and `obligation`: `names`, `kinds`, `by`, `apart`, `at_least`, `question`, `keep_question`, as an `[obligation.*]`
+table has them). An `obligation` draft needs `oblige` over its whole region; the core skips one whose definition the
+proposal already has, and signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can
+call it by its name. A name counts only from the grant that added that definition. A fourth, `ruling`
+(`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares `ruling/approve` or
+`ruling/veto` in `emits`, never with a source's key, and only where the signer holds `rule/<action>`: `ratchet-github`
+mirrors a member's own GitHub approval with it, and a signer that confirms rulings asks the person first.
 
 Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
 
@@ -137,6 +147,8 @@ it is no sandbox. Install plugins you would run yourself.
 | `sign` | Section 5, now: one result per draft, `{ id, skipped }` |
 | `kv-get`, `kv-set` | A plugin's own small state in this clone, never synced: a source's cursor |
 | `resolve-signal` | Asks a signal's source to report it addressed (section 9) |
+| `may` | Whether the signer holds `action` on `commons` over every name, or over the `names` given: so a hook drafts only what its signer can sign |
+| `agent` | An agent plugin's method (section 8a), forwarded to the `plugin` named if it declares the `agent` role |
 
 Plugins read state only this way, or by `ratchet status --json`; never by reading the store.
 
@@ -145,7 +157,7 @@ Plugins read state only this way, or by `ratchet status --json`; never by readin
 | Hook | When | `data` |
 | --- | --- | --- |
 | `before-propose` | Only to a commons' domain, as a domain method | `revision`, `head`, `title` |
-| `after-land` | After `land` | `commons`, `proposal` (summary), `block`, `revision` |
+| `after-land` | After `land` | `commons`, `proposal` (summary), `block`, `revision` (the landed one), `proposed` (the proposal's), `onto` (whether onto a moved head) |
 | `status-changed` | A proposal's state moved: new, closed, open, landed | `proposal`, `from`, `to` |
 | `signal-added` | A new trusted signal | `event` |
 | `after-sync` | After `sync` | `remote`, `before`, `after`, `pushed`, `sent`, `received` |
@@ -165,12 +177,76 @@ A commons names its domain: `[commons.main] domain = "git"`. The core asks it:
 | `manifest` | A revision's canonical name and its manifest: `[[name in hex, digest in hex], ...]` |
 | `before-propose` | The revision to propose, what it found around it (`context`, `issues`), or a refusal, as "rebase first" |
 | `checkout`, `release` | A directory holding a revision, for `evidence run`, and its removal |
-| `prepare-landing` | What the store must move with the landing's block, atomically: for git, the branch |
+| `prepare-landing` | What the store must move with the landing's block, atomically: for git, the branch. Given `onto` and `names`, for a head that moved since the proposal's base, it first makes the landed revision, the head with exactly the change, which the core checks by root |
 | `apply-landing` | The landing's local effect: for git, the fast-forward |
 | `blob`, `file` | A file's id or text at a revision, for guards such as `ratchet-github`'s |
 
 The core keeps a proposal's revision in a `ratchet.revision` event and believes it only when the domain gives that
 revision the proposed manifest's root.
+
+## 8a. Agents
+
+An agent is something that does a role's work: a coding agent run in a session on this machine, or one hosted
+elsewhere (a tracker's or a workspace's own agents). Every agent is a plugin with the `agent` role, and none is
+built in or preferred: the core and the session runner (`ratchet-session`) know no agent by name. A team names
+which agents do which roles (`[session.role.<role>] agents`), one, several (each in turn, a second opinion), or
+none, and then a person does it. Roles include `author`, `reviewer`, `responder`, `drafter` and `plan-reviewer`.
+
+The runner asks an agent through the core: `{"ask": "agent", "params": {"plugin": <name>, "method": <m>, "params":
+{...}}}`, which the core sends to that plugin, if it declares the role, as `{"op": "agent", "method": <m>,
+"params": {...}}`. The plugin gets its own section of `ratchet.toml` as `config`, as for any request.
+
+| Method | Given | Answers |
+| --- | --- | --- |
+| `describe` | | `kind` (`local` or `hosted`), and each of `resume`, `status`, `usage`, `prompt`, `asks`, `stop` true when it does that |
+| `check` | | `ok`, `installed`, `logged_in` (true, false or null), `why`, and `limits` it can report: `{ "exhausted": bool, "resets": text, ... }`. A spent limit defers work on the gate `agent:<name>` rather than failing it |
+| `launch` | the session (below) | local: `{ "argv": [...], "env": {...} }`, run inside a `ratchet mux` session in the worktree; hosted: `{ "handle": any, "url": text }` |
+| `resume` | the session, its `handle`, and `prompt`: what to carry on with | as `launch`: the agent's continue command, or a hosted agent's new handle |
+| `status` | the session and its `handle` | `state`: `running`, `waiting` (on a person, with `question` if it has one), `idle`, `done` (with `result`: `{ "branch", "remote", "ref" }` or `{ "text" }`), `failed` (with `why`), or `unknown` |
+| `usage` | the session and its `handle` | `input_tokens`, `output_tokens`, `cost` (text), as far as it records them |
+| `prompt` | the `handle` and `text` | hosted only: gives a running agent a line, as an answer |
+| `stop` | the `handle` | hosted only: calls the work off |
+| `ask` | `role`, `issue`, `prompt`, `input`, and `resume` (a handle, or null) | a document task, for roles that answer with text (a drafter's checks, a plan review): `{ "text" }`, or `{ "waiting": handle }` to be asked again with it |
+
+A session's parameters: `session` (its id), `role`, `item`, `work` (the work item), `values` (every template value),
+`worktree` and `cwd`, `branch`, `prompt` and `prompt_file`, `settings` and `charter` (files the runner rendered for
+this session, read-only, outside the worktree; null when the role names none), `memory` (the earlier rounds' file,
+or null), `env` (what the session's environment adds: `RATCHET_SESSION`, `RATCHET_SESSION_DIR`, the role's `env`),
+`run_dir`, and `handle`.
+
+**Local and hosted.** A local agent's session is a multiplexer session with a worktree: the runner types prompts
+into it, reads its screen for idle time, and tears both down. A hosted agent's is a handle: the runner polls its
+`status` and `usage`, says its URL where a local one says how to attach, and has no worktree or session to tear
+down; its liveness is its own report, and its result is a branch the runner fetches, or text. Holds, the caps on
+room, `ratchet session report` (with `--session`, from a relay or a person) and release are the same for both.
+
+**Writing an agent plugin.** Start from `ratchet plugins new <name> --lang python|typescript|rust` and:
+
+1. Describe it with roles `["agent"]` and a `config` section; it defines and emits no kinds.
+2. Answer `op == "agent"`: `describe` with your kind and what you do, `check` honestly (a `false` keeps work off a
+   machine where you can't run; `null` is unknown), `launch` and, if you can, `resume`.
+3. Local: give an argv, never a shell line, that runs your agent interactively in the session's `cwd`, with the
+   `settings` and `charter` files and the `prompt` as your agent takes them; read nothing else of the runner's.
+   The session tells the runner how it goes with `ratchet session report` (the prompt and charter say how).
+4. Hosted: hand the work over and give a handle the runner keeps; answer `status` from your system, and `prompt`
+   and `stop` if it has them; give the result as a branch you pushed, or text.
+5. Report `usage` if your agent records it. Leave out what you can't do and say so in `describe`: the runner falls
+   back (the screen's idle time for `status`, a fresh `launch` for `resume`).
+
+`plugins/agent-claude` is one implementation, `crates/cli/tests/fake_agent.py` (local or hosted) another, for tests.
+Others: `plugins/agent-codex` (local, with its rate limits and a team's budget under them), `plugins/agent-command`
+(any command-line agent, local or hosted, configured by templates: how a team runs an agent nobody wrote a plugin
+for) and `plugins/agent-linear` (hosted: an agent in a Linear workspace, handed the issue). None is a default.
+
+**Two agents on one role.** A role's `agents` run in turn, each a pass of its own with its own worktree, and each
+pass's answer is kept (`results/<id>.json`, or for a text role its own `flow.review`), so a second opinion is one
+more name: `agents = ["agent-codex", "second-opinion"]`. Each name is a plugin, and the same plugin may be installed
+under several names, each reading its own section: `second-opinion = ["ratchet-agent-command", "--name",
+"second-opinion"]`. The agent plugins here all take `--name`.
+
+**An agent with no plugin yet**, such as a workspace tool's own agent (a Notion agent, say, for a team with no Notion
+plugin), plugs in either as a hosted `agent-command` whose commands call that tool's API (`launch` prints a handle,
+`status` its state), or as a plugin of its own modeled on `agent-linear`: hand over, poll, prompt, stop.
 
 ## 9. Sources
 
@@ -222,8 +298,13 @@ conversation out of the ledger." So by default a signal holds:
 | `summary` | At most 140 characters the plugin writes: "crash feedback, app 2.3", never a customer's words |
 | `severity`, `tags`, `key` | Optional: how bad, what about, and a key repeated signals share |
 | `observed` | When the source saw it |
+| `about`, `replay`, `sensitivity` | Optional: what it is about, whether the scenario can be replayed (`exact` can become a check, `none` only informs), and how sensitive the content it digests is |
 
-Customer text and anything that identifies a person stay in the source system. A field marked
+Customer text and anything that identifies a person stay in the source system. Where a report can't be read
+without that content, a feedback bundle or a recording, it is diagnosed where it is kept, and only typed fields cross:
+`examples/triage-source` runs the team's own triage command there and builds each signal from values on closed
+lists, writing the summary itself. A member then frames signals as a `problem` (`ratchet problem open`): a verdict,
+where it lies, how it replays, and a reference to a minimized reproduction, never the original. A field marked
 `"x-ratchet-opt-in": "store_content"` in the schema (the signal's `content`) is refused unless the source's table sets
 `store_content = true`: a plugin can store more only when the team opts in, in its constitution file, where review sees
 it.
@@ -236,6 +317,28 @@ it.
 - `ratchet plugins` lists what this repository can run, each with its protocol version, roles, commands and hooks, or
   why it can't be used.
 - `ratchet plugins new <name> --lang python|typescript|rust [--role source]` writes a working plugin to start from.
+- `ratchet mux run --label <label> -- <command...>` (`ratchet-mux`) runs a command in a tmux session, a Rex session
+  or a Herdr workspace and exits with its status, so a `[work.run]` command can be an agent's session a person
+  watches and types into ([its README](../plugins/mux/README.md)).
+- `ratchet session run` (`ratchet-session`) is the `[work.run]` command that drives a role's agents unattended:
+  room on the machine, worktrees per role, settings the session can't edit, re-prompts and restarts, questions
+  to a person and back, gates, holds and teardown ([its README](../plugins/session/README.md)). Agents are
+  plugins (section 8a).
+- `ratchet gate run <names> -- <command...>` (`ratchet-gate`) takes a slot of per-machine resources before a
+  command runs, and `ratchet lease up <name>` brings a heavier one up once and shares it; both exit 75 when a
+  resource won't open in time, which a runner reads as deferral. `ratchet live check` (`ratchet-live`) runs the
+  frozen criteria marked `live:<tool>` under them and signs each one's evidence ([its README](../plugins/live/README.md)).
+- `ratchet pause`, `holds`, `notify`, `take`, `give-back`, `skip`, `now`, `recheck` and `review-only`
+  (`ratchet-ops`, with `holds` from `ratchet-session` and `adopt` from `ratchet-flow`) are a person's controls:
+  a machine's or the fleet's pause, every hold in one place, notifications, and operations on a line of work. A
+  plugin that claims work asks `ratchet-ops`'s query `admit` first ([its README](../plugins/ops/README.md)).
+- `ratchet board` opens the board `ratchet serve` serves with `[serve.board]`, assembled from the core's panels and
+  every plugin's that answers `ui` (section 13a); `ratchet board data` prints what it shows.
+- `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
+  plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
+  nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by
+  hand and no relay or discovery unless configured), both under the same encrypted channel and membership check
+  ([the daemon](../crates/cli/README.md#the-daemon-ratchet-serve)).
 
 ## 12. The team's flow, as a worked example
 
@@ -247,19 +350,49 @@ landing. Each step names who signs.
    `signal-added` reaches `ratchet-linear`, which, with `[linear] signals = { open = true, team_id = "..." }`, finds the
    issue earlier signals with the same `key` went to, or opens one, and drafts a `flow.link`, signed with the CI key.
    Repeated feedback gathers on one issue. Off by default.
+   Reports that carry personal data come in through a triage source instead, and a member frames the signals as one
+   problem linked to the issue: `ratchet problem open <key> --signals a,b --verdict confirmed --issue ENG-9`.
 2. **A person refines it.** In Linear: the description, the acceptance criteria, the priority: value and taste. Linear
    is context; nothing there is signed.
-3. **The intent is marked ready, and the agent granted the work.** A member whose seat holds `refine main` runs
-   `ratchet intent ready ENG-9 --agent <agent's public key> --names "src/*" --events 20`. `ratchet-flow` asks Linear,
+3. **The intent is marked ready, its checks frozen, and the agent granted the work.** A member whose seat holds
+   `refine main` runs `ratchet intent ready ENG-9 --agent <agent's public key> --names "src/*" --events 20
+   --checks checks.md`. `ratchet-flow` asks Linear,
    through the core, for the issue, and drafts two events: a **share** for the agent's key holding only
    `propose main src/*` and ending after 20 events, and an **intent** naming the issue, the linked signals, a digest of
    the criteria and the share. The member's key signs both. The kernel enforces the gate: with no refined intent there
    is no share, and an agent's key that holds no grant can't propose anything. Endings by attested time wait for O11;
    until then a grant ends after its events.
+
+   With `--checks`, each check in the file (a Markdown list item that starts with its id, as
+   `- **C1** (unit test) ...`, optionally ending `` run: `<command>` ``) becomes a **criterion**, signed by the same
+   member and named in the intent: its method (test, analysis, inspection or demonstration, from the tag), a digest of
+   its text and its first 140 characters, the command if it names one, and the obligation it becomes, read once from
+   `[flow.methods]`. The agent can add nothing to them and drop nothing: the examinee doesn't write the exam.
+
+   Or an agent drafts them and a member freezes them. `ratchet linear intake` finds groomed issues by a configured
+   query, claims one (`work.claim`), starts it in Linear, and has the `drafter` role draft its checks and plan and
+   the `plan-reviewer` role review them, which may add and tighten checks but never drop or edit one. Each version is
+   a `flow.draft` and each answer a `flow.review`, signed by the member's machine and binding nothing. `ratchet
+   intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
+   intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
-   its names before signing, and links the proposal to its revision. Its summary names the share and the member whose
+   its names before signing, and links the proposal to its revision. The first clone with `oblige main` that sees the
+   proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
+   `status-changed` hook, or `ratchet intent bind`), and every revision the agent proposes is bound again. By
+   default a test is CI's `ci` evidence and an inspection a member's `inspection` evidence apart from the author:
+   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result (on GitHub,
+   each is a job of the unprivileged workflow, and the guarded one signs its conclusion: section 14), and a
+   member records what they saw with `ratchet evidence record --obligation C2 --result pass`. Its summary names the share and the member whose
    voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
-5. **Review.** Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
+5. **Review.** A reviewer, a member or an agent under a member's `review grant` holding only `oblige`, records what
+   it found with `ratchet finding add`: a confirmed high or critical finding, or one marked blocking, adds an
+   obligation that only a member other than the author (`answer` evidence), CI running its reproduction (`repro`
+   evidence) or a marked waiver gets past. `ratchet review done` records the round. When the agent revises, the new
+   proposal is bound again to each blocking finding still open, and `ratchet review queue` sizes the next round by
+   the delta since the last one. On GitHub, `ratchet github surface` renders it for the human reviewers, from
+   `ratchet-review`'s `findings` query: a brief, inline comments on blocking findings, threads resolved as findings
+   are met, labels and reviewer requests ([its README](../plugins/github/README.md#the-review-surface)); none of it
+   clears anything. Members approve with their own keys. The kernel counts a share as the voice of the seat that made it
    ([counting](counting.md), [foundations](foundations.md) §3: "A seat is one voice, however many keys share it"), so
    the agent's proposal is the granting member's voice, and `count(approve, dev/*, 1, author)` sets that member apart:
    their approval doesn't count, another member's does. This is the kernel's rule, not a client check: the trial's
@@ -269,6 +402,16 @@ landing. Each step names who signs.
 6. **Land, and close the loop.** `ratchet land` reports the block and fast-forwards the branch. `after-land` reaches
    `ratchet-linear`, which comments and moves the issue to `landed_state`, and `ratchet-flow`, which asks each linked
    signal's source to report it addressed (`signal-resolved`).
+
+**Running it.** `ratchet review queue` reads the record and says what each open piece of work waits on: an agent to
+implement an intent, a review (sized by the delta since the last round), the author to respond, CI's evidence, a
+person to decide, a landing. `ratchet-work` turns that into a daemon: a machine claims an item on the ledger
+(`work.claim`), runs the team's command for it, and records the outcome (`work.done`). Claims are events like any
+other, so every machine agrees who holds what with no server: a claim that saw another defers to it, and of claims
+that didn't see each other the lowest id holds. An agent implements only the intent that granted its key, nobody
+reviews their own voice's work, and only the author's voice responds. With `ratchet mux run` as the command, each
+run is a session in the multiplexer the machine's person uses, which they can attach to and type into, and its
+outcome is still the command's exit status; a person closing the session is a failure that says so.
 
 ## 13. Write a source plugin
 
@@ -287,7 +430,139 @@ feedback --lang python --role source`, then:
 6. **Configure it.** A seat for the source in the constitution, `[source.<name>]` with its key's variable and kinds,
    `[plugins] <name> = ["python", "<path>"]`, and your section, as `[feedback] api = "..."`.
 
+## 13a. Writing a board panel
+
+`ratchet serve` with `[serve.board]` serves a board on `127.0.0.1` ([the daemon](../crates/cli/README.md#the-board)),
+and every process of the team lives in some plugin, so the board is assembled from them. A plugin adds to it by
+declaring the query `ui` in `describe` and answering it with **panels**: data, never markup or script. The core
+asks every plugin in `[plugins]` that declares it, adds its own panels (lines of work, machines and peers, recent
+history, usage), checks each against the schema below, and orders and hides them as `[serve.board]` says. The page
+renders what it is given, as text; a plugin can't put anything on it that runs.
+
+The request is `{"op": "query", "method": "ui", "params": {"viewer": <seat or null>, "people": [<seat>...]}}`:
+whose board it is, and the seats that are people (`[serve.board] people`, by default every seat that may approve and
+isn't a source's). The answer is `{"panels": [...]}`.
+
+**The core is read-only while it composes.** A plugin answering `ui`, and anything it asks in turn, can't have
+anything signed (a `sign` ask or drafts in its answer are refused), can't start an agent or resolve a signal, and
+can ask the domain only `head`, `manifest`, `blob` and `file`. Reading the board, which needs no token, changes
+nothing on the ledger. A plugin should read only, and keep what it asks outside systems for cheap: the board is
+composed at most every `refresh` seconds, and on the daemon's board a plugin that says nothing for `[serve.board]
+timeout` seconds (20) is passed over, with a note.
+
+### A panel
+
+| Field | Is |
+| --- | --- |
+| `id` | Lowercase letters, digits, `_ - .`, at most 40; the board calls it `<plugin>.<id>` (the core's are `ratchet.<id>`) |
+| `type` | `board` (cards in columns), `table`, `list`, `details`, `timeline`, `links` or `actions` |
+| `title`, `about` | A name (80 characters) and a line about it (300) |
+| `order` | Where it goes, 0 to 1000 (50): the core's lines of work are 10, history 40 |
+| `columns` | `board` and `table`: `[{ "id", "title" }]`, at most 16 |
+| `items` | `board`, `table`, `list`, `timeline`: rows, below; at most 200 |
+| `fields` | Key-value details, `[{ "label", "value" }]`, for any type (a `details` panel is only these) |
+| `links` | `[{ "label", "url" }]` |
+| `actions` | The actions its rows may offer, declared once (below), at most 16 |
+| `buttons` | References to its actions not on any row: an `actions` panel is these |
+| `empty` | What to say when it has no rows |
+
+**An item** has a `title` (140 characters; required, but for a table's rows), and any of:
+
+| Field | Is |
+| --- | --- |
+| `column` | `board`: the column's `id` it is in |
+| `cells` | `table`: a value for each column's `id` |
+| `time` | `timeline`: milliseconds since the epoch |
+| `detail` | A paragraph, 600 characters |
+| `tone` | `agent` (blue: waits on agents or CI), `person` (amber: waits on a person), `ok`, `fail`, `neutral` |
+| `waits` | `[{ "on": "agents" or "person", "who": [<seat>...], "text" }]`: each thing it waits on, and on whom |
+| `badges` | `[{ "text", "tone" }]`, at most 8 |
+| `fields`, `links` | As a panel's |
+| `people` | The seats it concerns. The board's filter (everyone, mine, one person) keeps a row that names the person, or names nobody |
+| `actions` | `[{ "action": <id>, "values": {...}, "label" }]`: which of the panel's actions this row offers, with the values it binds |
+
+A value (a cell, a field's) is text or a number, or `{ "text", "url", "tone" }`. A `url` is `http://` or `https://`
+with no space; anything else is dropped. Text is cut to its length and loses control characters. A row that doesn't
+fit (a card in no column, a timeline entry with no time) is left out and counted in the board's notes; a panel that
+doesn't fit (an unknown type, a bad id, an action that breaks a rule below) is refused whole, and the notes say why.
+
+### Actions
+
+An action names a Ratchet command, typed as the person would type it:
+
+```json
+{ "id": "release", "label": "Give back", "command": ["work", "release", "{claim}"],
+  "args": { "claim": { "type": "id", "maxLength": 66 } },
+  "confirm": "Give this claim back?", "tone": "person" }
+```
+
+- **The command** is a list of words: each a literal, or exactly one `{arg}` that the argument fills as one word, so
+  no value can become two words or join a literal. Its first word is a plugin's command or a core command that rules
+  or records (`approve`, `veto`, `waive`, `set-aside`, `evidence`, `status`, `land`, `check-landed`, `observe`,
+  `checkpoint`, `sync`); never `key`, `init`, `propose`, `log`, `prove`, `check-proof`, `plugins`, `intake`,
+  `serve`, `signer`, `board` or `help`. No word is `--`, which would hand a command line on, or an option that picks
+  a key or a place (`-C`, `--key`, `--key-env`, `--signer`, `--push`): the board gives those, as the daemon's own.
+- **Arguments**, each used in the command: `type` is `id` (letters, digits and `_ . : / # @ + = -`, no `..`, at most
+  `maxLength`, 200 at most), `text` (at most `maxLength`, 2,000 at most, no control character but a newline),
+  `enum` (one of `values`) or `integer` (from `minimum` to `maximum`). No value may start with `-`, so none is read
+  as an option. `"input": true` makes it one a person types when they run the action; the others a row binds.
+- **A row offers it** with `{"action": "release", "values": {"claim": "<id>"}}`, binding every argument that isn't
+  an input. The board runs an action only as some row (or button) of the panel, as composed now, offers it: the
+  bound values exactly that row's, the typed ones fitting their shapes. Then the core runs `ratchet <command>` with
+  the board's person's identity, the daemon's, and every rule and refusal of the core holds, as if typed: an
+  approval by the author doesn't count, a release by anyone but the claim's signer is refused. Each run is logged
+  in `<git dir>/ratchet/serve/board.log`.
+- `confirm` is asked before it runs; `tone` colors its button.
+
+### Writing one
+
+Start from `ratchet plugins new <name> --lang ...`, then:
+
+1. Add `"ui"` to `queries` in `describe`.
+2. Answer `op == "query"` with `method == "ui"`: read what you know (`p.ask("events", ...)`, `proposals`, your
+   system), and return `{"panels": [...]}`. Name the people each row concerns, and say what a row waits on and
+   whom, with `waits` and `tone`, so the board colors it as it does the core's.
+3. Offer only commands you have, or the core's, each with the narrowest shapes that fit.
+4. See it with `ratchet board data` (or `--json`, `--who <seat>`): every panel, and a note for each one refused.
+
+```json
+{ "panels": [{
+  "id": "deploys", "type": "table", "title": "Deploys", "order": 50,
+  "columns": [{ "id": "env", "title": "Environment" }, { "id": "state", "title": "State" }],
+  "actions": [{ "id": "promote", "label": "Promote", "command": ["deploy", "promote", "{env}"],
+                "args": { "env": { "type": "enum", "values": ["staging", "production"] } },
+                "confirm": "Promote this build?" }],
+  "items": [{ "title": "staging", "tone": "person", "people": ["dev/a"],
+              "waits": [{ "on": "person", "who": ["dev/a"], "text": "a promotion" }],
+              "cells": { "env": "staging", "state": { "text": "healthy", "tone": "ok" } },
+              "actions": [{ "action": "promote", "values": { "env": "staging" } }] }]
+}] }
+```
+
+The shipped plugins are examples: `ratchet-review` (findings and the queue), `ratchet-work` (claims, with a release),
+`ratchet-github` (pull requests and their statuses), `ratchet-linear` (linked issues and intake) and
+`ratchet-session` (sessions, holds, questions with an answer, usage).
+
 ## 14. Open questions
+
+- **Obligations on a share.** An intent's checks bind a proposal only once some clone with `oblige` signs the
+  binding, so there is a window after the agent proposes in which the proposal has fewer obligations than its intent
+  froze. Approving members' clones bind on sync, and the binding can only close, but a kernel rule that a share's
+  proposals carry the share's obligations would close the window (gap 17 in [the trial's README](../crates/cli/README.md)).
+- **Readers check who signed, not only that someone did.** The kernel admits a kind it doesn't know from any key, so
+  every reader of the process layer asks who signed: an intent counts only from the grant that made its share,
+  holding `refine`; a round or a claim not from the work's own author for a review, and only from the author for a
+  response; an obligation's name from a seat holding `oblige` before a share's. A capability for unknown kinds
+  checked by the kernel (gap 15) would let the constitution say this.
+- **Who runs a check's command.** `intent check` runs commands a refining member wrote, and `finding repro` a
+  reviewer's reproduction, on the proposal's code, so both refuse with the signing key in the environment. On GitHub
+  neither runs beside the key: `ratchet-github` runs each as a job of the unprivileged test workflow, listed by a
+  `plan` job that checks out the default branch and reads the ledger with its ratchet, never the pull request's code,
+  and the guarded workflow lists the checks again, computes each job's name from what it must run, and signs one
+  evidence event per check from the conclusion of the job of exactly that name, or `unable` with why. Nothing a job
+  prints or names chooses the obligation it counts toward. Open: a check still runs the pull request's code, which
+  can make its own check pass; only the key's exposure is solved. Off GitHub, a key file the user's processes can
+  read is still beside the code a member's machine runs.
 
 - **Where signals live.** Signals belong to no commons here: they are events the kernel keeps and judges nothing by. A
   `signals` commons, or a charter entry for each source, would let the constitution itself say who may emit them,
@@ -298,6 +573,15 @@ feedback --lang python --role source`, then:
   whose code an agent of another member proposes is still invisible to the kernel (gap 10 in
   [the trial's README](../crates/cli/README.md)).
 - **Plugins run as the user.** Keys stay out of a plugin's environment and messages, but a plugin could read a key
-  file. A signer process, or keys only in an agent of the OS, would close that.
+  file. The signer (`ratchet signer`, in [the trial's README](../crates/cli/README.md)) holds keys in a process of
+  their own and signs with each only what its policy allows: some kinds and actions, on some ledgers, with rulings
+  and charter changes waiting on a person's yes. A key it reads from its standard input is in no file a plugin can
+  read. What stays open: a plugin reaches the signer's socket as any process of the user does, so it can ask for
+  whatever the policy allows, and a key the signer reads from a file is as readable as before. Keys in hardware, or
+  in an agent of the OS that asks the person, behind the same policy, would close the rest; none is built.
+- **A board shows what plugins say.** The core checks a panel's shape, never its truth: a row saying a claim holds,
+  or that a pull request's checks pass, is the plugin's word. Actions still go through the core, so nothing a
+  panel claims is signed on its say-so, but a misleading panel can lead a person to approve. Panels built only from
+  the core's own answers (`status`, `events`) are as true as those (gap 46 in [the trial's README](../crates/cli/README.md)).
 - **Atomic landings.** A domain names refs the store moves with the block (`prepare-landing`); that works because the
   default store is git. Another store would need its own way, or landings would lose atomicity.

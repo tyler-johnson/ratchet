@@ -104,11 +104,17 @@ fn ends(rule: &Rule, out: &mut BTreeSet<Vec<u8>>) {
 /// Under a rule with a `certified` term, some live seat that holds `order` on the charter is taken out
 /// as the maker of the block, the same one for the whole rule (verdicts §8).
 pub(crate) fn could_open(text: &Text, electorate: &Electorate) -> bool {
+    closed(text, electorate).is_none()
+}
+
+/// Why a charter's rule couldn't open anything: the first charter obligation, by entry name, that fewer
+/// than two voices may waive, named whole; or none, where the rule could open no change.
+pub(crate) fn closed(text: &Text, electorate: &Electorate) -> Option<Option<Vec<u8>>> {
     let Some(rule) = text.rules.get(CHARTER) else {
-        return false;
+        return Some(None);
     };
     let none = BTreeSet::new();
-    for obligation in text.obliges.values() {
+    for (name, obligation) in &text.obliges {
         if obligation.region.commons != CHARTER {
             continue;
         }
@@ -119,7 +125,7 @@ pub(crate) fn could_open(text: &Text, electorate: &Electorate) -> bool {
             .map(|s| s.voice)
             .collect();
         if electorate.graph.count(&none, &waivers, &none) < 2 {
-            return false;
+            return Some(Some(name.clone()));
         }
     }
     let mut cuts: BTreeSet<Vec<u8>> = [Vec::new()].into_iter().collect();
@@ -147,7 +153,7 @@ pub(crate) fn could_open(text: &Text, electorate: &Electorate) -> bool {
     } else {
         vec![None]
     };
-    makers.iter().any(|maker| {
+    let opens = makers.iter().any(|maker| {
         names.iter().any(|name| {
             let mut forbidden = BTreeMap::new();
             nones(rule, name, &mut forbidden);
@@ -163,7 +169,8 @@ pub(crate) fn could_open(text: &Text, electorate: &Electorate) -> bool {
                 .filter(|a| holds(&a.caps, b"propose", on_charter(name)))
                 .any(|author| best.holds(rule, author))
         })
-    })
+    });
+    (!opens).then_some(None)
 }
 
 fn everywhere() -> Region {

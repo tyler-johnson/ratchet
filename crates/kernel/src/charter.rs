@@ -203,30 +203,69 @@ impl Text {
     }
 
     pub(crate) fn can_follow(&self, before: Option<&Text>, change: &[Change]) -> bool {
+        self.unfit(before, change).is_none()
+    }
+
+    /// Why this text couldn't replace another by this change, or start a ledger, as far as its text alone
+    /// says: the first check that fails, in a fixed order, naming the lowest entry where one is named.
+    pub(crate) fn unfit(&self, before: Option<&Text>, change: &[Change]) -> Option<Unfit> {
         if before.is_some_and(|before| !before.commons.is_subset(&self.commons)) {
-            return false;
+            return Some(Unfit::Commons);
         }
         // A root names a live seat, and an obligation reads only what the charter has.
-        if !self.roots.iter().all(|name| self.seats.contains_key(name)) {
-            return false;
+        if let Some(name) = self
+            .roots
+            .iter()
+            .find(|name| !self.seats.contains_key(*name))
+        {
+            return Some(Unfit::Root([b"root/", name.as_slice()].concat()));
         }
         let known = |commons: &Vec<u8>| commons == CHARTER || self.commons.contains(commons);
-        if !self.obliges.values().all(|o| o.reads.iter().all(known)) {
-            return false;
+        let reads = |o: &Obligation| !o.reads.iter().all(known);
+        if let Some((name, _)) = self.obliges.iter().find(|(_, o)| reads(o)) {
+            return Some(Unfit::Reads(name.clone()));
         }
         if before.is_some_and(|before| before.sealed) {
-            return change.iter().all(|(name, ..)| name.starts_with(b"ended/"));
+            let ends = change.iter().all(|(name, ..)| name.starts_with(b"ended/"));
+            return (!ends).then_some(Unfit::Sealed);
         }
         if self.sealed {
-            return true;
+            return None;
         }
         let holding = |action: &[u8]| -> usize {
             let wanted = Cap::from(everywhere(action, CHARTER));
             let holds = |seat: &&Seat| seat.caps.iter().any(|cap| cap.covers(&wanted));
             self.seats.values().filter(holds).count()
         };
-        self.rules.contains_key(CHARTER) && holding(b"order") > 0 && holding(b"propose") > 0
+        if !self.rules.contains_key(CHARTER) {
+            Some(Unfit::Rule)
+        } else if holding(b"order") == 0 {
+            Some(Unfit::Order)
+        } else if holding(b"propose") == 0 {
+            Some(Unfit::Propose)
+        } else {
+            None
+        }
     }
+}
+
+/// Why a text couldn't follow another, or start a ledger, by its text alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unfit {
+    /// It drops a commons.
+    Commons,
+    /// A `root/` entry, named whole, has no seat.
+    Root(Vec<u8>),
+    /// An `oblige/` entry, named whole, reads a commons the charter lacks.
+    Reads(Vec<u8>),
+    /// The text before is sealed, and this change sets more than `ended/` entries.
+    Sealed,
+    /// No `rule/charter`.
+    Rule,
+    /// No seat holds `order` on every name of the charter.
+    Order,
+    /// No seat holds `propose` on every name of the charter.
+    Propose,
 }
 
 /// An action over every name of a commons.

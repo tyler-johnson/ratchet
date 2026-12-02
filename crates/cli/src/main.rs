@@ -20,8 +20,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match cli::run(&args, &mut ctx) {
-        Ok(()) => ExitCode::SUCCESS,
+    match cli::run_status(&args, &mut ctx) {
+        Ok(status) => ExitCode::from(status),
         Err(e) => {
             eprintln!("ratchet: {e}");
             ExitCode::FAILURE

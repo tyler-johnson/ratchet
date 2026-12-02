@@ -1513,3 +1513,154 @@ fn a_block_reported_by_a_seat_removed_only_through_a_waiver_lands_bare() {
     assert_eq!((judged.open, judged.bare), (true, Tri::known(false)));
     assert!(judged.mark.contains(&waiver));
 }
+
+// ---- kernel versions 1 and 2: rules carried forward (P250 to P278)
+
+/// Entries a charter change sets, each to new content or removed, by name.
+type Set<'s> = &'s [(&'s str, Option<Vec<u8>>)];
+
+impl Group {
+    /// A charter block after `prev` whose text is `text`, carrying out a change or a checkpoint, pinning
+    /// main at `main` and every other commons at genesis; and the text after it.
+    fn pinning(
+        &mut self,
+        by: Digest,
+        prev: Digest,
+        text: &Entries,
+        carried: Option<(Digest, Set)>,
+        main: Digest,
+        seen: &[Digest],
+    ) -> (Digest, Entries) {
+        let set = carried.map_or(&[][..], |(_, set)| set);
+        let mut after = text.clone();
+        for (name, to) in set {
+            match to {
+                Some(content) => after.insert(name.to_string(), content.clone()),
+                None => after.remove(*name),
+            };
+        }
+        let mut manifest = Manifest::new();
+        for (name, content) in &after {
+            manifest = manifest.with(name.as_bytes(), Some(Digest::of(ENTRY, content)));
+        }
+        let genesis = self.ledger.genesis().id;
+        let mut pins = kernel::cbor::Map::new();
+        for name in after.keys() {
+            if let Some(commons) = name.strip_prefix("commons/") {
+                let at = if commons == "main" { main } else { genesis };
+                pins.insert(b(commons), at.value());
+            }
+        }
+        let (rows, _) = Self::rows(text, set);
+        let proposal = carried.map_or(Value::Null, |(p, _)| p.value());
+        let body = fields([
+            (0, prev.value()),
+            (1, rows),
+            (2, manifest.root(Root::Full).value()),
+            (3, proposal),
+            (4, Value::Map(pins)),
+        ]);
+        (self.add(by, "charter", body, seen), after)
+    }
+}
+
+/// Seats a and b, main under count 1, and genesis listing versions 1 and 2, `kernel` set to one of them
+/// or absent.
+fn versioned(kernel: Option<i64>) -> Group {
+    let seats = [("a", everything()), ("b", everything())];
+    let mut more = vec![("rule/main", encode(&count(1)))];
+    if let Some(v) = kernel {
+        more.push(("kernel", encode(&int(v))));
+    }
+    Group::new(&seats, more, vec![int(1), int(2)], None)
+}
+
+/// H2 (A600): main tightened from count 1 to 2, and an orderer who hadn't seen it lands a proposal with
+/// one approval. Under version 1 it is matched for good once pinned, since only a `certified` rule is
+/// judged again at a pin; under version 2 the pin judges the report again whatever the rule, as if it
+/// had cited the tightening, and the block is unmatched (P250).
+#[test]
+fn a_tightened_rule_is_dodged_under_version_1_and_binds_under_version_2() {
+    for (version, want) in [(1, "matched"), (2, "unmatched")] {
+        let mut g = versioned(Some(version));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let text = g.text();
+        let p = g.propose(a, &[("x", 1)], &[]);
+        let yes = g.approve(a, p, &[p]);
+        let tighten: &[(&str, Option<Vec<u8>>)] = &[("rule/main", Some(encode(&count(2))))];
+        let q = g.change(a, &text, tighten, &[]);
+        let ok = g.approve(a, q, &[q]);
+        let (c, text) = g.carry(a, genesis, &text, q, tighten, &[ok]);
+        let r = g.land(b_, p, &[("x", 1)], &[yes]);
+        let (block, matched, _) = g.ledger.report_of(&r).unwrap();
+        assert!(matched, "version {version}: matched in its own reach");
+        let (pin, _) = g.pinning(a, c, &text, None, block, &[r, c]);
+        let view = g.ledger.reach(&[pin]).unwrap();
+        assert_eq!(view.status(&block), want, "version {version}");
+    }
+}
+
+/// A decision holds every rule on its proposal's span under version 2 (P251): a proposal made under
+/// count 2 with one approval stays closed once main is loosened to count 1. Under version 1 only the rule
+/// in force where it is judged binds, and it opens.
+#[test]
+fn a_loosened_rule_frees_nothing_in_flight_under_version_2() {
+    for (version, open) in [(1, true), (2, false)] {
+        let seats = [("a", everything()), ("b", everything())];
+        let more = vec![
+            ("rule/main", encode(&count(2))),
+            ("kernel", encode(&int(version))),
+        ];
+        let mut g = Group::new(&seats, more, vec![int(1), int(2)], None);
+        let a = g.seat("a");
+        let genesis = g.ledger.genesis().id;
+        let text = g.text();
+        let p = g.propose(a, &[("x", 1)], &[]);
+        let yes = g.approve(a, p, &[p]);
+        let loosen: &[(&str, Option<Vec<u8>>)] = &[("rule/main", Some(encode(&count(1))))];
+        let q = g.change(a, &text, loosen, &[]);
+        let ok = g.approve(a, q, &[q]);
+        let (c, _) = g.carry(a, genesis, &text, q, loosen, &[ok]);
+        let view = g.ledger.reach(&[yes, c]).unwrap();
+        assert_eq!(view.is_open(&p), open, "version {version}");
+    }
+}
+
+/// A ledger moves from version 1 to 2 by a charter block setting `kernel`, judged under 1 (A119). A pin
+/// judges under the version in force before it (P277): after the upgrade, a report made under 1 that
+/// left out the upgrade and a tightening is judged again in its synced set, under 2, and closes; a pin
+/// that is itself the upgrade still pins under 1, so the same report stays matched there.
+#[test]
+fn a_pin_judges_under_the_version_in_force_before_it() {
+    for upgrade_first in [true, false] {
+        let mut g = versioned(None);
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let text = g.text();
+        let p = g.propose(a, &[("x", 1)], &[]);
+        let yes = g.approve(a, p, &[p]);
+        let tighten: &[(&str, Option<Vec<u8>>)] = &[("rule/main", Some(encode(&count(2))))];
+        let q = g.change(a, &text, tighten, &[]);
+        let ok = g.approve(a, q, &[q]);
+        let (c, text) = g.carry(a, genesis, &text, q, tighten, &[ok]);
+        let r = g.land(b_, p, &[("x", 1)], &[yes]);
+        let (block, matched, _) = g.ledger.report_of(&r).unwrap();
+        assert!(matched);
+        let upgrade: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(2))))];
+        let up = g.change(a, &text, upgrade, &[c]);
+        let ok = g.approve(a, up, &[up]);
+        let (pin, want) = if upgrade_first {
+            let (u, text) = g.carry(a, c, &text, up, upgrade, &[ok]);
+            (g.pinning(a, u, &text, None, block, &[r, u]).0, "unmatched")
+        } else {
+            let carried = Some((up, upgrade));
+            (
+                g.pinning(a, c, &text, carried, block, &[r, ok]).0,
+                "matched",
+            )
+        };
+        let view = g.ledger.reach(&[pin]).unwrap();
+        assert_eq!(view.status(&block), want, "upgrade first: {upgrade_first}");
+    }
+}

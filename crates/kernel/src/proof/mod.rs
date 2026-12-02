@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A proof's media type, for transport (§7).
 pub const MEDIA_TYPE: &str = "application/vnd.ratchet.proof.v1+cbor";
 /// The proof format this kernel reads and writes: key 0.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 /// A proof names this many anchors at most.
 pub const MAX_ANCHORS: usize = 64;
 
@@ -94,15 +94,18 @@ pub struct Judgment {
 }
 
 /// A first report in a status answer: its id, the proposal it names, its own judgment and the first
-/// pin's judgment of it again.
+/// pin's judgments of it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct First {
     /// The proposal it names, if it names one.
     pub proposal: Option<Digest>,
     /// Its own judgment, made in its own reach: none where it names no proposal of its commons.
     pub own: Option<Judgment>,
-    /// The first pin's judgment of it, where the pin judged it again with rulings.
+    /// The first pin's judgment of it in its synced set, where the pin judged it again with rulings.
     pub again: Option<Judgment>,
+    /// The first pin's judgment of it in its own reach with the blocks below read as final, where a
+    /// block below reads otherwise there (P265).
+    pub last: Option<Judgment>,
 }
 
 /// A side of a decision (§3): judged where the reach stands, or landed by an event.

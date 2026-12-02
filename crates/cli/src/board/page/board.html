@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="ratchet-token" content="__RATCHET_TOKEN__">
+<title>Ratchet board</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/board.css">
+<script src="/board.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="/icon.svg" width="28" height="28" alt="">
+    <div>
+      <h1>Ratchet board</h1>
+      <div class="sub" id="sub">loading</div>
+    </div>
+  </div>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Whose work">
+      <button type="button" id="who-all" aria-pressed="true">Everyone</button>
+      <button type="button" id="who-me" aria-pressed="false">Mine</button>
+      <select id="who-one" aria-label="One person"><option value="">One person</option></select>
+    </div>
+    <div class="legend" aria-label="What the colors mean">
+      <span class="chip agent">blue</span> waits on agents or CI
+      <span class="chip person">amber</span> waits on a person
+    </div>
+    <button type="button" id="refresh" class="ghost" aria-label="Refresh">Refresh</button>
+  </div>
+</header>
+<main id="panels" aria-live="polite"></main>
+<footer id="notes" hidden></footer>
+<div id="toasts" role="status" aria-live="polite"></div>
+<dialog id="ask">
+  <form id="ask-form" method="dialog">
+    <h2 id="ask-title">Action</h2>
+    <p id="ask-confirm" class="muted"></p>
+    <div id="ask-fields"></div>
+    <p class="muted" id="ask-command"></p>
+    <div class="row">
+      <button type="button" id="ask-cancel" class="ghost">Cancel</button>
+      <button type="submit" id="ask-run">Run</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
