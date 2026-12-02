@@ -704,3 +704,56 @@ fn a_members_own_proposal_is_adopted_with_checks_from_its_issue() {
         "{st}"
     );
 }
+
+/// The board offers a person's operations: recheck, take, skip and now on each line of work, a pause
+/// or resume of this machine, and giving back a line taken by hand; the core checks each panel's
+/// shape, and refuses none.
+#[test]
+fn the_board_offers_a_persons_operations() {
+    let (t, _) = team("", "");
+    let a = &t.a;
+    let (p, _) = t.propose_branch("fix", "src/fix.txt");
+    let board = |t: &Team| -> Json { json_of(&t.dev_a.ok(&t.a, &["board", "data", "--json"])) };
+    let find = |b: &Json, id: &str| -> Json {
+        b["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {id}: {}", b["notes"]))
+    };
+    let b = board(&t);
+    let notes = b["notes"].to_string();
+    assert!(
+        !notes.contains("ops") && !notes.contains("lines"),
+        "{notes}"
+    );
+    let lines = find(&b, "ratchet.lines");
+    let card = &lines["items"][0];
+    let offered: Vec<&str> = card["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["action"].as_str().unwrap())
+        .collect();
+    for op in ["recheck", "take", "skip", "now"] {
+        assert!(offered.contains(&op), "{op}: {offered:?}");
+    }
+    let controls = find(&b, "ops.controls");
+    assert_eq!(controls["buttons"][0]["action"], "pause");
+    // Paused here, and a line taken: Resume, and Give back on the taken line.
+    t.dev_a.ok(a, &["pause", "lunch"]);
+    t.dev_a.ok(a, &["take", &p]);
+    let controls = find(&board(&t), "ops.controls");
+    assert_eq!(controls["buttons"][0]["action"], "resume");
+    assert_eq!(controls["items"][0]["title"], "paused");
+    let taken = &controls["items"][1];
+    assert_eq!(taken["actions"][0]["action"], "give-back");
+    assert!(
+        taken["title"]
+            .as_str()
+            .unwrap()
+            .contains("taken by hand by dev/a")
+    );
+}

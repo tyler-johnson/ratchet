@@ -21,6 +21,7 @@ pub mod admit;
 pub mod line;
 pub mod notify;
 pub mod pause;
+pub mod ui;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -186,6 +187,7 @@ fn describe() -> Json {
             "ops".into(),
             "now".into(),
             "notices".into(),
+            "ui".into(),
         ],
     })
 }
@@ -227,6 +229,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 Some("ops") => view(p),
                 Some("now") => line::now_query(p, &params),
                 Some("notices") => notify::notices(p).map(|n| json!({ "notices": n })),
+                Some("ui") => ui::panels(p),
                 _ => Ok(Json::Null),
             }
         }

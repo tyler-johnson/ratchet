@@ -61,6 +61,27 @@ fn ask(core: &mut Core, plugin: &str, method: &str, params: Json) -> client::Res
     )
 }
 
+/// A person's operations on a line of work, as `ratchet-ops` has them: each a command taking the line's
+/// latest proposal, offered on every card.
+const OPS: [(&str, &str, &str); 4] = [
+    (
+        "recheck",
+        "Recheck",
+        "Ask the author's voice to sweep every open item of this line?",
+    ),
+    (
+        "take",
+        "Take",
+        "Take this line's work by hand? No machine takes it until you give it back.",
+    ),
+    (
+        "skip",
+        "Skip",
+        "Skip this line's queued items? Nobody takes them until they change.",
+    ),
+    ("now", "Now", "Let this line's items past their waits now?"),
+];
+
 const COLUMNS: &[(&str, &str)] = &[
     ("implement", "Implement"),
     ("review", "Review"),
@@ -195,6 +216,8 @@ fn lines(
         })
     };
     let (agents_review, agents_respond) = (agents_for("reviewer"), agents_for("responder"));
+    // A person's operations on a line (`ratchet-ops`, the plugin that answers `admit`), where installed.
+    let ops = answering(core, "admit", None).is_some();
     let mut cards = Vec::new();
     for i in &items {
         let waits = list(i, "waits");
@@ -250,6 +273,11 @@ fn lines(
         if waits.iter().any(|w| w == "land") {
             actions.push(json!({ "action": "land", "values": { "proposal": id } }));
         }
+        if ops {
+            for (op, _, _) in OPS {
+                actions.push(json!({ "action": op, "values": { "proposal": id } }));
+            }
+        }
         let mut fields = vec![json!({ "label": "author", "value": author })];
         if let Some(n) = i.get("revisions").and_then(Json::as_u64) {
             fields.push(json!({ "label": "revisions", "value": n }));
@@ -265,6 +293,23 @@ fn lines(
             "waits": ws, "people": card_people, "badges": badges, "fields": fields, "actions": actions,
         }));
     }
+    let mut declared = vec![
+        json!({ "id": "approve", "label": "Approve", "command": ["approve", "{proposal}"],
+                "args": { "proposal": { "type": "id", "maxLength": 66 } },
+                "confirm": "Sign an approval of this proposal with your key?", "tone": "person" }),
+        json!({ "id": "land", "label": "Land", "command": ["land", "{proposal}"],
+                "args": { "proposal": { "type": "id", "maxLength": 66 } },
+                "confirm": "Land this proposal?", "tone": "person" }),
+    ];
+    if ops {
+        for (id, label, confirm) in OPS {
+            declared.push(
+                json!({ "id": id, "label": label, "command": [id, "{proposal}"],
+                "args": { "proposal": { "type": "id", "maxLength": 66 } },
+                "confirm": confirm, "tone": "person" }),
+            );
+        }
+    }
     Ok(json!({
         "id": "lines", "type": "board", "title": "Lines of work", "order": 10,
         "about": match &queue {
@@ -274,14 +319,7 @@ fn lines(
         "empty": "nothing waits",
         "columns": COLUMNS.iter().map(|(id, t)| json!({ "id": id, "title": t })).collect::<Vec<_>>(),
         "items": cards,
-        "actions": [
-            { "id": "approve", "label": "Approve", "command": ["approve", "{proposal}"],
-              "args": { "proposal": { "type": "id", "maxLength": 66 } },
-              "confirm": "Sign an approval of this proposal with your key?", "tone": "person" },
-            { "id": "land", "label": "Land", "command": ["land", "{proposal}"],
-              "args": { "proposal": { "type": "id", "maxLength": 66 } },
-              "confirm": "Land this proposal?", "tone": "person" },
-        ],
+        "actions": declared,
     }))
 }
 

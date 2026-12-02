@@ -477,7 +477,9 @@ refresh = 15              # it is composed at most this often, however many page
 - **Filters.** Everyone, mine, or one person: rows that name the person, and rows that name nobody.
 - **Actions.** A panel declares each as a Ratchet command and the shape of each argument (`docs/plugins.md` §13a):
   `Approve` on a line waiting on a decision, `Land` on one that may land, `Give back` on a claim, `Release` on a held
-  session, `Answer` on a session's question. One runs only as a row of the board as composed now offers it, with its
+  session, `Answer` on a session's question; with `ratchet-ops`, `Recheck`, `Take`, `Skip` and `Now` on each line,
+  `Pause here` or `Resume here`, `Give back` on a line taken by hand, and `Release` on a held claim or a failed item
+  (`ratchet hold release`). One runs only as a row of the board as composed now offers it, with its
   bound values and typed values that fit, as `ratchet <command>` with the daemon's own key options, so every rule and
   refusal of the core holds. Each is logged in `<git dir>/ratchet/serve/board.log`.
 - **Why a page on loopback can't be turned against its person.** It listens on `127.0.0.1` only. Every request's

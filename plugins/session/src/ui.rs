@@ -114,6 +114,27 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
             "actions": [{ "action": "answer", "values": { "question": id } }],
         }));
     }
+    // Work's own holds (`ratchet holds`): a claim held with no session here, an item that failed too
+    // often, a session waiting on a gate a person opens; each let go by `ratchet hold release`.
+    for h in crate::holds::rows(p).unwrap_or_default() {
+        if !matches!(s(&h, "/cause"), "claim" | "failed" | "gate") {
+            continue;
+        }
+        holds.push(json!({
+            "title": format!("{}: {}", s(&h, "/cause"), s(&h, "/item")),
+            "detail": format!("{}; released by {}", s(&h, "/why"), s(&h, "/releases")),
+            "tone": "person",
+            "fields": [{ "label": "machine", "value": s(&h, "/machine") }],
+            "waits": [{ "on": "person", "text": "a person to let it go" }],
+            "actions": [{ "action": "hold-release", "values": { "hold": s(&h, "/id") } }],
+        }));
+    }
+    let hold_release = json!({
+        "id": "hold-release", "label": "Release", "command": ["hold", "release", "{hold}"],
+        "args": { "hold": { "type": "id", "maxLength": 100 } },
+        "confirm": "Let this hold go? An item that failed too often is tried again.",
+        "tone": "person",
+    });
     let release = json!({
         "id": "release", "label": "Release", "command": ["session", "release", "{session}"],
         "args": { "session": { "type": "id", "maxLength": 100 } },
@@ -134,8 +155,8 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
         }),
         json!({
             "id": "holds", "type": "list", "title": "Holds", "order": 46,
-            "about": "sessions held on this machine for a person: what would be lost, or a runner that went away",
-            "empty": "nothing held", "actions": [release], "items": holds,
+            "about": "what holds work for a person: sessions held here, claims held, items that failed too often, gates",
+            "empty": "nothing held", "actions": [release, hold_release], "items": holds,
         }),
         json!({
             "id": "questions", "type": "list", "title": "Questions", "order": 47,
