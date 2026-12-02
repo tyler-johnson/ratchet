@@ -18,6 +18,7 @@ const SWITCHES: &[&str] = &[
     "json",
     "ff-only",
     "no-check",
+    "machine",
 ];
 
 #[derive(Debug, Default)]

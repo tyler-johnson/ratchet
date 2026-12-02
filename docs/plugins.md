@@ -315,6 +315,10 @@ it.
   command runs, and `ratchet lease up <name>` brings a heavier one up once and shares it; both exit 75 when a
   resource won't open in time, which a runner reads as deferral. `ratchet live check` (`ratchet-live`) runs the
   frozen criteria marked `live:<tool>` under them and signs each one's evidence ([its README](../plugins/live/README.md)).
+- `ratchet pause`, `holds`, `notify`, `take`, `give-back`, `skip`, `now`, `recheck` and `review-only`
+  (`ratchet-ops`, with `holds` from `ratchet-session` and `adopt` from `ratchet-flow`) are a person's controls:
+  a machine's or the fleet's pause, every hold in one place, notifications, and operations on a line of work. A
+  plugin that claims work asks `ratchet-ops`'s query `admit` first ([its README](../plugins/ops/README.md)).
 - `ratchet serve` fires hooks on events that arrive from other machines as `sync` does on what it fetches, so a
   plugin's hook runs within moments of a teammate's event, not at the next sync. A hook can't tell which carried it,
   nor over which transport: TCP (on a tailnet or a VPN) or iroh (QUIC dialed by node id, with tickets passed by

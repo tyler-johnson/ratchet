@@ -7,7 +7,8 @@
 //! question asked on the ledger, answered with `ratchet answer`, and typed in; a deferral until a gate
 //! opens; a dirty worktree held; the self-check refusing `ready` until a frozen check passes; the cap on
 //! sessions; an agent that isn't ready, and one whose limits are spent; a hosted agent from hand-over to
-//! a fetched branch; Linear as the ask channel; a role with no agent.
+//! a fetched branch; Linear as the ask channel; a role with no agent; a pause that stops a session until
+//! it is lifted.
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -1035,4 +1036,54 @@ fn a_session_holds_its_gate_resources_and_waits_while_they_are_taken() {
         .ok(r.a(), &["gate", "acquire", "agent", "--pid", &me]);
     let token = again.split_whitespace().next().unwrap().to_string();
     r.agent.ok(r.a(), &["gate", "release", &token]);
+}
+
+/// A pause that says stop (`ratchet pause --stop`, `ratchet-ops`) stops a running session where it is:
+/// it waits on the gate `ops:pause`, and starts again with its agent's resume once the pause is lifted.
+#[test]
+fn a_pause_that_stops_defers_a_running_session_until_resumed() {
+    let Some(r) = rig(
+        "pause_poll = 1",
+        "",
+        "",
+        json!({
+            // Short enough that its `mux run` ends on its own inside the runner's wait when it is stopped.
+            "launch": [["report", "started"], ["sleep", 8]],
+            "resume": [[["report", "started"], ["commit", "src/login.txt", "fixed\n"], ["push"], ["report", "ready"]]]
+        }),
+    ) else {
+        return;
+    };
+    r.intent(&[]);
+    let agent = r.agent.clone();
+    let a = r.a().to_path_buf();
+    let runner = std::thread::spawn(move || {
+        agent.ok(
+            &a,
+            &["--push", "origin", "work", "run", "--actions", "implement"],
+        )
+    });
+    wait_for("the session to run", 60, || {
+        r.sessions()
+            .first()
+            .filter(|s| s["state"] == "running")
+            .cloned()
+    });
+    let out =
+        r.t.dev_a
+            .ok(r.a(), &["ops", "pause", "--stop", "a", "drill"]);
+    assert!(out.contains("its running sessions stop"), "{out}");
+    wait_for("the pause to stop it", 60, || {
+        r.sessions()
+            .first()
+            .filter(|s| s["state"] == "deferred" && s["gate"] == "ops:pause")
+            .cloned()
+    });
+    r.t.dev_a.ok(r.a(), &["ops", "resume"]);
+    let out = runner.join().unwrap();
+    assert!(
+        out.contains("the gate ops:pause is open") && out.contains("done (exit 0)"),
+        "{out}"
+    );
+    assert_eq!(r.calls("resume").len(), 1);
 }

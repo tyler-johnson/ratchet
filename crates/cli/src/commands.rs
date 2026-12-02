@@ -28,6 +28,7 @@ Core commands:
   evidence run --obligation O -- <cmd...>  run a command in a checkout of the proposal, sign the result
   evidence record --obligation O --result pass|fail|unable [--reason R]   sign a result found elsewhere
   status [<proposal>] [--json] [--all]     the kernel's decision, and what is missing
+  status --machine [--json]                this machine: the daemon, a pause, gates, sessions, holds, the queue, its log
   land <proposal> [--checkpoint] [--ff-only] [--no-check]   report the block when open, and apply it
                                            through the domain; onto a moved head when its change doesn't overlap
   check-landed [<block>] [-- <cmd...>]     run the commons' check on a landed tree, the head's by default; record it
@@ -1062,6 +1063,9 @@ fn run_in_checkout(
 // ---- status, log
 
 fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
+    if a.has("machine") {
+        return crate::machine::status(ctx, &a);
+    }
     a.only(&["all", "json"])?;
     let mut core = Core::open(ctx, &a)?;
     let commons = core.commons(&a);
@@ -1140,6 +1144,21 @@ fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     ))?;
     if let Some(b) = broken {
         core.say(format!("broken: {b}"))?;
+    }
+    // Why this machine claims no work, where `ratchet-ops` says it is paused.
+    if core.installed("ops")
+        && let Ok(p) = core.call(
+            "ops",
+            "query",
+            json!({ "method": "paused", "params": {} }),
+            &Signing::User,
+        )
+        && p.get("paused").and_then(Json::as_bool) == Some(true)
+    {
+        core.say(format!(
+            "paused: {}",
+            p.get("why").and_then(Json::as_str).unwrap_or("")
+        ))?;
     }
     if lines.is_empty() {
         lines.push("no open proposals".into());
