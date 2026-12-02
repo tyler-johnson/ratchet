@@ -1,5 +1,9 @@
-"""The rules of docs/blocks.md, draft 4. Sets of events are int bitmasks. Seats are ('seat',charter block event or 'genesis',
-name); other grants are the index of a share event. Contents stand for their digests. Levels: 2 full, 1 closing, 0 none."""
+"""The rules of docs/blocks.md, draft 10: draft 4's, and a report judged again at its block's first pin, under every
+rule on its proposal's span (P250, P251), and there also with the blocks below read as final where one reads otherwise,
+which only the blocks below its own line hasn't pinned can (P271); matched only if every judgment made of it is open, so
+a pin only closes (P265); each judgment at a pin and each status fixed there kept once made (P258). Sets of events are
+int bitmasks. Seats are ('seat',charter block event or 'genesis', name); other grants are the index of a share event.
+Contents stand for their digests. Levels: 2 full, 1 closing, 0 none."""
 import hashlib
 G='genesis'
 ACTS=('order','propose','rule')
@@ -31,7 +35,7 @@ def adoptable(new,old):
 class Charter: pass
 class Model:
     def __init__(s,genesis,evs):
-        s.gen=dict(genesis); s.E=[]; s.reach=[]; s.memo={}; s.grants={}; s.kids=[]
+        s.gen=dict(genesis); s.E=[]; s.reach=[]; s.memo={}; s.grants={}; s.kids=[]; s.forced=getattr(s,'forced',None) or {}; s.pinmemo=getattr(s,'pinmemo',None) or {}
         s.root=Charter(); s.root.at=G; s.root.up=None; s.root.height=0; s.root.state=s.gen; s.root.pins={n[8:]:G for n in s.gen if n.startswith('commons/')}
         s.root.live={}
         for n,v in s.gen.items():
@@ -267,6 +271,8 @@ class Model:
         return up,out
     def chain(s,R,X,ch=None):
         """A commons' standing blocks from genesis, and whether it is halted."""
+        f=s.forced.get((R,X)) if s.forced else None                         # a pin's re-judgment: the chains the pin settles
+        if f is not None: return f
         ch=ch or s.line(R); key=('chain',R,X,ch.at)
         if key in s.memo: return s.memo[key]
         if X not in ch.pins: return [G],True
@@ -297,26 +303,187 @@ class Model:
         matched=p is not None and s.E[p].kind=='proposal' and s.E[p].body['commons']==X and s.E[p].body['change']==b['change'] and s.open(p,r,ch,h)
         return bid,matched,p is not None and s.E[p].kind=='proposal'
     def reports(s,b,h,R,X,ch):
-        """The full first reports of a block: where it was pinned if it was, and else in R."""
+        """The full first reports of a block: where it was pinned if it was, and else in R. In a judgment at a pin, a block
+        below the report's: as final, as pinned (P265)."""
+        pb=s.pinned_below(R,X,b)
+        if pb is not None: R,ch=s.reports_at_pin(pb,X,h,R,ch)
         for c in s.path(ch)[1:]:
             if X in c.pins and len(s.back(c.pins[X]))>h: R,ch=c.reach&~(1<<c.at),c.up; break
         evs=[j for j in bits(R) if j in s.valid and s.valid[j][0]==b and s.full(j,R,ch,True)]
         return [j for j in evs if not any(o!=j and (s.reach[j]>>o)&1 for o in evs)]
+    def mode_key(s): return ()
+    def ruled_call(s,f,*a): return f(*a)
+    def pinned_below(s,R,X,b):
+        """In a judgment at a pin, R its set: the pin, where b is a block below the report on the chain the pin settles,
+        so that it is read as final, by its status and first reports as pinned (P265). Else None."""
+        f=s.forced.get(('below',R,X)) if s.forced else None
+        if f is None: return None
+        h,pat=f; pb=s.blocks[pat]
+        return pb if b in s.back(pb.pins[X])[1:h] else None
+    def at_pin(s,pb): return s.line(pb.reach)
+    def final_key(s,X,b,h,ch):
+        """A status is fixed once a charter block on the line pins its commons at its height or above (section 5): kept
+        under that block, so no reach judges it twice (P258)."""
+        P0=next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>h),None)
+        return None if P0 is None else ('st',X,b,P0.at)+s.mode_key()
     def status(s,R,X,b,ch=None):
-        ch=ch or s.line(R); evs=s.reports(b,len(s.back(b))-1,R,X,ch)
-        if evs and all(s.valid[j][1] for j in evs): return 'matched'
-        return 'uncertified' if evs and not any(s.valid[j][2] for j in evs) else 'unmatched'
+        """Section 5: matched if every first report is, in its own reach, and at its block's first pin also with the blocks
+        below read as final, and in its synced set where it left out a change of an entry: every judgment made of it."""
+        pb=s.pinned_below(R,X,b)
+        if pb is not None: return s.status_at_pin(pb,X,b)
+        ch=ch or s.line(R); h=len(s.back(b))-1; key=s.final_key(X,b,h,ch)
+        if key is not None and key in s.pinmemo: return s.pinmemo[key]
+        out=s._status(R,X,b,ch,h)
+        if key is not None: s.pinmemo[key]=out
+        return out
+    def status_at_pin(s,pb,X,b): return s.status(pb.reach,X,b,s.at_pin(pb))
+    def reports_at_pin(s,pb,X,h,R,ch):
+        """Where a block below is read as pinned, its first reports are read where its status is: at the pin."""
+        return pb.reach,s.at_pin(pb)
+    def own_ok(s,j,J):
+        """A report matched by a judgment of it: it names a proposal for exactly its change, and the decision is open."""
+        return s.E[s.E[j].body['proposal']].body['change']==s.E[j].body['change'] and J['open']
+    def _status(s,R,X,b,ch,h):
+        evs=s.reports(b,h,R,X,ch)
+        if not evs: return 'unmatched'
+        if not any(s.valid[j][2] for j in evs): return 'uncertified'
+        if not all(s.valid[j][1] for j in evs): return 'unmatched'
+        if not all(s.own_ok(j,J) for j,J in s.own_pinned(evs,X,h,ch)): return 'unmatched'      # a pin only closes (P265)
+        lo=s.left_out(evs,X,h,ch)
+        return 'unmatched' if lo is True else 'held' if lo=='held' else 'matched'
+    # ---- at a block's first pin, each first report judged again, whatever the rule (section 5, P250)
+    def cross(s,j):
+        """Whether a report names a proposal of another commons: it is unmatched and judged nowhere (verdicts section 6)."""
+        p=s.E[j].body['proposal']
+        return p is not None and s.E[p].kind=='proposal' and s.E[p].body['commons']!=s.E[j].body['commons']
+    def cchange(s,c): return s.E[c.at].body['change']
+    def can_judge(s,ch): return True
+    def first_pin(s,X,b,ch):
+        """The first charter block on the line whose pinned chain of X passes through block b: it pins b or one above it."""
+        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)
+    def settled(s,Rs,X,h,pin,ch_):
+        """The chains a re-judgment over Rs takes from the pin, on every commons but the report's own, where Rs's chain
+        doesn't extend what the pin pinned: the pin's chain up to the highest block Rs holds a report of."""
+        out={}
+        for Y in pin.pins:
+            if Y not in ch_.pins or Y==X: continue
+            c,_=s.chain(Rs,Y,ch_); st=s.back(pin.pins[Y])
+            if c[:len(st)]==st: continue                                                  # Rs's own chain goes past the pin
+            held=[i for i,x in enumerate(st) if x==G or any(e in s.valid and s.valid[e][0]==x for e in bits(Rs))]
+            out[(Rs,Y)]=(st[:held[-1]+1],False)
+        return out
+    def rjudge(s,p,r,ch,h,j,kind='full'):
+        """A report's judgment, in a reach r, as of height h: here only whether its decision is open."""
+        return dict(open=s.open(p,r,ch,h))
+    def forced_call(s,forced,J_,key=None):
+        """A judgment at a pin, over chains the pin settles and with the blocks below as final, in its own memory, restored
+        after; kept under key, once made (P258)."""
+        mk=None if key is None else key+s.mode_key()
+        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]
+        keep=(s.memo,s.forced); s.memo,s.forced={},forced
+        try: J=J_()
+        finally: s.memo,s.forced=keep
+        if mk is not None: s.pinmemo[mk]=J
+        return J
+    def below_differs(s,j,X,h,pat):
+        """Whether any block below a report on the chain its first pin settles reads otherwise in the report's own reach
+        than as final: its status, its first reports, or (judging) its bare status, on the bare line and with the line as
+        it is. A fact, kept once found."""
+        key=('bd',j,pat)
+        if key not in s.pinmemo: s.pinmemo[key]=s.ruled_call(s._below_differs,j,X,h,pat)
+        return s.pinmemo[key]
+    def unpinned(s,X,cr,cp):
+        """The lowest height of X not yet final in a report's own line cr: one above X's last pin there, where cr is on the
+        pin's line cp. Below it every block below is final in the report's own reach, at a first pin on cr, and reads there
+        as at the pin in every reading: its status, first reports and bare statuses are fixed at that first pin, which the
+        pin's line holds too (P270). Else 1."""
+        if cr is None or X not in cr.pins: return 1
+        c=cp
+        while c is not None and c.height>cr.height: c=c.up
+        return len(s.back(cr.pins[X])) if c is cr else 1
+    def _below_differs(s,j,X,h,pat):
+        """Only blocks not yet final in the report's own line are compared: those above its commons' last pin there (P270)."""
+        pb=s.blocks[pat]; r=s.reach[j]&~(1<<j); cr=s.line(r); Rp=pb.reach; cp=s.line(Rp); lo=s.unpinned(X,cr,cp)
+        for k,x in enumerate(s.back(pb.pins[X])[lo:h],lo):
+            if s.status(r,X,x,cr)!=s.status(Rp,X,x,cp) or set(s.reports(x,k,r,X,cr))!=set(s.reports(x,k,Rp,X,cp)) or s.differs_bare(r,cr,Rp,cp,X,x): return True
+        return False
+    def differs_bare(s,r,cr,Rp,cp,X,x): return False
+    def own_pinned(s,evs,X,h,ch,kind='full'):
+        """At its block's first pin, each first report naming a proposal of X judged again in its own reach, as of the block
+        before, its maker apart, with the blocks below read as final, by their statuses and first reports as pinned
+        (P265): only where one reads otherwise there than in its own reach, since elsewhere the judgment is its own. It
+        can only close: the report must be open here and in its own reach. Gives (report, judgment)."""
+        if not evs: return []
+        pin=s.first_pin(X,s.valid[evs[0]][0],ch)
+        if pin is None: return []
+        out=[]
+        for j in evs:
+            p=s.E[j].body['proposal']
+            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
+            r=s.reach[j]&~(1<<j); cr=s.line(r)
+            if not s.can_judge(cr) or not s.below_differs(j,X,h,pin.at): continue
+            J_=lambda p=p,r=r,cr=cr,j=j: s.rjudge(p,r,cr,h,j,kind)
+            out.append((j,s.forced_call({('below',r,X):(h,pin.at)},J_,('own',j,pin.at,kind))))
+        return out
+    def pin_judgments(s,evs,X,h,ch,kind='full'):
+        """At its block's first pin, each first report judged again that names a proposal of X and left out a charter block
+        that changed an entry, whatever the rule. Left out, for each report alone: a charter block on the line after the
+        one in force in its reach, and before the pin, that doesn't reach it. Each is judged as if its maker had also cited
+        the last left-out block that changed an entry: over its own reach and that block's, as of the block before, its
+        maker apart, with chains as the pin settles them where that set's own don't hold them. Gives (report, judgment),
+        or 'held' where the judgment is under a version this kernel lacks."""
+        if not evs: return []
+        pin=s.first_pin(X,s.valid[evs[0]][0],ch)
+        if pin is None: return []
+        path=s.path(ch); out=[]
+        for j in evs:
+            p=s.E[j].body['proposal']
+            if p is None or s.E[p].kind!='proposal' or s.cross(j): continue                 # another commons': judged nowhere
+            cj=s.line(s.reach[j]&~(1<<j)); left=[c for c in path[path.index(cj)+1:path.index(pin)] if not (c.reach>>j)&1]
+            changed=[c for c in left if s.cchange(c)]                                         # bare, on the bare line
+            if not changed: continue
+            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)
+            if not s.can_judge(ch_): out.append((j,'held')); continue
+            prev=s.E[j].body['prev']; forced=s.settled(Rs,X,h,pin,ch_)
+            c_=s.chain(Rs,X,ch_)[0] if X in ch_.pins else []
+            if not (X in ch_.pins and len(c_)>=h and c_[h-1]==prev):
+                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)                             # below the report, the chain the pin settles
+            forced[('below',Rs,X)]=(h,pin.at)                                                # the blocks below, as final (P265)
+            s.below_differs(j,X,h,pin.at)                                                     # which fixes them first, outside this memory (P258)
+            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,h,j,kind)
+            out.append((j,s.forced_call(forced,J_,('sync',j,pin.at,kind))))
+        return out
+    def left_out(s,evs,X,h,ch):
+        """True if some report judged again at the pin is closed there; else 'held' if some re-judgment is under a version
+        this kernel lacks. Unmatched comes first."""
+        js=s.pin_judgments(evs,X,h,ch)
+        if any(J is None or J!='held' and not J['open'] for _,J in js): return True
+        return 'held' if any(J=='held' for _,J in js) else False
     def done(s,p,X,R,ch,below=None):
-        """Whether a proposal was carried out: a block makes its change, and it was made without having seen that block."""
+        """Whether a proposal was carried out (section 5): some matched block on the chain makes its change, and either the
+        proposal hadn't seen that block reported, or a first report of that block names it."""
         q=s.E[p].body['change']
         if X=='charter': return any(s.E[c.at].body['change']==q and not (s.reach[p]>>c.at)&1 for c in s.path(ch)[1:])
         if X not in ch.pins: return False
-        for b in s.chain(R,X,ch)[0][1:below]:
-            if s.body[b]['change']==q and s.status(R,X,b,ch)=='matched' and not any(s.valid[j][0]==b and (s.reach[p]>>j)&1 for j in bits(R) if j in s.valid): return True
+        for h,b in enumerate(s.chain(R,X,ch)[0][1:below],1):
+            if s.body[b]['change']==q and s.status(R,X,b,ch)=='matched' and (not any(s.valid[j][0]==b and (s.reach[p]>>j)&1 for j in bits(R) if j in s.valid) or any(s.E[j].body['proposal']==p for j in s.reports(b,h,R,X,ch))): return True
         return False
+    def span(s,p,ch):
+        """A proposal's span: every charter block on the line from the one in force in its own reach to ch, both included."""
+        path=s.path(ch); return path[path.index(s.line(s.reach[p])):]
+    def rules(s,p,ch):
+        """The rule entries of the proposal's commons in force on its span, each once, in order; None where one is absent
+        anywhere on it, so nothing opens (P251)."""
+        n='rule/'+s.E[p].body['commons']; out=[]
+        for c in s.span(p,ch):
+            v=c.state.get(n)
+            if v is None: return None
+            if v not in out: out.append(v)
+        return out
     def open(s,p,R,ch=None,below=None):
-        ch=ch or s.line(R); X=s.E[p].body['commons']; rule=ch.state.get('rule/'+X)
-        if rule is None or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below): return False
+        """Every rule on the span holds: here the most approvals any of them asks."""
+        ch=ch or s.line(R); X=s.E[p].body['commons']; rules=s.rules(p,ch)
+        if rules is None or s.level(p,R,ch)!=2 or s.done(p,X,R,ch,below): return False
         yes=set()
         for j in bits(R):
             e=s.E[j]
@@ -324,4 +491,4 @@ class Model:
             seat=s.grants[e.under]['path'][0]; l=s.level(j,R,ch)
             if e.body['say']=='veto' and l>=1: return False
             if e.body['say']=='approve' and l==2 and ch.live.get(seat[2])==seat: yes.add(seat)
-        return len(yes)>=rule[1]
+        return len(yes)>=max(r[1] for r in rules)
