@@ -571,8 +571,9 @@ class Model(B.Model):
         out=[]; un=[]; st=s.status
         for h,bid in enumerate(s.chain(R,X,ch)[0][1:below],1):
             x=st(R,X,bid,ch)
-            if x=='matched': out+=[s.E[j].body['proposal'] for j in s.reports(bid,h,R,X,ch)]
-            elif x is UNK: un+=[s.E[j].body['proposal'] for j in s.reports(bid,h,R,X,ch)]
+            named=[s.E[j].body['proposal'] for j in s.reports(bid,h,R,X,ch) if s.E[j].body['proposal'] is not None]   # one naming none carries nothing out
+            if x=='matched': out+=named
+            elif x is UNK: un+=named
         return un if unsure else out
     # ---- bare, below too: a block's status with every waiver and set-aside left out (section 4)
     def rjudge(s,p,r,ch,h,j,kind='full'):
@@ -641,6 +642,14 @@ class Model(B.Model):
         cp=s.at_pin(pb)
         if cp is UNKLINE: return s.ruled_call(s.bstatus,pb.reach,X,b,s.ruled_call(s.line,pb.reach))
         return s.status(pb.reach,X,b,cp)
+    def reports_at_pin(s,pb,X,h,R,ch):
+        """A block below's first reports, read where its status is: at the pin; bare, where the bare line is unknown at the
+        pin, at the charter block before it that fixed them (bstatus), and where none did, as the report's own reach has
+        them, its status unknown (round 2's fix: status and first reports from one place)."""
+        cp=s.at_pin(pb)
+        if cp is not UNKLINE: return pb.reach,cp
+        P=s.pinned(X,h,s.ruled_call(s.known,s.ruled_call(s.line,pb.reach))[1])
+        return (R,ch) if P is None else (P.reach,P)
     def differs_bare(s,r,cr,Rp,cp,X,x):
         return any(s.bstatus(r,X,x,cr,k)!=s.bstatus(Rp,X,x,cp,k) for k in ('full','half'))
     def left_out(s,evs,X,h,ch,bare=False):

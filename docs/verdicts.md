@@ -402,7 +402,11 @@ Presets, as illustrations:
   - **Its own judgment at the pin.** Wherever a block below the report reads otherwise in its own reach than as pinned
     (its status, its first reports or its bare status), the pin also judges the report again in its own reach, as of
     the block before, its maker apart, with the blocks below as pinned; that judgment stands for its own (blocks §5,
-    P256). It is made whether or not the report left anything out, and both are made where both apply.
+    P256). It is made whether or not the report left anything out, and both are made where both apply. A block below
+    is read as pinned by its status and its first reports together, from one place. Bare, where the bare line is unknown
+    at the pin, that place is the charter block before it that fixed them (judging §4's bstatus); where none did, its
+    bare status is unknown and its first reports are those of the report's own reach. A first report that names no
+    proposal carries nothing out (A663).
   - **The status of the block,** at its first pin: `unmatched` if any first report is unmatched, by its own judgment
     (made again where it was) or judged again in its synced set, a first report that names no proposal counting as
     unmatched where another names one (blocks §5); otherwise `held` if any is held, by the version in its own reach or

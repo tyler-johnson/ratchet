@@ -1320,6 +1320,16 @@ def scenarios(M=Model):
         W=JS0.ORACLE.worlds(m,M,muted=set(ks)); return None if W is None else {w_.judge(p,R,w_.line(R))['open'] for w_ in W}
     ok('A662 P156\'s pair after P251 (O60): p made after the second line ruling; open, closed bare, marked by the line rulings; bw alone changes nothing, bw with a2 closes p, and bw is named nowhere',
        None not in (c1,a1,c2,a2,bw,v,k2) and J['open'] and J['bare'] is False and J['mark']=={a1,a2} and bw not in J['mark'] and left_out2([bw])=={True} and left_out2([a2,bw])=={False} and clean(b))
+    # A663 (the world oracle.py 1200 2 verdicts reached at 1089, on draft 26 as first committed): bare, a report judged at
+    # its pin in its own reach reads a block below whose bare line is unknown at the pin and whose height no known charter
+    # block pinned before, so its bare status as pinned is unknown, and its only first report in the report's own reach
+    # names no proposal. Its status and first reports are read from one place, and a report naming none carries nothing
+    # out: no error, and the oracle's worlds agree with every known bare value
+    b=globals()['ruled'](JS0.recorded(M),random.Random(2*7489+1089)); m=b.m; bad=[]
+    try: JS0.ORACLE.compare(m,b.R(),b.ch(),JS0.contexts,M,{},bad,1089); err=None
+    except Exception as x: err=x
+    ok('A663 a block below read as pinned where the bare line is unknown at the pin, its own-reach report naming nothing: judged without error, every known bare value as the inert worlds give it',
+       m.fit and err is None and not bad)
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):

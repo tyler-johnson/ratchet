@@ -304,9 +304,7 @@ class Model:
         """The full first reports of a block: where it was pinned if it was, and else in R. In a judgment at a pin, a block
         below the report's: as pinned (P256)."""
         pb=s.pinned_below(R,X,b)
-        if pb is not None:
-            cp=s.at_pin(pb)
-            if getattr(cp,'pins',None) is not None: R,ch=pb.reach,cp
+        if pb is not None: R,ch=s.reports_at_pin(pb,X,h,R,ch)
         for c in s.path(ch)[1:]:
             if X in c.pins and len(s.back(c.pins[X]))>h: R,ch=c.reach&~(1<<c.at),c.up; break
         evs=[j for j in bits(R) if j in s.valid and s.valid[j][0]==b and s.full(j,R,ch,True)]
@@ -337,6 +335,9 @@ class Model:
         if key is not None: s.pinmemo[key]=out
         return out
     def status_at_pin(s,pb,X,b): return s.status(pb.reach,X,b,s.at_pin(pb))
+    def reports_at_pin(s,pb,X,h,R,ch):
+        """Where a block below is read as pinned, its first reports are read where its status is: at the pin."""
+        return pb.reach,s.at_pin(pb)
     def own_ok(s,j,J):
         """A report matched by a judgment of it: it names a proposal for exactly its change, and the decision is open."""
         return s.E[s.E[j].body['proposal']].body['change']==s.E[j].body['change'] and J['open']
