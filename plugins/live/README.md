@@ -53,7 +53,7 @@ The kernel's state of the criterion's obligation on the proposal, as `status` gi
 | `met` | Doesn't: evidence current here already counts, made here or carried from an earlier revision whose reads are unchanged. A docs-only or tests-only change carries a narrowed pass with no run |
 | `refuted`, `disputed` | Doesn't: a current fail stays current whatever passes later (judging §3), so a pass would only dispute it. A change to what it read, or a marked set-aside, is the way past; that is gap 12 |
 | `waived` | Doesn't |
-| not bound yet | Doesn't, and says `ratchet intent bind` |
+| doesn't bind | Doesn't: its change misses the check's names, or it is an adopted line's revision no member's sync has bound yet |
 
 ## Tools
 

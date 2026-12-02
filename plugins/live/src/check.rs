@@ -274,7 +274,7 @@ pub fn plan(p: &mut Plugin, summary: &Json) -> Result<Vec<Item>> {
                 Some(_) if state == "unbound" => (
                     "unbound",
                     format!(
-                        "not bound to {} yet: `ratchet intent bind`",
+                        "doesn't bind {}: its change misses the check's names, or it is an adopted line's revision no member's sync has bound yet",
                         s(summary, "/short")
                     ),
                 ),

@@ -279,15 +279,12 @@ fn the_signing_job_reads_the_runs_jobs_and_signs_each_check() {
     assert!(sign.contains(
         "ratchet --key-env RATCHET_CI_KEY --push \"$RATCHET_REMOTE\" github sign --checks"
     ));
-    // After the tests' signature and before the status is mirrored; binding first, which may find
-    // nothing to do, or no ratchet-flow, and stops nothing.
+    // After the tests' signature and before the status is mirrored. Nothing binds the checks first: an
+    // agent's proposal carries them from its share (kernel version 3).
     let tests = sign.find("github sign --obligation").unwrap();
-    let bind = sign.find("intent bind \"$HEAD_SHA\"").unwrap();
     let mirror = sign.find("Mirror the status to GitHub").unwrap();
-    assert!(tests < bind && bind < at && at < mirror);
-    assert!(sign[..bind].ends_with(
-        "continue-on-error: true\n        env:\n          RATCHET_CI_KEY: ${{ secrets.RATCHET_CI_KEY }}\n        run: ratchet --key-env RATCHET_CI_KEY --push \"$RATCHET_REMOTE\" "
-    ));
+    assert!(tests < at && at < mirror);
+    assert!(!sign.contains("intent bind"));
     // Every job installs the plugins the checks need, under a cache key of their own.
     assert_eq!(
         main.matches("ratchet-linear ratchet-flow ratchet-review\n")

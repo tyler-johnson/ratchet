@@ -519,10 +519,17 @@ impl<'a> Core<'a> {
                         .caps_of(&l.event.under)
                         .iter()
                         .any(|c| c.holds(action, &commons));
+                // A share's own list: the ids of the obligations its proposals carry (kernel version 3).
+                let obligations: Vec<String> = match &l.event.body {
+                    kernel::Body::Share(s) => {
+                        s.obligations.iter().map(|o| hex::digest(&o.id)).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 Ok(json!({
                     "id": hex::digest(&id), "kind": l.event.kind, "grant": hex::digest(&l.event.under),
                     "seat": state.who(&l.event.under), "share": state.is_share(&l.event.under),
-                    "holds": holds,
+                    "holds": holds, "obligations": obligations,
                 }))
             }
             "obligation-id" => {
@@ -877,6 +884,9 @@ impl<'a> Core<'a> {
                         "a source signs only the kinds its section lists".into(),
                     ));
                 }
+                if kind == "share" {
+                    share_may_oblige(&state, draft).map_err(|e| refuse(e.0))?;
+                }
                 plan.push(Planned::Intent(kind, draft.clone()));
                 continue;
             }
@@ -1004,10 +1014,10 @@ impl<'a> Core<'a> {
                             .into_iter()
                             .find(|a| a.obligation.id == o.id)
                         {
-                            // Bound already, perhaps by a share first: a seat still names it.
+                            // Bound already: if by this grant, and its name doesn't count yet, it names it.
                             if let Some(name) = &o.name
-                                && !state.is_share(&me.grant)
-                                && !state.named_by_seat(&o.id)
+                                && a.grant == me.grant
+                                && state.name_of(&o.proposal, &o.id).is_none()
                             {
                                 let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about });
                                 signer.sign(state::NAME, json::to_cbor(&named)?, &[a.event])?;
@@ -1035,9 +1045,14 @@ impl<'a> Core<'a> {
                     }
                     Planned::Intent(kind, draft) => {
                         let draft = substitute(draft, &id_of);
-                        let (body, detail) = intent_body(state, &me, &commons_for, kind, &draft)?;
+                        let (body, detail, names) =
+                            intent_body(state, &me, &commons_for, kind, &draft)?;
                         kept.extend(detail);
                         let id = signer.sign(kind, body, &[])?;
+                        // A share's maker names the checks it lists, as an `obligation` event's signer does.
+                        for named in &names {
+                            signer.sign(state::NAME, json::to_cbor(named)?, &[id])?;
+                        }
                         made.push(id);
                         results.push(json!({ "id": hex::digest(&id), "skipped": false }));
                     }
@@ -1451,7 +1466,7 @@ fn intent_body(
     commons: &str,
     kind: &str,
     draft: &Json,
-) -> Result<(Value, client::constitution::Kept)> {
+) -> Result<(Value, client::constitution::Kept, Vec<Json>)> {
     let s = |k: &str| draft.get(k).and_then(Json::as_str);
     match kind {
         "evidence" => {
@@ -1515,7 +1530,9 @@ fn intent_body(
                     o.insert("extra".into(), extra.clone());
                 }
             }
-            evidence_body(state, commons, &p, ob.id, result, &kind, &detail, &reads)
+            let (body, kept) =
+                evidence_body(state, commons, &p, ob.id, result, &kind, &detail, &reads)?;
+            Ok((body, kept, Vec::new()))
         }
         "share" => {
             if !me.may_share {
@@ -1549,10 +1566,87 @@ fn intent_body(
                     Value::Array(vec![Value::Array(vec![Value::Int(1), Value::Int(n)])]),
                 ));
             }
-            Ok((client::constitution::fields(parts), Vec::new()))
+            let (listed, kept, names) = share_obligations(commons, draft)?;
+            if !listed.is_empty() {
+                share_may_oblige(state, draft)?;
+                parts.push((4, Value::Array(listed)));
+            }
+            Ok((client::constitution::fields(parts), kept, names))
         }
         other => Err(Error::new(format!("no draft of `{other}`"))),
     }
+}
+
+/// Refuses a share draft that lists obligations unless the version in force is 3 or more: under 1 or 2 a
+/// share's list binds nothing (P288), and on a ledger whose genesis lists no 3 it isn't even an event
+/// (P289), so nothing signed claims to bind what the kernel ignores (O102).
+fn share_may_oblige(state: &State, draft: &Json) -> Result<()> {
+    let listed = draft
+        .get("obligations")
+        .and_then(Json::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if !listed {
+        return Ok(());
+    }
+    let version = state.kernel_version()?;
+    if version >= kernel::ledger::SHARE_OBLIGATIONS {
+        return Ok(());
+    }
+    let v3 = kernel::ledger::SHARE_OBLIGATIONS;
+    Err(Error::new(format!(
+        "kernel version {version} is in force here, under which a share's checks would bind nothing: \
+         they bind from version {v3}. A charter's `kernel` entry puts {v3} in force if genesis lists it; \
+         a ledger whose genesis versions (`kernel` in ratchet.toml's [ledger]) list no {v3} needs a new \
+         ledger that does (decisions O102)"
+    )))
+}
+
+/// A share draft's `obligations`, each `{ obligation, name, about }` with `obligation` as an obligation
+/// draft has it, on the commons the draft is for: their values for key 4, each kept question's text, and
+/// the `ratchet.name` bodies its maker signs for the named ones. None may be standing (P284).
+fn share_obligations(
+    commons: &str,
+    draft: &Json,
+) -> Result<(Vec<Value>, client::constitution::Kept, Vec<Json>)> {
+    let (mut listed, mut kept, mut names) = (Vec::new(), Vec::new(), Vec::new());
+    let items = draft
+        .get("obligations")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for item in &items {
+        let def = item.get("obligation").ok_or_else(|| {
+            Error::new("a share draft's obligation has its definition in `obligation`")
+        })?;
+        let (value, question) = obligation_t(commons, def).value()?;
+        let ob = kernel::Obligation::read(value.clone())
+            .ok_or_else(|| Error::new("a share draft's obligation breaks formats §8"))?;
+        if ob.standing {
+            return Err(Error::new(
+                "a share's obligations bind its own proposals, never standing ones (P284)",
+            ));
+        }
+        if def.get("keep_question").and_then(Json::as_bool) == Some(true) {
+            kept.extend(question);
+        }
+        if let Some(name) = item
+            .get("name")
+            .and_then(Json::as_str)
+            .filter(|n| !n.is_empty())
+        {
+            let name: String = name.chars().take(40).collect();
+            let about: String = item
+                .get("about")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(140)
+                .collect();
+            names.push(json!({ "obligation": hex::digest(&ob.id), "name": name, "about": about }));
+        }
+        listed.push(value);
+    }
+    Ok((listed, kept, names))
 }
 
 /// What a run read, as name ranges, from name patterns (`src/*`, `README.md`, `a..b`): sorted, none

@@ -6,11 +6,11 @@
 //! examinee doesn't write the exam. Each criterion carries the obligation it becomes, read from
 //! `[flow.methods]` once, at that moment, so a later edit to `ratchet.toml` changes no frozen check.
 //!
-//! A criterion binds every proposal made under the intent's share as a kernel obligation, by an
-//! `obligation` event naming that proposal. Whoever holds `oblige` signs it: `intent bind`, or this
-//! plugin's `status-changed` hook on the first member's or CI's clone that sees the proposal. The
-//! kernel then needs evidence on each before the decision opens, and nothing removes one but a marked
-//! waiver.
+//! The same `intent ready` freezes each criterion's obligation into the share it makes for the agent
+//! ([`share_list`]), and the member who makes it names each one. Under kernel version 3 every proposal
+//! made under that share carries them from admission, so no one signs anything after it exists: the
+//! kernel needs evidence on each before the decision opens, and nothing removes one but a marked waiver.
+//! A member's own line of work runs under no share, and [`crate::adopt`] binds its proposals instead.
 
 use client::plugin::Plugin;
 use client::{Error, Result};
@@ -303,19 +303,26 @@ fn events(p: &mut Plugin, kind: &str) -> Result<Vec<Json>> {
         .unwrap_or_default())
 }
 
-/// The intent a share works under, and its criteria. Only an intent signed by the grant that made the
-/// share counts, by a grant holding `refine`, and of those the first: an agent can sign an `intent` of
-/// its own, as anyone can sign a kind the kernel doesn't know, but not one that names its own share
-/// with fewer checks. Its criteria are the criterion events it names, signed by that same grant.
-pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>> {
-    let Some(maker) = p
-        .ask("event-info", json!({ "id": share }))?
-        .get("grant")
-        .and_then(Json::as_str)
-        .map(str::to_string)
-    else {
+/// The intent a share was made for, and its checks, read off the share: of the intents naming it that
+/// its maker signed holding `refine`, the first, and of the criteria it names, those its maker signed
+/// whose obligations the share lists. An agent can sign an `intent` of its own, as anyone can sign a kind
+/// the kernel doesn't know, but not one its share's maker signed, and no criterion it signs is on the
+/// share; a check the share doesn't list binds nothing, so it isn't one.
+pub fn share_checks(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>> {
+    let info = p.ask("event-info", json!({ "id": share }))?;
+    let Some(maker) = info.get("grant").and_then(Json::as_str).map(str::to_string) else {
         return Ok(None);
     };
+    let listed: Vec<String> = info
+        .get("obligations")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let mut intent = None;
     for e in events(p, "intent")? {
         if s(&e, "/body/share") != share || s(&e, "/grant") != maker {
@@ -333,22 +340,17 @@ pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>
     let Some(intent) = intent else {
         return Ok(None);
     };
-    let named: Vec<String> = intent
-        .pointer("/body/checks")
-        .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let commons = s(&intent, "/body/commons").to_string();
     let all = events(p, "criterion")?;
     let by_id: BTreeMap<&str, &Json> = all.iter().map(|e| (s(e, "/id"), e)).collect();
     let mut criteria = Vec::new();
-    for id in &named {
+    for id in &named(&intent) {
         match by_id.get(id.as_str()) {
-            Some(e) if s(e, "/grant") == s(&intent, "/grant") => criteria.push((*e).clone()),
+            Some(e) if s(e, "/grant") == maker => {
+                if listed.contains(&obligation_id(p, &commons, e)?) {
+                    criteria.push((*e).clone());
+                }
+            }
             _ => {
                 return Err(Error::new(format!(
                     "intent {} names a criterion {} its signer didn't sign",
@@ -378,7 +380,7 @@ pub fn named(e: &Json) -> Vec<String> {
 /// proposal, the adoption of its line ([`crate::adopt`]).
 pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
     match summary.get("share").and_then(Json::as_str) {
-        Some(share) => of_share(p, share),
+        Some(share) => share_checks(p, share),
         None => crate::adopt::of_line(p, summary),
     }
 }
@@ -393,7 +395,8 @@ pub fn obligation_id(p: &mut Plugin, commons: &str, criterion: &Json) -> Result<
     Ok(s(&r, "/id").to_string())
 }
 
-fn definition(criterion: &Json) -> Json {
+/// The obligation a criterion becomes, as an obligation draft has it, its question kept.
+pub fn definition(criterion: &Json) -> Json {
     let mut ob = criterion
         .pointer("/body/obligation")
         .cloned()
@@ -416,69 +419,20 @@ pub fn question(criterion: &Json) -> String {
     )
 }
 
-/// Drafts of the obligations that bind a proposal to its intent's criteria.
-pub fn binding(proposal: &str, criteria: &[Json]) -> Vec<Json> {
+/// A share draft's `obligations`: each check's definition, as an obligation draft has it, with its id as
+/// the name and its first words as the about line. `intent ready` puts them in the share it makes, so
+/// every proposal made under it carries them from admission.
+pub fn share_list(criteria: &[Json]) -> Vec<Json> {
     criteria
         .iter()
         .map(|c| {
-            let ob = definition(c);
             json!({
-                "kind": "obligation",
-                "proposal": proposal,
+                "obligation": definition(c),
                 "name": s(c, "/body/id"),
                 "about": s(c, "/body/about"),
-                "obligation": ob,
             })
         })
         .collect()
-}
-
-/// Binds a proposal to its intent's criteria, if it works under an intent's share (or its line was
-/// adopted) and the signer may. Returns how many were new.
-pub fn bind(p: &mut Plugin, summary: &Json, quiet: bool) -> Result<usize> {
-    let Some((intent, criteria)) = of_summary(p, summary)? else {
-        if !quiet {
-            p.say(format!(
-                "{} works under no intent's share, and its line wasn't adopted: nothing to bind",
-                s(summary, "/short")
-            ))?;
-        }
-        return Ok(0);
-    };
-    if criteria.is_empty() {
-        return Ok(0);
-    }
-    let commons = s(summary, "/commons").to_string();
-    let may = p.ask("may", json!({ "action": "oblige", "commons": commons }))?;
-    if may.get("may").and_then(Json::as_bool) != Some(true) {
-        if !quiet {
-            return Err(Error::new(format!(
-                "`{}` doesn't hold `oblige {commons}`: a member or CI binds intent {}'s checks",
-                s(&may, "/seat"),
-                s(&intent, "/body/issue")
-            )));
-        }
-        return Ok(0);
-    }
-    let id = s(summary, "/id").to_string();
-    let made = p.sign(binding(&id, &criteria))?;
-    let new = made
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|r| r.get("skipped").and_then(Json::as_bool) == Some(false))
-                .count()
-        })
-        .unwrap_or(0);
-    if new > 0 || !quiet {
-        p.say(format!(
-            "flow: {} bound to intent {}'s {} check(s), {new} new",
-            s(summary, "/short"),
-            s(&intent, "/body/issue"),
-            criteria.len()
-        ))?;
-    }
-    Ok(new)
 }
 
 #[cfg(test)]

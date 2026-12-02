@@ -1,15 +1,16 @@
 //! Adoption: a proposal a person wrote, brought into the flow, with checks frozen from its issue.
 //!
-//! An agent's proposals carry their intent's checks because the intent names the share they work
-//! under. A member's own proposal works under no share, so `flow.adopt` names its **line of work**
-//! instead: the author's seat and the branch the domain found, as `ratchet-review` groups proposals.
-//! Its criteria are frozen as an intent's are, by a member holding `refine`, from a draft the `drafter`
-//! role wrote from the issue's text, or a checks file. Then every proposal of that line, the adopted one
-//! and every revision after, is bound to them by `obligation` events, signed by the first clone holding
-//! `oblige` that sees it (this plugin's `status-changed` hook, or `ratchet intent bind`), as a share's
-//! proposals are. The queries `checks` and `criteria`, `intent check` and the self-check read an
-//! adopted line's criteria as they read an intent's, so CI, `ratchet live` and the session runner run
-//! them.
+//! An agent's proposals carry their intent's checks from admission because the share they work under
+//! lists them (kernel version 3). A member's own proposal works under no share, so `flow.adopt` names
+//! its **line of work** instead: the author's seat and the branch the domain found, as `ratchet-review`
+//! groups proposals. Its criteria are frozen as an intent's are, by a member holding `refine`, from a
+//! draft the `drafter` role wrote from the issue's text, or a checks file. Then every proposal of that
+//! line, the adopted one and every revision after, is bound to them by `obligation` events ([`bind`]),
+//! signed by the first clone holding `oblige` that sees it: `adopt` itself for the adopted one, and this
+//! plugin's `status-changed` hook for the rest. That binding after admission is adoption's alone, as
+//! no share carries a member's own work (gap 37). The queries `checks` and `criteria`, `intent check`
+//! and the self-check read an adopted line's criteria as they read an intent's, so CI, `ratchet live`
+//! and the session runner run them.
 //!
 //! An adoption counts from a seat's own grant (never a share) holding `refine`, and its criteria only
 //! from that same grant; of several for one line, the first. Obligations only close a decision, so a
@@ -134,6 +135,63 @@ pub fn adoptions(p: &mut Plugin) -> Result<Json> {
     Ok(json!({ "adoptions": out }))
 }
 
+/// Drafts of the obligations that bind one proposal of an adopted line to its criteria, each named by its
+/// check's id.
+fn binding(proposal: &str, criteria: &[Json]) -> Vec<Json> {
+    criteria
+        .iter()
+        .map(|c| {
+            json!({
+                "kind": "obligation",
+                "proposal": proposal,
+                "name": s(c, "/body/id"),
+                "about": s(c, "/body/about"),
+                "obligation": criteria::definition(c),
+            })
+        })
+        .collect()
+}
+
+/// Binds a proposal of an adopted line to the adoption's criteria, if the signer holds `oblige`. Returns
+/// how many were new. A proposal under a share is on no line: it carries its intent's checks already.
+pub fn bind(p: &mut Plugin, summary: &Json, quiet: bool) -> Result<usize> {
+    let Some((adoption, crit)) = of_line(p, summary)? else {
+        return Ok(0);
+    };
+    if crit.is_empty() {
+        return Ok(0);
+    }
+    let commons = s(summary, "/commons").to_string();
+    let may = p.ask("may", json!({ "action": "oblige", "commons": commons }))?;
+    if may.get("may").and_then(Json::as_bool) != Some(true) {
+        if !quiet {
+            return Err(Error::new(format!(
+                "`{}` doesn't hold `oblige {commons}`: a member or CI binds an adopted line's checks",
+                s(&may, "/seat")
+            )));
+        }
+        return Ok(0);
+    }
+    let made = p.sign(binding(s(summary, "/id"), &crit))?;
+    let new = made
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|r| r.get("skipped").and_then(Json::as_bool) == Some(false))
+                .count()
+        })
+        .unwrap_or(0);
+    if new > 0 || !quiet {
+        p.say(format!(
+            "flow: {} bound to {}'s adopted {} check(s), {new} new",
+            s(summary, "/short"),
+            s(&adoption, "/body/issue"),
+            crit.len()
+        ))?;
+    }
+    Ok(new)
+}
+
 fn read_checks(p: &Plugin, path: &str) -> Result<String> {
     let full = std::path::Path::new(path);
     let full = if full.is_relative() && !full.exists() {
@@ -182,7 +240,7 @@ pub fn adopt(
         )));
     }
     if let Some((a, crit)) = of_line(p, &summary)? {
-        let bound = criteria::bind(p, &summary, true)?;
+        let bound = bind(p, &summary, true)?;
         p.say(format!(
             "flow: {short}'s line was adopted for {} by {} ({} check(s)); {bound} new binding(s)",
             s(&a, "/body/issue"),
@@ -278,7 +336,7 @@ pub fn adopt(
         }
     }
     drafts.push(json!({ "kind": "flow.adopt", "body": body }));
-    drafts.extend(criteria::binding(s(&summary, "/id"), &bodies));
+    drafts.extend(binding(s(&summary, "/id"), &bodies));
     p.say(format!(
         "flow: adopting {short}'s line for {issue}: {} frozen check(s), bound to it and to every revision after{}",
         checks.len(),

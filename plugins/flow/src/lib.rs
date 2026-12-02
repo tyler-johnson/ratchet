@@ -5,9 +5,11 @@
 //! asks each linked signal's source to report it addressed.
 //!
 //! `intent ready` is the refinement gate. It drafts a share for the agent's key holding only `propose`
-//! on the configured names and ending after a number of events, and an `intent` naming that share. The
-//! kernel enforces the share: with no refined intent there is no grant, and the agent can't propose.
-//! That the signer holds `refine` is the client's check, from the kind's `requires`.
+//! on the configured names and ending after a number of events, listing the obligations its frozen
+//! checks become, and an `intent` naming that share. The kernel enforces the share: with no refined
+//! intent there is no grant, and the agent can't propose; under kernel version 3 every proposal made
+//! under it carries the checks from admission. That the signer holds `refine` is the client's check,
+//! from the kind's `requires`.
 #![allow(
     clippy::arithmetic_side_effects,
     reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
@@ -106,7 +108,7 @@ fn describe() -> Json {
             ),
             c(
                 "intent",
-                "intent ready <ISSUE> --agent <key> [--checks FILE | --draft D]: refine an issue, freeze its checks, grant an agent the work; intent draft|drafts|accept|show|bind|check",
+                "intent ready <ISSUE> --agent <key> [--checks FILE | --draft D]: refine an issue, freeze its checks, grant an agent the work; intent draft|drafts|accept|show|check",
             ),
             c(
                 "adopt",
@@ -247,7 +249,6 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("intent", Some("draft")) => draft::draft_cmd(p, pos.get(1), &opts),
                 ("intent", Some("drafts")) => draft::list(p, pos.get(1)),
                 ("intent", Some("accept")) => draft::accept(p, pos.get(1), &opts),
-                ("intent", Some("bind")) => intent_bind(p, pos.get(1)),
                 ("intent", Some("check")) => intent_check(p, pos.get(1)),
                 ("adopt", _) => adopt::adopt(p, pos.first(), &opts),
                 (c, s) => Err(Error::new(format!("no `{c} {}`", s.unwrap_or("")))),
@@ -471,12 +472,21 @@ pub(crate) fn ready(
             o.insert("dropped".into(), json!(f.dropped));
         }
     }
-    let mut drafts = vec![
-        json!({ "kind": "share", "key": agent, "caps": [format!("propose {commons} {names}")], "max_events": events_n }),
-    ];
+    let mut share = json!({ "kind": "share", "key": agent, "caps": [format!("propose {commons} {names}")], "max_events": events_n });
+    let frozen = checks
+        .as_ref()
+        .map(|(checks, _)| criteria::drafts(&cfg, &issue, checks))
+        .unwrap_or_default();
+    // The checks are frozen into the share itself: every proposal made under it carries them.
+    if !frozen.is_empty()
+        && let Some(o) = share.as_object_mut()
+    {
+        o.insert("obligations".into(), json!(criteria::share_list(&frozen)));
+    }
+    let mut drafts = vec![share];
     if let Some((checks, digest)) = &checks {
         let refs: Vec<String> = (1..=checks.len()).map(|n| format!("$draft:{n}")).collect();
-        drafts.extend(criteria::drafts(&cfg, &issue, checks));
+        drafts.extend(frozen);
         if let Some(o) = intent.as_object_mut() {
             o.insert("checks".into(), json!(refs));
             o.insert("checks_digest".into(), json!(digest));
@@ -516,7 +526,7 @@ fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
     }
     if let Some(e) = mine.last() {
         let share = s(e, "/body/share").to_string();
-        if let Some((_, checks)) = criteria::of_share(p, &share)? {
+        if let Some((_, checks)) = criteria::share_checks(p, &share)? {
             for c in &checks {
                 p.say(format!(
                     "  {} ({}) {}{}",
@@ -678,21 +688,6 @@ fn targets(p: &mut Plugin, given: Option<&String>) -> Result<Vec<Json>> {
             .cloned()
             .unwrap_or_default()),
     }
-}
-
-/// `intent bind [<proposal>]`: binds each proposal made under an intent's share to its frozen checks.
-fn intent_bind(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
-    let mut bound = 0;
-    for summary in targets(p, given)? {
-        if summary.get("landed").is_some_and(|l| !l.is_null()) {
-            continue;
-        }
-        bound += criteria::bind(p, &summary, given.is_none())?;
-    }
-    if given.is_none() && bound == 0 {
-        p.say("flow: every open proposal under an intent is bound to its checks")?;
-    }
-    Ok(json!({ "bound": bound }))
 }
 
 /// `intent check [<proposal>]`: runs each frozen check that names its command, in a checkout of the
@@ -878,7 +873,9 @@ fn query_checks(p: &mut Plugin) -> Result<Json> {
     Ok(json!({ "intent": s(&intent, "/body/issue"), "checks": list }))
 }
 
-/// A proposal appeared or moved: bind it to its intent's checks if the signer may, quietly.
+/// A proposal appeared or moved: if it is on a member's adopted line of work, bind it to the adoption's
+/// checks if the signer may, quietly. Only adopted lines: an agent's proposal carries its intent's
+/// checks from its share, and nobody binds it ([`adopt::bind`]).
 fn status_changed(p: &mut Plugin) -> Result<Json> {
     let summary = p
         .request
@@ -889,8 +886,7 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
     if landed || summary.is_null() {
         return Ok(json!({}));
     }
-    // An agent's proposal under its intent's share, or a member's on a line they adopted.
-    let bound = criteria::bind(p, &summary, true)?;
+    let bound = adopt::bind(p, &summary, true)?;
     Ok(json!({ "bound": bound }))
 }
 

@@ -104,19 +104,23 @@ A plugin never signs. To make an event it returns a draft, in `done` or by the `
 { "kind": "signal", "body": { ... }, "refs": ["<event id>"], "dedupe": ["source", "external_id"] }
 ```
 
-`refs` are events the new one must reach; the core puts them in its `seen`. `dedupe` names body fields: if the
-signer already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body
-may name an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Three
-drafts name kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`,
-`proposal`, `note`, `reason`, `reads` for a signer holding `narrow/<kind>`, and `extra`, an object of at most 8 KiB
-kept in the detail, as a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events`) and `obligation` (`proposal`, `name`, `about`,
-and `obligation`: `names`, `kinds`, `by`, `apart`, `at_least`, `question`, `keep_question`, as an `[obligation.*]`
-table has them). An `obligation` draft needs `oblige` over its whole region; the core skips one whose definition the
-proposal already has, and signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can
-call it by its name. A name counts only from the grant that added that definition. A fourth, `ruling`
-(`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares `ruling/approve` or
-`ruling/veto` in `emits`, never with a source's key, and only where the signer holds `rule/<action>`: `ratchet-github`
-mirrors a member's own GitHub approval with it, and a signer that confirms rulings asks the person first.
+`refs` are events the new one must reach; the core puts them in its `seen`. `dedupe` names body fields: if the signer
+already made an event of that kind with the same values, the draft is skipped, and the answer says so. A body may name
+an earlier draft of the same call as `"$draft:N"`, which the core replaces with its id once signed. Three drafts name
+kinds the kernel knows, and the core builds their bodies: `evidence` (`obligation`, `result`, `proposal`, `note`,
+`reason`, `reads` for a signer holding `narrow/<kind>`, and `extra`, an object of at most 8 KiB kept in the detail, as
+a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events`, and `obligations`, each with an
+`obligation`, a `name` and an `about`, which every proposal made under the share carries from admission, kernel
+version 3) and `obligation` (`proposal`, `name`, `about`, and `obligation`: `names`, `kinds`, `by`, `apart`,
+`at_least`, `question`, `keep_question`, as an `[obligation.*]` table has them). An `obligation` draft needs `oblige`
+over its whole region; the core skips one whose definition the proposal already has, and signs a `ratchet.name` event
+beside it so `status` and `evidence --obligation <name>` can call it by its name, as it does beside a share for each
+obligation it names. A name counts only from a grant that wrote that definition into what binds the proposal: the
+maker of a share on its grant's path that lists it, first, then the signer of an `obligation` event that added it. A
+fourth, `ruling` (`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares
+`ruling/approve` or `ruling/veto` in `emits`, never with a source's key, and only where the signer holds
+`rule/<action>`: `ratchet-github` mirrors a member's own GitHub approval with it, and a signer that confirms rulings
+asks the person first.
 
 Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
 
@@ -124,7 +128,8 @@ Before it signs, the core checks, in order, and refuses at the first that fails,
 2. The body meets the kind's schema, opt-in fields included (section 10).
 3. The signer holds the capability action the kind `requires`, as `refine` for an intent.
 4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
-5. For a share, the signer's seat may share.
+5. For a share, the signer's seat may share, and a share listing obligations is signed only where kernel version 3 or
+   more is in force, under which they bind (none may be standing).
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
@@ -376,14 +381,14 @@ landing. Each step names who signs.
    intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
    intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
-   its names before signing, and links the proposal to its revision. The first clone with `oblige main` that sees the
-   proposal, a member's or CI's, binds it to each criterion by an `obligation` event naming it (`ratchet-flow`'s
-   `status-changed` hook, or `ratchet intent bind`), and every revision the agent proposes is bound again. By
-   default a test is CI's `ci` evidence and an inspection a member's `inspection` evidence apart from the author:
-   `ratchet intent check` (CI) runs each check that names its command in a checkout and signs the result (on GitHub,
-   each is a job of the unprivileged workflow, and the guarded one signs its conclusion: section 14), and a
-   member records what they saw with `ratchet evidence record --obligation C2 --result pass`. Its summary names the share and the member whose
-   voice it is, and the GitHub and Linear comments say "intent ENG-9, refined by dev/a".
+   its names before signing, and links the proposal to its revision. The share lists each criterion's obligation
+   (kernel version 3), so the proposal, and every revision the agent proposes, carries them from admission, with
+   nobody signing anything after it exists. By default a test is CI's `ci` evidence and an inspection a member's
+   `inspection` evidence apart from the author: `ratchet intent check` (CI) runs each check that names its command in
+   a checkout and signs the result (on GitHub, each is a job of the unprivileged workflow, and the guarded one signs
+   its conclusion: section 14), and a member records what they saw with `ratchet evidence record --obligation C2
+   --result pass`. Its summary names the share and the member whose voice it is, and the GitHub and Linear comments
+   say "intent ENG-9, refined by dev/a".
 5. **Review.** A reviewer, a member or an agent under a member's `review grant` holding only `oblige`, records what
    it found with `ratchet finding add`: a confirmed high or critical finding, or one marked blocking, adds an
    obligation that only a member other than the author (`answer` evidence), CI running its reproduction (`repro`
@@ -545,15 +550,11 @@ The shipped plugins are examples: `ratchet-review` (findings and the queue), `ra
 
 ## 14. Open questions
 
-- **Obligations on a share.** An intent's checks bind a proposal only once some clone with `oblige` signs the
-  binding, so there is a window after the agent proposes in which the proposal has fewer obligations than its intent
-  froze. Approving members' clones bind on sync, and the binding can only close, but a kernel rule that a share's
-  proposals carry the share's obligations would close the window (gap 17 in [the trial's README](../crates/cli/README.md)).
 - **Readers check who signed, not only that someone did.** The kernel admits a kind it doesn't know from any key, so
-  every reader of the process layer asks who signed: an intent counts only from the grant that made its share,
-  holding `refine`; a round or a claim not from the work's own author for a review, and only from the author for a
-  response; an obligation's name from a seat holding `oblige` before a share's. A capability for unknown kinds
-  checked by the kernel (gap 15) would let the constitution say this.
+  every reader of the process layer asks who signed: an intent counts only from the grant that made its share, holding
+  `refine`; a round or a claim not from the work's own author for a review, and only from the author for a response;
+  an obligation's name only from a grant that wrote it into what binds the proposal, a share's maker first. A
+  capability for unknown kinds checked by the kernel (gap 15) would let the constitution say this.
 - **Who runs a check's command.** `intent check` runs commands a refining member wrote, and `finding repro` a
   reviewer's reproduction, on the proposal's code, so both refuse with the signing key in the environment. On GitHub
   neither runs beside the key: `ratchet-github` runs each as a job of the unprivileged test workflow, listed by a

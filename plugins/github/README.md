@@ -48,8 +48,8 @@ environment. On GitHub they don't run at all; the two workflows split the work a
   and head: `success` is `pass`, `failure` is `fail`; no such job, two of them, one of another run, or one cancelled or
   skipped is `unable` with why. A reproduction is `pass` only if its first half failed where it was found and its second
   passes now. Each is signed as the obligation's kind (`ci`, `repro`) toward that obligation, once: an obligation CI
-  already gave a result on, or not yet bound to the proposal, is passed over. Before it, `intent bind` binds the
-  proposal to its intent's checks if no member has yet.
+  already gave a result on, or one that doesn't bind the proposal, is passed over. Nothing binds them first: an
+  agent's proposal carries its intent's checks from its share.
 
 What this closes is the key beside the code: no job that runs a proposal's code can read the CI key, and nothing a job
 prints, names or writes decides which obligation its conclusion counts toward. What it doesn't close: a check still

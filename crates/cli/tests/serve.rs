@@ -675,7 +675,7 @@ const CHECKS: &str = "# Acceptance checks: ENG-9\n\n\
     - **C1** (unit test) The fix is in the tree, run: `git ls-files --error-unmatch src/fix.txt`\n";
 
 #[test]
-fn a_binding_made_on_a_members_machine_reaches_the_agents_by_peers() {
+fn an_agents_proposal_reaches_a_member_by_peers_carrying_its_checks() {
     let t = Team::new(|s| {
         s.replace(
             "[plugins]\ngit = \"\"\n",
@@ -705,7 +705,7 @@ fn a_binding_made_on_a_members_machine_reaches_the_agents_by_peers() {
         ],
     );
     t.dev_b.ok(b, &["sync"]);
-    // b's machine binds checks (it holds `oblige`); the agent works in a's clone, which a's daemon serves.
+    // The agent works in a's clone, which a's daemon serves; b's machine holds `oblige`, and binds nothing.
     let hb = start(
         &t.dev_b,
         b,
@@ -719,11 +719,16 @@ fn a_binding_made_on_a_members_machine_reaches_the_agents_by_peers() {
     );
     wait("both ends to connect", || peers(&t.dev_b, b) == ["dev/a"]);
     let p = propose_local(&t, &agent, "src/fix.txt");
-    wait("the agent's proposal to carry C1", || {
-        t.dev_a.ok(a, &["status", &p]).contains("obligation C1")
+    // It carries C1 from admission, on the agent's machine and on b's when it arrives by peers.
+    assert!(t.dev_a.ok(a, &["status", &p]).contains("obligation C1"));
+    wait("the agent's proposal to reach b, carrying C1", || {
+        t.dev_b
+            .run(b, &["status", &p])
+            .is_ok_and(|s| s.contains("obligation C1"))
     });
     let out_b = stop(&t.dev_b, b, hb);
     assert!(out_b.contains("received"), "{out_b}");
+    assert!(!out_b.contains("bound to"), "{out_b}");
     stop(&t.dev_a, a, ha);
 }
 
