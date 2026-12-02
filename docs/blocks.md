@@ -1,6 +1,6 @@
 # Blocks and the charter
 
-Status: draft 8. Proposed as normative. Draft 1 chose between rival charters by counting votes, and a review
+Status: draft 9. Proposed as normative. Draft 1 chose between rival charters by counting votes, and a review
 broke all its promises. Draft 2 stopped choosing, and two more rounds closed smaller holes. Section 9 lists them.
 Draft 5 makes two edits [proofs](proofs.md) §13 asked for: first reports are fixed by the first charter block that pins
 a block of their commons at their height or above, as the models and the kernel read it (section 5), and an outsider
@@ -15,7 +15,11 @@ otherwise and in its synced set, so that a status is final at the pin and comput
 (section 5, P256); and a kernel keeps each judgment made at a pin, and each status fixed there, once made (P258).
 Draft 8, from round 2 on draft 7, withdraws P256: a report's judgments read the blocks below as the set they are made
 in has them, so a pin only closes, and nothing a key signs after a landing frees or sinks it, except through a charter
-block the report left out (section 5, P262). Modeled; not yet built.
+block the report left out (section 5, P262). Draft 9, from round 3 on draft 8, restores P256's closing half: at its
+first pin a report is also judged in its own reach with the blocks below read as final, wherever one reads otherwise
+there, and it is matched only if every judgment made of it is open, so a pin only closes (section 5, P265). A block
+below that ends matched can then sink a landing above it at that pin, a liveness limit (section 8, P266). Modeled; not
+yet built.
 The bytes are in [formats](formats.md).
 
 ## 1. Promises
@@ -167,30 +171,46 @@ easier rule, an obligation not yet added, a seat not yet ended. So:
 > that block's, as of the block before, with chains as the pin settles them. It is matched only if it was matched in
 > its own reach and its decision is open there too. This holds whatever the rule.
 
-> **A pin only closes, and nothing a key signs after a landing frees or sinks it, except through a charter block the
-> report left out** (P262). Each judgment of a report reads the blocks below it as the set it is made in has them:
-> its own reach, and at the pin its synced set. So a block below whose status changes after the landing (a report of it
-> revoked, another report signed later, its own re-judgment at its pin) changes no judgment of a report above that
-> didn't hold the change, unless a left-out charter block held it.
+> **At its first pin, a report also answers for the blocks below as they end** (P265). Where a block below it, on the
+> chain the pin settles, reads otherwise in the report's own reach than **as final**, by its status and first reports
+> as fixed at that block's own first pin (which may be a checkpoint the report left out), the pin judges the report
+> again in its own reach, as of the block before, with every block below read as final. Its synced judgment reads them
+> as final too. **A pin only closes:** a report is matched only if every judgment made of it is open, in its own reach
+> as made, at the pin with the blocks below as final, and in its synced set.
+
+In its own reach as made, a block below has its full status in that reach: where that reach's line already holds the
+block's first pin, its status there. Each judgment reads the blocks below three ways: a matched one's standing
+obligations bind it, a matched one that makes its change carries its proposal out, and a landing keeps the judgment of
+the report that names it ([judging](judging.md) §7).
 
 - **A status is final at its block's first pin.** Everything it reads is fixed there: the report's own reach, the
-  left-out block's, the chains the pin settles, and the first reports, fixed at the first charter block that pins the
-  commons at that height or above. Bare it is read the same way, on the bare line and with the line as it is (judging
-  §4's two bare readings): the same sets, each judgment by its bare result.
-- **A landing reads the blocks below provisionally, and keeps what it read.** A block below that ends unmatched at its
-  pin doesn't free a landing its standing obligation sank, and one that ends matched doesn't sink a landing it didn't
-  bind (judging A651, A680 to A682). A landing is provisional until its first pin; propose again what such a block
-  should have let through (section 8).
+  left-out block's, the chains the pin settles, the first reports, fixed at the first charter block that pins the
+  commons at that height or above, and the blocks below, each final at its own first pin, at or before this one. Bare
+  it is read the same way, on the bare line and with the line as it is (judging §4's two bare readings): the same
+  sets, each judgment by its bare result.
+- **Leaving out a pin escapes nothing.** A block below that is final and matched binds a landing above it with its
+  standing obligations, and carries out its proposal, at the landing's first pin, whether or not the landing's reach
+  held that block's pin or every report of it, and whoever made the landing, with whatever key (judging A690 to A692,
+  verdicts A695).
+- **Nothing at the pin frees.** A block below that ends unmatched doesn't free a landing its standing obligation closed
+  in the landing's own reach (judging A651, A681, A682). One that ends matched can close a landing it didn't bind there,
+  a revocation signed after an honest landing included (judging A680): a liveness limit, as a race with a charter change
+  is (section 8, P266). A landing is provisional until its first pin; propose again.
+- **What a key signs after a landing** changes its block's status, until the block's first pin fixes its first reports,
+  only through those first reports: another first report of it, or a revocation of one (section 8, judging A697). At
+  the pin, a left-out charter block that changed an entry and the blocks below as final can only close it.
 - **Each report answers for itself.** Another report of the same block that read the change shields none that didn't.
-- **Checkpoints add nothing.** A checkpoint changes no entry, so it never triggers this, and one after the last
-  left-out change is not read.
+- **Checkpoints add nothing to the synced set.** A checkpoint changes no entry, so it never triggers a synced
+  judgment, and one after the last left-out change is not read there. It may still be a block below's first pin, where
+  that block is final.
 - **Before the pin, a status is provisional;** at it, it is fixed, and later blocks change nothing. A block off the
   chain its pin settles has no first pin and isn't judged again.
 - **Unmatched at the pin** means what `unmatched` always means. The block stays on the chain and its change stands:
   authority decides outcomes, never facts, and the record says honestly that it wasn't matched. It carries nothing out.
   Propose again whatever depended on it.
-- **What counts against it** is only what the report's own reach and that left-out block held. A veto or a revocation
-  that came after the landing counts only if that block held it.
+- **What counts against it** is what the report's own reach and that left-out block held, and the blocks below as
+  they end. A veto that came after the landing counts only if that block held it; a revocation, only if that block held
+  it or it changes how a block below ends.
 
 The details, which chains the pin settles and what the synced set holds, are in [verdicts](verdicts.md) §6, and hold
 whatever the rule. Judging §7 says what the decision reads there: every rule on the proposal's span.
@@ -201,12 +221,16 @@ in every reach on the line that holds that block. A kernel and a proof's checker
 reads the statuses of the blocks below in its synced set, each of which may be judged at its own pin, and without keeping
 them that nests, exponentially in the number of stale landings stacked (41,553 judgments for ten in round 1's world);
 kept, each is made once. The promise is a constant number of judgments per report and pin. Counted as the judgments at
-pins made, once per reading (with rulings and bare apart), judging A653's stack of n landings makes 2n - 3; any count
-that keeps each one once is constant per report and pin.
+pins made, once per reading (with rulings and bare apart), judging A653's stack of n landings, whose world
+[scenarios](scenarios.md) writes out, makes 3n - 5; any count that keeps each one once is constant per report and pin,
+and linear in n (P269).
 
 **A proposal is carried out once:** its decision is closed while some `matched` block on the chain makes exactly its
 change and either the proposal hadn't seen that block reported, or a first report of that block names the proposal
-(added by [judging](judging.md) §7).
+(added by [judging](judging.md) §7; the blocks model has both clauses since draft 9, A694). A judgment reads "matched"
+as it reads every block below: in its own reach as made, and at the pin as final. So a proposal that a final matched
+block carried out is not carried out again by a later block, from a reach where that block looked unmatched (A696,
+judging A692).
 
 ## 6. Endings by block
 
@@ -277,15 +301,18 @@ fork, redo lost work only from an event that cites the true line's charter block
   clock "before" across two keys is only what one had seen. An honest landing that races a change it doesn't meet ends
   unmatched at its pin, its change standing. In the model's worlds where orderers lag behind a charter change,
   126 reports were judged again in their synced sets and 32 blocks ended unmatched at their pins (section 9).
-- **A landing keeps how it read the blocks below** (P262, P263). One sunk by a block below that later ends unmatched
-  at its own pin stays unmatched: a stale block's standing obligation bound it while that block looked matched
-  (judging A651). Propose it again. And an orderer that may report a block can keep it unmatched for a while, with a
-  report of it naming nothing from a throwaway share, land past its standing obligation meanwhile, then revoke the
-  share: the block below ends matched and its obligation binds every later proposal, but not the landing made while it
-  was unmatched (judging A650). The record shows the throwaway report, its revocation and who landed. The other choice
-  read the blocks below as pinned, and let a revocation signed after an honest landing sink it, or a report signed
-  after another landing free it (round 2's F1 to F3). Give `order` to few keys, or ask for verdicts, where a standing
-  obligation matters; and pause on a block whose first report names nothing from a share made just before it.
+- **A landing answers for the blocks below as they end, and only to close** (P265, P266). A block below that ends
+  matched at its pin binds a landing above it with its standing obligations there, though the landing's reach saw it
+  unmatched: an honest landing made while a throwaway report kept that block unmatched is sunk when the report is
+  revoked, even after the landing (judging A680). That is a liveness limit, like a race with a charter change (O62):
+  the record shows the throwaway report, its revocation and who signed them; propose again. A landing that a stale
+  block's obligation closed in its own reach stays unmatched when that block ends unmatched (judging A651): a pin never
+  frees. The other choices: reading the blocks below only as each judgment's set has them (draft 8) let an orderer land
+  past a final block's obligation by leaving out its pin, or past another orderer's block's with a throwaway report it
+  later revoked, or with a revoked key, and carry a proposal out twice (round 3's R1 to R3); reading them as final both
+  ways (draft 7) let a report signed after a landing free it (round 2's F2, F3). Give `order` to few keys where a
+  standing obligation matters, and pause on a block whose first report names nothing from a share made just before
+  it.
 
 **Decisions, for now.** Replaced by [judging](judging.md), now built. Before it, `rule/<commons>` was a number. A proposal's decision was open in R when it hadn't been
 carried out, the proposal was full, at least that many seats **live where judged** (in the synced set, at a pin) had a full `approve` on it, and no full or
@@ -352,6 +379,13 @@ Voting machinery this size is a consensus protocol, and a partial one.
 | --- | --- |
 | At the pin a report is judged again with the blocks below as pinned, both ways | A revocation of a throwaway share's report of b1, signed after an honest landing above and held by no charter block, made b1 matched at the pin and sank the landing for good (F1). A backdated report of an honest b1, signed after a landing that b1's standing obligation had sunk, made b1 unmatched and freed the landing: carried out with the obligation unmet and no mark (F2). A stale b1 that ended unmatched freed b2, whose own standing obligation then sank a fully synced b3 that raced nothing (F3). The judgment the pin replaced stayed the landed one, and proofs accepted it (F4). All are judging A680 to A683 and A651 now |
 
+**Draft 8,** from round 3 of the attack, on P262 ([judging](judging.md) §10 has the rest):
+
+| Rule | What happened |
+| --- | --- |
+| Each judgment reads the blocks below as its own set has them | An orderer landed past a final block's standing obligation by leaving out the checkpoint that pinned it, past another orderer's block's with a throwaway report revoked after, and with a revoked key; and a proposal was carried out twice, which the models before P250 also allow (round 3's R1 to R3; judging A690 to A692, P265, P268) |
+| Carried out once, only where the proposal hadn't seen its block reported | The blocks model lacked section 5's second clause, a first report naming the proposal (the blind build's B7; A694, P268) |
+
 **Checked.** A second implementation, written from each draft's text by someone who never saw the model,
 agreed with it on refusals, lines, chains, halts, levels and open decisions, except where the text was unclear;
 each of those is now settled in the text. The Rust kernel agreed with the model on 3,000 worlds and 632,618
@@ -378,6 +412,16 @@ draft 6's (40,658 events, 1,413 blocks matched, one report judged again); its st
 their synced sets, 92 of them under another rule, and 32 blocks ended unmatched at their pin; 41 reports had a block
 below that ended otherwise at the pin than their own reach read it, which changes nothing (P262); every status is read
 again off the text. `mutants.py 150`: 99 mutants, 67 break a promise, 30 only change answers, and the same two change
-nothing. The model refuses an event that lists more than
+nothing. Draft 9's runs: `sim.py 1000` holds its 32 scenarios, and nothing fails. A scenario is an `ok` line, one per
+row or per form of a row: the 30 before were twelve from before draft 6 and eighteen for A600 to A611, some rows having
+several forms, not the "twelve, one for each new rule" written above; A694 and A696 are new. Every figure of its usual
+and stale worlds comes out as draft 8's: section 5's second clause of carried out once changes none, and in no stale
+world did the judgment with the blocks below as final alone close a report, since this model has no standing
+obligations and no proposal a final matched block carried out was landed again there. `mutants.py 150`: 101 mutants,
+70 break a promise, 29 only change answers, and the same two change nothing; the two new ones, the judgment as final
+never made and carried out by the first clause alone, are caught. The stale figures are the official generator's,
+`World.stale` in `research/blocks/sim.py`, seed 1 with `PYTHONHASHSEED=0`; in each round it makes a fresh proposal 7
+times in 10, a throwaway share 3 in 10, a tightening 6 in 10, a second report 4 in 10, a landing above 5 in 10 and a
+pin 85 in 100, but a build with another generator checks the shape, not the figures (P269). The model refuses an event that lists more than
 64 events it has seen, as [formats](formats.md) §3 does ([decisions](decisions.md) P151). Three rounds of attack by a reviewer who wrote their own scripts found the holes in the tables above,
 and each now runs as intended or is a stated limit.

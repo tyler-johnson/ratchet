@@ -56,7 +56,7 @@ def scenarios(M=Model):
     J4={'s%d'%i:EVERY for i in range(4)}
     VET=('all',C1,('none','veto',ALL,()))
     for k,v in JS0.scenarios(M):                                            # bare, below too: judging's scenarios on this model
-        if k[:4] in ('A180','A181','A182','A183','A184','A290','A620','A621','A622','A623','A624','A625','A626','A650','A651','A652','A653','A680','A681','A682','A683'): ok(k,v)
+        if k[:4] in ('A180','A181','A182','A183','A184','A290','A620','A621','A622','A623','A624','A625','A626','A650','A651','A652','A653','A680','A681','A682','A683','A690','A691','A692','A693','A697','A698'): ok(k,v)
     # A106: one orderer, s0, leaves out s3's veto. t=2: its own verdict and one other's aren't enough; two judges who
     # signed before the veto are; a judge who signed after it brings the veto in
     def omit(X,used):
@@ -1328,8 +1328,19 @@ def scenarios(M=Model):
     b=globals()['ruled'](JS0.recorded(M),random.Random(2*7489+1089)); m=b.m; bad=[]
     try: JS0.ORACLE.compare(m,b.R(),b.ch(),JS0.contexts,M,{},bad,1089); err=None
     except Exception as x: err=x
-    ok('A663 a block below read as pinned where the bare line is unknown at the pin, its own-reach report naming nothing: judged without error, every known bare value as the inert worlds give it',
+    ok('A663 a block below read as final where the bare line is unknown at the pin, its own-reach report naming nothing: judged without error, every known bare value as the inert worlds give it',
        m.fit and err is None and not bad)
+    # A695 (round 3's R2): a certified rule doesn't stop A1 by itself: two honest judges sign p open in a reach where a
+    # throwaway report keeps b1 unmatched; the throwaway revoked after the landing; at the pin b1 is final matched, S binds
+    # p, and the judgment with it as final closes the landing (P265)
+    St=ob('main','a','a\0',('test',),standing=True); RULE=cert(2,('all',C1,('met',)),ALL,('author',)); s4=S('s4')
+    b=Book(genesis({'s%d'%i:EVERY for i in range(5)},{'charter':C1,'main':RULE})); m=b.m
+    g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p1=b.propose(s2,[('x',None,1)],obliges=(St,)); b.say(s2,p1,'approve'); b.evidence(s1,St,'pass',p1,[]); b.verdict(s4,p1); b.verdict(s3,p1); before=b.all()
+    k1=b.land(s1,p1); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before); p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve')
+    w1=b.verdict(s4,p); w2=b.verdict(s3,p); j=b.land(s0,p); pre=b.status(j); rv=b.put(g0,'unshare',dict(of=g,honor={})); pin=b.land(s2,None,change=[],X='charter')
+    ok('A695 under a certified rule, honest judges who signed in a reach where a throwaway report kept b1 unmatched: matched before the pin, unmatched at it',
+       None not in (k1,g1,w1,w2,j,rv,pin) and m.E[w1].body['result']=='open' and pre=='matched' and (b.status(k1),b.status(j))==('matched','unmatched') and 'landed' not in b.judge(p))
     return out
 # ---- a second computation, from the text: verdicts, their truth, the certified term, and marks, on Plain's judging
 def strip2(r):

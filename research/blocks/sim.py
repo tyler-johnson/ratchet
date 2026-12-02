@@ -159,8 +159,8 @@ class World:
         it stands; a charter change, most often of main's rule, lands without seeing that report; perhaps a second orderer
         reports the same block, from the same reach or synced; perhaps the orderer's throwaway share reports it naming
         nothing, and is revoked (round 1's A1); perhaps another proposal lands above it from a synced reach (A2); then a
-        checkpoint pins it. The proposal may carry a standing obligation, which binds the one above only where the
-        block below is matched (P256)."""
+        checkpoint pins it. The proposal may carry a standing obligation, which binds the one above where the block
+        below is matched in its reach, or as final at its pin (P265)."""
         r,m=s.r,s.m; c=s.main(); A=m.on(c); gs,seats=s.live(c)
         ords=[g for g in gs if 'order' in m.grants[g]['acts']]
         if 'main' not in c.pins or len(ords)<2: return
@@ -257,9 +257,9 @@ def plain_open(m,p,R,ch,h):
 def statuses(m,R,c,S,bad,w,judge=None):
     """Every block's status read again off the text: by its first reports' own judgments, and at its first pin, where a
     first report naming a proposal of its commons left out a charter block changing an entry, judged again as if its
-    maker had also cited the last of them, whatever the rule (P250). Each judgment reads the blocks below as its own set
-    has them: a pin only closes (P262). Also counted, for coverage: reports with a block below that reads otherwise at
-    the pin than in their own reach (round 1's A1 and A2, round 2's F1 to F3), which change nothing."""
+    maker had also cited the last of them, whatever the rule (P250); and at its first pin, each such report judged again
+    in its own reach with the blocks below read as final, where one reads otherwise there. The synced judgment reads them
+    as final too. Matched only if every judgment made is open: a pin only closes (P265)."""
     judge=judge or (lambda p,Rs,lR,h,j: plain_open(m,p,Rs,lR,h))
     def at(fz,f):
         keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz
@@ -282,12 +282,15 @@ def statuses(m,R,c,S,bad,w,judge=None):
                     r=m.reach[j]&~(1<<j); cj=m.line(r)
                     if differs(j,X,h,pin):
                         S('pinned reports with a block below that reads otherwise at the pin')
+                        f_=m.E[p].body['change']==m.E[j].body['change'] and at({('below',r,X):(h,pin.at)},lambda: judge(p,r,cj,h,j))
+                        S('pinned reports closed only with the blocks below as final',bool(o) and not f_)
+                        o=bool(o) and bool(f_)
                     left=[x for x in line[line.index(cj)+1:line.index(pin)] if not (x.reach>>j)&1]
                     if any(m.E[x.at].body['change'] for x in left):
                         Rs=r
                         for x in left:
                             if m.E[x.at].body['change']: Rs|=x.reach
-                        S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={}
+                        S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={('below',Rs,X):(h,pin.at)}
                         S('pinned reports judged again under another rule',lR.state.get('rule/'+X)!=cj.state.get('rule/'+X))
                         for Y in pin.pins:                                     # the chains the pin settles, read off the pins
                             if Y not in lR.pins: continue
@@ -296,7 +299,7 @@ def statuses(m,R,c,S,bad,w,judge=None):
                                 if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
                             elif cY[:len(stY)]!=stY:
                                 top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
-                        if fz: S('pinned reports judged on chains the pin settles')
+                        if len(fz)>1: S('pinned reports judged on chains the pin settles')
                         if not at(fz,lambda: judge(p,Rs,lR,h,j)): out=True
                 own.append(o)
             want='unmatched' if not evs else 'uncertified' if not any(m.valid[j][2] for j in evs) else 'matched' if all(own) and not out else 'unmatched'
@@ -481,6 +484,19 @@ def scenarios(M=Model):
     j=b.report(s1,(('a',None,1),),p,seen=one+[a1]); k=b.put(s0,'block',b.m.E[j].body,seen=one); pin=b.charter(s2)
     js=dict(b.m.pin_judgments(b.m.reports(b.m.valid[j][0],1,b.R(),'main',b.m.line(b.R())),'main',1,b.m.line(b.R())))
     ok('A611 two stale reports of one block, judged again, one open and one closed: unmatched',None not in (c,j,k,pin) and len(js)==2 and js[j]['open'] and not js[k]['open'] and st(b,j)=='unmatched')
+    # ---- draft 9, from round 3 (P265)
+    # A696 (round 3's R3, carried out once, in this model): s1 lands p1 (b1); s0's throwaway share reports b1 naming
+    # nothing; s1 lands a revert (b2); s0 lands p1 again (b3) from its reach, where b1 is unmatched; the share revoked;
+    # a checkpoint. b1 ends matched and carries p1 out, so b3, judged again with it as final, is unmatched
+    b=book(); m=b.m; g0=b.put(s0,'share',dict(acts=model.ACTS,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=model.ACTS,may=False,max=None,at=None))
+    p1=b.pass_(s2,(('x',None,1),),'main'); before=b.all(); k1=b.report(s1,(('x',None,1),),p1); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+    q=b.pass_(s2,(('x',1,None),),'main'); k2=b.report(s1,(('x',1,None),),q); k3=b.report(s0,(('x',None,1),),p1); rv=b.put(g0,'unshare',dict(of=g,honor={})); pin=b.charter(s2)
+    ok('A696 a proposal carried out by a block that ends matched is not carried out again: b3 unmatched at its pin',None not in (g1,k2,k3,rv,pin) and (st(b,k1),st(b,k2),st(b,k3))==('matched','matched','unmatched'))
+    # A694 (round 3's blind B7): carried out once, its second clause. p saw a report of b, by a share later revoked, and a
+    # first report of b names p: carried out
+    b=book(); m=b.m; g=b.share(s0); r0=b.put(g,'block',dict(commons='main',height=1,prev=G,change=(('a',None,1),),root=root_of({'a':1}),outside=None,proposal=None))
+    p=b.pass_(s1,(('a',None,1),),'main'); r1=b.put(s1,'block',dict(m.E[r0].body,proposal=p)); b.put(s0,'unshare',dict(of=g,honor={})); R=b.R(); ch=m.line(R)
+    ok('A694 a proposal that saw its block reported is carried out where a first report of that block names it',None not in (r0,p,r1) and st(b,r1)=='matched' and (m.reach[p]>>r0)&1 and m.done(p,'main',R,ch))
     return out
 def check(M,worlds,seed,stats=None,stop=True,only=None):
     fails={}

@@ -48,7 +48,8 @@ M=[
 ("ids(J.get('cert',())),None if cb is None else ids(cb))",'(),())','judgments without their certificate'),
 ("tuple(sorted(I(x) for x in m.block_marks(R,X,bid,ch))))","())","a status without the block's marks"),
 ("    bst=m.bstatus(R,X,bid,ch)","    bst=st","a status without what it would have been"),
-("        reps.append((I(j),I(p),enc(Jo,I),None if Jp is None else enc(Jp,I)))","        reps.append((I(j),I(p),enc(Jo,I),None))","a status without its re-judgments at the pin"),
+("None if Jp is None else enc(Jp,I),None if Jw is None else enc(Jw,I)))","None,None if Jw is None else enc(Jw,I)))","a status without its re-judgments at the pin"),
+("None if Jp is None else enc(Jp,I),None if Jw is None else enc(Jw,I)))","None if Jp is None else enc(Jp,I),None))","a status without its own judgment as final"),
 ("def final_at(m,X,h,ch): return any(X in c.pins and len(m.back(c.pins[X]))>h for c in m.path(ch)[1:])","def final_at(m,X,h,ch): return True","everything final"),
 ("def final_at(m,X,h,ch): return any(X in c.pins and len(m.back(c.pins[X]))>h for c in m.path(ch)[1:])","def final_at(m,X,h,ch): return any(X in c.pins and len(m.back(c.pins[X]))>=h for c in m.path(ch)[1:])","final once the block below is pinned"),
 ("final_at(m,X,h,ch),on,","bid in m.chain(R,X,ch)[0],on,","final once on the chain"),
@@ -63,7 +64,7 @@ M=[
 (' and m.branch(g,R,ch) is None and not m.phantom(path[0])',' and not m.phantom(path[0])','standing ignores a branch'),
 # a report naming another commons' proposal (held, judged again or marking its block: the verdicts and judging models'
 # mutants since draft 15, caught by A314)
-("        if not on_commons(m,j,X): reps.append((I(j),I(p),None,None)); continue","        if not on_commons(m,j,X): reps.append((I(j),None,None,None)); continue","another commons' proposal named as none"),
+("        if not on_commons(m,j,X): reps.append((I(j),I(p),None,None,None)); continue","        if not on_commons(m,j,X): reps.append((I(j),None,None,None,None)); continue","another commons' proposal named as none"),
 # a vouch's seat
 ("    elif kind=='vouch': b['seat']=g(b['seat'],False)","    elif kind=='vouch': b['seat']=g(b['seat'],True)","a vouch's seat a reference"),
 ("        if is_seat(x) and x[1]!=G and not(isinstance(x[1],int) and x[1]>=0 and (s.reach[n]>>x[1])&1): return False\n","","a vouch without its seat's block"),

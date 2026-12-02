@@ -245,7 +245,20 @@ M=[
 ("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[:1]]","only the rule in force where the proposal was made"),
 ('        lo=s.left_out(evs,X,h,ch)\n        if a is False','        lo=False\n        if a is False',"a pin judges nothing again (round 4's H2)"),
 # draft 21, from round 1: what a pin fixes is kept (P258), mutants of the blocks code as this model loads it. Draft 22
-# withdrew P256 (P262), and with it its three mutants: the blocks below read as pinned, in the own reach and synced
+# withdrew P256 (P262) and its three mutants; draft 23 restores its closing half (P265), and them, and adds its freeing
+# half as a mutant
+bm("            if not s.can_judge(cr) or not s.below_differs(j,X,h,pin.at): continue","            continue","a report's own judgment never read with the blocks below as final (round 3's R1 to R3)"),
+bm("            forced[('below',Rs,X)]=(h,pin.at)                                                # the blocks below, as final (P265)","            pass","a synced judgment reads the blocks below as its set has them"),
+# Not counted, argued here: "a block below whose status alone differs leaves the judgment as made", which drops the
+# status from below_differs and keeps first reports and bare statuses. Where a block below has the same first reports
+# in the report's reach as at its pin, its status there can differ from its final one only by its own judgments at a
+# pin, which only close (P265): matched in the reach, unmatched as final. Read as matched it binds with its standing
+# obligations and carries out its proposal; read as unmatched it does neither; so the judgment with it as final is open
+# wherever the one as made is, and leaving it out changes no status. Its marks: the bare status is the same both ways,
+# so the rulings that make the judgment differ bare are those of the judgment as made. The one exception needs the
+# report's reach on a charter line forked from the pin's, holding another first pin of that block; no world here builds
+# one. Draft 21 caught it, when the judgment as final could free.
+("        a=AND(AND([s.valid[j][1],own[j]['open']]) if j in own else s.valid[j][1] for j in evs if j not in held)","        a=AND(own[j]['open'] if j in own else s.valid[j][1] for j in evs if j not in held)","the judgment with the blocks below as final frees what the own reach closed (P256's freeing half)"),
 bm("        return None if P0 is None else ('st',X,b,P0.at)+s.mode_key()","        return None if P0 is None else ('st',X,b,P0.at)","a fixed status kept across modes"),
 ("        mk=None if key is None else key+s.mode_key()\n        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]\n        def call(f):","        mk=key\n        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]\n        def call(f):","a judgment at a pin kept across modes"),
 ("        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)","        c=OR(True if J is None else False for _,J in js)","a pin forgives what it knew"),

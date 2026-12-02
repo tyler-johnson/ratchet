@@ -1172,9 +1172,10 @@ def scenarios(M=Model):
     b0=BookR(genesis(seats,{'charter':C1,'main':C1})); st1=b0.m.root.state['seat/s1']
     b,p,c,j,pre,pin=stale({'charter':C1,'main':C1},by1b,[('seat/s1',st1,None),('root/s1',('root',),None)])
     ok('A626 a left-out ending of the only approver\'s seat: matched in its own reach, unmatched at the pin',None not in (c,j,pin) and pre=='matched' and b.status(j)=='unmatched' and inert_ok(b))
-    # ---- draft 21, from round 1 on draft 20, and draft 22, from round 2: a report's judgments read the blocks below as
-    # their own set has them, its own reach's and, at its pin, its synced set's; a pin only closes (P262, which withdraws
-    # P256). Nothing a key signs after a landing frees or sinks it, except through a charter block the report left out
+    # ---- draft 21, from round 1 on draft 20, draft 22, from round 2, and draft 23, from round 3: at its pin a report is
+    # judged again in its own reach with the blocks below read as final, where one reads otherwise there, and its synced
+    # judgment reads them as final too; it is matched only if every judgment made of it is open, so a pin only closes
+    # (P265, which restores P256's closing half; P262 withdrew both halves)
     St=ob('main','a','a\0',('test',),standing=True); MM=('all',C1,('met',))
     # A650 (round 1's A1): p1 carries a standing obligation S on `a`. s0 reports p1's block b1, and a throwaway share of
     # s0's reports the same block naming nothing, so b1 is unmatched in every reach holding both and S binds nothing
@@ -1189,34 +1190,34 @@ def scenarios(M=Model):
         if revoke: b.put(g0,'unshare',dict(of=g,honor={}),seen=[x for x in b.all() if not (b.m.reach[x]>>j)&1])
         pin=b.land(s2,None,change=[],X='charter'); return b,(g,p1,k1,g1,p,j,pin),pre,p
     b,ev,pre,p=dodge(); m=b.m; R=b.R(); ch=b.ch(); k1,j=ev[2],ev[5]; bid=m.valid[j][0]
-    ok('A650 a block below kept unmatched by the lander\'s throwaway report, then revoked: b1 matched at its pin and S binds later proposals; b, judged as its reach had b1, stays matched and p landed (P263: a stated limit)',
-       None not in ev and pre==('unmatched','matched') and b.status(k1)=='matched' and b.status(j)=='matched' and m.status(R,'main',bid,ch)=='matched'
-       and not m.pin_judgments(m.reports(bid,2,R,'main',ch),'main',2,ch) and 'landed' in b.judge(p) and oid(St) in b.judge(b.propose(s2,[('a',1,2)]))['states'] and inert_ok(b))
+    ok('A650 a block below kept unmatched by the lander\'s throwaway report, then revoked: b1 matched at its pin; b, judged again there with b1 as final, closed by S: unmatched, final, p not carried out (P265)',
+       None not in ev and pre==('unmatched','matched') and b.status(k1)=='matched' and b.status(j)=='unmatched' and m.status(R,'main',bid,ch)=='unmatched'
+       and len(m.own_pinned(m.reports(bid,2,R,'main',ch),'main',2,ch))==1 and not m.pin_judgments(m.reports(bid,2,R,'main',ch),'main',2,ch) and 'landed' not in b.judge(p) and inert_ok(b))
     b,ev,pre,p=dodge(False)
     ok('A650 the same with the share never revoked: b1 unmatched at the pin too, and b matched',None not in ev and b.status(ev[2])=='unmatched' and b.status(ev[5])=='matched')
     # A651 (round 1's A2): main all[count 1, met]; p1 carries S; the charter tightens main to count 2; s0, behind it,
     # lands p1 with one approval (b1); s1, synced and holding b1, lands p2 (changes `a`, two approvals, no evidence for S):
     # S binds p2 in its reach, where b1 is matched, so b2 is unmatched there. At the pin b1 is unmatched, S binds nothing,
-    # and b2, judged again with b1 as pinned, is matched
+    # and b2, judged again with b1 as final, is open; but its own judgment closed it, and a pin only closes: unmatched
     M2=('all',('count','approve',ALL,2,()),('met',))
     b=BookR(genesis(seats,{'charter':C1,'main':MM})); m=b.m
     p1=b.propose(s0,[('x',None,1)],obliges=(St,)); b.say(s0,p1,'approve'); b.evidence(s2,St,'pass',p1,[]); before=b.all()
     q=b.propose(s2,[('rule/main',('rule',MM),('rule',M2))],X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter')
     j1=b.land(s0,p1,seen=before); p2=b.propose(s1,[('a',None,1)]); b.say(s1,p2,'approve'); b.say(s2,p2,'approve')
     j2=b.land(s1,p2); pre=(b.status(j1),b.status(j2)); pin=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch(); bid=m.valid[j2][0]
-    ok('A651 an honest block above a stale one: unmatched in its own reach, where the stale one was matched and its standing obligation bound; at the pin the stale one is unmatched, and the honest one stays unmatched: provisional until the pin, propose again (P262, O62)',
+    ok('A651 an honest block above a stale one: unmatched in its own reach, where the stale one was matched and its standing obligation bound; at the pin the stale one is unmatched, and the honest one stays unmatched: a pin only closes, propose again (P265, O62)',
        None not in (c,j1,p2,j2,pin) and pre==('matched','unmatched') and (b.status(j1),b.status(j2))==('unmatched','unmatched') and m.bstatus(R,'main',bid,ch)=='unmatched'
        and oid(St) not in b.judge(b.propose(s2,[('a',1,2)]))['states'] and inert_ok(b))
     # A651's world with p2's landing also behind the tightening, holding b1's report but not the change, with both
-    # approvals the tighter rule asks: its synced judgment, like its own, reads b1 as pinned, unmatched, so S binds
-    # nothing there either: matched
+    # approvals the tighter rule asks: its synced judgment reads b1 as final, unmatched, so S binds nothing there; its own
+    # judgment, where b1 is matched, closed it: unmatched
     b=BookR(genesis(seats,{'charter':C1,'main':MM})); m=b.m
     p1=b.propose(s0,[('x',None,1)],obliges=(St,)); b.say(s0,p1,'approve'); b.evidence(s2,St,'pass',p1,[]); before=b.all()
     q=b.propose(s2,[('rule/main',('rule',MM),('rule',M2))],X='charter',seen=before); qa=b.put(s2,'ruling',dict(target=q,say='approve'),seen=before+[q]); c=b.land(s2,q,X='charter',seen=before+[q,qa])
     j1=b.land(s0,p1,seen=before); ahead=[x for x in b.all() if not (m.reach[x]>>c)&1]
     p2=b.propose(s1,[('a',None,1)],seen=ahead); a1=b.put(s1,'ruling',dict(target=p2,say='approve'),seen=ahead+[p2]); a2=b.put(s0,'ruling',dict(target=p2,say='approve'),seen=ahead+[p2])
     j2=b.land(s1,p2,seen=ahead+[p2,a1,a2]); pre=(b.status(j1),b.status(j2)); pin=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch(); bid=m.valid[j2][0]
-    ok('A651 the same block above, behind the tightening too: judged at the pin in its synced set as well, where b1 is matched as that set has it: unmatched',
+    ok('A651 the same block above, behind the tightening too: judged at the pin in its synced set as well, with b1 as final, open there; closed in its own reach: unmatched',
        None not in (c,j1,p2,j2,pin) and not (m.reach[j2]>>c)&1 and pre==('matched','unmatched') and (b.status(j1),b.status(j2))==('unmatched','unmatched')
        and len(m.pin_judgments(m.reports(bid,2,R,'main',ch),'main',2,ch))==1 and inert_ok(b))
     # A651's world where b1 is matched only through a waiver of T, a charter obligation on main: unmatched bare in b2's
@@ -1263,17 +1264,18 @@ def scenarios(M=Model):
         m2.forced_call=counting; R=sum(1<<i for i,e in enumerate(m2.E) if e is not None); st=m2.status(R,'main',m2.valid[js[-1]][0],m2.line(R)); return st,cnt[0]
     cs={n:stack(n) for n in (4,8,12)}
     ok('A653 stacked stale landings judged at their pins once each: matched, the judgments made linear in n (P258)',all(v[0]=='matched' for v in cs.values()) and cs[12][1]-cs[8][1]==cs[8][1]-cs[4][1]<=12)
-    # ---- draft 22, from round 2 on draft 21 (P262)
+    # ---- draft 22, from round 2 on draft 21, as draft 23 reads them (P265, P266)
     def two(stand=St):
         b=BookR(genesis(seats,{'charter':C1,'main':MM})); g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None))
         g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None)); p1=b.propose(s2,[('x',None,1)],obliges=(stand,)); b.say(s2,p1,'approve')
         b.evidence(s1,stand,'pass',p1,[]); return b,g0,g,p1,b.all()
     # A680 (round 2's F1): s0's throwaway share reports b1 naming nothing; honest s1, having read everything, lands p in
-    # S's region, matched with b1 unmatched; only then s0 revokes the share. b1 matched at its pin; b stays matched
+    # S's region, matched with b1 unmatched; only then s0 revokes the share. b1 matched at its pin, final; b, judged again
+    # there with it as final, is closed by S: unmatched. A liveness limit, stated (P266)
     b,g0,g,p1,before=two(); k1=b.land(s0,p1,seen=before); g1=b.put(g,'block',dict(b.m.E[k1].body,proposal=None),seen=before)
     p=b.propose(s1,[('a',None,1)]); b.say(s2,p,'approve'); j=b.land(s1,p); rv=b.put(g0,'unshare',dict(of=g,honor={})); pin=b.land(s2,None,change=[],X='charter')
-    ok('A680 a revocation signed after an honest landing, held by no left-out charter block, doesn\'t sink it: b1 matched at its pin, b matched',
-       None not in (g1,j,rv,pin) and (b.status(k1),b.status(j))==('matched','matched') and inert_ok(b))
+    ok('A680 a revocation signed after an honest landing sinks it at its pin, b1 then final matched and S binding it: a stated liveness limit, like O62 (P265, P266)',
+       None not in (g1,j,rv,pin) and (b.status(k1),b.status(j))==('matched','unmatched') and inert_ok(b))
     # A681 (round 2's F2): honest s1 lands p1 (b1); s0 lands p in S's region, bound by S in its own reach, unmatched; then
     # s0's share, made before b1, reports b1 naming nothing from before k1. b1 unmatched at its pin; b stays unmatched and p
     # is not carried out: nothing removes S from it
@@ -1301,6 +1303,82 @@ def scenarios(M=Model):
     ok('A683 the landed judgment is the one that decides: b2 matched through a waiver, unmatched bare, its marks naming the waiver; p2 landed with S waived',
        None not in (c,j1,w,j2,pin) and b.status(j2)=='matched' and m.bstatus(R,'main',bid,ch)=='unmatched' and w in m.block_marks(R,'main',bid,ch)
        and Jp.get('landed') is not None and Jp['states'][oid(St)][0]=='waived' and inert_ok(b))
+    # ---- draft 23, from round 3 on draft 22: at the pin a report is also judged with the blocks below read as final, and
+    # matched only if every judgment made of it is open; a pin only closes (P265)
+    # A690 (round 3's R1): b1 pinned matched by a checkpoint P1, so final; s0 then reports b1 naming nothing from a reach
+    # without b1's report or P1, and lands p past S from a reach without P1. Nothing revoked, nothing left out that changed
+    # an entry: judged at its own pin with b1 as final, S binds p, unmatched
+    b,g0,g,p1,before=two(); m=b.m; k1=b.land(s1,p1); p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve'); P1=b.land(s2,None,change=[],X='charter')
+    g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before); j=b.land(s0,p,seen=[x for x in b.all() if not (m.reach[x]>>P1)&1]); P2=b.land(s2,None,change=[],X='charter')
+    ok('A690 a final block\'s standing obligation escaped by leaving out its pin: unmatched at the landing\'s pin, p not carried out',
+       None not in (k1,P1,g1,j,P2) and not (m.reach[j]>>P1)&1 and (b.status(k1),b.status(j))==('matched','unmatched') and 'landed' not in b.judge(p) and inert_ok(b))
+    # A691 (round 3's R2): the same on another orderer's block: s1 lands p1 honestly; s0's throwaway share reports it naming
+    # nothing from a reach without that report; s0 lands p reading both; the share revoked; a checkpoint. And with a
+    # revoked key instead: s3's share, revoked before, reports b1 from a reach without the revocation, and s0 lands p from
+    # a reach without the revocation either. Unmatched both ways
+    b,g0,g,p1,before=two(); m=b.m; k1=b.land(s1,p1); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+    p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve'); j=b.land(s0,p); rv=b.put(g0,'unshare',dict(of=g,honor={})); pin=b.land(s2,None,change=[],X='charter')
+    ok('A691 a throwaway report of another orderer\'s block, revoked after the landing above: unmatched at its pin',None not in (k1,g1,j,rv,pin) and (b.status(k1),b.status(j))==('matched','unmatched') and inert_ok(b))
+    b=BookR(genesis(dict(seats,s3=EVERY),{'charter':C1,'main':MM})); m=b.m; k=b.put(S('s3'),'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p1=b.propose(s2,[('x',None,1)],obliges=(St,)); b.say(s2,p1,'approve'); b.evidence(s1,St,'pass',p1,[]); before=b.all(); rv=b.put(S('s3'),'unshare',dict(of=k,honor={}))
+    k1=b.land(s1,p1,seen=before); g1=b.put(k,'block',dict(m.E[k1].body,proposal=None),seen=before)
+    p=b.propose(s2,[('a',None,1)],seen=before+[k1]); b.put(s2,'ruling',dict(target=p,say='approve'),seen=before+[k1,p])
+    j=b.land(s0,p,seen=[x for x in b.all() if not (m.reach[x]>>rv)&1]); pin=b.land(s2,None,change=[],X='charter')
+    ok('A691 a revoked key\'s backdated report of b1 opens nothing: at the pin b1 is final matched and S binds p: unmatched',None not in (k,rv,k1,g1,p,j,pin) and (b.status(k1),b.status(j))==('matched','unmatched') and inert_ok(b))
+    # A692 (round 3's R3): carried out once. s1 lands p1 (b1); s0's throwaway share reports b1 naming nothing, so p1 is open
+    # again in s0's reach; s1 lands a revert (b2); s0 lands p1 again (b3); the share revoked; a checkpoint. b1 final
+    # matched carries p1 out, so b3, judged again with it as final, is unmatched. And the post-pin form: b1 and b2 pinned
+    # first, the report naming nothing signed after, never revoked, s0 leaving out the pin
+    def twice(post=False):
+        b=BookR(genesis(seats,{'charter':C1,'main':C1})); m=b.m; g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+        p1=b.propose(s2,[('x',None,1)]); b.say(s2,p1,'approve'); before=b.all(); k1=b.land(s1,p1); g1=None if post else b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+        q=b.propose(s2,[('x',1,None)]); b.say(s2,q,'approve'); k2=b.land(s1,q); P=None
+        if post: P=b.land(s2,None,change=[],X='charter'); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+        k3=b.land(s0,p1,seen=[x for x in b.all() if P is None or not (m.reach[x]>>P)&1]); rv=None if post else b.put(g0,'unshare',dict(of=g,honor={}))
+        pin=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch(); c=m.chain(R,'main',ch)[0]
+        n=sum(1 for h,x in enumerate(c[1:],1) if m.status(R,'main',x,ch)=='matched' and any(m.E[j].body['proposal']==p1 for j in m.reports(x,h,R,'main',ch)))
+        return None not in (g1,k1,k2,k3,pin) and (post or rv is not None),tuple(b.status(k) for k in (k1,k2,k3)),n
+    for post in (False,True):
+        ok_,st,n=twice(post)
+        ok('A692 carried out once, %s: b3 unmatched at its pin, one matched block naming p1'%('after the pin, by leaving it out' if post else 'through a revoked throwaway report'),ok_ and st==('matched','matched','unmatched') and n==1)
+    # A693 (round 3's R4): a landing that left out a charter block adding O2, met there: matched; the landed decision shows
+    # its landing report's own judgment, without O2; the pin's synced judgment, which holds O2, is in the block's status
+    # (P267)
+    O2=ob('main','',None,('test',)); b=BookR(genesis(seats,{'charter':C1,'main':MM})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); before=b.all()
+    e=b.evidence(s2,O2,'pass',p,[]); q=b.propose(s2,[('oblige/1',None,('oblige',O2))],X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter')
+    j=b.land(s0,p,seen=before); pin=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch(); bid=m.valid[j][0]; js=dict(m.pin_judgments(m.reports(bid,1,R,'main',ch),'main',1,ch))
+    ok('A693 the landed decision shows the landing report\'s own judgment; the obligation the pin added is in the pin\'s judgment of it, met',
+       None not in (c,e,j,pin) and b.status(j)=='matched' and 'landed' in b.judge(p) and oid(O2) not in b.judge(p)['states'] and js[j]['states'][oid(O2)][0]=='met' and inert_ok(b))
+    # A697 (round 3's R5): what a key signs after a landing changes the block's own first reports, until its first pin fixes
+    # them: a throwaway share's report of b naming nothing, signed after the landing from a reach without its report, sinks
+    # it; the same report signed beside it, then revoked, frees it. No charter block is left out (P265's wording)
+    def own_reports(sink):
+        b=BookR(genesis(seats,{'charter':C1,'main':C1})); m=b.m; g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+        p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve'); before=b.all()
+        if sink: k=b.land(s1,p); pre=b.status(k); x=b.put(g,'block',dict(m.E[k].body,proposal=None),seen=before); y=0
+        else: k=b.land(s1,p,seen=before); x=b.put(g,'block',dict(m.E[k].body,proposal=None),seen=before); pre=b.status(k); y=b.put(g0,'unshare',dict(of=g,honor={}))
+        pin=b.land(s2,None,change=[],X='charter'); left=[c for c in m.path(b.ch())[1:] if not (m.reach[k]>>c.at)&1 and c.at!=pin]
+        return None not in (k,x,y,pin) and not left,pre,b.status(k)
+    for sink,want in ((True,('matched','unmatched')),(False,('unmatched','matched'))):
+        ok_,pre,post=own_reports(sink)
+        ok('A697 a report of the block itself, signed after its landing, %s it through its first reports, no charter block left out'%('sinks' if sink else 'revoked, frees'),ok_ and (pre,post)==want)
+    # A698: the synced judgment reads the blocks below as final, not as its set has them. b1, under count 1, lands p1 (S);
+    # a throwaway report of b1 naming nothing; s1 lands p2 in S's region with two approvals, from a reach holding both
+    # reports: b1 unmatched there, so S binds nothing. A charter block, by s3, which holds the throwaway's revocation and
+    # not b1, tightens main to count 2. The checkpoint: b1, left out of that tightening, unmatched, final; b2's synced set
+    # holds the revocation, so b1 is matched as that set has it, where S would bind; as final it is unmatched: matched
+    S3=S('s3'); b=BookR(genesis(dict(seats,s3=EVERY),{'charter':C1,'main':MM})); m=b.m
+    g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None))
+    p1=b.propose(s0,[('x',None,1)],obliges=(St,)); b.say(s0,p1,'approve'); b.evidence(s2,St,'pass',p1,[]); before=b.all()
+    k1=b.land(s0,p1,seen=before); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+    p2=b.propose(s1,[('a',None,1)]); b.say(s2,p2,'approve'); b.say(s1,p2,'approve'); own=b.all()
+    rv=b.put(g0,'unshare',dict(of=g,honor={}),seen=[x for x in b.all() if x not in (k1,g1) and not (m.reach[x]>>k1)&1 and not (m.reach[x]>>g1)&1])
+    nk=lambda: [x for x in b.all() if not (m.reach[x]>>k1)&1]
+    q=b.propose(S3,[('rule/main',('rule',MM),('rule',M2))],X='charter',seen=nk()); b.put(S3,'ruling',dict(target=q,say='approve'),seen=nk()); c=b.land(S3,q,X='charter',seen=nk())
+    j2=b.land(s1,p2,seen=own); pin=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch(); evs=m.reports(m.valid[j2][0],2,R,'main',ch)
+    ok('A698 a synced judgment reads a block below as final, not as its set has it: b1 unmatched at its pin, b2 matched, its synced judgment open',
+       None not in (g1,rv,c,j2,pin) and (m.reach[c]>>rv)&1 and not (m.reach[c]>>k1)&1 and (b.status(k1),b.status(j2))==('unmatched','matched')
+       and [J['open'] for _,J in m.pin_judgments(evs,'main',2,ch)]==[True] and inert_ok(b))
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):

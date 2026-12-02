@@ -1,7 +1,7 @@
-"""The rules of docs/judging.md, draft 21: obligations, evidence, rulings, counting and the rule language. A decision
+"""The rules of docs/judging.md, draft 23: obligations, evidence, rulings, counting and the rule language. A decision
 holds every rule on its proposal's span, and a report is judged again at its block's first pin whatever the rule
-(P250, P251), each of its judgments reading the blocks below as its own set has them, so a pin only closes (P262);
-unknown in its own reach and known closed at its pin, it is unmatched (P257). Built on
+(P250, P251), and there also with the blocks below read as final; it is matched only if every judgment made of it is
+open, so a pin only closes (P265); unknown in its own reach and known closed at its pin, it is unmatched (P257). Built on
 research/blocks/model.py, loaded as it is into a private copy, so nothing there changes. Manifests are dicts; names and
 seat names are text. A rule is a tuple: ('all',r..) ('any',r..) ('met',) ('count',action,scope,t,apart)
 ('share',action,scope,num,den,apart) ('by',seat name,action) ('none',action,scope,apart) ('changes',from,to,r).
@@ -309,9 +309,9 @@ class Model(B.Model):
         e=s.E[n]
         if e.kind!='block' or not isinstance(e.body,dict) or e.body.get('commons')=='charter': return None
         if not s.HALF and s.ruled_call(s.line,s.reach[n]&~(1<<n)) is not None and s.twin(s.ruled_call(s.line,s.reach[n]&~(1<<n))) is UNKLINE: return None   # never read where the line is known; half mode never reads the bare line
-        keep=s.memo; s.memo={}                                                         # judged with itself left out
-        try: v=s.bare_call(s.world_block,n)
-        finally: s.memo=keep
+        keep=s.memo,s.forced; s.memo,s.forced={},{}                                     # judged with itself left out, in its own reach
+        try: v=s.bare_call(s.world_block,n)                                            # alone: never with a pin's forced reading (P265)
+        finally: s.memo,s.forced=keep
         if v: s.body.setdefault(v[0],e.body)
         return v or None
     def cprop(s,c):
@@ -623,19 +623,36 @@ class Model(B.Model):
     def mode_key(s): return (s.BARE,s.HALF,s.inert,frozenset(s.muted),getattr(s,'deem',False))
     def held_own(s,j): return False                                             # verdicts: a report a kernel can't judge
     def _status(s,R,X,b,ch,h):
-        """Blocks section 5's status, each first report's match True, False or, bare, UNK: its own judgment, and its synced
-        judgment at its first pin where it left out a change. Unmatched first, from whatever is known: one known not matched
-        sinks the block, though another, or its own judgment, is unknown (P257); then held; then UNK."""
+        """Blocks section 5's status, each first report's match True, False or, bare, UNK: its own judgment, and at its first
+        pin also its judgment with the blocks below read as final where one reads otherwise, and its synced judgment where it
+        left out a change; every judgment made must be open, so a pin only closes (P265). Unmatched first, from whatever is
+        known: one known not matched sinks the block, though another, or its own judgment, is unknown (P257); then held;
+        then UNK."""
         evs=s.reports(b,h,R,X,ch)
         if not evs: return 'unmatched'
         if not any(s.valid[j][2] for j in evs): return 'uncertified'
-        held=[j for j in evs if s.held_own(j)]
-        a=AND(s.valid[j][1] for j in evs if j not in held)
+        own=dict(s.own_pinned(evs,X,h,ch)); held=[j for j in evs if s.held_own(j)]
+        a=AND(AND([s.valid[j][1],own[j]['open']]) if j in own else s.valid[j][1] for j in evs if j not in held)   # own, and as final: closing only
         lo=s.left_out(evs,X,h,ch)
         if a is False or lo is True: return 'unmatched'
         if held: return UNK if lo is UNK or a is UNK else 'held'
         if a is UNK: return UNK
         return 'held' if lo=='held' else UNK if lo is UNK else 'matched'
+    def status_at_pin(s,pb,X,b):
+        """A block below, as pinned: bare where the bare line is unknown at the pin, the value fixed before it (section 4)."""
+        cp=s.at_pin(pb)
+        if cp is UNKLINE: return s.ruled_call(s.bstatus,pb.reach,X,b,s.ruled_call(s.line,pb.reach))
+        return s.status(pb.reach,X,b,cp)
+    def reports_at_pin(s,pb,X,h,R,ch):
+        """A block below's first reports, read where its status is: at the pin; bare, where the bare line is unknown at the
+        pin, at the charter block before it that fixed them (bstatus), and where none did, as the report's own reach has
+        them, its status unknown (round 2's fix: status and first reports from one place)."""
+        cp=s.at_pin(pb)
+        if cp is not UNKLINE: return pb.reach,cp
+        P=s.pinned(X,h,s.ruled_call(s.known,s.ruled_call(s.line,pb.reach))[1])
+        return (R,ch) if P is None else (P.reach,P)
+    def differs_bare(s,r,cr,Rp,cp,X,x):
+        return any(s.bstatus(r,X,x,cr,k)!=s.bstatus(Rp,X,x,cp,k) for k in ('full','half'))
     def left_out(s,evs,X,h,ch,bare=False):
         """True if some report judged again at the pin is closed there, or bare closed bare (or the block before isn't on
         its chain); else 'held' if some re-judgment is under a version this kernel lacks. Unmatched comes first."""
@@ -644,7 +661,8 @@ class Model(B.Model):
         if c is not False: return c
         return 'held' if any(J=='held' for _,J in js) else False
     def forced_call(s,forced,J_,key=None):
-        """A judgment at a pin, over chains the pin settles, in its own memory, nested in another and restored after; its closure is found the same way, when it is asked for. Kept under key once made, so
+        """A judgment at a pin, over chains the pin settles and with the blocks below as final, in its own memory, nested in
+        another and restored after; its closure is found the same way, when it is asked for. Kept under key once made, so
         nesting costs one judgment per report and pin (P258)."""
         mk=None if key is None else key+s.mode_key()
         if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]
@@ -676,7 +694,7 @@ class Model(B.Model):
             p=s.E[j].body['proposal']
             if p is None or s.E[p].kind!='proposal' or s.cross(j): continue
             r=s.reach[j]&~(1<<j); out|=marks(s.rjudge(p,r,s.line(r),h,j,kind))
-        for _,J in s.pin_judgments(evs,X,h,ch,kind):
+        for _,J in s.own_pinned(evs,X,h,ch,kind)+s.pin_judgments(evs,X,h,ch,kind):
             if J not in (None,'held'): out|=marks(J)
         return out
     def differing(s,R,X,ch,below,hit,kind='full'):

@@ -104,6 +104,9 @@ M=[
 ("        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)","        return next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>len(s.back(b))-1),None)","the first pin of the height on any branch judges again"),
 ("            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,h,j,kind)","            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,None,j,kind)","judged again on the head, not as of the block before"),
 ("        if any(J is None or J!='held' and not J['open'] for _,J in js): return True","        if js and all(J is None or J!='held' and not J['open'] for _,J in js): return True","one report judged again and matched shields the others"),
+# draft 9, from round 3: a pin only closes (P265); carried out once, its second clause (A694)
+("        if not all(s.own_ok(j,J) for j,J in s.own_pinned(evs,X,h,ch)): return 'unmatched'      # a pin only closes (P265)\n","","the blocks below never read as final at a pin (round 3's R3)"),
+(" or any(s.E[j].body['proposal']==p for j in s.reports(b,h,R,X,ch))): return True","): return True","carried out only where the proposal hadn't seen its block reported"),
 ]
 # Two change nothing, and stay to say so. 'closes after seeing its own end': whatever reaches an event that saw a cut
 # saw it too, so nothing cites it. 'cites itself': an event under the cut grant can cite only if the cut honors it; an
