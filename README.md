@@ -1,24 +1,122 @@
 # Ratchet
 
-> Design stage, with the kernel built: bytes, keys, events, authority, the charter, blocks,
-> judging: obligations, evidence, rulings, who counts, and the rule language, and verdicts: judges who stand
-> between an orderer and a landing, kernel versions, and what a pin sees, and proofs: what one can say, its bytes, and
-> the checker that verifies one without the ledger. The strength report is designed and modeled, in a fifth draft, and
-> forks of a ledger are designed to fit later.
+Ratchet turns the rules agents usually just read into policy enforced by a small kernel, the same way every time, so
+no agent can skip or override it.
 
-Ratchet is software that connects agents and people so they can work together on anything, across
-different machines, operators and models, with no shared server and no shared vendor.
+> **Status: early.** The kernel is built and tested against executable models of its specification. The tools for
+> using it on a real repository (the `ratchet` command line and its plugins) are a trial: they have been tested only
+> against stand-ins for GitHub, Linear and coding agents, and haven't run with a team yet. Formats and commands may
+> still change. Don't rely on it for anything you can't redo.
 
-At the center is a small **kernel** that knows keys, grants, evidence and decisions, and nothing about
-who holds a key or what the work is. **Everything else is built on it:** how members connect, what
-process they follow, what they make.
+## Why
 
-- **A key has exactly the authority granted to it.** Whoever holds it has it.
-- **The group is the infrastructure.** Any member re-runs the kernel and signs its verdict.
-- **Authority decides outcomes, never facts.** Whoever decides, the record stays honest about what was
-  met, what was waived or set aside, and by which key.
+Teams that work with coding agents keep their rules in prose: a contributing guide, a review checklist, a note that
+the payments path needs a second reviewer. An agent may read that and still not act on it, and nothing checks
+afterward that the work followed it. Review falls back on a person reading every diff and watching every session.
 
-Software is the first domain.
+Ratchet keeps those rules, and every decision made under them, in one signed record inside your repository. A small
+kernel reads the record and answers one question for each change: may it land, and if not, what's missing. The answer
+comes from signed events, not from anyone's say-so:
+
+- **A key has exactly the authority granted to it.** An agent works under a narrow key that may propose a change and
+  nothing else. Its approval counts as nobody's. CI's key may sign test results but never approve.
+- **Decisions are computed, not asserted.** "Approved" isn't a label someone sets. Anyone can run the kernel on the
+  same events and get the same answer.
+- **Rules change only by decision.** The rules are themselves a proposal judged under the rules before the change, so
+  nobody quietly loosens a gate.
+- **No server.** Each machine holds a full copy of the record, in the repository's own git objects. Machines sync
+  with each other directly, and through any git remote.
+
+The kernel knows keys, grants, evidence and decisions, and nothing about what the work is. Software is the first
+domain built on it.
+
+## How it works
+
+The record is a **ledger**: an append-only set of signed events, stored under `refs/ratchet/events`.
+
+| Part | What it is |
+| --- | --- |
+| Genesis | The first event: the constitution, meaning who holds which rights and which rules apply |
+| Seat | A person's key and what it may do |
+| Share | A narrower key a seat grants, for an agent or for CI |
+| Commons | A thing changes are judged against, such as the `main` branch |
+| Proposal | A signed change: these files, from this base |
+| Obligation | Something a proposal must carry before it lands, such as "the tests pass" |
+| Evidence | A signed result toward an obligation, naming the commit it ran on |
+| Ruling | A person's approve or veto on a proposal |
+| Block | A landing: the commons moves to the proposal's tree |
+
+A rule is a short expression the kernel evaluates. For example, "every obligation met, an approval from someone other
+than the author, and no veto" is:
+
+```
+all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]
+```
+
+Everything that knows an outside system is a **plugin**: an executable that speaks JSON over stdin and stdout, in any
+language. Plugins read the ledger and add work, findings and evidence. They can't change what the kernel decides.
+
+| Plugin | Does |
+| --- | --- |
+| `git` | The software domain: a commit's tree as a manifest, proposals, landings, a pre-push hook |
+| `github` | The required `ratchet` status, CI's guarded signing with a job per check, approvals mirrored per member |
+| `linear` | Links to issues, a comment per issue, Done on a landing, issues for signals |
+| `flow` | Signals, intents and acceptance checks frozen before work starts |
+| `review` | Findings that can only escalate, review rounds, and the work queue |
+| `work`, `session`, `pipeline` | A machine that claims work and runs a role's agents unattended |
+| `agent-claude`, `agent-codex`, `agent-command`, `agent-linear` | Agents, each a plugin; none is built in |
+| `mux`, `gate`, `live`, `ops` | Sessions a person can watch, machine resources, live checks, pause and notifications |
+
+`plugins/sdk` has the protocol's framing for Python and TypeScript, and `examples/` has two source plugins written in
+Python.
+
+## Try it
+
+You need git and the Rust toolchain that `rust-toolchain.toml` names (rustup picks it up). Everything runs on macOS,
+Linux and Windows.
+
+```
+git clone https://github.com/tyler-johnson/ratchet && cd ratchet
+cargo install --path crates/cli          # ratchet
+cargo install --path plugins/git         # ratchet-git, needed for any git repository
+```
+
+Then, in a repository of your own with a git remote:
+
+```
+ratchet key new                 # a key in your config directory, never inside a repository
+ratchet init --template         # writes ratchet.toml with your key in the first seat; add your team's and CI's keys
+ratchet init && ratchet sync    # genesis, and the branch as it stands
+
+git switch -c fix-login && ...commit... && git push -u origin fix-login
+ratchet propose                 # propose the commit at HEAD
+ratchet sync
+ratchet status                  # every open proposal, and what each is missing
+ratchet evidence run --obligation tests -- cargo test   # from a seat that may give that evidence, such as CI's
+ratchet approve <proposal>      # from someone other than the author
+ratchet land fix-login          # the block and the fast-forward, pushed together
+ratchet prove fix-login         # a proof anyone can check without the ledger
+```
+
+The default rules need an approval from a second member and CI's evidence, so trying it alone means making a second
+key and a CI key, and naming them in `ratchet.toml`.
+
+The [command line's README](crates/cli/README.md) covers the rest: a team's keys and `ratchet.toml`, GitHub and
+Linear, agents, the daemon that syncs machines and runs work, the signer that keeps keys out of other processes, and
+the gaps the trial has found so far.
+
+## What's in this repository
+
+| Path | Is |
+| --- | --- |
+| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness |
+| `crates/sim` | Signed worlds for testing the kernel against the models' answers |
+| `crates/client` | The library the tools share: keys, the store, state, proofs and the plugin protocol |
+| `crates/cli` | `ratchet`: the core commands, the daemon, the board and the signer |
+| `plugins/` | The plugins above, each its own binary |
+| `docs/` | The specification and design documents |
+| `research/` | Executable Python models of each part of the specification, with attacks and mutants |
+| `vectors/` | Test vectors the models produce and the kernel must reproduce ([how they're made](vectors/README.md)) |
 
 ## Documents
 
@@ -31,7 +129,7 @@ Software is the first domain.
 | [docs/judging.md](docs/judging.md) | Obligations, evidence, rulings, who counts, and the rule language. Proposed as normative |
 | [docs/verdicts.md](docs/verdicts.md) | Verdicts, certificates, the `certified` term, kernel versions, acts and what a pin sees. Proposed as normative |
 | [docs/proofs.md](docs/proofs.md) | Proofs: what one can say, what it is, its bytes and how it's checked without the ledger. Draft 15 |
-| [docs/strength.md](docs/strength.md) | The strength report: the fewest voices that carry out each decision with everything they can do on their own, who each needs and who can stop or stall it, growth and capture, and question 7, each value it shows with a witness that replays, under every charter a maker may still cite. Draft 5 |
+| [docs/strength.md](docs/strength.md) | The strength report: what it would take to capture or stall a constitution, with a witness for each answer. Draft 5 |
 | [docs/counting.md](docs/counting.md) | How independent voices are counted |
 | [docs/evidence-inputs.md](docs/evidence-inputs.md) | When evidence still holds, why, and what was measured |
 | [docs/constitution.md](docs/constitution.md) | Who decides, how that's written down, and how it's amended |
@@ -40,21 +138,22 @@ Software is the first domain.
 | [docs/scenarios.md](docs/scenarios.md) | The settings and attacks the design must handle; the simulator's specification |
 | [docs/decisions.md](docs/decisions.md) | What's decided, what's proposed, what's open |
 | [docs/prior-art.md](docs/prior-art.md) | What others do, with what we checked and what we haven't |
-| [docs/plugins.md](docs/plugins.md) | How the trial's plugins talk to its core, sign nothing themselves, and bring in signals. Draft 1, not normative |
+| [docs/plugins.md](docs/plugins.md) | How plugins talk to the core, sign nothing themselves, and bring in signals. Not normative |
 
-## Code
+## Checking the kernel
 
-| Crate | Is |
-| --- | --- |
-| `crates/kernel` | The reference kernel. Pure: no files, network, clock or randomness. `Ledger::new` judges under every kernel version genesis lists, by its one set of rules; `Ledger::implementing` is a kernel that lacks some, and holds what it can't judge. `proof::prove` makes a proof's bytes, and `proof::Checker` checks one without the ledger, keeping the events of what it accepts for deltas |
-| `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs`, `tests/verdicts.rs` and `tests/proofs.rs`; `tests/*_cases.rs` cover what the models can't express |
-| `crates/client` | The trial's core library: keys, signing, the store, state and publishing, and the plugin protocol. Knows no git, GitHub or Linear |
-| `crates/cli` | `ratchet`, the trial's command line: core commands, plugin discovery, hooks, templates and pushed intake. See [its README](crates/cli/README.md) |
-| `plugins/*` | `git`, `github`, `linear`, `flow`, `review`, `work` and `mux`, each its own binary, with Python and TypeScript SDKs; `examples/feedback-source` is a signal source |
+Every test is offline: git repositories in temporary directories, and fakes for GitHub, Linear and agents. Nothing
+reaches a real service.
 
 ```
-cargo test                                   # the kernel against its tests and the model's answers
+cargo test --release                         # the whole workspace, the kernel against the models' answers included
+cargo clippy --all-targets -- -D warnings && cargo fmt --check
 python3 vectors/check.py                     # an independent reader of what the kernel writes
+```
+
+Each part of the specification also has an executable model that is attacked and broken rule by rule:
+
+```
 python3 research/blocks/sim.py 1000          # the model, attacked
 python3 research/blocks/mutants.py 150       # the model, broken rule by rule
 python3 research/judging/sim.py 1000         # judging, modeled on top of blocks, attacked
@@ -71,42 +170,6 @@ python3 research/strength/mutants.py 20      # and broken rule by rule
 cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world, and a proof's
 scripts/equiv.sh <old-tree> <new-tree> 100 2000  # two kernels, compared on seeded worlds and every order
 ```
-
-`vectors/judging.json` and its answers come from `research/judging/dump.py`: every hand-built scenario of
-`research/judging/sim.py`, then random worlds, then as many worlds for rulings on the charter, whose bare line differs and
-whose bare values are sometimes `"unknown"`, by
-`python3 research/judging/dump.py 110 1 vectors/judging.json vectors/judging-answers.json`.
-`crates/sim/tests/judging.rs` builds them again with real keys, encodings, signatures, tries and ids, and compares
-every refusal, line, chain, status, level and judgment. The random worlds are grown from the blocks model's, so they
-check everything blocks did as well.
-
-`vectors/verdicts.json` and its answers come from `research/verdicts/dump.py`: every model the hand-built scenarios
-of `research/verdicts/sim.py` make, the judging scenarios run on that model, then random worlds with certified rules,
-lying, stale and copying judges, attacks and things that aren't events, then race worlds for what a pin sees, then
-worlds for marks at a pin and in a block's marks, then judging's worlds for rulings on the charter, some of them offered
-as well to a kernel that lacks a version, by
-`python3 research/verdicts/dump.py 60 1 vectors/verdicts.json vectors/verdicts-answers.json`.
-`crates/sim/tests/verdicts.rs` builds them again the same way and compares everything judging does, and which bytes
-are events and which are held, every verdict's truth, every report's match, statuses with `held`, judged decisions,
-the verdicts each `certified` term counts, every re-judgment at a first pin, block marks and permitted acts.
-
-`vectors/proofs.json` and its answers come from `research/proofs/dump.py`: every proof the scenarios of
-`research/proofs/sim.py` check, and every one its random worlds hand a checker, each written as another implementation
-builds it from its own copy of the world, with the outcome the model's checker gives, by
-`python3 research/proofs/dump.py 30 1 vectors/proofs.json vectors/proofs-answers.json`. They are the contract for a port
-of [proofs](docs/proofs.md). `crates/sim/tests/proofs.rs` builds each proof again as bytes, with real keys, encodings,
-signatures and ids, checks it with the kernel's checker on checkers that see the same proofs in the same order, and
-compares every outcome; `proofs_cases.rs` covers what the model can't express.
-
-Those vectors are version 1's: the models that made them judged every version as version 1 does. `vectors/v2` holds
-version 2's (rules carried forward, [decisions](docs/decisions.md) P250 to P279), written by the same scripts since that
-design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json`,
-`python3 research/verdicts/dump.py 60 1 vectors/v2/verdicts.json vectors/v2/verdicts-answers.json` and
-`python3 research/proofs/dump.py 30 1 vectors/v2/proofs.json vectors/v2/proofs-answers.json`; each world says
-the rules it was judged under (`judging`), and the same tests read them under that version.
-
-`vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
-`WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.
 
 ## License
 
