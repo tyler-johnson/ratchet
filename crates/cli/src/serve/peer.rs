@@ -47,6 +47,9 @@ const CHUNK: usize = FRAME - TAG;
 const HELLO_LIMIT: usize = 8 * 1024;
 /// The largest message from a peer that proved itself.
 pub(crate) const MESSAGE_LIMIT: usize = 16 * 1024 * 1024;
+/// The largest item a peer may send or take: items go as hex, so one alone, with its path, fits in a message.
+/// A larger one travels only by the git remote.
+pub(crate) const ITEM_LIMIT: usize = MESSAGE_LIMIT / 2 - 64 * 1024;
 /// Bytes of messages read from peers and not yet handled by the daemon, past which readers wait.
 const IN_FLIGHT: usize = 32 * 1024 * 1024;
 /// How long a peer has to prove itself, and to send its first frame.
@@ -701,15 +704,20 @@ fn give(
         let mut batch: Vec<Json> = Vec::new();
         let mut size = 0usize;
         for ((path, _), bytes) in group.iter().zip(blobs) {
-            size += bytes.len() * 2;
-            batch.push(json!({ "path": path, "data": hex::encode(&bytes) }));
-            if size >= BATCH {
+            // No message holds more than `BATCH` of items, or one item alone: never past `MESSAGE_LIMIT`.
+            if bytes.len() > ITEM_LIMIT {
+                continue;
+            }
+            let n = bytes.len() * 2 + path.len() + 32;
+            if size > 0 && size + n > BATCH {
                 sealer.send(
                     s,
                     &json!({ "op": "items", "items": std::mem::take(&mut batch) }),
                 )?;
                 size = 0;
             }
+            size += n;
+            batch.push(json!({ "path": path, "data": hex::encode(&bytes) }));
         }
         if !batch.is_empty() {
             sealer.send(s, &json!({ "op": "items", "items": batch }))?;

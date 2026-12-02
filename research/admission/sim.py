@@ -35,6 +35,7 @@ PROMISES = {
     'P23': 'after a move each ledger gives arrivals no copy it holds has',
     'P24': 'a precheck answers as trying would up to check 6, and admits nothing',
     'P25': 'offered as arranged, with a drain after an offer that admits what waits, no event of a closed batch waits',
+    'P26': 'a drain is due exactly when it would take a reference out of some list; when it is not, a drain does nothing',
 }
 
 
@@ -301,7 +302,7 @@ def one(rng, check, n, bounded):
     K5 = M.Kernel(SEATS, {'copies': 2, 'share': 4, 'events': 8, 'bytes': 1 << 30})
     for i in M.arrange(batch):
         r = K5.offer(batch[i], 'peer')
-        if r[0] == 'admitted' and any(r[1] in w.list for w in K5.waiting): K5.drain()
+        if r[0] == 'admitted' and K5.drain_due(): K5.drain()
     K5.drain()
     check('P25', set(E) <= set(K5.L.events), sorted(set(E) - set(K5.L.events)))
     # P6: one copy, tried on two ledgers holding the same events admitted in different orders.
@@ -391,8 +392,11 @@ def do_move(K, kind, data, bounds, check, copies):
 def drain_step(K, check, E, kept, done):
     want = drain_ref(K)
     arrivals = {w.copy.wire: (w.arrival, w.account, w.stamp, w.charge) for w in K.waiting}
+    due = K.drain_due()
+    before = sorted((w.copy.wire, sorted(w.list)) for w in K.waiting)
     admitted, refused = K.drain()
     lists = sorted((w.copy.wire, sorted(w.list)) for w in K.waiting)
+    check('P26', due == bool(admitted or refused or lists != before), (due, admitted, refused))
     check('P8', (admitted, [(w.copy.wire, r) for w, r in refused], lists) == want, (admitted, want))
     for w in K.waiting + [w for w, _ in refused]:
         check('P19', getattr(w, 'tried', 0) <= 4, (w.copy, getattr(w, 'tried', 0)))

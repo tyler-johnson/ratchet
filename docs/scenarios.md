@@ -466,7 +466,7 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A703 | Bytes under a held seat with a null `prev` and `seq` 3, or a `prev` and `seq` 0, naming an event nobody holds | `chain` at once |
 | A704 | Bytes whose held `prev` is on another grant's chain, with a bad signature and a `seen` nobody holds | `chain` where the grant and `prev` are held; `signature` where only the grant is; missing where neither is. Never admitted, at any kernel (P301) |
 | A705 | Bytes whose `under` is a held proposal, naming an event nobody holds | `grant` at once |
-| A706 | Every reference held, for every refusal of the kernel's own tests and the model's worlds | The reason draft 11's kernel gave |
+| A706 | Every reference held, for every refusal of the kernel's own tests and the model's worlds | The reason of the first of checks 1 to 5 and 7 to 13 that fails: draft 11's kernel's, which ran check 6 after 2 and so, with nothing missing, the rest in this order |
 | A707 | Account p, at its share, offers bytes y; then q offers y; then p's copies are released and p offers y again, and a copy of another event | p's y not kept, `account`, with its list; q's kept, charged to q; p's y again answers waiting and stays q's; p's other copy is kept, charged to p (P303, P310) |
 | A708 | A chain of 50 events under a held seat, offered last first, then its first | The 49 wait; the first's offer admits it, and one drain admits the other 49, in the chain's order (P304) |
 | A709 | A copy whose `seen` names the ledger id | Not kept, `ledger` (P305) |
@@ -492,8 +492,8 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A729 | A move into a ledger that lacks an event the other holds; and the other ledger's next copy after a move | Refused, nothing moved; the other ledger's next arrival goes on from its own, never given twice (P317) |
 | A730 | A move whose other ledger had wake-ups pending, for what it holds: into a ledger that lacks it, and into one that holds it too | The first is refused; into the second, none comes along, and after the next drain each list is what trying finds missing (P317) |
 | A731 | A peer sends a charter block that a kernel lacking its version holds | The daemon keeps it in its store and doesn't ask for it again, at most 16 for its maker's seat, counted from the store (P318) |
-| A732 | A peer's reply to a catch-up, two chains of 1,500 each naming the other's latest, in messages a moment apart in path order | Merged as one batch once it has come: every event kept, nothing waits (P319) |
+| A732 | A peer's reply to a catch-up, two chains of 1,500 each naming the other's latest, in messages a moment apart in path order, while another peer sends an item every 1.5 s, or `items` messages with nothing in them | Merged as one batch once it has come, on its own connection's quiet time: every event kept in one version, nothing waits; a drain or details kept back are merged at once (P319) |
 | A733 | A batch of n copies of one id nobody holds and m events naming it | `arrange` waits on the id once: about n + m steps, not n·m (P320) |
 | A734 | A batch holding a charter block that makes seat c and an event under c | The event comes after the block, and is admitted by its offer (P320) |
-| A735 | A valid detail that no event names, sent to the daemon | Dropped at the next merge: it holds no room (P321) |
+| A735 | A valid detail that no event names by its body, stored or kept, nor a copy whose signature was checked that waits; among them, details a junk copy under a grant nobody holds carries in its bytes | Dropped at its batch's merge: it holds no room (P321) |
 | A736 | A batch where an item names a copy that waits for an earlier item of the batch, under an account that is full | The offer that admits the earlier item is followed by a drain, so the item is admitted at once (P322) |

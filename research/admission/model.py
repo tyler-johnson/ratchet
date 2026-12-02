@@ -150,6 +150,11 @@ class Kernel:
         s.waiting.append(W(c, account, stamp, s.next, r[1], signed, charge)); s.next += 1
         return ('waiting', r[1])
 
+    def drain_due(s):
+        """Some waiting copy's list names a reference that has been held since it named it: only then does a drain
+        do anything."""
+        return any(s.L.held(x) for w in s.waiting for x in w.list)
+
     def drain(s):
         """Held references leave every list; a copy that lost a trigger, or whose list emptied, is ready; the ready
         copy of lowest arrival is tried, again and again."""

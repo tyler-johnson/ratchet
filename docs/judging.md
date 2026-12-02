@@ -644,7 +644,7 @@ nothing is an event on that ledger.
 > admission and the roots, never on vouches.
 
 - **Free names** are those whose change alone adoption can never refuse: any name but `seat/`, `root/`, `ended/`,
-  `commons/` and `oblige/` ones, `rule/charter` and `sealed`. A charter in which only those can change is refused.
+  `commons/` and `oblige/` ones, `rule/charter`, `sealed` and `kernel` ([verdicts](verdicts.md) §2). A charter in which only those can change is refused.
 - A single name is the easiest proposal, since `changes` only adds conditions. The names tried are, for each range
   between the empty name and the ends of the rule's `changes` ranges and of the charter's `oblige/` entries, its
   first free name.

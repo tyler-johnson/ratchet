@@ -228,16 +228,11 @@ respond = 1
   them; every `compare_every`, a `sum` (a digest of the paths held) that differs brings the full `list`, and each
   side sends what the other lacks. An item is kept only at its own path: an event whose digest is its path's and
   which the kernel admits on this machine's ledger (one that refers to events not here yet waits in the kernel, up
-  to an hour, the oldest kept); a detail whose digest is its path's under a purpose details are kept for (an evidence's
-  detail, a ruling's reason, an obligation's question), once a stored event names it. A genesis is never taken,
-  nothing already held is replaced, bytes a grant held here didn't sign are never taken, and a forged copy of an
-  event waiting beside the honest one can't keep the honest one out, nor stop the daemon asking peers for it: only a
-  copy whose signature was checked counts as had. What waits is bounded in all (512 MiB of charge, 10,000 copies)
-  and for each member's seat, whatever keys it signs with (an eighth of each), so one member can't fill the daemon for
-  the rest; what would be admitted at once is never refused for them. A peer's reply is merged once it has all come (no
-  items for 2 s, at most 30 s) and offered each item after what it names, so no event of a catch-up waits; a detail
-  nothing names is dropped at the merge. A reload of the ledger moves what waits, oldest first, and a charter block
-  held for a version this kernel lacks is kept in the store, at most 16 for one maker's seat. Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
+  to an hour, the oldest kept); a detail whose digest is its path's under a purpose details are kept for, once an
+  event names it. A genesis is never taken, nothing already held is replaced, and bytes a grant held here didn't sign
+  are never taken. Each connection's reply is merged alone once it has come, each item after what it names, within
+  bounds in all and for each member's seat, so one member can't fill the daemon for the rest (Daemon sync, below).
+  Messages are at most 16 MiB, at most 32 MiB of them wait for the daemon at once,
   a list goes in parts, and one key may hold four connections. Each connection's writer has a queue of its own
   and says `ping` when quiet, so a peer that stops reading is dropped rather than holding the daemon up, and a
   daemon busy with a long hook keeps its peers.
@@ -259,6 +254,46 @@ respond = 1
   what it sent and received, each address being dialed and why it failed, the remote's last sync, each slot. `serve
   status` reads it, and anything else that shows the daemon, as a UI, can too. `serve stop` asks the daemon to stop.
 
+## Daemon sync
+
+How the daemon keeps what peers send. These are the client's decisions (P315, P316, P318, P319, P321), built on the
+kernel's waiting set and `arrange` ([formats](../../docs/formats.md) §3); a kernel promises nothing about them.
+
+- **Taking an item.** `take()` keeps an item only at its own path, not held already, within the bounds for all and
+  for the account that sent it. An event must be of this ledger, with its path's digest, and not refused already by
+  what the kernel's precheck can read (a bad signature under a grant held here is never taken). A detail must be its
+  path's digest under a purpose details are kept for (an evidence's detail, a ruling's reason, an obligation's
+  question). The account is the sending key's member seat, whatever keys it signs with (P316).
+- **Copies of one path.** At most `COPIES` (3) copies of one event wait to be tried, from every connection, and at most
+  one from one account, so one member's forged copies can't fill the room the honest copy needs. The same bytes are
+  taken once. Only a copy whose grant was held when it came counts as had: an unsigned copy never stops the daemon
+  asking peers for the path (P313).
+- **Batches.** What a connection sends waits in that connection's batch. A batch is merged alone once nothing has been
+  taken from its connection for 2 s, or its first item has waited 30 s; and when the events waiting to be tried, from
+  every connection, reach half of 512 MiB, the largest batch is merged. An `items` message that brings nothing
+  taken moves no batch's quiet time. Merges are at least a second apart. A drain the kernel owes after a reload, or
+  details kept back that may now be kept or dropped, are merged without waiting for any batch (P319).
+- **A merge.** Each batch due is offered alone, in the order `arrange` gives, with a drain after each offer that admits
+  when one is due (`drain_due`), and a drain at the end; then one new version holds what was admitted, and the hooks
+  fire as after a sync. An event missing what it refers to waits in the kernel, under the account that sent it; a
+  charter block held for a version this kernel lacks is kept in the store, at most 16 for one maker's seat, counted
+  from the store at each reload (P318). A reply that arrives within 30 s without a pause of 2 s is one batch, so no
+  event of a catch-up that holds all it names waits (P315).
+- **Details.** A detail is kept once a stored or kept event names it by its body: a ruling's reason, evidence's
+  detail, an obligation's question (its own or a proposal's), or the digest an unknown kind's body is given by. While
+  a copy whose signature was checked, waiting to be tried or in the kernel, names it so, it is kept back, an hour at
+  most; otherwise it is dropped at its batch's merge, so details nothing names hold no room. Which events name which
+  details is indexed as events are taken, never read again from what waits, and pruned at each comparison. Details
+  count toward no merge trigger (P321).
+- **Bounds.** To be tried: 512 MiB, 64 MiB of it from one account. In the kernel: 10,000 copies and 512 MiB of
+  charge in all, a share of 8 (1,250 copies and 64 MiB of charge an account), 3 copies of one id, and an hour, after
+  which a copy is released. What would be admitted at once is never refused for them.
+- **Reloads.** Every move of the store reloads the ledger, to know its members, and moves what waits in the kernel to
+  the new ledger, oldest first (P312); a drain follows at the next merge.
+- **Replies.** `give` sends events before details, so a detail comes after what names it, in messages of about 1 MiB
+  of hex; an item alone goes in a message of its own. Messages are at most 16 MiB, so an item is at most 8 MiB less
+  64 KiB: a larger one is neither sent nor taken, and travels only by the git remote.
+
 ## What is deliberately simplified
 
 - **File keys** are person-signing at its lowest grade, K0 ([person-signing](../../docs/person-signing.md)). Agents'
@@ -275,7 +310,7 @@ respond = 1
 - **Plugins run as the user.** Keys stay out of their environment and messages, but it is no sandbox.
 - **The daemon's sync is simple.** Peers send the whole list of paths when their digests differ, and items as hex;
   every move of the store reloads the ledger to know its members. Set reconciliation, a binary framing and an
-  incremental state would each be faster on a large ledger. Items over 16 MiB travel only by the git remote. Peers
+  incremental state would each be faster on a large ledger. Items over 8 MiB less 64 KiB travel only by the git remote. Peers
   need to reach each other's port, on a tailnet or a VPN; an iroh transport, which dials by key across NAT, is the
   way for teams without one.
 
@@ -327,6 +362,17 @@ What a domain needed that the kernel or the text doesn't give. Those closed sinc
    event's body with a signature that isn't its signer's at the event's path, ahead of the real one; the kernel
    lists it as not an event, and the real copy can't replace it. The daemon refuses such a copy from peers, but
    `sync` takes the remote's. The union should prefer a copy the kernel admits, which needs the store to judge.
+20. **The daemon's sync is bounded, not settled** (Daemon sync). What remains open:
+    - A reply is one batch only by timing: a peer that pauses 2 s, or takes over 30 s, splits it, and the parts are
+      recovered at later comparisons. Set reconciliation, or a real batch boundary (a `more` mark on `items`), would
+      make the batch the reply itself.
+    - Members acting together, `share` (8) or more of them, can fill the kernel's totals, and four can fill half of
+      what waits to be tried, which merges the largest batch at once: then no copy that would wait is kept, and a
+      long reply may be cut, though what is admitted at once is never refused.
+    - The charge (1,280 for a copy, 160 for each reference) is measured on the reference kernel's memory: each kernel's
+      constants are its own, so the daemon's bounds bound another kernel's memory only as well as its charge does.
+    - [decisions](../../docs/decisions.md) O100 (bytes naming the ledger id where it is no reference: missing, never
+      kept waiting, or not an event) and O101 (the reasons as vectors a second kernel is checked against).
 
 ## Tests
 
@@ -349,6 +395,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
 | `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; a copy under a grant nobody here holds not stopping the daemon asking another peer for that event; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers |
+| `crates/cli/tests/serve_batches.rs` | The daemon's batches (round 4's attacks): another peer's trickle not splitting a reply of 3,000, kept in one version; empty `items` holding back no drain; a junk copy keeping no details, and a detail a signed waiting copy names kept with it; one account's forged copies leaving room for the honest one; a reply giving events first and no message past the limit |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, and two machines that claimed one item unseen agreeing on its holder |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
