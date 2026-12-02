@@ -1,6 +1,6 @@
 # Judging
 
-Status: draft 24. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
+Status: draft 25. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
 are read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every
 event is read as it was made, and what read what a charter ruling changed is unknown (section 4, P116); and unknown is
 exact, so every checker gives one answer: evidence known bare is read on the bare line, unknown evidence makes a state
@@ -50,6 +50,9 @@ naming another proposal for the same change with a standing obligation, as a liv
 compares only the blocks below that the report's own line hasn't pinned (section 7, P271); gives a block below read
 as final its marks as fixed at its first pin, which the model had read in the report's own reach (A741, P274); and
 restates a stale figure with the interpreter (section 11, P272).
+Draft 25 is kernel version 3, modeled and built: a share may name obligations, and every proposal made under it or
+under a share below it carries them from admission, wherever it is judged, as it carries its own list (section 2, P281
+to P289). Versions 1 and 2 judge as before, and give a share's obligations no force ([verdicts](verdicts.md) §2).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -107,6 +110,7 @@ An obligation is a definition. Its id is the digest of the definition, so a chec
 | `oblige/<name>` in the charter | Every proposal in its region. Its `reads` must name commons the charter has |
 | A proposal's own list | That proposal, wherever their regions are. A standing one on the proposal's own commons, other than the charter, also binds every proposal in its region once the proposal is carried out |
 | An `obligation` event, under a grant of `oblige` on its region | The proposal it names, if that proposal changes a name in its region. Or, standing and naming none, every proposal in its region, those in flight included |
+| A share's list, under version 3 | Every proposal made under that share, or under a share below it, that changes a name in its region, from admission. Never standing |
 
 > **An obligation on a proposal is one that applied anywhere from where the proposal was made to where it is judged.**
 
@@ -119,8 +123,8 @@ An obligation is a definition. Its id is the digest of the definition, so a chec
   below are read as final, and at the pin the report is also judged in its own reach with them read so; in its own
   reach as made, as that reach has them (section 7, P265).
 - **Nothing a key adds binds the charter.** An `obligation` event on the charter isn't an event, and a proposal's
-  standing obligation on the charter binds only that proposal. The charter's obligations are its `oblige/` entries
-  and each proposal's own list. A key that should be able to stop charter changes gets a veto in the rule.
+  standing obligation on the charter binds only that proposal. The charter's obligations are its `oblige/` entries,
+  each proposal's own list and, under version 3, the lists of the shares it was made under, which bind only it. A key that should be able to stop charter changes gets a veto in the rule.
 - An `obligation` event names a proposal or is standing, not both. It binds at level closing or full, since it can
   only close.
 - **Carried out, for standing obligations,** means named: once a block on the chain is matched, the standing
@@ -130,6 +134,33 @@ An obligation is a definition. Its id is the digest of the definition, so a chec
   proposal only if the entry is in force in every charter block of the proposal's span. So a proposal made while it
   was lifted is bound again if it is judged after the entry is removed. A charter `oblige/` entry ends when removed,
   on the same terms.
+
+**A share's obligations** (version 3, P281 to P289). A share may list obligations ([formats](formats.md) §4). They are
+how a grantor holds what it shares to checks it fixes in advance: an intent's acceptance checks, frozen into the share
+its agent proposes under, bind each proposal from the moment it exists, and nobody need sign anything after it.
+
+- **The share chain.** A proposal carries the obligations of every share on its grant's path, from the seat down to
+  the share it was signed under (formats §9, Reading grants). A share made under a share can add to its parent's and
+  can't shed them: its list is read beside its parent's, never instead of it. A seat names none.
+- **Region.** Each binds a proposal of the chain that changes a name in its region, as an `oblige/` entry or an
+  `obligation` event naming the proposal does. Its region needn't lie in the share's capabilities: one that misses
+  every name the share may change binds nothing, and a narrower share below inherits it all the same.
+- **Per proposal, never standing.** A definition with `standing` set doesn't read in a share. A share's obligations bind
+  only proposals made under it, never another's in their region, so `lifted/` doesn't free them, and nothing a share
+  names is carried out onto later proposals.
+- **No capability names them.** A share binds only what its own holder proposes, which its maker could withhold
+  entirely, so its list needs no `oblige`. On the charter they bind the chain's own charter proposals, as a proposal's
+  own list does; anyone else may propose the same change. The two-waiver rule (section 7) reads `oblige/` entries
+  only, and doesn't apply.
+- **From admission, everywhere.** They are on the proposal as its own list is: where it stands, at its landing, at its
+  block's first pin, and bare, whatever the span holds. Revoking or ending the share, or a grant above it, removes
+  none (promise 3): it takes the proposal's power to open, never what binds it.
+- **Judged like any other.** Evidence toward one, a waiver of it on a proposal and a set-aside of either are counted and
+  marked as for any obligation, under `evidence/<kind>` and `rule/waive` on its region. One definition is one id:
+  a share's, an `obligation` event's and an `oblige/` entry's of the same bytes are one obligation, met once.
+- **Only under version 3.** A judgment made under version 1 or 2 reads no share's list; bare, under the version in
+  force bare. The version is read where each judgment is made (P276), so a proposal made while 2 was in force carries
+  its share's obligations wherever it is judged under 3 ([verdicts](verdicts.md) §2).
 
 ## 3. Evidence
 
@@ -640,6 +671,7 @@ binds every proposal in flight across it, as an `oblige/` entry does, and nobody
 | `rule/<commons>` | Every entry, all holding; one absent closes | A rule is a condition on the outcome. Its change must not be dodged by not reading it (P251) |
 | `oblige/` | Every entry binds (section 2) | As before |
 | `lifted/` | Frees only if in force at every block of the span (section 2) | As before |
+| A share's list (version 3) | Not read on the span: it is on the proposal from admission, through its grant's path (section 2) | It belongs to the proposal, as its own list does, so no charter block adds or removes it, and the span's rules bind beside it as before (P287) |
 | `kernel` | The version in force where it is judged; at the pin, the synced set's, beside the report's own judgment under its own | A version says how to judge, not what must hold. Both judgments must open, so an old version gains a lagging orderer nothing (P252) |
 | `seat/`, `ended/`, `order` | As cuts ([blocks](blocks.md) §4) and liveness where made and where judged (section 6) | A left-out ending is a cut in any reach that holds it, and who may vote reads both ends of the span already |
 | `root/`, vouches, sponsorships | The graph where it is judged; the electorate of `share-of` also from the roots where it was made (section 6) | Counting reads the reach. At the pin, the synced set's graph: a root removed in a left-out block counts for nothing there (A623) |

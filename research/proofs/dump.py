@@ -26,7 +26,7 @@ it. The proofs model is loaded as it is but for two lines that also keep the eve
 sim.py as it is but for a line that keeps each scenario's name for the proofs checked before it."""
 import itertools, json, os, random, sys, types
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
-RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
+RULES=3   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275, P281
 HERE=os.path.dirname(os.path.abspath(__file__))
 NAMED=[]; LABELS=[]
 def load(name,path,patches,extra):

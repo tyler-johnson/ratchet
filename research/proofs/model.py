@@ -131,7 +131,7 @@ def refs_enc(pool,x,stab):
 NEEDS={'share':{'acts','may','max','at'},'unshare':{'of','honor'},'proposal':{'commons','change'},'ruling':{'target','say'},
        'evidence':{'ob','result','kind','p','base','heads','slices','unpinned','commons'},'obligation':{'def','target'},
        'vouch':{'seat'},'verdict':{'p','at','rule','kernel','result'},'block':{'commons','change','root','prev','proposal'}}
-MAY={'proposal':{'base','obliges'},'ruling':{'ob','reason'}}
+MAY={'proposal':{'base','obliges'},'ruling':{'ob','reason'},'share':{'obliges'}}
 def reads_wire(pool,x):
     """Whether bytes decode as an event of a kind the kernel knows: the fields of its kind, every id an id. What they mean
     is admission's (step 8)."""
