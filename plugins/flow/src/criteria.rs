@@ -361,6 +361,28 @@ pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>
     Ok(Some((intent, criteria)))
 }
 
+/// The criterion events an intent or an adoption names.
+pub fn named(e: &Json) -> Vec<String> {
+    e.pointer("/body/checks")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a proposal works under, and its criteria: the intent of its share, or, for a member's own
+/// proposal, the adoption of its line ([`crate::adopt`]).
+pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
+    match summary.get("share").and_then(Json::as_str) {
+        Some(share) => of_share(p, share),
+        None => crate::adopt::of_line(p, summary),
+    }
+}
+
 /// The id of the obligation a criterion becomes, from the core, which owns the encoding.
 pub fn obligation_id(p: &mut Plugin, commons: &str, criterion: &Json) -> Result<String> {
     let def = definition(criterion);
@@ -411,19 +433,16 @@ pub fn binding(proposal: &str, criteria: &[Json]) -> Vec<Json> {
         .collect()
 }
 
-/// Binds a proposal to its intent's criteria, if it works under an intent's share and the signer may.
-/// Returns how many were new.
+/// Binds a proposal to its intent's criteria, if it works under an intent's share (or its line was
+/// adopted) and the signer may. Returns how many were new.
 pub fn bind(p: &mut Plugin, summary: &Json, quiet: bool) -> Result<usize> {
-    let Some(share) = summary.get("share").and_then(Json::as_str) else {
+    let Some((intent, criteria)) = of_summary(p, summary)? else {
         if !quiet {
             p.say(format!(
-                "{} works under no intent's share: nothing to bind",
+                "{} works under no intent's share, and its line wasn't adopted: nothing to bind",
                 s(summary, "/short")
             ))?;
         }
-        return Ok(0);
-    };
-    let Some((intent, criteria)) = of_share(p, share)? else {
         return Ok(0);
     };
     if criteria.is_empty() {
