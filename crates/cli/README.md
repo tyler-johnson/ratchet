@@ -750,6 +750,23 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     (the agent's share on that machine) proposes it, so the ledger says the share's voice made work that someone
     else wrote. That is "on behalf of" again (gap 10), from the other side: the agent that wrote it can't sign, and
     nothing binds the branch to the hand-over.
+25. **An approval can't be withdrawn.** A set-aside of a ruling counts for nothing in `none` and changes no count
+    or `by` (judging §4), and nothing undoes a set-aside, so a member who approved and changed their mind can only
+    veto, which only a member who may set it aside clears. GitHub lets a reviewer move from approving to requesting
+    changes and back; mirrored, the first move is a veto and the move back can't be. A ruling that withdraws its own
+    maker's earlier ruling on a proposal (counting for nothing from then on, for that voice only, and itself
+    withdrawable) would mirror it.
+26. **A rule can't tell how an approval was signed.** A mirror key is a share under the member's seat, so its
+    approvals are the member's voice, as they must be; but a rule can't ask for one approval a person confirmed
+    beside mirrored ones, since it reads seats, not grants. And a signer can't know which program asks it: a
+    policy that let "the mirror" sign unconfirmed would let any process of the user. A share that holds a ruling
+    only with a confirmation the kernel can check (a person-signing grade, person-signing §3), or rule terms over a
+    grant's kind, would let a team say "mirrored approvals count, but not alone".
+27. **Outside time.** A quiet window, a settle wait and a signals event's watermark (`read_to`) are the poller's
+    clock and GitHub's timestamps, which the kernel never reads; a member's poller could claim any watermark. They
+    only make work, so a wrong one costs a round or delays one; a watermark the kernel could check waits on attested
+    time (O11), as gap 14 does.
+
 28. **A finding doesn't say what it asks of a person.** A question for the human, something to look hard at, or
     something out of the ordinary is a free-text `category` on a finding, which the GitHub brief maps to its
     sections by configuration; nothing checks that reviewers use the words the configuration names, so a finding
@@ -778,23 +795,6 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     by digest, their text in the clone that drafted them and in the tracker, so a member on another machine freezes
     a draft only with its checks file in hand. A detail purpose for plugin kinds, opted into in the constitution as
     `store_content` is, would let the text travel with the draft.
-25. **An approval can't be withdrawn.** A set-aside of a ruling counts for nothing in `none` and changes no count
-    or `by` (judging §4), and nothing undoes a set-aside, so a member who approved and changed their mind can only
-    veto, which only a member who may set it aside clears. GitHub lets a reviewer move from approving to requesting
-    changes and back; mirrored, the first move is a veto and the move back can't be. A ruling that withdraws its own
-    maker's earlier ruling on a proposal (counting for nothing from then on, for that voice only, and itself
-    withdrawable) would mirror it.
-26. **A rule can't tell how an approval was signed.** A mirror key is a share under the member's seat, so its
-    approvals are the member's voice, as they must be; but a rule can't ask for one approval a person confirmed
-    beside mirrored ones, since it reads seats, not grants. And a signer can't know which program asks it: a
-    policy that let "the mirror" sign unconfirmed would let any process of the user. A share that holds a ruling
-    only with a confirmation the kernel can check (a person-signing grade, person-signing §3), or rule terms over a
-    grant's kind, would let a team say "mirrored approvals count, but not alone".
-27. **Outside time.** A quiet window, a settle wait and a signals event's watermark (`read_to`) are the poller's
-    clock and GitHub's timestamps, which the kernel never reads; a member's poller could claim any watermark. They
-    only make work, so a wrong one costs a round or delays one; a watermark the kernel could check waits on attested
-    time (O11), as gap 14 does.
-
 34. **A live check reads what no commons holds.** It reads the running system: the stack's images and data, a
     browser's version, the accounts it signs in as. Formats §8 can say that only by `unpinned`, which never
     carries, so `ratchet live` names only the tree's slices it read and treats the environment as outside them, as
