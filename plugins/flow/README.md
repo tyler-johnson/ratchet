@@ -123,3 +123,26 @@ needs a machine's resources (a running stack, a browser) rather than a clean che
 that has the tool, under the tool's gates and lease. `[flow.live]` (`kinds`, `by`, `apart`, `at_least`, `names`)
 says what a live check becomes when frozen, as `kinds = ["live"]`, `by = "dev/*"`, `apart = "author"`; without it,
 its method's. The tool is letters, digits, `-` and `_`.
+
+## Adoption: a person's proposal in the flow
+
+An agent's proposals carry their intent's checks because the intent names the share they work under. A member's
+own proposal works under no share, so `ratchet adopt` names its line of work instead: the author's seat and the
+branch the domain found, as `ratchet-review` groups proposals.
+
+| Kind | Holds | Trusted from |
+| --- | --- | --- |
+| `flow.adopt` | The proposal adopted, its line (`author`, `branch`), the issue, the criterion events frozen with it, a digest of the checks, the draft and what was dropped from it | A seat's own grant holding `refine`; its criteria from the same grant; of several for a line, the first |
+
+| Command | Does |
+| --- | --- |
+| `adopt <proposal> [--issue K] [--text FILE] [--again]` | The `drafter` role drafts the issue's checks and plan (the issue from the proposal's keys, or `--issue`), and the `plan-reviewer` role reviews them, as `intent draft` does; then it says how a member freezes them |
+| `adopt <proposal> --accept <draft\|latest> [--checks FILE] [--allow-removal]`, or `--checks FILE` alone | Freezes them: criteria and a `flow.adopt`, by a seat holding `refine`, and the proposal bound to each by `obligation` events |
+| Query `adoptions` | Every adopted line, for `ratchet-ops`'s `[ops] person_lines` |
+
+Each later proposal of the line is bound by the first clone holding `oblige` that sees it (the `status-changed`
+hook, or `intent bind`), and the queries `checks` and `criteria`, `intent check` and the session self-check read
+an adopted line's checks as they read an intent's. Run again, `adopt` binds what isn't bound and signs nothing
+else. Obligations only close a decision, so a member adopting their own proposal makes it harder to land; what
+they drop from the draft is named in `dropped`. A revision proposed from another branch is another line, and
+carries none of it (gap 37 of the trial's README).
