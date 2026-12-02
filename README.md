@@ -100,8 +100,9 @@ compares every outcome; `proofs_cases.rs` covers what the model can't express.
 
 Those vectors are version 1's: the models that made them judged every version as version 1 does. `vectors/v2` holds
 version 2's (rules carried forward, [decisions](docs/decisions.md) P250 to P279), written by the same scripts since that
-design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json` and
-`python3 research/verdicts/dump.py 60 1 vectors/v2/verdicts.json vectors/v2/verdicts-answers.json`; each world says
+design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json`,
+`python3 research/verdicts/dump.py 60 1 vectors/v2/verdicts.json vectors/v2/verdicts-answers.json` and
+`python3 research/proofs/dump.py 30 1 vectors/v2/proofs.json vectors/v2/proofs-answers.json`; each world says
 the rules it was judged under (`judging`), and the same tests read them under that version.
 
 `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with

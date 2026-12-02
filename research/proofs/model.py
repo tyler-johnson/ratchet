@@ -249,6 +249,11 @@ class Model(V.Model):
             if t_ is UNKLINE: b=None
             s.memo[key]=dict(out,cert=a,certb=b)
         return s.memo[key]
+    def rjudge(s,p,r,ch,h,j,kind='full'):
+        """Verdicts', through judge where it is whole, so a report's judgment, its own or the pin's again in its synced set
+        or as final, carries its certificate, the report's maker apart (section 3, verdicts section 5)."""
+        if kind!='full': return super().rjudge(p,r,ch,h,j,kind)
+        return s.judge(p,r,ch,h,s.vo(s.seat_of(j)))
 # ---- answers: what the kernel computes in a reach, every event by id
 def reach(m,xs):
     R=0

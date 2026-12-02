@@ -114,6 +114,9 @@ M=[
 # draft 10
 ("    code=lambda x: None if x is None else 5 if x is UNK else STATE.index(x)","    code=lambda x: None if x is None else 5 if x is UNK else STATE.index('refuted' if x=='disputed' else x)","a disputed state answered as refuted"),
 # draft 15: the ledger field is an id, read at step 3
+# the port to version 2: a report's re-judgments at its pin carry their certificate, its maker apart (P280), caught by A742
+("        if kind!='full': return super().rjudge(p,r,ch,h,j,kind)\n        return s.judge(p,r,ch,h,s.vo(s.seat_of(j)))","        return super().rjudge(p,r,ch,h,j,kind)","the pin's re-judgments with no certificate, as the port had it"),
+("        return s.judge(p,r,ch,h,s.vo(s.seat_of(j)))","        return s.judge(p,r,ch,h,None)","the pin's re-judgments with nobody apart"),
 ("    if not is_digest(led) or kind not in NEEDS","    if not isinstance(led,str) or kind not in NEEDS","a ledger field need only be text"),
 ]
 # Deleted for draft 5, argued: a judgment's bare half needing no version of its own (a version in force bare is one the

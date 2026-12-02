@@ -681,6 +681,19 @@ def scenarios(P=model):
     ok('A740 a status proof of a landing sunk by a first report of the block below added after it: matched and provisional from the report; from the pin, the block below matched and final, the landing unmatched and final, claimed matched, refused',
        None not in (k1,j,px,a,e,g1,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and r1[:3]==(0,0,True) and acc(b.check(fin)) and rf[:3]==(1,1,True)
        and rf[4][0][4] is not None and b.check(lie)==('refused','differs'))
+    # A742: the pin's re-judgment carries its certificate (section 3, verdicts section 5). Main under certified(1, count
+    # 1); s2 and the lander s0 sign verdicts; the report leaves out a charter block that changes another entry. From the
+    # pin: matched, final, judged again in its synced set, whose certificate lists s2's verdict both ways and not s0's,
+    # the report's maker being apart. A proof claiming that certificate empty, as the model had it, or with s0's verdict,
+    # is refused
+    b=Bk(genesis(J4,{'charter':C1,'main':cert(1,C1)})); m=b.m; p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve')
+    v2=b.verdict(s2,p); v0=b.verdict(s0,p); keep=b.all(); nc=b.charter(s3,[('note',None,('note',1))],s3); l=b.land(s0,p,seen=keep)
+    cp=b.land(s2,None,change=[],X='charter'); fin=b.st(l,[cp]); rf=result(fin); want=((m.ids[v2],),(m.ids[v2],))
+    def certs(c): return restate(fin,rf[:4]+(tuple(x[:3]+(x[3][:4]+c,)+x[4:] for x in rf[4]),)+rf[5:])
+    lie=certs(((),())); lie2=certs((tuple(sorted((m.ids[v2],m.ids[v0]))),)*2)
+    ok('A742 a status proof from the pin of a report that left out a change of another entry: matched and final, judged again in its synced set with its certificate, the maker apart; claimed with none, or with the maker\'s verdict, refused',
+       None not in (v2,v0,nc,l,cp) and acc(b.check(fin)) and rf[:3]==(0,0,True) and rf[4][0][3] is not None and rf[4][0][3][4:6]==want
+       and b.check(lie)==('refused','differs') and b.check(lie2)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):
