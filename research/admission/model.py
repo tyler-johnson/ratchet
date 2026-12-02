@@ -17,12 +17,13 @@ COPY_CHARGE = 1280
 
 class Body:
     def __init__(s, id, under, seq, prev, refs=(), deep=None, share=None, verdict=None, bytes_ok=True, ledger_ok=True,
-                 proposal=None):
+                 proposal=None, makes=None):
         s.id = id; s.under = under; s.seq = seq; s.prev = prev; s.refs = tuple(refs); s.deep = deep
         s.share = share            # a share: the key its grant has
         s.verdict = verdict        # a verdict: (proposal, at)
         s.proposal = proposal      # a proposal: 'charter', or the commons it is of; None for anything else
         s.bytes_ok = bytes_ok; s.ledger_ok = ledger_ok
+        s.makes = dict(makes or {})  # a charter block: the seats its `seat/` rows make, each with its key
 
     def __repr__(s): return 'Body(%s)' % s.id
 
@@ -60,6 +61,7 @@ class Ledger:
     def keep(s, c):
         s.events[c.body.id] = c; s.order.append(c.body.id)
         if c.body.share is not None: s.grants[c.body.id] = c.body.share
+        s.grants.update(c.body.makes)
 
     def early(s, c):
         """Checks 1 to 5, as far as what is held lets them run: the reason, or None."""
@@ -215,26 +217,37 @@ class Kernel:
 
 
 def arrange(copies):
-    """A batch's order: each after what it names in the batch, then by `under` and `seq`, then as given."""
-    ids = {}
-    for i, c in enumerate(copies): ids.setdefault(c.body.id, []).append(i)
+    """A batch's order (formats section 3, Offering a batch): each after every copy of what it names in the batch, a
+    seat counting as the charter block that makes it; then by `under` and `seq`, then as given. Bytes that don't
+    read go first, as given, and nothing names them. Each id is waited on once, whatever its copies."""
+    reads = lambda c: c.body.bytes_ok
+    stands = lambda c: {c.body.id} | set(c.body.makes)
+    left = {}
+    for c in copies:
+        if reads(c):
+            for x in stands(c): left[x] = left.get(x, 0) + 1
     names = lambda c: ({c.body.under} | set(c.body.refs) | ({c.body.prev} if c.body.prev is not None else set())
                        | (set(c.body.verdict) if c.body.verdict else set()))
-    waits = [sum(1 for r in names(c) for j in ids.get(r, []) if j != i) for i, c in enumerate(copies)]
-    users = [[] for _ in copies]
+    waits, users = [0] * len(copies), {}
     for i, c in enumerate(copies):
-        for r in names(c):
-            for j in ids.get(r, []):
-                if j != i: users[j].append(i)
-    key = lambda i: (str(copies[i].body.under), copies[i].body.seq, i)
+        if not reads(c): continue
+        for r in names(c) - stands(c):
+            if r in left:
+                waits[i] += 1; users.setdefault(r, []).append(i)
+    key = lambda i: (0, i) if not reads(copies[i]) else (1, str(copies[i].body.under), copies[i].body.seq, i)
     ready = sorted((i for i in range(len(copies)) if waits[i] == 0), key=key)
     out = []
     while ready:
         i = ready.pop(0); out.append(i)
-        for u in users[i]:
-            waits[u] -= 1
-            if waits[u] == 0: ready.append(u); ready.sort(key=key)
-    return out + sorted((i for i in range(len(copies)) if i not in set(out)), key=key)
+        if not reads(copies[i]): continue
+        for x in stands(copies[i]):
+            left[x] -= 1
+            if left[x]: continue
+            for u in users.pop(x, []):
+                waits[u] -= 1
+                if waits[u] == 0: ready.append(u); ready.sort(key=key)
+    placed = set(out)
+    return out + sorted((i for i in range(len(copies)) if i not in placed), key=key)
 
 
 def drain_draft1(K):
@@ -292,7 +305,7 @@ def events_of(seats, copies):
                 p, at = b.verdict
                 refs.add(p)
                 if p in E and E[p].body.proposal == 'charter' and at != LEDGER: refs.add(at)
-            if not all(r in E or r in seats for r in refs): continue
+            if not all(r in E or r in grants for r in refs): continue
             if b.verdict is not None and (b.verdict[0] in seats or E[b.verdict[0]].body.proposal is None): continue
             if b.prev is None and b.seq != 0: continue
             if b.prev is not None:
@@ -300,6 +313,7 @@ def events_of(seats, copies):
                 if p is None or p.body.under != b.under or p.body.seq + 1 != b.seq: continue
             E[b.id] = c; grew = True
             if b.share is not None: grants[b.id] = b.share
+            grants.update(b.makes)
         if not grew: return E
 
 

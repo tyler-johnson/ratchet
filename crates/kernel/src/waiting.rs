@@ -2,6 +2,7 @@
 //! admitted by a drain once what they wait for is held.
 
 use crate::event::{Body, Event};
+use crate::genesis::seat_id;
 use crate::id::Digest;
 use crate::key::Signature;
 use crate::ledger::Refused;
@@ -347,36 +348,42 @@ fn account_key(account: &[u8]) -> Digest {
     Digest::of("application/vnd.ratchet.account.v1", account)
 }
 
-/// An order for a batch of bytes, as a caller offers it: each after every other in the batch it names, ties
-/// by `under` and `seq`, then as given; bytes that don't read first, as given. A batch that holds all it
-/// names, with what is held already, then never waits: each is admitted by its offer (§3, Waiting).
+/// An order for a batch of bytes, as a caller offers it (§3, Offering a batch): each after every other in the
+/// batch it names, a seat counting as the charter block in the batch that makes it; ties by `under` and `seq`,
+/// then as given. Bytes that don't read go first, as given, and nothing names them. Then no event in a batch that
+/// holds all it names, with what is held already, waits. It costs about the batch's bytes and references: each
+/// id is waited on once, whatever the number of its copies.
 pub fn arrange(batch: &[&[u8]]) -> Vec<usize> {
     let events: Vec<Option<Event>> = batch
         .iter()
         .map(|w| Event::open(w).and_then(|(body, _)| Event::read(&body)))
         .collect();
-    let mut by_id: BTreeMap<Digest, Vec<usize>> = BTreeMap::new();
-    for (i, e) in events.iter().enumerate() {
-        if let Some(e) = e {
-            by_id.entry(e.id).or_default().push(i);
+    // What each item stands for: its id, and the seats a charter block makes; and how many copies of each.
+    let mut copies: BTreeMap<Digest, usize> = BTreeMap::new();
+    for e in events.iter().flatten() {
+        for id in stands_for(e) {
+            let n = copies.entry(id).or_default();
+            *n = n.saturating_add(1);
         }
     }
+    // What each item waits on: the ids in the batch it names, each once.
     let mut waits = vec![0usize; batch.len()];
-    let mut users: Vec<Vec<usize>> = vec![Vec::new(); batch.len()];
+    let mut users: BTreeMap<Digest, Vec<usize>> = BTreeMap::new();
     for (i, e) in events.iter().enumerate() {
         let Some(e) = e else {
             continue;
         };
+        let own = stands_for(e);
         let mut names = e.refs();
         if let Body::Verdict(v) = &e.body {
             names.insert(v.at);
         }
-        for j in names.iter().filter_map(|r| by_id.get(r)).flatten() {
-            if *j != i
-                && let (Some(w), Some(u)) = (waits.get_mut(i), users.get_mut(*j))
-            {
-                *w = w.saturating_add(1);
-                u.push(i);
+        for r in names {
+            if copies.contains_key(&r) && !own.contains(&r) {
+                if let Some(w) = waits.get_mut(i) {
+                    *w = w.saturating_add(1);
+                }
+                users.entry(r).or_default().push(i);
             }
         }
     }
@@ -396,11 +403,24 @@ pub fn arrange(batch: &[&[u8]]) -> Vec<usize> {
         if let Some(p) = placed.get_mut(i) {
             *p = true;
         }
-        for u in users.get(i).cloned().unwrap_or_default() {
-            if let Some(w) = waits.get_mut(u) {
-                *w = w.saturating_sub(1);
-                if *w == 0 {
-                    ready.insert((key(u), u));
+        let Some(Some(e)) = events.get(i) else {
+            continue;
+        };
+        for id in stands_for(e) {
+            let Some(left) = copies.get_mut(&id) else {
+                continue;
+            };
+            *left = left.saturating_sub(1);
+            if *left > 0 {
+                continue;
+            }
+            // The last copy of what it stands for is placed: its users wait on it no more.
+            for u in users.remove(&id).unwrap_or_default() {
+                if let Some(w) = waits.get_mut(u) {
+                    *w = w.saturating_sub(1);
+                    if *w == 0 {
+                        ready.insert((key(u), u));
+                    }
                 }
             }
         }
@@ -411,5 +431,18 @@ pub fn arrange(batch: &[&[u8]]) -> Vec<usize> {
         .collect();
     rest.sort_by_key(|i| (key(*i), *i));
     out.extend(rest);
+    out
+}
+
+/// What an event stands for in a batch: its id, and for a charter block, the seat each `seat/` row it sets makes.
+fn stands_for(e: &Event) -> Vec<Digest> {
+    let mut out = vec![e.id];
+    if let Body::Charter(block) = &e.body {
+        for (name, _, to) in &block.change {
+            if let (Some(seat), Some(_)) = (name.strip_prefix(b"seat/"), to) {
+                out.push(seat_id(&e.id, seat));
+            }
+        }
+    }
     out
 }
