@@ -60,7 +60,7 @@ ratchet plugins                          # what this repository can run, with ea
 
 `ratchet-<name>` on the `PATH` is found by name; `[plugins]` in `ratchet.toml` can name a path or a command instead,
 as `feedback = ["python", "plugins/ratchet_feedback.py"]`, and every plugin named there gets the hooks it asks for.
-`ratchet-git` shells out to the `git` binary. Everything runs on Windows (with Git for Windows) and Linux.
+`ratchet-git` shells out to the `git` binary. It's tested on macOS and Linux; Windows isn't supported yet.
 
 ## Quick start for a team
 

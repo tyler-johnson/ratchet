@@ -74,8 +74,8 @@ Python.
 
 ## Try it
 
-You need git and the Rust toolchain that `rust-toolchain.toml` names (rustup picks it up). Everything runs on macOS,
-Linux and Windows.
+You need git and the Rust toolchain that `rust-toolchain.toml` names (rustup picks it up). It's tested on macOS and
+Linux. Windows isn't supported yet: it builds, but some tests still fail there.
 
 ```
 git clone https://github.com/tyler-johnson/ratchet && cd ratchet
