@@ -265,10 +265,13 @@ def statuses(m,R,c,S,bad,w,judge=None):
         keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz
         try: return f()
         finally: m.forced,m.memo=keepf,keep_
-    def differs(j,X,h,pin):
-        """A block below the report reads otherwise in its own reach than at its pin: status, first reports, bare status."""
+    def differs(j,X,h,pin,every=False):
+        """A block below the report reads otherwise in its own reach than at its pin: status, first reports, bare status.
+        Only those above X's last pin on the report's own line are compared (P270); every=True compares all, to check that
+        the bound loses nothing."""
         r=m.reach[j]&~(1<<j); cr=m.line(r); Rp=pin.reach
-        for k,x in enumerate(m.back(pin.pins[X])[1:h],1):
+        lo=1 if every or cr is None or cr not in m.path(pin) or X not in cr.pins else len(m.back(cr.pins[X]))
+        for k,x in enumerate(m.back(pin.pins[X])[lo:h],lo):
             if m.status(r,X,x,cr)!=m.status(Rp,X,x,pin) or set(m.reports(x,k,r,X,cr))!=set(m.reports(x,k,Rp,X,pin)): return True
             if hasattr(m,'bstatus') and any(m.bstatus(r,X,x,cr,q)!=m.bstatus(Rp,X,x,pin,q) for q in ('full','half')): return True
         return False
@@ -280,7 +283,9 @@ def statuses(m,R,c,S,bad,w,judge=None):
                 p=m.E[j].body['proposal']; o=m.valid[j][1]
                 if pin is not None and p is not None and m.E[p].kind=='proposal' and m.E[p].body['commons']==X:
                     r=m.reach[j]&~(1<<j); cj=m.line(r)
-                    if differs(j,X,h,pin):
+                    d_=differs(j,X,h,pin)
+                    if d_!=differs(j,X,h,pin,True): bad('the as-final trigger differs bounded to the unpinned blocks below',w)
+                    if d_:
                         S('pinned reports with a block below that reads otherwise at the pin')
                         f_=m.E[p].body['change']==m.E[j].body['change'] and at({('below',r,X):(h,pin.at)},lambda: judge(p,r,cj,h,j))
                         S('pinned reports closed only with the blocks below as final',bool(o) and not f_)

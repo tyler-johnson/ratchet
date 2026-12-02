@@ -1228,8 +1228,9 @@ def scenarios(M=Model):
     j1=b.land(s0,p1,seen=before); p2=b.propose(s1,[('a',None,1)]); b.say(s1,p2,'approve'); b.say(s2,p2,'approve'); b.evidence(s2,T,'pass',p2,[])
     j2=b.land(s1,p2); r2=m.reach[j2]&~(1<<j2); pre=(b.status(j1),m.bstatus(r2,'main',m.valid[j1][0],m.line(r2)),b.status(j2)); pin=b.land(s2,None,change=[],X='charter')
     R=b.R(); ch=b.ch()
-    ok('A651 b1 matched only through a waiver: b2 unmatched in its own reach, and so at its pin',
-       None not in (wt,c,j1,p2,j2,pin) and pre==('matched','unmatched','unmatched') and m.bstatus(R,'main',m.valid[j1][0],ch)=='unmatched' and (b.status(j1),b.status(j2))==('unmatched','unmatched'))
+    ok('A651 b1 matched only through a waiver: b2 unmatched in its own reach, and so at its pin; matched bare, both readings, b1 unmatched bare in its reach',
+       None not in (wt,c,j1,p2,j2,pin) and pre==('matched','unmatched','unmatched') and m.bstatus(R,'main',m.valid[j1][0],ch)=='unmatched' and (b.status(j1),b.status(j2))==('unmatched','unmatched')
+       and [m.bstatus(R,'main',m.valid[j2][0],ch,k) for k in ('full','half')]==['matched','matched'])
     # A652 (round 1's A4): which left-out block a pin syncs with is the last that changed an entry, not a later
     # checkpoint; and a note change that holds a veto made after the landing sinks it, under any rule
     VET=('all',C1,('none','veto',ALL,()))
@@ -1300,8 +1301,8 @@ def scenarios(M=Model):
     q=b.propose(s2,[('rule/main',('rule',MM),('rule',M2))],X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter')
     j1=b.land(s0,p1,seen=before); p2=b.propose(s1,[('a',None,1)]); b.say(s1,p2,'approve'); b.say(s2,p2,'approve')
     w=b.say(s2,p2,'waive',ob=oid(St)); j2=b.land(s1,p2); pin=b.land(s0,None,change=[],X='charter'); R=b.R(); ch=b.ch(); bid=m.valid[j2][0]; Jp=b.judge(p2)
-    ok('A683 the landed judgment is the one that decides: b2 matched through a waiver, unmatched bare, its marks naming the waiver; p2 landed with S waived',
-       None not in (c,j1,w,j2,pin) and b.status(j2)=='matched' and m.bstatus(R,'main',bid,ch)=='unmatched' and w in m.block_marks(R,'main',bid,ch)
+    ok('A683 the landed judgment is the one that decides: b2 matched through a waiver, unmatched bare in both readings, its marks naming the waiver; p2 landed with S waived',
+       None not in (c,j1,w,j2,pin) and b.status(j2)=='matched' and m.bstatus(R,'main',bid,ch)==m.bstatus(R,'main',bid,ch,'half')=='unmatched' and w in m.block_marks(R,'main',bid,ch)
        and Jp.get('landed') is not None and Jp['states'][oid(St)][0]=='waived' and inert_ok(b))
     # ---- draft 23, from round 3 on draft 22: at the pin a report is also judged with the blocks below read as final, and
     # matched only if every judgment made of it is open; a pin only closes (P265)
@@ -1379,6 +1380,48 @@ def scenarios(M=Model):
     ok('A698 a synced judgment reads a block below as final, not as its set has it: b1 unmatched at its pin, b2 matched, its synced judgment open',
        None not in (g1,rv,c,j2,pin) and (m.reach[c]>>rv)&1 and not (m.reach[c]>>k1)&1 and (b.status(k1),b.status(j2))==('unmatched','matched')
        and [J['open'] for _,J in m.pin_judgments(evs,'main',2,ch)]==[True] and inert_ok(b))
+    # A699 (round 4's L1): a first report of the block below added after an honest synced landing, not one that drops. s1
+    # lands p1 (b1, x=1, no obligation), then p (b2, a=1), synced: b1 matched in b2's reach, nothing binds p. After, s0
+    # signs from the reach before b1's report px, the same change with a standing obligation Sx on every name, its approval,
+    # a pass on Sx, and a report of b1 naming px: a first report, matched. At the checkpoint b1 is matched with first reports
+    # {k1, g1}, reads otherwise as final, Sx binds p, unmet: b2 unmatched, a liveness limit beside A680 (P270). Its second
+    # form: the late report names py, an honest duplicate made before b1, landed again at b3 after a revert: b1 carried py
+    # out already (its first clause), so b3 is unmatched before the pin and after it, and b1 and b2 stay matched
+    Sx=ob('main','',None,('test',),standing=True,q='late'); b=BookR(genesis(seats,{'charter':C1,'main':MM})); m=b.m
+    p1=b.propose(s2,[('x',None,1)]); b.say(s2,p1,'approve'); before=b.all(); k1=b.land(s1,p1)
+    p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve'); j=b.land(s1,p); pre=(b.status(k1),b.status(j))
+    px=b.propose(s0,[('x',None,1)],seen=before,obliges=(Sx,)); a=b.put(s0,'ruling',dict(target=px,say='approve'),seen=before+[px])
+    e=b.evidence(s0,Sx,'pass',px,[],base=G,seen=before+[px,a]); g1=b.put(s0,'block',dict(m.E[k1].body,proposal=px),seen=before+[px,a,e])
+    pin=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch(); left=[c for c in m.path(ch)[1:] if not (m.reach[j]>>c.at)&1 and c.at!=pin]
+    ok('A699 a first report of the block below added after an honest synced landing, naming a duplicate with a standing obligation: b2 unmatched at its pin',
+       None not in (p1,k1,p,j,px,a,e,g1,pin) and not left and pre==('matched','matched') and sorted(m.reports(m.valid[k1][0],1,R,'main',ch))==sorted([k1,g1])
+       and (b.status(k1),b.status(j))==('matched','unmatched') and inert_ok(b))
+    b=BookR(genesis(seats,{'charter':C1,'main':C1})); m=b.m
+    p1=b.propose(s2,[('x',None,1)]); b.say(s2,p1,'approve'); py=b.propose(s2,[('x',None,1)]); b.say(s2,py,'approve'); before=b.all()
+    k1=b.land(s1,p1); q=b.propose(s2,[('x',1,None)]); b.say(s2,q,'approve'); k2=b.land(s1,q); k3=b.land(s1,py); pre=tuple(b.status(k) for k in (k1,k2,k3))
+    g1=b.put(s0,'block',dict(m.E[k1].body,proposal=py),seen=before); pin=b.land(s2,None,change=[],X='charter')
+    ok('A699 the late report names an honest duplicate landed again: carried out by b1 already, its landing closed before the pin and after',
+       None not in (p1,py,k1,q,k2,k3,g1,pin) and pre==('matched','matched','unmatched') and tuple(b.status(k) for k in (k1,k2,k3))==pre and inert_ok(b))
+    # A701 (round 4's comparison, H1): a block below read as final has its marks as fixed at its first pin (P274). p1
+    # carries S (region a) with a pass; s1 waives T, a main obligation not yet in force, on p1; the charter adds T, seeing
+    # the waiver; s0 lands p1 (b1) from before the waiver and that block; a checkpoint P1 pins b1, whose synced judgment
+    # is open only through the waiver: b1 matched, unmatched bare, marked by the waiver. s1 lands p2, changing a, from a
+    # reach holding b1's report but not the charter block, the waiver or P1; a checkpoint. b2's judgment with b1 as final
+    # is closed by S, open bare, and names the waiver, which b2's marks hold; draft 24 as first written read b1's marks
+    # in b2's own reach, where P1 isn't, and named nothing. With a pass on S for p2 that judgment is open, unmarked
+    Th=ob('main','',None,('review',),q='T'); Sh=ob('main','a','a\0',('test',),standing=True,q='S')
+    for met in (False,True):
+        b=BookR(genesis(seats,{'charter':C1,'main':MM})); m=b.m
+        p1=b.propose(s2,[('x',None,1)],obliges=(Sh,)); b.say(s2,p1,'approve'); b.evidence(s2,Sh,'pass',p1,[]); before=b.all()
+        w=b.say(s1,p1,'waive',ob=oid(Th)); q=b.propose(s2,[('oblige/T',None,('oblige',Th))],X='charter'); b.say(s2,q,'approve'); c=b.land(s2,q,X='charter')
+        j1=b.land(s0,p1,seen=before); P1=b.land(s2,None,change=[],X='charter'); st=before+[j1]
+        p2=b.propose(s1,[('a',None,1)],seen=st); a=b.put(s1,'ruling',dict(target=p2,say='approve'),seen=st+[p2])
+        e=b.evidence(s1,Sh,'pass',p2,[],seen=st+[p2,a]) if met else None
+        j2=b.land(s1,p2,seen=st+[p2,a]+([e] if met else [])); P2=b.land(s2,None,change=[],X='charter'); R=b.R(); ch=b.ch()
+        b1_,b2_=m.valid[j1][0],m.valid[j2][0]; fin=[(J['open'],J['bare'],set(J['mark'])) for _,J in m.own_pinned(m.reports(b2_,2,R,'main',ch),'main',2,ch)]
+        ok('A701 a block below read as final has its marks as fixed at its pin: %s'%('with a pass on S, the judgment as final open and unmarked' if met else 'the judgment as final closed, open bare, naming the waiver'),
+           None not in (w,c,j1,P1,p2,j2,P2) and (m.status(R,'main',b1_,ch),m.bstatus(R,'main',b1_,ch))==('matched','unmatched') and w in m.block_marks(R,'main',b1_,ch)
+           and fin==([(True,True,set())] if met else [(False,True,{w})]) and (w in m.block_marks(R,'main',b2_,ch))==(not met) and inert_ok(b))
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):

@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 19. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
+Status: draft 20. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
 gives the model's outcome on every proof of the vectors (section 15). The model is `research/proofs/model.py`, on top
 of the verdicts model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
@@ -57,7 +57,9 @@ judging draft 22 and verdicts draft 27, which withdraw P256 (P262): a pin only c
 judgments (sections 3 and 7, A670); a checker still keeps each judgment at a pin once made (section 4, P258). Draft 19
 follows blocks draft 9, judging draft 23 and verdicts draft 28 (P265 to P267): the report has its third judgment back,
 its own made again at the pin with the blocks below as final, and every judgment given must be open, so a pin only
-closes (sections 3, 4 and 7, A670). Section 14 lists
+closes (sections 3, 4 and 7, A670). Draft 20 follows blocks draft 10, judging draft 24 and verdicts draft 29 (P270,
+P271): no rule changes; section 4 names a first report of a block below added after a landing among the ways a
+provisional status changes, and A700 proves such a landing unmatched from its pin. Section 14 lists
 what broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
@@ -297,7 +299,10 @@ rule in force at the report or at any block it left out", the gate P250 removed)
 - **A provisional status can still change**, both ways: another first report appears, and any that isn't matched sinks
   the block (verdicts A137, A151 here); a revocation drops a first report; a rival halts the commons below it; the
   first pin judges a report again under a change it left out (A149); or a block below ends otherwise at its own pin
-  than the report read it, and the pin judges the report again with it as final, which can only close it (P265, A670).
+  than the report read it, and the pin judges the report again with it as final, which can only close it (P265, A670):
+  by its status, by its bare status, or by its first reports, a revocation dropping one or another appearing, signed
+  after the landing (judging A680; judging A699, where the new one names another proposal for the same change, whose
+  standing obligation then binds the report).
   A provisional answer claims
   what it shows: these first reports, each with its own judgment, which never changes because it is made in the
   report's own reach. It doesn't claim the set is complete.
@@ -1091,6 +1096,10 @@ caught (91 before): the third judgment's went with it. Draft 19's: all 108 scena
 nothing fails, and every figure of the 291 worlds comes out as draft 18's. Mutants: 91 of 91 caught (90 before): the
 third judgment's is back, a status without its own judgment as final, and A670 catches it. Round 3's proof script: a
 landing that escaped a final block's obligation is proved unmatched from its pin, and a proof saying so is accepted.
+Draft 20's, on Python 3.12.10 with `PYTHONHASHSEED=0`: all 109 scenarios hold (108 before, A700 new), nothing fails, and every figure of the 291 worlds comes out as draft 19's. Mutants: 91 of 91
+caught, as before.
+Round 4's proof script: the landing a late first report sank is proved unmatched and final from its pin, the block
+below matched and final, and a proof claiming the landing matched is refused.
 
 | Test | Result |
 | --- | --- |

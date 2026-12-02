@@ -1,8 +1,9 @@
-"""The rules of docs/blocks.md, draft 9: draft 4's, and a report judged again at its block's first pin, under every rule
-on its proposal's span (P250, P251), and there also with the blocks below read as final; matched only if every judgment
-made of it is open, so a pin only closes (P265); each judgment at a pin and each status fixed there kept once made
-(P258). Sets of events are int bitmasks. Seats are ('seat',charter block event or 'genesis',
-name); other grants are the index of a share event. Contents stand for their digests. Levels: 2 full, 1 closing, 0 none."""
+"""The rules of docs/blocks.md, draft 10: draft 4's, and a report judged again at its block's first pin, under every
+rule on its proposal's span (P250, P251), and there also with the blocks below read as final where one reads otherwise,
+which only the blocks below its own line hasn't pinned can (P271); matched only if every judgment made of it is open, so
+a pin only closes (P265); each judgment at a pin and each status fixed there kept once made (P258). Sets of events are
+int bitmasks. Seats are ('seat',charter block event or 'genesis', name); other grants are the index of a share event.
+Contents stand for their digests. Levels: 2 full, 1 closing, 0 none."""
 import hashlib
 G='genesis'
 ACTS=('order','propose','rule')
@@ -391,9 +392,19 @@ class Model:
         key=('bd',j,pat)
         if key not in s.pinmemo: s.pinmemo[key]=s.ruled_call(s._below_differs,j,X,h,pat)
         return s.pinmemo[key]
+    def unpinned(s,X,cr,cp):
+        """The lowest height of X not yet final in a report's own line cr: one above X's last pin there, where cr is on the
+        pin's line cp. Below it every block below is final in the report's own reach, at a first pin on cr, and reads there
+        as at the pin in every reading: its status, first reports and bare statuses are fixed at that first pin, which the
+        pin's line holds too (P270). Else 1."""
+        if cr is None or X not in cr.pins: return 1
+        c=cp
+        while c is not None and c.height>cr.height: c=c.up
+        return len(s.back(cr.pins[X])) if c is cr else 1
     def _below_differs(s,j,X,h,pat):
-        pb=s.blocks[pat]; r=s.reach[j]&~(1<<j); cr=s.line(r); Rp=pb.reach; cp=s.line(Rp)
-        for k,x in enumerate(s.back(pb.pins[X])[1:h],1):
+        """Only blocks not yet final in the report's own line are compared: those above its commons' last pin there (P270)."""
+        pb=s.blocks[pat]; r=s.reach[j]&~(1<<j); cr=s.line(r); Rp=pb.reach; cp=s.line(Rp); lo=s.unpinned(X,cr,cp)
+        for k,x in enumerate(s.back(pb.pins[X])[lo:h],lo):
             if s.status(r,X,x,cr)!=s.status(Rp,X,x,cp) or set(s.reports(x,k,r,X,cr))!=set(s.reports(x,k,Rp,X,cp)) or s.differs_bare(r,cr,Rp,cp,X,x): return True
         return False
     def differs_bare(s,r,cr,Rp,cp,X,x): return False

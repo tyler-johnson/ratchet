@@ -1,4 +1,4 @@
-"""The rules of docs/judging.md, draft 23: obligations, evidence, rulings, counting and the rule language. A decision
+"""The rules of docs/judging.md, draft 24: obligations, evidence, rulings, counting and the rule language. A decision
 holds every rule on its proposal's span, and a report is judged again at its block's first pin whatever the rule
 (P250, P251), and there also with the blocks below read as final; it is matched only if every judgment made of it is
 open, so a pin only closes (P265); unknown in its own reach and known closed at its pin, it is unmatched (P257). Built on
@@ -687,7 +687,12 @@ class Model(B.Model):
     def block_marks(s,R,X,b,ch=None,kind='full',every=False):
         """A block's marks: over its first reports, the union of each one's own judgment's marks and, where the pin judged it
         again, that judgment's marks, matched or not. A report naming another commons' proposal has neither (blocks
-        section 5's cross). every: their closures instead, every mark they give whatever reads them (P152)."""
+        section 5's cross). every: their closures instead, every mark they give whatever reads them (P152). A block below
+        read as final has its marks as fixed at its first pin, where its status and first reports are read (P274)."""
+        pb=s.pinned_below(R,X,b)
+        if pb is not None:
+            cp=s.at_pin(pb)
+            if cp is not UNKLINE: return s.block_marks(pb.reach,X,b,cp,kind,every)
         ch=ch or s.line(R); h=len(s.back(b))-1; evs=s.reports(b,h,R,X,ch); out=set()
         marks=lambda J: s.closure(J) if every else set(J['mark'])
         for j in evs:

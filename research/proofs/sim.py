@@ -667,6 +667,20 @@ def scenarios(P=model):
     ok('A670 a status proof of a block judged at its pin with the block below as final: matched and provisional from the report; unmatched and final from the pin, its own judgment as final shown; without it, or claimed matched, refused',
        None not in (g,k1,g1,j,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and result(pre)[4][0][4] is None and acc(b.check(fin)) and rf[:3]==(1,1,True)
        and rf[4][0][4] is not None and rf[4][0][3] is None and b.check(lie)==('refused','differs') and b.check(lie2)==('refused','differs'))
+    # A700: judging A699 as proofs (round 4's L1, P270). After honest s1 lands p above b1, synced, s0 adds a first report
+    # of b1 naming px, the same change with a standing obligation Sx, from the reach before b1's report. From the report:
+    # b2 matched, provisional. From the pin: b1 matched and final, b2 unmatched and final, its own judgment with b1 as
+    # final shown in its fifth place and closed; a proof claiming b2 matched is refused
+    Sx=model.ob('main','',None,('test',),standing=True,q='late')
+    b=Bk(genesis(J4,{'charter':C1,'main':MM})); m=b.m
+    p1=b.propose(s2,[('x',None,1)]); b.say(s2,p1,'approve'); before=b.all(); k1=b.land(s1,p1)
+    p=b.propose(s2,[('a',None,1)]); b.say(s2,p,'approve'); j=b.land(s1,p); pre=b.st(j,[j])
+    px=b.propose(s0,[('x',None,1)],seen=before,obliges=(Sx,)); a=b.put(s0,'ruling',dict(target=px,say='approve'),seen=before+[px])
+    e=b.evidence(s0,Sx,'pass',px,[],base=model.G,seen=before+[px,a]); g1=b.put(s0,'block',dict(m.E[k1].body,proposal=px),seen=before+[px,a,e])
+    cp=b.land(s2,None,change=[],X='charter'); fin=b.st(j,[cp]); rf=result(fin); r1=result(b.st(k1,[cp])); lie=restate(fin,(0,)+tuple(rf[1:]))
+    ok('A700 a status proof of a landing sunk by a first report of the block below added after it: matched and provisional from the report; from the pin, the block below matched and final, the landing unmatched and final, claimed matched, refused',
+       None not in (k1,j,px,a,e,g1,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and r1[:3]==(0,0,True) and acc(b.check(fin)) and rf[:3]==(1,1,True)
+       and rf[4][0][4] is not None and b.check(lie)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):

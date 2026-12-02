@@ -1,6 +1,6 @@
 # Judging
 
-Status: draft 23. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
+Status: draft 24. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
 are read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every
 event is read as it was made, and what read what a charter ruling changed is unknown (section 4, P116); and unknown is
 exact, so every checker gives one answer: evidence known bare is read on the bare line, unknown evidence makes a state
@@ -44,7 +44,12 @@ a landing frees or sinks it, except through a charter block the report left out 
 from round 3 on draft 22, restores P256's closing half: at its first pin a report is also judged in its own reach with
 the blocks below read as final, and is matched only if every judgment made of it is open, so a pin only closes; a block
 below that ends matched can sink a landing above it there, a liveness limit (section 7, P265, P266); and a landed
-decision shows its landing report's own judgment, the pin's judgments being the status's (section 7, P267).
+decision shows its landing report's own judgment, the pin's judgments being the status's (section 7, P267). Draft 24,
+from round 4 on draft 23, which broke no safety promise, names a first report of a block below added after a landing,
+naming another proposal for the same change with a standing obligation, as a liveness limit beside A680 (A699, P270);
+compares only the blocks below that the report's own line hasn't pinned (section 7, P271); gives a block below read
+as final its marks as fixed at its first pin, which the model had read in the report's own reach (A701, P274); and
+restates a stale figure with the interpreter (section 11, P272).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -679,18 +684,28 @@ marks join the block's (section 4).
 **At the pin the blocks below are read as final, and only to close** ([blocks](blocks.md) §5, P265). A report's
 judgment reads the blocks below it three ways: their standing obligations bind it where they are matched, a matched one
 that makes its change carries it out, and a landing keeps the judgment of the one that names it. Its own judgment as
-made reads them in its own reach, each with its full status there. At its block's first pin, wherever one reads
-otherwise in that reach than **as final** (its status and first reports as fixed at its own first pin, which may be a
-checkpoint the report left out), the report is judged again in its own reach, as of the block before, with every block
-below read as final: with rulings, bare and with the line as it is, each reading apart (section 4). Its synced judgment
-reads them as final too. It is matched only if every judgment made of it is open; bare, the same by bare results. So a
-final block's standing obligation binds a landing that left out its pin (A690), or made while its orderer's throwaway
-report kept that block unmatched (A650), whoever landed it and with whatever key (A691, verdicts A695); a proposal is carried out once (A692); and nothing at the pin frees what the own reach closed
-(A651, A681, A682). A block below that ends matched can close a landing it didn't bind in the landing's own reach, a
-revocation signed after the landing included: a liveness limit, stated in blocks §8 (A680, P266). A block's marks
-join those of every judgment made of its first reports (section 4, A683). Draft 22 read the blocks below only as each
-judgment's own set had them (P262), which let the attacks above through; draft 21 read them as final both ways (P256),
-which let a report signed after a landing free it.
+made reads them in its own reach, each with its full status there. Read **as final**, a block below has its status and
+first reports as fixed at its own first pin, which may be a checkpoint the report left out. At its block's first pin,
+wherever one reads otherwise as final than in the report's own reach (its status, its first reports, or its bare
+status, on the bare line or with the line as it is), the report is judged again in its own reach, as of the block
+before, with every block below read as final: with rulings, bare and with the line as it is, each reading apart
+(section 4). That test is one for every reading, and only a block below above its commons' last pin on the report's own
+line can meet it, so only those are compared ([blocks](blocks.md) §5, P271). Where the bare line is unknown at a block
+below's first pin, its bare status and first reports as final are read at the first charter block on the known bare
+line that pins its commons at that height or above; where none did, its bare status as final is unknown, and its first
+reports are those of the report's own reach, since nothing is read on a line that is unknown (A663). A block below read
+as final also has its marks as fixed at its first pin, read where its status and first reports are, so the judgment
+with it as final names the rulings its pin's judgments turned on (A701, P274). Its synced judgment reads them as final
+too. It is matched only if every judgment made of it is open; bare, the same by bare results. So a final block's
+standing obligation binds a landing that left out its pin (A690), or made while its orderer's throwaway report kept
+that block unmatched (A650), whoever landed it and with whatever key (A691, verdicts A695); a proposal is carried out
+once (A692); and nothing at the pin frees what the own reach closed (A651, A681, A682). A block below that ends matched
+can close a landing it didn't bind in the landing's own reach, a revocation signed after the landing included, or a
+first report of it added after the landing naming another proposal for the same change with a standing obligation:
+liveness limits, stated in blocks §8 (A680, A699, P266, P270). A block's marks join those of every judgment made of its
+first reports (section 4, A683, A701). Draft 22 read the blocks below only as each judgment's own set had them (P262),
+which let the attacks above through; draft 21 read them as final both ways (P256), which let a report signed after a
+landing free it.
 
 **Which judgment a landed decision shows** (P267). A landed decision keeps its landing report's own judgment, as made
 in that report's reach ("Landed states stay", above), and nothing more. The pin's judgments of that report, synced and
@@ -859,6 +874,16 @@ nothing is an event on that ledger.
 
 "On paper" means an attack written out, then a scenario that now fails if the rule comes back. Every row runs in
 `research/judging/sim.py`.
+
+**Draft 23, from round 4 of the attack and a comparison with a blind build.** The attack broke no safety promise:
+nothing freed and no final status moved. The comparison found one fault, the model's:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| The stated limits: a block below that ends matched, a revocation after the landing included | After honest s1 landed p above a matched b1, synced, s0 added a first report of b1 from the reach before its report, naming px, the same change with a standing obligation Sx: b1 ended matched with both reports, read otherwise as final, and Sx sank p's landing at its pin, with nothing revoked or left out (L1) | Stated as a liveness limit beside A680, in blocks §8 and proofs §4 (A699, P270); the other choice, a block matched only if all its first reports name one proposal, would sink honest duplicates instead |
+| Every block below compared at a report's first pin | H(H - 1)/2 comparisons over H pinned landings, 3,160 at H = 80, where the report's own line had pinned each block below already (C1) | Only the blocks below that the report's own line hasn't pinned are compared: none there (section 7, P271) |
+| Section 11's stale figures | Each one less than the official generator gives on Python 3.12 (D1) | Restated, naming the interpreter (P272) |
+| A block below's marks, read as final, as the reader's reach has them | b1 was matched at its pin P1 only through a waiver its synced judgment read; b2, from a reach without P1, judged again with b1 as final, was closed with rulings and open bare, and named nothing: the model read b1's marks in b2's reach, where P1's judgments aren't (the comparison's H1; the blind build had it right) | A block below read as final has its marks as fixed at its first pin; b2's judgment names the waiver (section 7, A701, P274) |
 
 **Draft 22, from round 3 of the attack,** on P262, which read the blocks below only as each judgment's own set had them.
 P265 restores P256's closing half; the freeing half stays withdrawn:
@@ -1305,6 +1330,20 @@ not counted and is argued in `mutants.py`. Round 1's stack makes 1, 7, 13, 19, 2
 2, 4, 6, 8, 10, 12, 16 and 20 landings, 3n - 5, as under P256; round 2's wide worlds, linear in reports and pins; and
 round 2's finality checks read 354 pinned blocks over 60 fresh worlds of each kind the same at their first pin and from
 the line. Round 3's scripts: R1, R2 and R3 closed, R4 and R5 as P267 and P265 state.
+
+**Draft 24's runs,** on Python 3.12.10 with `PYTHONHASHSEED=0`: `sim.py 1000` holds all 221 scenarios (217 before: A699's
+and A701's two forms each new; A651's third form and A683 now assert their bare statuses, P273) and nothing fails. At every pinned report
+the text reading compares only the blocks below that the report's own line hadn't pinned and checks that against
+comparing them all: the same at every one, and every figure of its 1,000 usual and 250 stale worlds comes out as draft
+23's as this interpreter gives them. Its stale worlds judged 82 reports again in their synced sets, 50 under another
+rule, and 10 blocks ended unmatched, and 32 reports had a block below that ended otherwise at the pin, none closed by that
+judgment alone; drafts 22 and 23 gave the first as 81, which this interpreter doesn't reproduce (round 4's D1, P272).
+`oracle.py 1200` with seeds 1 and 2, plain and `verdicts`: 0 mismatches. `mutants.py 200`: 220 of 220 caught (218 before): two new, the trigger skipping the first block
+above the report's line's last pin, caught by A650, and a block below's marks read as the reader's reach has them
+(H1), caught by A701. Round 4's scripts: L1 sinks the honest landing as P270 states, the late report a first report and matched,
+in the judging model and from the pin in proofs; C1's chain of 80 landings, each pinned at once, compares no block
+below, where it compared 3,160, and pinned every 8 compares 280; A653 still makes 7, 19 and 31 judgments at pins for
+n = 4, 8 and 12, and compares 6, 28 and 66 blocks below, n(n - 1)/2, since no landing's reach there holds a pin.
 
 **The kernel** (`crates/kernel`) was built from this text and checked against the model by
 `crates/sim/tests/judging.rs`, with real keys, encodings, signatures, tries and ids. [Formats](formats.md) §10 has the

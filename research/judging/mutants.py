@@ -249,6 +249,10 @@ M=[
 # half as a mutant
 bm("            if not s.can_judge(cr) or not s.below_differs(j,X,h,pin.at): continue","            continue","a report's own judgment never read with the blocks below as final (round 3's R1 to R3)"),
 bm("            forced[('below',Rs,X)]=(h,pin.at)                                                # the blocks below, as final (P265)","            pass","a synced judgment reads the blocks below as its set has them"),
+# draft 24, round 4's C1: the as-final trigger compares only the blocks below not yet final in the report's own line (P270)
+bm("        return len(s.back(cr.pins[X])) if c is cr else 1","        return len(s.back(cr.pins[X]))+1 if c is cr else 1","the as-final trigger skips the first block above the report's own line's last pin"),
+# draft 24, round 4's comparison (H1): a block below read as final has its marks as fixed at its first pin (P274)
+("            if cp is not UNKLINE: return s.block_marks(pb.reach,X,b,cp,kind,every)","            pass","a block below read as final has its marks as its reader's reach has them (round 4's H1)"),
 # Not counted, argued here: "a block below whose status alone differs leaves the judgment as made", which drops the
 # status from below_differs and keeps first reports and bare statuses. Where a block below has the same first reports
 # in the report's reach as at its pin, its status there can differ from its final one only by its own judgments at a
