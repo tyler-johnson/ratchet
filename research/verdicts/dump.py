@@ -10,6 +10,7 @@ entry its digest is of, so another implementation can make real digests. A bare 
 "unknown"; where a proposal landed by one of several first reports, the answer is given for each choice (judging's dump)."""
 import itertools, json, os, random, sys
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
+RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
 import model, sim
 from model import B, D, G, Ev, bits, inr
 J=model.J
@@ -86,7 +87,7 @@ def version_of(m,b):
     return X,prop,cur
 def export(m):
     R=rules(m)
-    return dict(genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None if m.impl is None else sorted(m.impl),
+    return dict(judging=RULES,genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None if m.impl is None else sorted(m.impl),
                 events=[dict(kind=e.kind,under=plain(e.under),seq=e.seq,prev=e.prev,seen=sorted(e.seen),body={k:plain(v) for k,v in e.body.items()},**extra(m,e,R)) for e in m.offered])
 # ---- what the model says
 def judged(J_):

@@ -1,4 +1,5 @@
-//! Measures the kernel on a busy generated world: `cargo run --release -p sim --bin cost [events]`.
+//! Measures the kernel on a busy generated world: `cargo run --release -p sim --bin cost [events]
+//! [kernel version]`, under version 2 unless 1 is given.
 //!
 //! Eight seats each work through a session. Each round, a session proposes a change to `main` from its
 //! head, two others pass its obligation with a narrowed slice, two seats approve, and an orderer reports
@@ -74,6 +75,7 @@ fn main() {
     let target: usize = std::env::args()
         .nth(1)
         .map_or(20_000, |n| n.parse().unwrap());
+    let version: i64 = std::env::args().nth(2).map_or(2, |n| n.parse().unwrap());
     let all = || vec![cap(("", ""), ("", ""))];
     let every = || list(vec![b(""), Value::Null]);
     let count = |n| {
@@ -110,7 +112,8 @@ fn main() {
     entries.push(("rule/charter".into(), encode(&count(1))));
     entries.push(("rule/main".into(), encode(&rule_main)));
     entries.push(("oblige/test".into(), encode(&test)));
-    let genesis_bytes = sim::genesis_of(&entries);
+    entries.push(("kernel".into(), encode(&Value::Int(version))));
+    let genesis_bytes = sim::genesis_listing(&entries, vec![Value::Int(1), Value::Int(2)]);
     let genesis = Genesis::read(&genesis_bytes).unwrap();
     let gid = genesis.id;
     let mut w = World {
@@ -268,6 +271,9 @@ fn main() {
         .iter()
         .filter(|b| view.status(b) == "matched")
         .count();
+    // Judgments made at pins: in a synced set, and with the blocks below read as final (O64).
+    let synced: usize = blocks.iter().map(|b| view.rejudged(b).len()).sum();
+    let finals: usize = blocks.iter().map(|b| view.finals(b).len()).sum();
     let start = Instant::now();
     let mut open = 0;
     let mut states = 0;
@@ -320,7 +326,7 @@ fn main() {
     }
     let replayed = start.elapsed();
     println!(
-        "{} events, {} proposals, {chain} blocks landed ({matched} matched), {} charter blocks: admitted in {admitted:.2?} as made, {replayed:.2?} replayed; judged every proposal ({states} obligation states, {open} open) in {judged:.2?}",
+        "version {version}: {} events, {} proposals, {chain} blocks landed ({matched} matched), {} charter blocks, {synced} judgments at pins in a synced set and {finals} with the blocks below as final: admitted in {admitted:.2?} as made, {replayed:.2?} replayed; judged every proposal ({states} obligation states, {open} open) in {judged:.2?}",
         w.wires.len(),
         proposals.len(),
         round / 40

@@ -13,7 +13,7 @@ use crate::key::PublicKey;
 use crate::manifest::Manifest;
 use crate::rule::{Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
-use crate::view::{Chain, Kind, Mode, View};
+use crate::view::{Chain, Final, Kind, Mode, View};
 use crate::waiting::{
     Bounds, COPY_CHARGE, Drained, Entry, Offered as Offer, Pool, REFERENCE_CHARGE, Unkept, Waiting,
 };
@@ -155,6 +155,9 @@ pub(crate) struct Charter {
     pub(crate) reports: BTreeMap<Digest, Vec<usize>>,
     /// For blocks it first pinned, the first reports it judged again (verdicts §6).
     pub(crate) rejudged: BTreeMap<Digest, Vec<(usize, Rejudged)>>,
+    /// Under version 2, for blocks it first pinned, the first reports it judged again in their own reach
+    /// with the blocks below read as final, where one reads otherwise there (P265).
+    pub(crate) finals: BTreeMap<Digest, Vec<(usize, Rejudged)>>,
     /// For each commons and height it first pinned, the reports that end shares there.
     pub(crate) ticks: BTreeMap<(Vec<u8>, u64), Vec<usize>>,
     /// Each seat it began a voice with, and that voice's sponsors.
@@ -176,6 +179,9 @@ pub(crate) struct Charter {
     /// Bare, where the line differs: for blocks it first pinned, the first reports it judged again bare,
     /// each open bare there, or none where held.
     pub(crate) opens: BTreeMap<Digest, Vec<(usize, Option<Tri>)>>,
+    /// Bare, where the line differs, under version 2: for blocks it first pinned, the first reports it
+    /// judged again bare with the blocks below read as final, each open bare there (P265).
+    pub(crate) final_opens: BTreeMap<Digest, Vec<(usize, Tri)>>,
 }
 
 /// A block on a commons other than the charter.
@@ -332,6 +338,8 @@ pub struct Ledger {
     pub(crate) kernels: Vec<u64>,
     /// The versions this kernel judges under, or `None` for every one.
     implements: Option<BTreeSet<u64>>,
+    /// Every version judged under this one's rules, as a model that knows one set of rules judges them.
+    every: Option<u64>,
     /// Each verdict's truth.
     pub(crate) truths: BTreeMap<usize, Truth>,
     /// Verdicts, by the proposal they judge.
@@ -374,8 +382,9 @@ pub struct Granted {
 }
 
 impl Ledger {
-    /// An empty ledger, for a kernel that judges under every version genesis lists. This kernel knows
-    /// one set of rules, and judges under each version by them.
+    /// An empty ledger, for a kernel that judges under every version genesis lists. This kernel knows two
+    /// sets of rules: version 1's, and version 2's, which carries rules forward (decisions P250 to P274),
+    /// and judges every later version under them too (P278).
     pub fn new(genesis: Genesis) -> Self {
         Self::make(genesis, None)
     }
@@ -384,6 +393,34 @@ impl Ledger {
     /// needs a judgment, judges no decision, and leaves a verdict's truth unknown (verdicts §2).
     pub fn implementing(genesis: Genesis, versions: &[u64]) -> Self {
         Self::make(genesis, Some(versions.iter().copied().collect()))
+    }
+
+    /// An empty ledger that judges under every version genesis lists, or those given, each by one
+    /// version's rules: what a model that knows one set of rules judges, against which the kernel is
+    /// checked. Never a ledger in use.
+    pub fn judging_every_as(genesis: Genesis, versions: Option<&[u64]>, rules: u64) -> Self {
+        let mut ledger = Self::make(genesis, versions.map(|v| v.iter().copied().collect()));
+        ledger.every = Some(rules);
+        ledger
+    }
+
+    /// The rules a version is judged under: its own, or those every version is judged under.
+    pub(crate) fn rules_of(&self, version: u64) -> u64 {
+        self.every.unwrap_or(version)
+    }
+
+    /// Whether a judgment on a charter line, or bare on the bare line, is made under version 2's rules,
+    /// which carry rules forward: the version in force there is read where it judges, never carried (P252,
+    /// P276).
+    pub(crate) fn carries(&self, charter: usize, bare: bool) -> bool {
+        self.rules_of(self.version_as(charter, bare)) >= 2
+    }
+
+    /// Whether a block's first pin judges its first reports under version 2's rules: those of the version
+    /// in force before the pin, as a charter block is judged (A119, P277).
+    pub(crate) fn pins_carrying(&self, pin: usize, bare: bool) -> bool {
+        let before = self.charter(pin).and_then(|c| c.up).unwrap_or(0);
+        self.carries(before, bare)
     }
 
     fn make(genesis: Genesis, implements: Option<BTreeSet<u64>>) -> Self {
@@ -416,6 +453,7 @@ impl Ledger {
             asides: Vec::new(),
             kernels: genesis.versions.clone(),
             implements,
+            every: None,
             truths: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             bare_charters: vec![Twin::Same],
@@ -450,6 +488,7 @@ impl Ledger {
             closing: Bits::default(),
             reports: BTreeMap::new(),
             rejudged: BTreeMap::new(),
+            finals: BTreeMap::new(),
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
@@ -459,6 +498,7 @@ impl Ledger {
             rotations: BTreeMap::new(),
             in_force: true,
             opens: BTreeMap::new(),
+            final_opens: BTreeMap::new(),
         };
         for (name, seat) in &genesis.text.seats {
             let id = seat_id(&genesis.id, name);
@@ -591,10 +631,7 @@ impl Ledger {
 
     /// The same, or bare under the version in force bare.
     pub(crate) fn judges_under_as(&self, charter: usize, bare: bool) -> bool {
-        let version = self.version_as(charter, bare);
-        self.implements
-            .as_ref()
-            .is_none_or(|v| v.contains(&version))
+        !self.lacks(self.version_as(charter, bare))
     }
 
     /// The charter block, or genesis, that last changed an entry on the line ending at one.
@@ -867,6 +904,7 @@ impl Ledger {
             self.charters.push(charter);
             self.settle_charter(index);
             self.make_twin(index);
+            self.settle_pins(index);
         }
         match self.records.get(at).map(|r| r.event.body.clone()) {
             Some(Body::Block(report)) => self.report(at, &report),
@@ -1641,6 +1679,7 @@ impl Ledger {
             closing: Bits::default(),
             reports: BTreeMap::new(),
             rejudged: BTreeMap::new(),
+            finals: BTreeMap::new(),
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment,
@@ -1653,6 +1692,7 @@ impl Ledger {
             rotations,
             in_force: true,
             opens: BTreeMap::new(),
+            final_opens: BTreeMap::new(),
         }))
     }
 
@@ -1779,7 +1819,13 @@ impl Ledger {
                     }
                     let height = self.blocks.get(&block).map_or(0, |b| b.height);
                     let first = view.reports_of(&block);
-                    let again = self.rejudge(index, commons, height, &first);
+                    // Under version 2 a pin judges again from the bottom, once every block below is
+                    // fixed (settle_pins).
+                    let again = if self.pins_carrying(index, false) {
+                        Vec::new()
+                    } else {
+                        self.rejudge(index, commons, height, &first)
+                    };
                     if !again.is_empty() {
                         rejudged.insert(block, again);
                     }
@@ -1907,6 +1953,7 @@ impl Ledger {
             closing: Bits::default(),
             reports: BTreeMap::new(),
             rejudged: BTreeMap::new(),
+            finals: BTreeMap::new(),
             ticks: BTreeMap::new(),
             sponsors: BTreeMap::new(),
             judgment: None,
@@ -1916,6 +1963,7 @@ impl Ledger {
             rotations: BTreeMap::new(),
             in_force,
             opens: BTreeMap::new(),
+            final_opens: BTreeMap::new(),
         })
     }
 
@@ -2032,6 +2080,7 @@ impl Ledger {
             closing: Bits::default(),
             reports: BTreeMap::new(),
             rejudged: BTreeMap::new(),
+            finals: BTreeMap::new(),
             ticks: BTreeMap::new(),
             sponsors: begun,
             judgment: None,
@@ -2041,6 +2090,7 @@ impl Ledger {
             rotations,
             in_force: true,
             opens: BTreeMap::new(),
+            final_opens: BTreeMap::new(),
         })))
     }
 
@@ -2069,7 +2119,11 @@ impl Ledger {
                     continue;
                 };
                 let first = view.reports_of(block);
-                let again = self.rejudge_bare(index, &commons, height, &first);
+                let again = if self.pins_carrying(index, true) {
+                    Vec::new()
+                } else {
+                    self.rejudge_bare(index, &commons, height, &first)
+                };
                 if !again.is_empty() {
                     opens.insert(*block, again);
                 }
@@ -2133,12 +2187,179 @@ impl Ledger {
         out
     }
 
+    /// Under version 2, what a pin judges again, block by block from the bottom of each commons it pins,
+    /// so that every block below one is fixed there before it is read as final (P265, P258): each first
+    /// report in its synced set, and in its own reach with the blocks below read as final; and the same
+    /// bare, where the bare line differs there.
+    fn settle_pins(&mut self, index: usize) {
+        let ruled = self.pins_carrying(index, false);
+        let bare = matches!(self.bare_charters.get(index), Some(Twin::Read(_)))
+            && self.pins_carrying(index, true);
+        if !ruled && !bare {
+            return;
+        }
+        let Some(charter) = self.charter(index) else {
+            return;
+        };
+        let mut blocks: Vec<(Vec<u8>, usize, Digest)> = charter
+            .reports
+            .keys()
+            .filter_map(|b| self.blocks.get(b).map(|x| (x.commons.clone(), x.depth, *b)))
+            .collect();
+        blocks.sort();
+        for (commons, _, block) in blocks {
+            let height = self.blocks.get(&block).map_or(0, |b| b.height);
+            let mut differs = BTreeMap::new();
+            if ruled {
+                let first = self
+                    .charter(index)
+                    .and_then(|c| c.reports.get(&block))
+                    .cloned()
+                    .unwrap_or_default();
+                let again = self.rejudge(index, &commons, height, &first);
+                let mut finals = Vec::new();
+                for j in first.iter().copied() {
+                    if let Some((view, place)) =
+                        self.final_view(index, &commons, height, j, Mode::Ruled, &mut differs)
+                    {
+                        let full = Box::new((*view.judged_kind(place, Kind::Full)).clone());
+                        let half = view
+                            .differs()
+                            .then(|| Box::new((*view.judged_kind(place, Kind::Half)).clone()));
+                        let closures =
+                            [Kind::Full, Kind::Half].map(|kind| view.closure(place, kind));
+                        finals.push((j, Rejudged::Judged(full, half, closures)));
+                    }
+                }
+                if let Some(charter) = self.charters.get_mut(index) {
+                    if !again.is_empty() {
+                        charter.rejudged.insert(block, again);
+                    }
+                    if !finals.is_empty() {
+                        charter.finals.insert(block, finals);
+                    }
+                }
+            }
+            if bare {
+                let first = self
+                    .twin(index)
+                    .and_then(|c| c.reports.get(&block))
+                    .cloned()
+                    .unwrap_or_default();
+                let again = self.rejudge_bare(index, &commons, height, &first);
+                let mut finals = Vec::new();
+                for j in first.iter().copied() {
+                    if let Some((view, place)) =
+                        self.final_view(index, &commons, height, j, Mode::Bare, &mut differs)
+                    {
+                        finals.push((j, view.pass(place).open));
+                    }
+                }
+                if let Some(Twin::Read(twin)) = self.bare_charters.get_mut(index) {
+                    if !again.is_empty() {
+                        twin.opens.insert(block, again);
+                    }
+                    if !finals.is_empty() {
+                        twin.final_opens.insert(block, finals);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Under version 2, at a block's first pin, a first report to judge again in its own reach, as of the
+    /// block before, its maker apart, with the blocks below read as final (P265): the view and its place
+    /// there. Only where one reads otherwise there than in its own reach, which only one above its
+    /// commons' last pin on the report's own line can (P271). `None` where it names no proposal of the
+    /// commons, where this kernel lacks the version in force in its reach, whose judgment is held, or
+    /// where nothing below reads otherwise.
+    pub(crate) fn final_view(
+        &self,
+        pin: usize,
+        commons: &[u8],
+        height: u64,
+        j: usize,
+        mode: Mode,
+        differs: &mut BTreeMap<usize, bool>,
+    ) -> Option<(View<'_>, crate::view::Place)> {
+        let record = self.record(j)?;
+        let Body::Block(report) = &record.event.body else {
+            return None;
+        };
+        let p = report.proposal.and_then(|p| self.position(&p))?;
+        let proposal = matches!(
+            self.record(p).map(|r| &r.event.body),
+            Some(Body::Proposal(_))
+        );
+        if !proposal || self.names_other(report) {
+            return None;
+        }
+        if !self.judges_under_as(record.line, mode == Mode::Bare) {
+            return None;
+        }
+        let h = usize::try_from(height).ok()?;
+        let found = match differs.get(&j) {
+            Some(found) => *found,
+            None => {
+                let found = self.below_differs(pin, commons, h, j);
+                differs.insert(j, found);
+                found
+            }
+        };
+        if !found {
+            return None;
+        }
+        let mut set = self.closure([j]);
+        set.remove(j);
+        let finals = Final::new(commons, pin, h);
+        let view = View::in_mode(self, set, record.line, mode).reading_final(finals);
+        let seat = self.grants.get(&record.event.under)?.path.first()?;
+        let maker = Some(view.voice(seat));
+        Some((view, (p, Some(h), maker, false, false)))
+    }
+
+    /// Whether some block below a first report, on the chain its first pin settles, reads otherwise in
+    /// the report's own reach than as final: its status, its first reports, or its bare status, on the
+    /// bare line or with the line as it is (P265, P273). Only those above its commons' last pin on the
+    /// report's own line are compared, where that line is on the pin's: below it each is fixed at a first
+    /// pin both lines hold (P271).
+    fn below_differs(&self, pin: usize, commons: &[u8], h: usize, j: usize) -> bool {
+        let Some(record) = self.record(j) else {
+            return false;
+        };
+        let (Some(at_pin), Some(own_line)) = (self.charter(pin), self.charter(record.line)) else {
+            return false;
+        };
+        let Some(chain) = at_pin.chains.get(commons) else {
+            return false;
+        };
+        let low = match own_line.pins.get(commons) {
+            Some(pinned) if self.below(record.line, pin) => self.depth(pinned).saturating_add(1),
+            _ => 1,
+        };
+        let mut set = self.closure([j]);
+        set.remove(j);
+        let own = View::new(self, set, record.line);
+        let fin = View::new(self, at_pin.reach.clone(), pin);
+        let firsts = |view: &View, x: &Digest| -> BTreeSet<usize> {
+            view.reports_of(x).into_iter().collect()
+        };
+        (low..h).filter_map(|k| chain.get(k)).any(|x| {
+            own.status(x) != fin.status(x)
+                || firsts(&own, x) != firsts(&fin, x)
+                || [Kind::Full, Kind::Half]
+                    .iter()
+                    .any(|kind| own.status_of(x, *kind) != fin.status_of(x, *kind))
+        })
+    }
+
     /// At a block's first pin, each first report that names a proposal judged again, when it left out a
     /// charter block that changed an entry and a `certified` term is in the rule in force at it or at any
-    /// block it left out (verdicts §6). Left out, for each report alone: a charter block on the line,
-    /// after the one in force in its reach and before the pin, that doesn't reach it. It is judged as if
-    /// its maker had also cited the last left-out block that changed an entry, as of the block before,
-    /// its maker apart, on the chains the pin settles where that set's own don't hold them.
+    /// block it left out (verdicts §6); under version 2 whatever the rule, with the blocks below read as
+    /// final (P250, P265). Left out, for each report alone: a charter block on the line, after the one
+    /// in force in its reach and before the pin, that doesn't reach it. It is judged as if its maker had
+    /// also cited the last left-out block that changed an entry, as of the block before, its maker apart,
+    /// on the chains the pin settles where that set's own don't hold them.
     fn rejudge(
         &self,
         pin: usize,
@@ -2267,7 +2488,8 @@ impl Ledger {
             let Some(last) = changed.next_back() else {
                 continue;
             };
-            if !certified(record.line) && !left.iter().any(|c| certified(*c)) {
+            let carrying = self.pins_carrying(pin, bare);
+            if !carrying && !certified(record.line) && !left.iter().any(|c| certified(*c)) {
                 continue;
             }
             if !self.judges_under_as(last, bare) {
@@ -2317,7 +2539,10 @@ impl Ledger {
                 .get(&record.event.under)
                 .and_then(|g| g.path.first())
                 .map(|seat| synced.voice(seat));
-            let view = View::forced_in_mode(self, set, last, forced, mode);
+            let mut view = View::forced_in_mode(self, set, last, forced, mode);
+            if carrying {
+                view = view.reading_final(Final::new(commons, pin, h));
+            }
             each(j, last, Some((&view, (p, Some(h), maker, false, false))));
         }
     }

@@ -26,6 +26,7 @@ it. The proofs model is loaded as it is but for two lines that also keep the eve
 sim.py as it is but for a line that keeps each scenario's name for the proofs checked before it."""
 import itertools, json, os, random, sys, types
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
+RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
 HERE=os.path.dirname(os.path.abspath(__file__))
 NAMED=[]; LABELS=[]
 def load(name,path,patches,extra):
@@ -589,7 +590,7 @@ def export(W):
     assert len(m.E)==len(m.offered)
     forged=[]
     for rec,x in W.forged: forged.append(rec)
-    return dict(genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None,
+    return dict(judging=RULES,genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None,
                 events=[event_json(m,e,R) for e in m.offered],forged=forged,checkers=[cfg for cfg,_ in W.checkers],proofs=W.cases)
 def stats(St,W):
     St('worlds'); St('cases',len(W.cases)); St('events',len(W.m.offered)); St('forged events',len(W.forged)); St('pick-dependent outcomes',W.choice)

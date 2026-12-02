@@ -381,7 +381,7 @@ rule in force at the report or at any block it left out", the gate P250 removed)
 Deterministic CBOR, strictly read, as formats §1. A proof isn't signed: its events are, and its answer is computed.
 
 ```
-proof      = { 0: 1, 1: genesis, 2: [+ event-id], 3: [* event], 4: question, 5: answer, ? 6: [+ event-id] }
+proof      = { 0: 2, 1: genesis, 2: [+ event-id], 3: [* event], 4: question, 5: answer, ? 6: [+ event-id] }
 genesis    = bytes                                genesis's encoding (formats §9); its digest is the ledger id
 event      = [ 1, body, signature ]               exactly as on the wire (formats §1); 1 is the event's type number
 question   = [0, commons, block-id]               status
@@ -442,7 +442,7 @@ A checker holds the ledger id, the kernel versions it implements, and the events
 hold its line (section 5) and a limit on size. It checks a proof in this order. The first step that fails names the
 refusal; within a step, the checks are in the order written.
 
-1. **Read** the proof strictly: one encoding, known keys, key 0 equal to 1, genesis as bytes, anchors 1 to 64 and the base
+1. **Read** the proof strictly: one encoding, known keys, key 0 equal to 2 (P279), genesis as bytes, anchors 1 to 64 and the base
    non-empty, each rising and none twice, every event `[1, bytes, bytes]`, the question one of section 7's forms, every
    anchor, base entry and id the question names, a status's block id and a seat's block included, a digest of a hash the
    kernel knows, and the answer of section 7's five parts. Otherwise `malformed` (A191). A result that doesn't

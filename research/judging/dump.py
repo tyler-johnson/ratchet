@@ -6,6 +6,7 @@ can make real ids; and each block, proposal base and slice carries the entries i
 A bare value the record can't say is "unknown"."""
 import itertools, json, os, random, sys
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
+RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
 import model, sim
 from model import B, D, G, Ev, bits, inr
 KEYS={'commons','lo','hi','kinds','scope','t','apart','reads','floor','standing','q'}
@@ -115,7 +116,7 @@ def extra(m,e):
         out['slices']=sl
     return out
 def export(m,ev,gen):
-    return dict(genesis=plain(sorted(gen.items(),key=repr)),events=[dict(kind=e.kind,under=plain(e.under),seq=e.seq,prev=e.prev,seen=sorted(e.seen),body={k:plain(v) for k,v in e.body.items()},**extra(m,e)) for e in ev])
+    return dict(judging=RULES,genesis=plain(sorted(gen.items(),key=repr)),events=[dict(kind=e.kind,under=plain(e.under),seq=e.seq,prev=e.prev,seen=sorted(e.seen),body={k:plain(v) for k,v in e.body.items()},**extra(m,e)) for e in ev])
 def unknown(o):
     if o is model.UNK: return 'unknown'                                           # bare, what the record can't say
     raise TypeError(repr(o))

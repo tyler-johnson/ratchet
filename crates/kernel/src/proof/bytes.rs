@@ -120,6 +120,7 @@ impl Said {
                         or_null(f.proposal, |p| p.value()),
                         judgment(f.own.as_ref()),
                         judgment(f.again.as_ref()),
+                        judgment(f.last.as_ref()),
                     ])
                 };
                 Value::Array(vec![
@@ -329,7 +330,7 @@ pub(crate) fn write(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
-    use super::{Question, read};
+    use super::{Question, VERSION, read};
     use crate::cbor::{Map, Value, encode};
     use crate::id::Digest;
 
@@ -361,7 +362,7 @@ mod tests {
     /// A proof's map with these entries in place of the well-formed ones.
     fn proof(changes: &[(i64, Option<Value>)]) -> Vec<u8> {
         let mut parts: Vec<(i64, Value)> = vec![
-            (0, Value::Int(1)),
+            (0, Value::Int(VERSION)),
             (1, Value::Bytes(b"genesis".to_vec())),
             (2, ids(2)),
             (3, Value::Array(vec![event()])),
@@ -419,7 +420,11 @@ mod tests {
         let other_hash = Value::Bytes([vec![2], vec![0; 32]].concat());
         let q = |parts: Vec<Value>| Some(Value::Array(parts));
         let malformed: Vec<(&str, Changes)> = vec![
-            ("version 2", vec![(0, Some(Value::Int(2)))]),
+            ("another version", vec![(0, Some(Value::Int(VERSION + 1)))]),
+            (
+                "version 1, before reports had three judgments",
+                vec![(0, Some(Value::Int(1)))],
+            ),
             ("no version", vec![(0, None)]),
             ("no answer", vec![(5, None)]),
             ("a key 7", vec![(7, Some(Value::Null))]),

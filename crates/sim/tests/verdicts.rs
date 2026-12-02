@@ -20,11 +20,29 @@ fn the_kernel_judges_verdicts_as_the_model_does() {
         std::env::var(var)
             .unwrap_or_else(|_| format!("{}/../../vectors/{file}", env!("CARGO_MANIFEST_DIR")))
     };
-    let file: J =
-        serde_json::from_slice(&std::fs::read(path("WORLDS", "verdicts.json")).unwrap()).unwrap();
-    let answers: Vec<J> =
-        serde_json::from_slice(&std::fs::read(path("ANSWERS", "verdicts-answers.json")).unwrap())
-            .unwrap();
+    compare(
+        &path("WORLDS", "verdicts.json"),
+        &path("ANSWERS", "verdicts-answers.json"),
+    );
+}
+
+/// The same under version 2's rules, which carry rules forward (P250 to P274). WORLDS2 and ANSWERS2 name
+/// larger files.
+#[test]
+fn the_kernel_judges_verdicts_as_the_model_does_under_version_2() {
+    let path = |var: &str, file: &str| {
+        std::env::var(var)
+            .unwrap_or_else(|_| format!("{}/../../vectors/v2/{file}", env!("CARGO_MANIFEST_DIR")))
+    };
+    compare(
+        &path("WORLDS2", "verdicts.json"),
+        &path("ANSWERS2", "verdicts-answers.json"),
+    );
+}
+
+fn compare(worlds: &str, answers: &str) {
+    let file: J = serde_json::from_slice(&std::fs::read(worlds).unwrap()).unwrap();
+    let answers: Vec<J> = serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();
     let defs = Defs::new(&file["obligations"]);
     let worlds = file["worlds"].as_array().unwrap();
     assert_eq!(worlds.len(), answers.len());
