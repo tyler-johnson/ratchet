@@ -49,6 +49,7 @@ status_poll = 15             # seconds between asking an agent's status
 answer_poll = 30             # seconds between looking for an answer
 gate_poll = 60               # seconds between looking at a gate
 held_exit = 76               # the status for a hold; `[work] held_exit` must match (75 is waiting)
+stop_wait = 30               # seconds a stopped session's `mux run` has to end; then its process group is killed
 ask = "ledger"               # where questions go: "ledger", or a plugin answering ask.* ("linear")
 cleanup = [["sh", "-c", "my-stack drop {session}"]]   # run in the worktree before it's removed
 resources = ["agent"]        # ratchet-gate resources a session holds a slot of while it runs; a role's own replace these

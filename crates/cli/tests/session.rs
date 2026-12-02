@@ -1043,12 +1043,11 @@ fn a_session_holds_its_gate_resources_and_waits_while_they_are_taken() {
 #[test]
 fn a_pause_that_stops_defers_a_running_session_until_resumed() {
     let Some(r) = rig(
-        "pause_poll = 1",
+        "pause_poll = 1\nstop_wait = 5",
         "",
         "",
         json!({
-            // Short enough that its `mux run` ends on its own inside the runner's wait when it is stopped.
-            "launch": [["report", "started"], ["sleep", 8]],
+            "launch": [["report", "started"], ["sleep", 30]],
             "resume": [[["report", "started"], ["commit", "src/login.txt", "fixed\n"], ["push"], ["report", "ready"]]]
         }),
     ) else {

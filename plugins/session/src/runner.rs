@@ -450,6 +450,21 @@ fn secs(cfg: &Config, key: &str, default: u64) -> Duration {
     Duration::from_secs(cfg.num(key, default))
 }
 
+/// Kills a `mux run` and everything in its process group (it was started as the group's leader): the
+/// core and the `ratchet-mux` plugin under it, whose lock on the label ends with it.
+fn reap(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
 impl<'a> Drive<'a> {
     fn new(cfg: &'a Config, role: &'a Role, agent: &'a Agent, rec: Record, lock: File) -> Self {
         let long_ago = Instant::now()
@@ -668,8 +683,12 @@ impl<'a> Drive<'a> {
         let _ = self.mux(p, &["close", &id]);
         let log = self.log()?;
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let child = self
-            .ratchet(p, &refs)
+        let mut cmd = self.ratchet(p, &refs);
+        // A process group of its own, so a stop that must kill it reaps the `ratchet-mux` plugin under
+        // it too, which holds the label until it ends.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let child = cmd
             .envs(self.session_env())
             .envs(&extra)
             .stdout(log.try_clone()?)
@@ -695,9 +714,13 @@ impl<'a> Drive<'a> {
         if let Some(mut child) = self.child.take() {
             let _ = self.mux(p, &["close", &self.id()]);
             let until = Instant::now();
+            let wait = secs(self.cfg, "stop_wait", 30);
             while matches!(child.try_wait(), Ok(None)) {
-                if until.elapsed() > Duration::from_secs(30) {
-                    let _ = child.kill();
+                if until.elapsed() > wait {
+                    // Its session is closed and its `mux run` hasn't ended (a multiplexer that hasn't
+                    // said so yet): the whole group goes, the plugin holding the label with it, so
+                    // the next start isn't refused as one already going.
+                    reap(&mut child);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
