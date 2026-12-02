@@ -11,6 +11,7 @@ Draft 2 (round 1's findings) adds mutants of the wake rule (P311), the account's
 move (P312), signed (P313), release's order, a verdict's `at` and the genesis entry's order.
 Draft 3 (round 2) adds mutants of the move rules (P317), the account's part of the charge, precheck and arrange.
 Draft 4 (round 3) adds arrange ignoring seats made in the batch (P320) and putting unreadable bytes last.
+Draft 5 (round 4) adds `drain_due` saying due whenever something waits, or only when a list empties.
 A first run, 150 worlds, caught 43 of 45: a move that checks bounds and one that takes the newest first, since the
 sim moved only into an empty ledger with the same bounds; A719 now also moves into one with tighter bounds that
 holds a copy, and catches both.
@@ -303,6 +304,14 @@ def genesis_ended_first(fails, sealed=False):
     return orig_genesis(fails, sealed)
 
 
+def due_when_anything_waits(s):
+    return bool(s.waiting)
+
+
+def due_when_a_list_empties(s):
+    return any(w.list and all(s.L.held(x) for x in w.list) for w in s.waiting)
+
+
 MUTANTS = [
     ('missing answered before grant, chain and signature (draft 11)', Ledger, 'try_', missing_first),
     ('the signature before grant and chain', Ledger, 'try_', signature_first),
@@ -353,6 +362,8 @@ MUTANTS = [
     ('a batch arranged by chain alone', None, 'arrange', arrange_by_chain),
     ('arrange ignores the seats a block in the batch makes', None, 'arrange', arrange_with(makes=False)),
     ('arrange puts bytes that don\x27t read last', None, 'arrange', arrange_with(unreadable_first=False)),
+    ('a drain due whenever something waits', Kernel, 'drain_due', due_when_anything_waits),
+    ('a drain due only when a list empties', Kernel, 'drain_due', due_when_a_list_empties),
     ('genesis: parent after the nonce', None, 'genesis_reason', genesis_parent_late),
     ('genesis: sealed runs adoption anyway', None, 'genesis_reason', genesis_unsealed),
     ('genesis: the last bad entry named', None, 'genesis_reason', genesis_entry_last),

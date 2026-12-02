@@ -1043,11 +1043,12 @@ impl Ledger {
         true
     }
 
-    /// Whether something held since the last drain is waited for by some copy: a drain now may admit or
-    /// refuse what waits. For a caller offering a batch that wants each item to find what came before it
-    /// admitted, as the daemon does after an offer that admits.
+    /// Whether some waiting copy's list names a reference that has been held since it named it (§3, Drain):
+    /// then a drain takes that reference out of the list, and may admit or refuse what waits; otherwise a drain
+    /// does nothing. For a caller offering a batch that wants each item to find what came before it admitted,
+    /// as one that drains after an offer that admits.
     pub fn drain_due(&self) -> bool {
-        !self.pool.woken.is_empty()
+        self.pool.woken.iter().any(|r| self.pool.listed(r))
     }
 
     /// The copies that wait, by arrival.
