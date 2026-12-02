@@ -1,7 +1,8 @@
 //! `ratchet serve`: daemons in this process, on loopback, carrying the ledger between clones with no git
 //! remote between them; refusing strangers and forged items; finding peers through a stand-in for
 //! `tailscale status --json`; syncing the remote; starting work runs in slots; and firing hooks on what
-//! peers send, so a binding made on one machine reaches the agent's.
+//! peers send, so a binding made on one machine reaches the agent's. The same over iroh
+//! (`serve/over_iroh.rs`), on loopback with no relay and no discovery.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,6 +13,9 @@
 )]
 
 mod common;
+#[cfg(feature = "iroh")]
+#[path = "serve/over_iroh.rs"]
+mod over_iroh;
 
 use cli::serve::peer::Session;
 use client::keys::Key;
@@ -1024,5 +1028,96 @@ fn details_nothing_names_hold_no_room() {
         let now = paths(a);
         honest.iter().all(|h| now.contains(h))
     });
+    stop(&t.dev_a, a, ha);
+}
+
+// ---- comparing large stores, and one key on two machines
+
+#[test]
+fn peers_that_differ_by_a_few_paths_exchange_kilobytes_not_their_lists() {
+    let t = Team::new(|s| s);
+    let (a, b) = (&t.a, &t.b);
+    common::ledger::grow(a, &[&t.dev_a, &t.dev_b], 5000);
+    t.dev_a.ok(a, &["sync"]);
+    t.dev_b.ok(b, &["sync"]);
+    assert_eq!(paths(a), paths(b));
+    // Each clone then holds a few events the other doesn't, before either daemon starts.
+    common::ledger::grow(a, &[&t.dev_a], 2);
+    common::ledger::grow(b, &[&t.dev_b], 3);
+    let held = paths(a).len();
+    let ha = start(
+        &t.dev_a,
+        a,
+        &["--listen", "127.0.0.1:0", "--remote", "", "--for", "120"],
+    );
+    let addr = listening(&t.dev_a, a);
+    let hb = start(
+        &t.dev_b,
+        b,
+        &["--peer", &addr, "--remote", "", "--for", "120"],
+    );
+    wait("the two to hold the same paths", || {
+        paths(a) == paths(b) && paths(a).len() == held + 3
+    });
+    // What comparing took, as each end counted it, once their statuses catch up.
+    let compared = |who: &Who, dir: &Path| -> (u64, u64) {
+        let s = status(who, dir);
+        let p = &s["peers"][0]["bytes"];
+        (
+            p["compare_sent"].as_u64().unwrap(),
+            p["compare_received"].as_u64().unwrap(),
+        )
+    };
+    std::thread::sleep(Duration::from_millis(2500));
+    let (sent, received) = compared(&t.dev_b, b);
+    let (a_sent, a_received) = compared(&t.dev_a, a);
+    assert_eq!((sent, received), (a_received, a_sent));
+    // One whole list of the paths: what each end sent before.
+    let list: u64 = paths(a).iter().map(|p| p.len() as u64 + 3).sum();
+    assert!(list > 350_000, "{list}");
+    eprintln!("comparing took {sent} + {received} bytes, against {list} for one list");
+    assert!(
+        sent + received < 40 * 1024,
+        "comparing took {sent} + {received} bytes, against {list} for one list"
+    );
+    let text = status_text(&t.dev_b, b);
+    assert!(
+        text.contains("peer dev/a") && text.contains("received"),
+        "{text}"
+    );
+    stop(&t.dev_b, b, hb);
+    stop(&t.dev_a, a, ha);
+}
+
+#[test]
+fn a_machine_that_meets_its_own_key_elsewhere_warns_once() {
+    let t = Team::new(|s| s);
+    let (a, c) = (&t.a, &t.c);
+    let ha = start(
+        &t.dev_a,
+        a,
+        &["--listen", "127.0.0.1:0", "--remote", "", "--for", "120"],
+    );
+    let addr = listening(&t.dev_a, a);
+    let hc = start(
+        &t.dev_a,
+        c,
+        &["--peer", &addr, "--remote", "", "--for", "120"],
+    );
+    wait("the two runs on one key to connect", || {
+        peers(&t.dev_a, a).len() == 1 && peers(&t.dev_a, c).len() == 1
+    });
+    for dir in [a, c] {
+        let text = status_text(&t.dev_a, dir);
+        assert!(
+            text.contains("warning: ") && text.contains("own key") && text.contains("gap 4"),
+            "{text}"
+        );
+        let warnings = status(&t.dev_a, dir)["warnings"].as_array().unwrap().len();
+        assert_eq!(warnings, 1);
+    }
+    let out = stop(&t.dev_a, c, hc);
+    let warned = out.matches("two machines signing with one key").count();
+    assert_eq!(warned, 1, "{out}");
     stop(&t.dev_a, a, ha);
 }

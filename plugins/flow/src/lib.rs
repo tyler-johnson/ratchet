@@ -13,7 +13,10 @@
     reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
 )]
 
+pub mod adopt;
 pub mod criteria;
+pub mod draft;
+pub mod roles;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -103,7 +106,11 @@ fn describe() -> Json {
             ),
             c(
                 "intent",
-                "intent ready <ISSUE> --agent <key> [--checks FILE]: refine an issue, freeze its checks, grant an agent the work; intent show|bind|check",
+                "intent ready <ISSUE> --agent <key> [--checks FILE | --draft D]: refine an issue, freeze its checks, grant an agent the work; intent draft|drafts|accept|show|bind|check",
+            ),
+            c(
+                "adopt",
+                "adopt <proposal> [--issue K]; adopt <proposal> --accept <draft> | --checks FILE: bring a person's proposal into the flow",
             ),
         ],
         hooks: vec!["after-land".into(), "status-changed".into()],
@@ -133,7 +140,9 @@ fn describe() -> Json {
                         "events": { "type": "integer", "minimum": 1, "maximum": 1000 },
                         "commons": { "type": "string", "maxLength": 64 },
                         "checks": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 66 }, "description": "the criterion events frozen with it" },
-                        "checks_digest": { "type": "string", "maxLength": 100, "description": "of the checks file as given" }
+                        "checks_digest": { "type": "string", "maxLength": 100, "description": "of the checks file as given" },
+                        "draft": { "type": "string", "maxLength": 66, "description": "the flow.draft its checks were frozen from" },
+                        "dropped": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 16 }, "description": "the draft's checks the member dropped or edited" }
                     }
                 }),
                 trust: Some("member".into()),
@@ -158,6 +167,30 @@ fn describe() -> Json {
                     .into(),
             },
             KindDef {
+                name: "flow.draft".into(),
+                schema: draft::draft_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "acceptance checks and a plan an agent drafted for an issue: not frozen"
+                    .into(),
+            },
+            KindDef {
+                name: "flow.review".into(),
+                schema: draft::review_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "a plan reviewer's answer to a draft: approved, revised, refused or failed"
+                    .into(),
+            },
+            KindDef {
+                name: "flow.adopt".into(),
+                schema: adopt::schema(),
+                trust: Some("member".into()),
+                requires: Some("refine".into()),
+                about: "a member's line of work brought into the flow, with checks frozen from its issue"
+                    .into(),
+            },
+            KindDef {
                 name: "flow.link".into(),
                 schema: json!({
                     "type": "object", "required": ["signal", "target"], "additionalProperties": false,
@@ -177,11 +210,20 @@ fn describe() -> Json {
             "criterion".into(),
             "problem".into(),
             "flow.link".into(),
+            "flow.draft".into(),
+            "flow.review".into(),
+            "flow.adopt".into(),
             "share".into(),
             "obligation".into(),
             "evidence".into(),
         ],
-        queries: Vec::new(),
+        queries: vec![
+            "checks".into(),
+            "criteria".into(),
+            "draft".into(),
+            "accept".into(),
+            "adoptions".into(),
+        ],
     })
 }
 
@@ -189,7 +231,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
     match p.op() {
         "describe" => Ok(describe()),
         "command" => {
-            let (pos, opts) = plugin::flags(&p.args(), &["all"]);
+            let (pos, opts) = plugin::flags(&p.args(), &["all", "again", "allow-removal"]);
             match (
                 p.field("command").unwrap_or(""),
                 pos.first().map(String::as_str),
@@ -202,11 +244,20 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("problem", Some("show")) => problem_show(p, pos.get(1)),
                 ("intent", Some("ready")) => ready(p, pos.get(1), &opts),
                 ("intent", Some("show")) => intent_show(p, pos.get(1)),
+                ("intent", Some("draft")) => draft::draft_cmd(p, pos.get(1), &opts),
+                ("intent", Some("drafts")) => draft::list(p, pos.get(1)),
+                ("intent", Some("accept")) => draft::accept(p, pos.get(1), &opts),
                 ("intent", Some("bind")) => intent_bind(p, pos.get(1)),
                 ("intent", Some("check")) => intent_check(p, pos.get(1)),
+                ("adopt", _) => adopt::adopt(p, pos.first(), &opts),
                 (c, s) => Err(Error::new(format!("no `{c} {}`", s.unwrap_or("")))),
             }
         }
+        "query" if p.field("method") == Some("checks") => query_checks(p),
+        "query" if p.field("method") == Some("draft") => draft::draft_query(p),
+        "query" if p.field("method") == Some("accept") => draft::accept_query(p),
+        "query" if p.field("method") == Some("criteria") => query_criteria(p),
+        "query" if p.field("method") == Some("adoptions") => adopt::adoptions(p),
         "hook" if p.field("hook") == Some("after-land") => after_land(p),
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "hook" => Ok(json!({})),
@@ -316,7 +367,11 @@ fn link(p: &mut Plugin, signal: Option<&String>, target: Option<&String>) -> Res
     )
 }
 
-fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>) -> Result<Json> {
+pub(crate) fn ready(
+    p: &mut Plugin,
+    issue: Option<&String>,
+    opts: &BTreeMap<String, String>,
+) -> Result<Json> {
     let issue = issue
         .ok_or_else(|| Error::new("intent ready <ISSUE> --agent <key>"))?
         .to_ascii_uppercase();
@@ -362,8 +417,17 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
                 .unwrap_or_default()
         )
     };
-    let checks = match opts.get("checks") {
-        Some(path) => {
+    // A draft's checks, as the member accepts them; else a checks file.
+    let freeze = match opts.get("draft") {
+        Some(d) => Some(draft::for_freeze(p, d, Some(&issue), opts)?),
+        None => None,
+    };
+    let checks = match (&freeze, opts.get("checks")) {
+        (Some(f), _) => Some((
+            criteria::parse(&f.text)?,
+            client::hmac::content_digest(f.text.as_bytes()),
+        )),
+        (None, Some(path)) => {
             let full = std::path::Path::new(path);
             let full = if full.is_relative() && !full.exists() {
                 std::path::Path::new(p.field("repo").unwrap_or(".")).join(full)
@@ -377,7 +441,7 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
                 client::hmac::content_digest(text.as_bytes()),
             ))
         }
-        None => None,
+        (None, None) => None,
     };
     let links = events(p, "flow.link", true)?;
     let signals: Vec<String> = links
@@ -400,6 +464,12 @@ fn ready(p: &mut Plugin, issue: Option<&String>, opts: &BTreeMap<String, String>
             "notes".into(),
             json!(client::hmac::content_digest(notes.as_bytes())),
         );
+    }
+    if let (Some(f), Some(o)) = (&freeze, intent.as_object_mut()) {
+        o.insert("draft".into(), json!(f.draft));
+        if !f.dropped.is_empty() {
+            o.insert("dropped".into(), json!(f.dropped));
+        }
     }
     let mut drafts = vec![
         json!({ "kind": "share", "key": agent, "caps": [format!("propose {commons} {names}")], "max_events": events_n }),
@@ -638,10 +708,7 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     }
     let mut drafts = Vec::new();
     for summary in targets(p, given)? {
-        let Some(share) = summary.get("share").and_then(Json::as_str) else {
-            continue;
-        };
-        let Some((_, checks)) = criteria::of_share(p, share)? else {
+        let Some((_, checks)) = criteria::of_summary(p, &summary)? else {
             continue;
         };
         let Some(revision) = summary
@@ -655,10 +722,7 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             ))?;
             continue;
         };
-        let runnable: Vec<&Json> = checks
-            .iter()
-            .filter(|c| c.pointer("/body/command").is_some())
-            .collect();
+        let runnable = runnable(p, &summary, &checks)?;
         if runnable.is_empty() {
             continue;
         }
@@ -667,9 +731,9 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             json!({ "method": "checkout", "params": { "revision": revision } }),
         )?;
         let dir = s(&out, "/dir").to_string();
-        for c in runnable {
+        for c in &runnable {
             let argv: Vec<String> = c
-                .pointer("/body/command")
+                .get("command")
                 .and_then(Json::as_array)
                 .map(|a| {
                     a.iter()
@@ -695,13 +759,12 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
             };
             p.say(format!(
                 "flow: {} {} on {}: {result}",
-                s(c, "/body/id"),
+                s(c, "/id"),
                 argv.join(" "),
                 s(&summary, "/short")
             ))?;
-            let ob = criteria::obligation_id(p, s(&summary, "/commons"), c)?;
             let mut d = json!({
-                "kind": "evidence", "obligation": ob, "proposal": s(&summary, "/id"),
+                "kind": "evidence", "obligation": s(c, "/obligation"), "proposal": s(&summary, "/id"),
                 "result": result, "revision": revision, "note": argv.join(" "),
             });
             if result == "unable"
@@ -723,6 +786,98 @@ fn intent_check(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     Ok(json!({ "checked": n }))
 }
 
+/// The frozen checks of an intent that name a command, live ones aside, each as `{ id, obligation, command }`: the
+/// check's id (`C1`), the id of the obligation it becomes on the proposal's commons, and its argv. What
+/// `intent check` runs, and what `ratchet-github` runs as one job per check on GitHub.
+fn runnable(p: &mut Plugin, summary: &Json, checks: &[Json]) -> Result<Vec<Json>> {
+    let mut out = Vec::new();
+    for c in checks {
+        let Some(command) = c.pointer("/body/command").filter(|v| v.is_array()) else {
+            continue;
+        };
+        // A live check needs a machine's resources, not a clean checkout: `ratchet live check` runs it.
+        if criteria::is_live(c) {
+            continue;
+        }
+        let command = command.clone();
+        let ob = criteria::obligation_id(p, s(summary, "/commons"), c)?;
+        out.push(json!({ "id": s(c, "/body/id"), "obligation": ob, "command": command }));
+    }
+    Ok(out)
+}
+
+/// The query `criteria`, for `{ "proposal": <id> }`: every frozen check of the intent it works under,
+/// each with its id, method, first words, command, the id of the obligation it becomes, and for a live
+/// check (`live:<tool>`) its tool and the command after the tool. What `ratchet live` reads.
+fn query_criteria(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "criteria": [] }));
+    }
+    let summary = p.ask("status", json!({ "proposal": given }))?;
+    if summary.is_null() {
+        return Ok(json!({ "criteria": [] }));
+    }
+    let Some((intent, checks)) = criteria::of_summary(p, &summary)? else {
+        return Ok(json!({ "criteria": [] }));
+    };
+    let mut out = Vec::new();
+    for c in &checks {
+        let ob = criteria::obligation_id(p, s(&summary, "/commons"), c)?;
+        let argv: Vec<String> = c
+            .pointer("/body/command")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut row = json!({
+            "id": s(c, "/body/id"), "method": s(c, "/body/method"), "about": s(c, "/body/about"),
+            "obligation": ob, "kinds": c.pointer("/body/obligation/kinds").cloned().unwrap_or(json!([])),
+            "command": argv,
+        });
+        if let Some((tool, rest)) = criteria::live_tool(&argv)
+            && let Some(o) = row.as_object_mut()
+        {
+            o.insert("tool".into(), json!(tool));
+            o.insert("run".into(), json!(rest));
+        }
+        out.push(row);
+    }
+    Ok(json!({ "intent": s(&intent, "/body/issue"), "criteria": out }))
+}
+
+/// The query `checks`, for `{ "proposal": <id> }`: the frozen checks of the intent it works under that
+/// name a command, as `runnable` gives them; none when it works under no intent.
+fn query_checks(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "checks": [] }));
+    }
+    let summary = p.ask("status", json!({ "proposal": given }))?;
+    if summary.is_null() {
+        return Ok(json!({ "checks": [] }));
+    }
+    let Some((intent, checks)) = criteria::of_summary(p, &summary)? else {
+        return Ok(json!({ "checks": [] }));
+    };
+    let list = runnable(p, &summary, &checks)?;
+    Ok(json!({ "intent": s(&intent, "/body/issue"), "checks": list }))
+}
+
 /// A proposal appeared or moved: bind it to its intent's checks if the signer may, quietly.
 fn status_changed(p: &mut Plugin) -> Result<Json> {
     let summary = p
@@ -731,9 +886,10 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
         .cloned()
         .unwrap_or(Json::Null);
     let landed = summary.get("landed").is_some_and(|l| !l.is_null());
-    if landed || summary.get("share").and_then(Json::as_str).is_none() {
+    if landed || summary.is_null() {
         return Ok(json!({}));
     }
+    // An agent's proposal under its intent's share, or a member's on a line they adopted.
     let bound = criteria::bind(p, &summary, true)?;
     Ok(json!({ "bound": bound }))
 }

@@ -1,0 +1,29 @@
+[package]
+name = "ratchet-agent-linear"
+description = "The ratchet-agent-linear plugin: an agent in a Linear workspace, handed an issue's work through Linear's API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_agent_linear"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-agent-linear"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+ratchet-http.workspace = true
+# Linear's client, and how this member's machine gets the API key, are ratchet-linear's.
+ratchet-linear = { path = "../linear" }
+ratchet-agent-command = { path = "../agent-command" }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

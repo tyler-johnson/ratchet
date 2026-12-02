@@ -1,0 +1,27 @@
+[package]
+name = "ratchet-ops"
+description = "The ratchet-ops plugin: a person's controls over this machine and the fleet, and the operations a person runs on a line of work"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_ops"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-ops"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+ratchet-work = { path = "../work" }
+ratchet-mux = { path = "../mux" }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

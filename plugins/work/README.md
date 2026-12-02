@@ -12,12 +12,33 @@ items it is set up for and allowed to:
 | `review` | Anyone whose voice isn't the work's author's |
 | `respond` | Only the author's voice: the agent working under its grant, or the member |
 | `evidence` | Anyone; in practice CI |
+| `intake` | Anyone: an issue the plugin `[work] intake_from` (`linear`) offers by its `intake` query, so two machines never start one issue ([ratchet-linear](../linear/README.md#intake-from-a-groomed-issue-to-a-draft-a-member-freezes)) |
+| `recheck`, `reply`, `mechanical` | Only the author's voice, as `respond`: from outside signals ([`ratchet-review`](../review/README.md)) |
 
 To take one it signs a `work.claim`, publishes it, and reads the claims back. Every machine reads the same claims and
 picks the same holder: a claim that saw another live claim of the item defers to it, and of claims that didn't see
 each other the lowest id holds. A claim lives until its own signer's `work.done` names it (`done`, `failed`,
-`released`) or its lease runs out by its claimed time, so a machine that went away frees its work. A finished item
-isn't taken again, and one that failed `[work] max_failures` times (2) waits for a person.
+`released`, `held`, `waiting`) or its lease runs out by its claimed time, so a machine that went away frees its work.
+A run longer than half its lease claims the item again, with a claim that saw the last, so a long session keeps it.
+A finished item isn't taken again, and one that failed `[work] max_failures` times (2) waits for a person.
+
+Two outcomes are neither done nor failed, and count toward no limit:
+
+| The command exits | The claim ends | Then |
+| --- | --- | --- |
+| `[work] waiting_exit` (75, `EX_TEMPFAIL`) | `waiting`: its agent answers later | No other machine takes the item; this one takes it again after `[work] wait_retry` seconds (300), with the last line the command printed on its standard output as `RATCHET_RESUME`, kept in the clone's own plugin state |
+| `[work] held_exit` (76) | `held`: on this machine for a person | Nobody takes it until this machine gives it back (`work release`, or `ratchet session release`), when a later `released` replaces it |
+
+Before claiming, a machine asks `[work] capacity` (the plugin `session` by default; `""` asks none) the query
+`capacity` with the item: one that answers `{ "free": false, "why": ... }` has no room or no agent for it, and the
+item is left for another machine or a person (`work next` says `waits: ...`).
+
+It asks `[work] admit` (the plugin `ops` by default; `""` asks none) the query `admit` with the items it may take
+([`ratchet-ops`](../ops/README.md)): a pause of this machine or the fleet takes nothing (`work: paused: ...`); an
+item skipped, taken by hand, or an author's round on a review-only line isn't taken; and a person's `ratchet now`
+of an item lets it past the `wait_retry` wait and forgets failures before it, so one that failed `max_failures`
+times is tried again. The query `held` answers, by these rules, the claims held for a person and the items that
+failed too often, for `ratchet holds`; `queued(p)` gives every queue item's key to a plugin that acts on items.
 
 | Command | Does |
 | --- | --- |
@@ -54,12 +75,21 @@ implement = ["my-session-runner", "implement", "{issue}"]
 ```
 
 Fields: `{action}`, `{item}`, `{target}`, `{proposal}`, `{short}`, `{revision}`, `{size}`, `{since}`, `{share}`,
-`{issue}`, `{respond}` and `{evidence}`. Each must be made of letters, digits and `-_.:/,`, or the item isn't run.
-The whole item is in `RATCHET_WORK_ITEM` as JSON, and the claim's id in `RATCHET_WORK_CLAIM`. The command runs with
-the plugin's environment, from which the core removes every key, and its output goes to stderr. The machine's name is
-`RATCHET_MACHINE`, `[work] machine` or the host's.
+`{issue}`, `{respond}`, `{evidence}`, `{signals}` (the outside items) and `{cause}` (why the round happens: `push` for
+a review, else the signals' causes, for `review done --cause`). Each must be made of letters, digits and `-_.:/,`, or the item isn't run.
+The whole item is in `RATCHET_WORK_ITEM` as JSON, and the claim's id in `RATCHET_WORK_CLAIM`. The command runs in
+the repository's root with the plugin's environment, from which the core removes every key, and `[work] env` (a table
+of variables), and nothing else: never the environment of whatever process the plugin runs in, a test runner's or a
+multiplexer server's. What it prints is said, line by line. The machine's name is `RATCHET_MACHINE`, `[work] machine`
+or the host's.
+
+The usual command is `ratchet session run` ([`plugins/session`](../session/README.md)), which drives the role's
+agents and exits 0, 76 (held) or 1.
 
 A claim counts only from a signer that may take its item, by the same rules, so an author can't claim its own review
 done; and one dated more than five minutes past the reader's clock doesn't count.
 
 Leases use each claim's own claimed time, which the kernel never reads: they coordinate effort and decide nothing.
+
+A plugin that takes work outside the queue claims it the same way through the library (`claim_item`, `standing`,
+`unfinished`, `end_claim`), as `ratchet linear intake` claims an issue by the key `intake <ISSUE>`.

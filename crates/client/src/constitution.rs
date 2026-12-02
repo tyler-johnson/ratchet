@@ -665,6 +665,11 @@ branch = "main"
 # Every obligation met, one approval from a member other than the author, and no member's veto.
 # An agent working under a member's grant is that member's voice, so the grantor is the author too.
 rule = "all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]"
+# A proposal lands onto a head that moved since it was made where no file it changes moved there, and
+# its decision is open on the tree that makes; `fast_forward_only = true` keeps to the block it was based
+# on. `check_after_land` runs an obligation's command on that tree once it lands, and records the outcome.
+# fast_forward_only = false
+# check_after_land = "tests"
 
 [charter]
 rule = "all[count(approve, dev/*, 2), none(veto, dev/*)]"
@@ -694,6 +699,7 @@ git = ""
 # flow = ""
 # review = ""
 # work = ""
+# mux = ""
 # feedback = ["python", "plugins/ratchet_feedback.py"]
 
 [git]
@@ -726,6 +732,11 @@ issue_prefixes = []   # issue key prefixes to find in branches and commits, as [
 # lease = 3600                                   # seconds a claim lives without an outcome
 # [work.run]                                     # the command for each, with {proposal}, {size}, {issue}, ...
 # review = ["my-session-runner", "review", "{proposal}", "--size", "{size}"]
+# or, in a tmux, Rex or Herdr session a person can attach to (ratchet-mux):
+# review = ["ratchet", "mux", "run", "--label", "review-{short}", "--", "my-agent", "review", "{proposal}"]
+# [mux]
+# backend = "tmux"             # or "rex", "herdr"; unset, the multiplexer ratchet runs inside, else tmux
+# keep_failed = true           # keep a failed run's session open for a person to look at
 
 [linear]
 # landed_state = "Done"        # move a linked issue here when its proposal lands

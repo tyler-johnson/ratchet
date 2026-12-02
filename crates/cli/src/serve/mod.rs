@@ -1,10 +1,13 @@
 //! `ratchet serve`: a daemon for one clone. It keeps the ledger moving between member machines with no
 //! server of its own, and runs this machine's share of the work.
 //!
-//! - **Peers.** It listens (on a tailnet address, or any given one) and dials the peers it is given or
-//!   finds on the tailnet. Each connection is encrypted and proves both ends hold a live member's key
-//!   ([`peer`]). New events are announced to every peer as soon as they are stored, and every so often each
-//!   pair compares a digest of what it holds and swaps what the other lacks.
+//! - **Peers.** It listens (on a tailnet address, or any given one, and on iroh when that is among its
+//!   transports) and dials the peers it is given or finds on the tailnet. Each connection is encrypted and
+//!   proves both ends hold a live member's key ([`peer`]), over a [`transport`]: TCP, or iroh's QUIC
+//!   dialed by node id ([`ticket`]). New events are announced to every peer as soon as they
+//!   are stored, and every so often each pair compares a fingerprint of what it holds; when the two differ,
+//!   set reconciliation ([`recon`]) finds what each lacks in about k·log(n) for k differences of n, and
+//!   each sends the other what it lacks.
 //! - **What a peer sends** is kept only at its own path: an event whose digest is its path's and which the
 //!   kernel admits on this machine's copy of the ledger (one that waits for events it refers to waits in the
 //!   kernel, a while); a detail whose digest, under one of the purposes details are kept for, is its path's. Nothing
@@ -20,31 +23,37 @@
 //!
 //! It is one thread that owns the store, a thread that accepts, and per connection a reader and a writer.
 //! A command run beside it, as `ratchet approve`, writes the store as always; the daemon sees the store move
-//! and announces it.
+//! and announces it. The ledger is loaded once, and advanced by what each move adds ([`Core::state_at`]).
 
+mod chores;
+#[cfg(feature = "iroh")]
+pub(crate) mod iroh_net;
+pub(crate) mod log;
 pub mod peer;
+mod recon;
 mod slots;
 pub(crate) mod tailscale;
+pub(crate) mod ticket;
+pub(crate) mod transport;
 
 use crate::Ctx;
 use crate::args::Args;
 use crate::core::Core;
-use client::keys::{self, Key};
+use client::keys;
 use client::state::State;
 use client::store::{self, GitRefs, Listing, Store};
 use client::{Error, Result, hex, publish};
 use kernel::{Body, Bounds, Digest, Ledger, Level, Offered};
 use peer::{Ev, ITEM_LIMIT, Local, Writer};
 use serde_json::{Value as Json, json};
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use transport::Transport as _;
 
 /// The team's port when none is given.
 pub(crate) const PORT: u16 = 7417;
@@ -77,9 +86,6 @@ const SETTLE: Duration = Duration::from_secs(2);
 const HOLD: Duration = Duration::from_secs(30);
 /// Connections from one member's key.
 const PER_KEY: usize = 4;
-/// Paths in one `list` message, and in all of a peer's list.
-const LIST_PART: usize = 20_000;
-const LIST_LIMIT: usize = 4_000_000;
 /// The least time between two merges of what peers sent.
 const MERGE_GAP: Duration = Duration::from_secs(1);
 /// How often refused connections are reported.
@@ -93,14 +99,8 @@ const TICK: Duration = Duration::from_millis(200);
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// A status older than this, from a daemon that holds the lock, is from one that is busy.
 const BUSY_MS: u64 = 10_000;
-/// The purposes details are kept for: an evidence's detail, a ruling's reason, an obligation's question.
-const DETAIL_PURPOSES: [&str; 3] = [
-    crate::core::DETAIL,
-    crate::commands::REASON,
-    client::constitution::QUESTION,
-];
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -108,7 +108,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// `ratchet serve [status|stop]`.
+/// `ratchet serve [status|stop|ticket|peers]`.
 pub(crate) fn run(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     match a.pos.first().map(String::as_str) {
         None => daemon(ctx, a),
@@ -120,8 +120,17 @@ pub(crate) fn run(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             a.take();
             stop(ctx, a)
         }
+        Some("ticket") => {
+            a.take();
+            ticket(ctx, a)
+        }
+        Some("peers") => {
+            a.take();
+            peers_cmd(ctx, a)
+        }
         Some(other) => Err(Error::new(format!(
-            "no `serve {other}`: `ratchet serve`, `serve status [--json]` or `serve stop`"
+            "no `serve {other}`: `ratchet serve`, `serve status [--json]`, `serve stop`, `serve ticket` \
+             or `serve peers [add|remove] ...`"
         ))),
     }
 }
@@ -148,6 +157,19 @@ struct Config {
     /// Seconds a claim waits for peers' claims to arrive before it is read back, with no remote.
     settle: u64,
     stop_after: Option<Duration>,
+    /// Whether TCP is among the transports.
+    tcp: bool,
+    /// The iroh endpoint's settings, when iroh is among them.
+    iroh: Option<ticket::Settings>,
+}
+
+/// `tcp,iroh`, `host:7417,other:7417`: a list split at commas.
+fn list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn strings(v: Option<&toml::Value>) -> Vec<String> {
@@ -204,13 +226,15 @@ impl Config {
             .and_then(|p| u16::try_from(p).ok())
             .unwrap_or(PORT);
         let mut peers = strings(get("peers"));
+        if peers.iter().any(|p| ticket::is_iroh(p)) {
+            return Err(Error::new(
+                "[serve] peers holds an iroh ticket, and ratchet.toml is committed: a ticket names a \
+                 machine's addresses. List iroh peers in this clone's own peers file instead, with \
+                 `ratchet serve peers add <ticket>`",
+            ));
+        }
         if let Some(e) = env("RATCHET_SERVE_PEERS") {
-            peers = e
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
+            peers = list(&e);
         }
         let given: Vec<String> = a.all("peer").iter().map(|s| s.to_string()).collect();
         if !given.is_empty() {
@@ -298,7 +322,58 @@ impl Config {
                     .map_err(|_| Error::new("--for takes seconds"))
             })
             .transpose()?;
+        let mut transports = strings(get("transports"));
+        if let Some(e) = env("RATCHET_SERVE_TRANSPORTS") {
+            transports = list(&e);
+        }
+        let given: Vec<String> = a.all("transport").iter().flat_map(|t| list(t)).collect();
+        if !given.is_empty() {
+            transports = given;
+        }
+        if transports.is_empty() {
+            transports = vec!["tcp".into()];
+        }
+        if let Some(t) = transports
+            .iter()
+            .find(|t| !["tcp", "iroh"].contains(&t.as_str()))
+        {
+            return Err(Error::new(format!(
+                "transport `{t}`: the daemon knows `tcp` and `iroh`"
+            )));
+        }
+        let tcp = transports.iter().any(|t| t == "tcp");
+        let iroh = if transports.iter().any(|t| t == "iroh") {
+            let mut s = ticket::Settings::read(
+                table
+                    .and_then(|t| t.get("iroh"))
+                    .and_then(toml::Value::as_table),
+            )
+            .map_err(Error::new)?;
+            if let Some(e) = env("RATCHET_SERVE_IROH_BIND") {
+                s.bind = list(&e);
+            }
+            let given: Vec<String> = a.all("iroh-bind").iter().flat_map(|t| list(t)).collect();
+            if !given.is_empty() {
+                s.bind = given;
+            }
+            if !cfg!(feature = "iroh") {
+                return Err(Error::new(
+                    "iroh is among [serve] transports, and this ratchet was built without it \
+                     (cargo's `iroh` feature)",
+                ));
+            }
+            Some(s)
+        } else {
+            None
+        };
+        if !tcp && (listen.is_some() || tailnet.is_some()) {
+            return Err(Error::new(
+                "listen and discover = \"tailscale\" are TCP's: add \"tcp\" to [serve] transports",
+            ));
+        }
         Ok(Config {
+            tcp,
+            iroh,
             listen,
             port,
             peers,
@@ -321,8 +396,66 @@ impl Config {
 
 // ---- the daemon
 
-fn serve_dir(core: &Core) -> Result<PathBuf> {
+pub(crate) fn serve_dir(core: &Core) -> Result<PathBuf> {
     Ok(core.store.local_dir()?.join("serve"))
+}
+
+/// This clone's own peers, beside `[serve] peers` and never committed: `<git dir>/ratchet/serve/peers`,
+/// one iroh ticket or TCP address to a line, `#` starting a comment.
+fn peers_file(dir: &Path) -> PathBuf {
+    dir.join("peers")
+}
+
+fn read_peers(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(peers_file(dir))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// The iroh endpoint's secret key, whose public half is this machine's node id: `iroh.key` in the
+/// serve directory, in hex, made at mode 0600 the first time and refused when others may read it. It
+/// is no member's key: it signs nothing of the ledger, and proves only an address.
+#[cfg(feature = "iroh")]
+fn iroh_secret(dir: &Path) -> Result<[u8; 32]> {
+    let path = dir.join("iroh.key");
+    let bad = || Error::new(format!("{} isn't an iroh key", path.display()));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path)?.permissions().mode();
+                if mode & 0o077 != 0 {
+                    return Err(Error::new(format!(
+                        "{} may be read by others (mode {:o}): `chmod 600` it, or remove it for a new node id",
+                        path.display(),
+                        mode & 0o777
+                    )));
+                }
+            }
+            hex::decode(text.trim())
+                .and_then(|b| b.try_into().ok())
+                .ok_or_else(bad)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut secret = [0u8; 32];
+            getrandom::fill(&mut secret).map_err(|e| Error::new(format!("no randomness: {e}")))?;
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            let mut f = o.open(&path)?;
+            std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(&secret)).as_bytes())?;
+            Ok(secret)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Every live member's key, as text, to the name it signs as: each seat's, and each share that may still
@@ -353,16 +486,6 @@ fn members_of(state: &State) -> BTreeMap<String, String> {
     out
 }
 
-/// A digest of the paths a store holds: two stores holding the same paths hold the same content.
-fn sum_of(listing: &Listing) -> String {
-    let mut h = Sha256::new();
-    for path in listing.keys() {
-        h.update(path.as_bytes());
-        h.update(b"\n");
-    }
-    hex::encode(&h.finalize())
-}
-
 /// Paths a peer may give: events and details. Never the genesis, which both already share.
 fn kind_ok(path: &str) -> bool {
     path.starts_with("events/") || path.starts_with("details/")
@@ -373,18 +496,21 @@ struct Conn {
     instance: String,
     /// The session's hash, which both ends hold alike.
     session: Vec<u8>,
-    /// A list arriving in parts.
-    partial: Option<BTreeSet<String>>,
     seat: String,
     addr: String,
     dialed: bool,
+    /// What carries it: `tcp` or `iroh`, and for iroh the other end's node id.
+    via: transport::Via,
     writer: Writer,
     since: u64,
     /// Paths sent on this connection after comparing lists, so a path goes once that way.
     sent: BTreeSet<String>,
     received: usize,
+    /// When this end last started comparing, as the dialer.
     last_list: Option<Instant>,
     quiet_until: Option<Instant>,
+    /// While this end's comparison goes on: whether it found anything to swap yet.
+    round: Option<bool>,
 }
 
 #[derive(Default)]
@@ -395,6 +521,8 @@ struct Dial {
     error: Option<String>,
     /// Given in config or flags, not found by discovery.
     fixed: bool,
+    /// From this clone's peers file, which may change while the daemon runs.
+    listed: bool,
     /// The run of a peer that answered here, so a connection to it from elsewhere covers this address.
     peer: Option<(String, String)>,
 }
@@ -536,18 +664,28 @@ struct Daemon {
     local: Arc<Local>,
     seat: String,
     listen: Option<String>,
+    /// The iroh endpoint, when iroh is among the transports.
+    #[cfg(feature = "iroh")]
+    iroh: Option<Arc<iroh_net::Iroh>>,
+    /// The peers file as last read: its length and when it changed.
+    peers_seen: Option<(u64, SystemTime)>,
     tx: SyncSender<Ev>,
     ids: Arc<AtomicU64>,
     conns: BTreeMap<u64, Conn>,
     dials: BTreeMap<String, Dial>,
     head: Option<String>,
     listing: Listing,
+    /// The paths peers may be given, to compare with theirs, and its fingerprint.
+    set: recon::Set,
     sum: String,
-    /// The ledger as of `head`, to try what peers send against.
+    /// The ledger as of `head`, with what the kernel keeps waiting, to try what peers send against.
     ledger: Option<Ledger>,
     pending: Pending,
     /// The details the stored events name by their bodies, so a detail is kept only once an event names it.
     named: BTreeSet<Digest>,
+    /// Event paths whose copy here the kernel doesn't admit: treated as missing, so a peer's copy that
+    /// proves itself replaces it.
+    broken: BTreeSet<String>,
     next_merge: Instant,
     /// Whether a drain is due though nothing new came: the ledger was rebuilt under what waits.
     drain_due: bool,
@@ -561,11 +699,17 @@ struct Daemon {
     remote_last: Option<u64>,
     remote_error: Option<String>,
     slots: slots::Slots,
+    /// The pause, and notification passes.
+    chores: chores::Chores,
     started: u64,
     next_compare: Instant,
     next_remote: Instant,
     next_discover: Instant,
     next_status: Instant,
+    /// What the daemon warned of, for its status.
+    warnings: Vec<String>,
+    /// The board it serves on loopback, with `[serve.board]`.
+    board: Option<crate::board::http::Server>,
     /// Held while the daemon runs.
     _lock: File,
 }
@@ -579,7 +723,7 @@ fn lock_file(dir: &Path) -> Result<File> {
 }
 
 /// Whether a daemon holds this clone's lock.
-fn running(dir: &Path) -> bool {
+pub(crate) fn running(dir: &Path) -> bool {
     let Ok(f) = lock_file(dir) else {
         return false;
     };
@@ -596,37 +740,96 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         "for",
         "discover",
         "tag",
+        "transport",
+        "iroh-bind",
     ])?;
     let mut core = Core::open(ctx, &a)?;
-    let cfg = Config::read(&core, &a)?;
+    let mut cfg = Config::read(&core, &a)?;
     let dir = serve_dir(&core)?;
     std::fs::create_dir_all(&dir)?;
     let lock = lock_file(&dir)?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            return Err(Error::new(
-                "a daemon already serves this clone; `ratchet serve stop` first",
-            ));
+    // `serve status` takes the lock for a moment to see whether a daemon holds it: tried a few times, so
+    // a status read as the daemon starts doesn't stop it.
+    let mut tries = 0;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(Error::new(
+                    "a daemon already serves this clone; `ratchet serve stop` first",
+                ));
+            }
+            Err(TryLockError::Error(e)) => return Err(e.into()),
         }
-        Err(TryLockError::Error(e)) => return Err(e.into()),
     }
     let _ = std::fs::remove_file(dir.join("stop"));
+    // Everything the daemon says goes to its log too, rotated by size.
+    let log_cfg = |name: &str, default: i64| {
+        core.toml
+            .raw
+            .get("serve")
+            .and_then(|t| t.get(name))
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(default)
+    };
+    let rotating = log::Rotating::open(
+        dir.join(log::FILE),
+        u64::try_from(log_cfg("log_max", 1_048_576)).unwrap_or(1_048_576),
+        usize::try_from(log_cfg("log_keep", 3)).unwrap_or(3),
+    );
+    let out = std::mem::replace(&mut core.ctx.out, Box::new(std::io::sink()));
+    core.ctx.out = Box::new(log::Tee::new(out, rotating));
     let state = core.load()?;
     // A machine whose grant is only on its peers so far still starts: they decide whether it is a member.
     let seat = core.me(&state).map_or_else(
         |_| "(no grant in this copy yet)".to_string(),
         |me| me.label(&state),
     );
-    let key: Key = core.user_key()?;
-    let local = Arc::new(Local::new(
+    let key = core.user_key()?;
+    let mut local = Local::new(
         hex::digest(&state.lid()),
         key,
         members_of(&state),
         cfg.compare_every * 3 + Duration::from_secs(10),
         core.root.clone(),
-    )?);
+    )?;
+    #[cfg(feature = "iroh")]
+    let iroh = match &cfg.iroh {
+        Some(s) => Some(Arc::new(iroh_net::Iroh::start(
+            s,
+            cfg.port,
+            iroh_secret(&dir)?,
+            local.turned_away.clone(),
+        )?)),
+        None => None,
+    };
+    #[cfg(feature = "iroh")]
+    let iroh_transport: Option<Arc<dyn transport::Transport>> =
+        iroh.clone().map(|i| -> Arc<dyn transport::Transport> { i });
+    #[cfg(not(feature = "iroh"))]
+    let iroh_transport: Option<Arc<dyn transport::Transport>> = None;
+    local.transport = Arc::new(transport::Mux {
+        tcp: cfg.tcp,
+        iroh: iroh_transport.clone(),
+    });
+    let local = Arc::new(local);
     let public = local.public.clone();
+    // This clone's own peers file, beside what config and flags give; this machine's own ticket, as a
+    // teammate's file copied whole would hold, isn't dialed.
+    #[cfg(feature = "iroh")]
+    let own = iroh.as_ref().map(|i| i.id());
+    #[cfg(not(feature = "iroh"))]
+    let own: Option<String> = None;
+    let not_own = |p: &String| {
+        own.as_ref()
+            .is_none_or(|id| ticket::Ticket::parse(p).map_or(true, |t| &t.node_hex() != id))
+    };
+    cfg.peers.retain(not_own);
+    let listed: Vec<String> = read_peers(&dir).into_iter().filter(not_own).collect();
     let lid = state.lid();
     drop(state);
     let (tx, rx) = mpsc::sync_channel(1024);
@@ -644,8 +847,17 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
     };
     let listen = match listen {
         None => None,
-        Some(addr) => Some(accept(&addr, &local, &tx, &ids, &stopping)?),
+        Some(addr) => Some(accept(
+            transport::Tcp.listen(&addr)?,
+            &local,
+            &tx,
+            &ids,
+            &stopping,
+        )?),
     };
+    if let Some(i) = &iroh_transport {
+        accept(i.listen("iroh")?, &local, &tx, &ids, &stopping)?;
+    }
     // Hooks that sign on what arrives publish where the daemon syncs.
     if core.push.is_none() {
         core.push.clone_from(&cfg.remote);
@@ -671,6 +883,14 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => std::env::current_exe()?,
     };
+    let chores = chores::Chores::new(
+        &core,
+        program.clone(),
+        args.clone(),
+        env.clone(),
+        dir.clone(),
+    );
+    let board = crate::board::serve(&core, &dir, &program, &args, &env)?;
     let slots = slots::Slots::new(
         cfg.work.clone(),
         cfg.work_every,
@@ -681,20 +901,29 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         dir.join("logs"),
     );
     let now = Instant::now();
+    let mut dials: BTreeMap<String, Dial> = BTreeMap::new();
+    for p in &listed {
+        dials.insert(
+            p.clone(),
+            Dial {
+                fixed: true,
+                listed: true,
+                ..Dial::default()
+            },
+        );
+    }
+    for p in &cfg.peers {
+        dials.insert(
+            p.clone(),
+            Dial {
+                fixed: true,
+                ..Dial::default()
+            },
+        );
+    }
+    let peers_seen = peers_stamp(&dir);
     let mut d = Daemon {
-        dials: cfg
-            .peers
-            .iter()
-            .map(|p| {
-                (
-                    p.clone(),
-                    Dial {
-                        fixed: true,
-                        ..Dial::default()
-                    },
-                )
-            })
-            .collect(),
+        dials,
         cfg,
         store: GitRefs::open(&core.root),
         dir,
@@ -702,15 +931,20 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         local,
         seat,
         listen,
+        #[cfg(feature = "iroh")]
+        iroh,
+        peers_seen,
         tx,
         ids,
         conns: BTreeMap::new(),
         head: None,
         listing: Listing::new(),
+        set: recon::Set::default(),
         sum: String::new(),
         ledger: None,
         pending: Pending::default(),
         named: BTreeSet::new(),
+        broken: BTreeSet::new(),
         next_merge: now,
         drain_due: false,
         details_due: false,
@@ -721,22 +955,26 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         remote_last: None,
         remote_error: None,
         slots,
+        chores,
         started: now_ms(),
         next_compare: now,
         next_remote: now,
         next_discover: now,
         next_status: now,
+        warnings: Vec::new(),
+        board,
         _lock: lock,
     };
     if let Some(t) = &tailnet {
         d.discovered(t);
     }
     core.say(format!(
-        "serve: as {} ({public}){}{}{}",
+        "serve: as {} ({public}){}{}{}{}",
         d.seat,
         d.listen
             .as_ref()
             .map_or_else(String::new, |l| format!(", listening on {l}")),
+        d.iroh_line(),
         d.cfg.remote.as_ref().map_or_else(
             || ", no git remote".to_string(),
             |r| format!(", syncing {r}")
@@ -755,50 +993,56 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
             )
         }
     ))?;
+    if let Some(b) = &d.board {
+        core.say(format!("serve: the board is at {}", b.url()))?;
+    }
     let out = d.serve(&mut core, &rx);
     stopping.store(true, Ordering::Relaxed);
+    if let Some(b) = d.board.take() {
+        b.stop();
+    }
     for c in d.conns.values() {
         c.writer.close();
     }
+    d.local.transport.shutdown();
     d.write_status(true);
     out
 }
 
-/// Listens, and runs each connection that arrives in a thread of its own, until the daemon stops.
+/// The peers file's length and when it last changed, to notice an edit.
+fn peers_stamp(dir: &Path) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(peers_file(dir)).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Runs each connection that arrives at a listener in a thread of its own, until the daemon stops.
 fn accept(
-    addr: &str,
+    mut l: Box<dyn transport::Listener>,
     local: &Arc<Local>,
     tx: &SyncSender<Ev>,
     ids: &Arc<AtomicU64>,
     stopping: &Arc<AtomicBool>,
 ) -> Result<String> {
-    let l =
-        TcpListener::bind(addr).map_err(|e| Error::new(format!("can't listen on {addr}: {e}")))?;
-    l.set_nonblocking(true)?;
-    let actual = l.local_addr()?.to_string();
+    let actual = l.addr();
     let (local, tx, ids, stopping) = (local.clone(), tx.clone(), ids.clone(), stopping.clone());
     std::thread::Builder::new()
         .name("ratchet-serve-accept".into())
         .spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
-                match l.accept() {
-                    Ok((s, from)) => {
-                        // Too many proving themselves, in all or from this address: dropped at once.
-                        let Some(slot) = local.slot_in(from.ip()) else {
-                            continue;
-                        };
-                        let _ = s.set_nonblocking(false);
-                        let id = ids.fetch_add(1, Ordering::Relaxed);
-                        let (local, tx) = (local.clone(), tx.clone());
-                        // A thread that can't start drops the connection.
-                        let _ = std::thread::Builder::new()
-                            .name("ratchet-peer".into())
-                            .spawn(move || {
-                                peer::run(s, from.to_string(), false, id, &local, &tx, slot)
-                            });
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
-                }
+                let Some(mut came) = l.accept() else {
+                    continue;
+                };
+                // Too many proving themselves, in all or from this address: dropped at once.
+                let Some(slot) = local.slot_in(&came.origin) else {
+                    came.stream.close();
+                    continue;
+                };
+                let id = ids.fetch_add(1, Ordering::Relaxed);
+                let (local, tx) = (local.clone(), tx.clone());
+                // A thread that can't start drops the connection.
+                let _ = std::thread::Builder::new()
+                    .name("ratchet-peer".into())
+                    .spawn(move || peer::run(came.stream, came.from, false, id, &local, &tx, slot));
             }
         })?;
     Ok(actual)
@@ -855,15 +1099,26 @@ impl Daemon {
                 session,
                 addr,
                 dialed,
+                via,
                 writer,
             } => {
-                self.up(core, conn, (key, instance, session), addr, dialed, writer);
+                self.up(
+                    core,
+                    conn,
+                    (key, instance, session),
+                    (addr, dialed, via),
+                    writer,
+                );
             }
             Ev::Down { conn, why } => {
                 if let Some(c) = self.conns.remove(&conn) {
                     Self::say(
                         core,
-                        format!("peer {} ({}) disconnected: {why}", c.seat, c.addr),
+                        format!(
+                            "peer {} ({}) disconnected: {why}",
+                            c.seat,
+                            ticket::shown(&c.addr)
+                        ),
                     );
                     if c.dialed {
                         self.dial_done(&c.addr, Some(why));
@@ -884,7 +1139,7 @@ impl Daemon {
                         .get(&addr)
                         .is_none_or(|d| d.error.as_deref() != Some(why.as_str()));
                     if first {
-                        Self::say(core, format!("can't reach {addr}: {why}"));
+                        Self::say(core, format!("can't reach {}: {why}", ticket::shown(&addr)));
                     }
                     self.dial_done(&addr, Some(why));
                 } else {
@@ -914,8 +1169,7 @@ impl Daemon {
         core: &mut Core,
         conn: u64,
         (key, instance, session): (String, String, Vec<u8>),
-        addr: String,
-        dialed: bool,
+        (addr, dialed, via): (String, bool, transport::Via),
         writer: Writer,
     ) {
         let seat = self
@@ -972,8 +1226,21 @@ impl Daemon {
         if dialed {
             self.dial_done(&addr, None);
         }
-        Self::say(core, format!("peer {seat} ({addr}) connected"));
-        let sum = json!({ "op": "sum", "sum": self.sum, "n": self.listing.len() });
+        let shown = ticket::shown(&addr);
+        Self::say(
+            core,
+            format!("peer {seat} ({shown}) connected over {}", via.transport),
+        );
+        if key == self.local.public && self.warnings.is_empty() {
+            let w = format!(
+                "{shown} serves with this machine's own key, as {seat}, from another machine or clone: two \
+                 machines signing with one key can fork its chain when no git remote orders them (gap 4 in \
+                 crates/cli/README.md). Give each machine a key of its own, as a share under the seat"
+            );
+            Self::say(core, format!("warning: {w}"));
+            self.warnings.push(w);
+        }
+        let sum = json!({ "op": "sum", "sum": self.sum, "n": self.set.len() });
         writer.send(sum);
         self.conns.insert(
             conn,
@@ -981,16 +1248,17 @@ impl Daemon {
                 key,
                 instance,
                 session,
-                partial: None,
                 seat,
                 addr,
                 dialed,
+                via,
                 writer,
                 since: now_ms(),
                 sent: BTreeSet::new(),
                 received: 0,
                 last_list: None,
                 quiet_until: None,
+                round: None,
             },
         );
     }
@@ -1031,7 +1299,8 @@ impl Daemon {
         let now = Instant::now();
         match msg.get("op").and_then(Json::as_str).unwrap_or("") {
             "sum" => {
-                let differs = msg.get("sum").and_then(Json::as_str) != Some(self.sum.as_str());
+                let differs = msg.get("sum").and_then(Json::as_str) != Some(self.sum.as_str())
+                    || msg.get("n").and_then(Json::as_u64) != Some(self.set.len() as u64);
                 let Some(c) = self.conns.get_mut(&conn) else {
                     return Ok(());
                 };
@@ -1039,49 +1308,40 @@ impl Daemon {
                     .last_list
                     .is_none_or(|t| now.saturating_duration_since(t) >= LIST_GAP)
                     && c.quiet_until.is_none_or(|t| now >= t);
-                if differs && due {
+                // The end that dialed starts comparing; the other answers.
+                if differs && due && c.dialed {
                     c.last_list = Some(now);
-                    let all: Vec<&String> = self.listing.keys().collect();
-                    let parts: Vec<&[&String]> = all.chunks(LIST_PART).collect();
-                    let last = parts.len().saturating_sub(1);
-                    for (n, part) in parts.iter().enumerate() {
-                        if !c
-                            .writer
-                            .send(json!({ "op": "list", "paths": part, "more": n < last }))
-                        {
+                    c.round = Some(false);
+                    for m in recon::encode(&recon::start(&self.set)) {
+                        if !c.writer.send(m) {
                             break;
                         }
                     }
-                    if parts.is_empty() {
-                        c.writer
-                            .send(json!({ "op": "list", "paths": [], "more": false }));
-                    }
                 }
             }
-            "list" => {
-                let Some(c) = self.conns.get_mut(&conn) else {
-                    return Ok(());
-                };
-                let mut theirs = c.partial.take().unwrap_or_default();
-                theirs.extend(paths("paths"));
-                if theirs.len() > LIST_LIMIT {
-                    return Err(Error::new("a list past its limit"));
-                }
-                if msg.get("more").and_then(Json::as_bool) == Some(true) {
-                    c.partial = Some(theirs);
-                    return Ok(());
-                }
-                let give: Vec<String> = self
-                    .listing
-                    .keys()
-                    .filter(|p| kind_ok(p) && !theirs.contains(*p))
-                    .cloned()
-                    .collect();
-                let lack = self.lacking(theirs.into_iter().collect());
-                let fresh = self.give(conn, &give, true);
+            "ranges" => {
+                let parts = recon::decode(msg)?;
+                let answer = recon::answer(&self.set, &parts);
+                let fresh = self.give(conn, &answer.give, true);
+                let lack = self.lacking(answer.lack);
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    // Nothing to swap, as when one end refuses what the other holds: compare less often.
-                    c.quiet_until = (fresh == 0 && lack.is_empty()).then(|| now + QUIET);
+                    for m in recon::encode(&answer.parts) {
+                        if !c.writer.send(m) {
+                            break;
+                        }
+                    }
+                    if let Some(found) = &mut c.round {
+                        // Nothing to swap, as when one end refuses what the other holds: compare less
+                        // often. Found something: as often as ever.
+                        *found |= fresh > 0 || !lack.is_empty();
+                        c.quiet_until = if *found {
+                            None
+                        } else if answer.parts.is_empty() {
+                            Some(now + QUIET)
+                        } else {
+                            c.quiet_until
+                        };
+                    }
                 }
                 self.want(conn, lack);
             }
@@ -1142,10 +1402,15 @@ impl Daemon {
         Ok(())
     }
 
+    /// Whether this machine holds a path, and a copy of it the kernel admits.
+    fn holds(&self, path: &str) -> bool {
+        self.listing.contains_key(path) && !self.broken.contains(path)
+    }
+
     fn lacking(&self, paths: Vec<String>) -> Vec<String> {
         paths
             .into_iter()
-            .filter(|p| kind_ok(p) && !self.listing.contains_key(p) && !self.has_signed(p))
+            .filter(|p| kind_ok(p) && !self.holds(p) && !self.has_signed(p))
             .take(WANT_LIMIT)
             .collect()
     }
@@ -1166,6 +1431,7 @@ impl Daemon {
         let (events, details): (Vec<&String>, Vec<&String>) = paths
             .iter()
             .filter(|p| kind_ok(p) && !(once && c.sent.contains(*p)))
+            .filter(|p| !self.broken.contains(*p))
             .partition(|p| p.starts_with("events/"));
         let items: Vec<(String, String)> = events
             .into_iter()
@@ -1224,7 +1490,7 @@ impl Daemon {
         let n = bytes.len();
         // Only what waits to be tried counts here, at most one merge's worth: what waits in the kernel has
         // the kernel's bounds, so it never keeps out bytes that would be admitted at once (P316).
-        if self.listing.contains_key(path)
+        if self.holds(path)
             || n > ITEM_LIMIT
             || self.pending.bytes + n > PENDING_LIMIT
             || self.pending.by_peer.get(from).copied().unwrap_or(0) + n > PER_PEER
@@ -1274,10 +1540,8 @@ impl Daemon {
             if self.pending.has_detail(path) {
                 return false;
             }
-            let ok = hex::parse_digest(name).is_some_and(|d| {
-                store::detail_path(&d) == path
-                    && DETAIL_PURPOSES.iter().any(|p| Digest::of(p, &bytes) == d)
-            });
+            let ok =
+                hex::parse_digest(name).is_some() && client::copies::detail_proves(path, &bytes);
             if ok {
                 self.pending
                     .put(conn, path.to_string(), item(bytes, false), false);
@@ -1291,6 +1555,8 @@ impl Daemon {
 impl Daemon {
     fn tick(&mut self, core: &mut Core) -> Result<()> {
         let now = Instant::now();
+        // Where the store is now, so what peers sent is tried on the ledger as the store now stands.
+        let mut changed = self.refresh(core)?;
         // A reply comes in many messages: merge a connection's batch once it has all come, so it is one batch,
         // whatever other peers send meanwhile (P315, P319): once nothing has been taken from it for `SETTLE`, or
         // its first item has waited `HOLD`. When the events waiting to be tried from every connection reach half
@@ -1323,7 +1589,7 @@ impl Daemon {
                 Self::say(core, format!("keeping what peers sent: {e}"));
             }
         }
-        let mut changed = self.refresh(core)?;
+        changed |= self.refresh(core)?;
         if now >= self.next_refusals {
             self.next_refusals = now + REFUSALS_EVERY;
             let away = self.local.turned_away.swap(0, Ordering::Relaxed);
@@ -1342,7 +1608,7 @@ impl Daemon {
         }
         if now >= self.next_compare {
             self.next_compare = now + self.cfg.compare_every;
-            let sum = json!({ "op": "sum", "sum": self.sum, "n": self.listing.len() });
+            let sum = json!({ "op": "sum", "sum": self.sum, "n": self.set.len() });
             for c in self.conns.values() {
                 c.writer.send(sum.clone());
             }
@@ -1363,6 +1629,7 @@ impl Daemon {
                 Err(e) => Self::say(core, format!("finding peers on the tailnet: {e}")),
             }
         }
+        self.reread_peers();
         self.dial_due();
         if let Some(remote) = self.cfg.remote.clone()
             && now >= self.next_remote
@@ -1372,7 +1639,10 @@ impl Daemon {
             changed |= self.refresh(core)?;
         }
         let mut lines = Vec::new();
-        self.slots.tick(changed, now_ms(), &mut |l| lines.push(l));
+        let start = self.chores.may_start(core, changed);
+        self.slots
+            .tick(changed, now_ms(), &mut |l| lines.push(l), start);
+        self.chores.tick(now_ms(), &mut |l| lines.push(l));
         for l in lines {
             Self::say(core, l);
         }
@@ -1391,9 +1661,21 @@ impl Daemon {
         if head == self.head {
             return Ok(false);
         }
-        let listing = match &head {
-            Some(h) => self.store.listing(h)?,
-            None => Listing::new(),
+        // Kept in the core and advanced by what the move added, as every load in this process is.
+        let state = match head.as_deref() {
+            Some(h) => match core.state_at(Some(h)) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    Self::say(core, format!("reading the ledger: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        let listing = match (&state, &head) {
+            (Some(s), _) => s.listing.clone(),
+            (None, Some(h)) => self.store.listing(h)?,
+            (None, None) => Listing::new(),
         };
         let new: Vec<String> = listing
             .keys()
@@ -1414,55 +1696,68 @@ impl Daemon {
         self.details_due |= !new_events.is_empty() && !self.pending.retained.is_empty();
         self.head = head;
         self.listing = listing;
-        self.sum = sum_of(&self.listing);
+        if let Some(s) = &state {
+            // A copy here the kernel doesn't admit counts as missing, so a peer's copy that proves
+            // itself replaces it.
+            self.broken = s
+                .unadmitted
+                .iter()
+                .filter(|(p, _)| p.starts_with("events/"))
+                .map(|(p, _)| p.clone())
+                .collect();
+        }
+        let set = recon::Set::new(
+            self.listing
+                .keys()
+                .filter(|p| kind_ok(p) && !self.broken.contains(*p)),
+            &self.set,
+        );
+        self.set = set;
+        self.sum = self.set.sum();
         if !new.is_empty() {
             let msg = json!({ "op": "new", "paths": new });
             for c in self.conns.values() {
                 c.writer.send(msg.clone());
             }
         }
-        match State::load(&self.store, self.head.as_deref()) {
-            Ok(mut s) => {
-                // What the kernel kept waiting moves to the ledger as it now is, in its order, the oldest
-                // still first; the next merge drains what the move made admissible.
-                s.ledger.set_bounds(WAITING);
-                if let Some(old) = self.ledger.as_mut() {
-                    if !s.ledger.take_waiting(old) {
-                        // The store lost an event this machine admitted (a keep that failed): what waits is offered
-                        // to the ledger as it now is, oldest first, within its bounds; what that admits is kept at
-                        // the next merge.
-                        for w in old.release(|_| false) {
-                            if let Offered::Admitted(_) =
-                                s.ledger.offer(&w.wire, &w.account, w.stamp)
-                            {
-                                let item = Item {
-                                    bytes: w.wire,
-                                    from: String::from_utf8_lossy(&w.account).into_owned(),
-                                    since: w.stamp,
-                                    signed: true,
-                                };
-                                let path = store::event_path(&w.id);
-                                self.pending.put(LOCAL, path, item, true);
-                            }
+        if let Some(s) = state {
+            // What the kernel kept waiting moves to a copy of the ledger as it now is, in its order, the oldest
+            // still first; the next merge drains what the move made admissible.
+            let mut ledger = s.ledger.clone();
+            ledger.set_bounds(WAITING);
+            if let Some(old) = self.ledger.as_mut() {
+                if !ledger.take_waiting(old) {
+                    // The store lost an event this machine admitted (a keep that failed): what waits is offered
+                    // to the ledger as it now is, oldest first, within its bounds; what that admits is kept at
+                    // the next merge.
+                    for w in old.release(|_| false) {
+                        if let Offered::Admitted(_) = ledger.offer(&w.wire, &w.account, w.stamp) {
+                            let item = Item {
+                                bytes: w.wire,
+                                from: String::from_utf8_lossy(&w.account).into_owned(),
+                                since: w.stamp,
+                                signed: true,
+                            };
+                            let path = store::event_path(&w.id);
+                            self.pending.put(LOCAL, path, item, true);
                         }
                     }
-                    self.drain_due = true;
                 }
-                self.held_by_seat = self.held_counts(&s);
-                let members = members_of(&s);
-                for c in self.conns.values() {
-                    if !members.contains_key(&c.key) {
-                        c.writer.close();
-                    }
-                }
-                *self
-                    .local
-                    .members
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner) = members;
-                self.ledger = Some(s.ledger);
+                self.drain_due = true;
             }
-            Err(e) => Self::say(core, format!("reading the ledger: {e}")),
+            self.ledger = Some(ledger);
+            self.held_by_seat = self.held_counts(&s);
+            let members = members_of(&s);
+            for c in self.conns.values() {
+                if !members.contains_key(&c.key) {
+                    c.writer.close();
+                }
+            }
+            *self
+                .local
+                .members
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = members;
         }
         Ok(true)
     }
@@ -1613,8 +1908,9 @@ impl Daemon {
         }
         for (id, account) in admitted {
             let path = store::event_path(&id);
+            // A path not held here, or held by a copy the kernel didn't admit, which this one replaces.
             if let Some(wire) = ledger.wire(&id)
-                && !self.listing.contains_key(&path)
+                && (!self.listing.contains_key(&path) || self.broken.contains(&path))
                 && done.insert(path.clone())
             {
                 accounts.insert(path.clone(), account);
@@ -1694,10 +1990,13 @@ impl Daemon {
                 return Err(Error::new("this clone has no ledger"));
             };
             let before = core.snapshot_at(Some(&h));
-            let mut listing = self.store.listing(&h)?;
+            let mut listing = core.state_at(Some(&h))?.listing.clone();
             let mut n = 0usize;
             for (p, o) in &ids {
-                if !listing.contains_key(p) {
+                // A new path, or a copy that replaces one the kernel didn't admit here.
+                if !listing.contains_key(p)
+                    || (self.broken.contains(p) && listing.get(p) != Some(o))
+                {
                     listing.insert(p.clone(), o.clone());
                     n += 1;
                 }
@@ -1732,6 +2031,70 @@ impl Daemon {
         for addr in found {
             self.dials.entry(addr).or_default();
         }
+    }
+
+    /// This machine's iroh node id, when it has one.
+    #[cfg(feature = "iroh")]
+    fn own_node(&self) -> Option<String> {
+        self.iroh.as_ref().map(|i| i.id())
+    }
+
+    #[cfg(not(feature = "iroh"))]
+    fn own_node(&self) -> Option<String> {
+        None
+    }
+
+    /// Reads the peers file again when it changed: what it no longer lists isn't dialed again (a
+    /// connection up stays up), and what it lists now is dialed.
+    fn reread_peers(&mut self) {
+        let stamp = peers_stamp(&self.dir);
+        if stamp == self.peers_seen {
+            return;
+        }
+        self.peers_seen = stamp;
+        let own = self.own_node();
+        let now: BTreeSet<String> = read_peers(&self.dir)
+            .into_iter()
+            .filter(|p| {
+                own.as_ref()
+                    .is_none_or(|id| ticket::Ticket::parse(p).map_or(true, |t| &t.node_hex() != id))
+            })
+            .collect();
+        self.dials.retain(|addr, d| !d.listed || now.contains(addr));
+        for addr in now {
+            self.dials.entry(addr).or_insert_with(|| Dial {
+                fixed: true,
+                listed: true,
+                ..Dial::default()
+            });
+        }
+    }
+
+    /// The iroh endpoint as the daemon's first line says it.
+    fn iroh_line(&self) -> String {
+        #[cfg(feature = "iroh")]
+        if let Some(i) = &self.iroh {
+            return format!(
+                ", iroh node {} (relay {}, discovery {})",
+                i.id(),
+                i.settings().relay_text(),
+                if i.settings().discovery { "n0" } else { "none" }
+            );
+        }
+        String::new()
+    }
+
+    /// The iroh endpoint, for the status: its node id, its ticket now, and what it may contact.
+    fn iroh_status(&self) -> Json {
+        #[cfg(feature = "iroh")]
+        if let Some(i) = &self.iroh {
+            let s = i.settings();
+            return json!({
+                "id": i.id(), "ticket": i.ticket().text(), "relay": s.relay_text(),
+                "discovery": if s.discovery { "n0" } else { "none" }, "portmap": s.portmap,
+            });
+        }
+        Json::Null
     }
 
     fn dial_due(&mut self) {
@@ -1802,7 +2165,9 @@ impl Daemon {
             .map(|c| {
                 json!({
                     "seat": c.seat, "key": c.key, "instance": c.instance, "addr": c.addr, "dialed": c.dialed,
+                    "transport": c.via.transport, "node": c.via.node,
                     "since": c.since, "received": c.received, "sent": c.sent.len(),
+                    "bytes": c.writer.stats.json(),
                 })
             })
             .collect();
@@ -1829,6 +2194,10 @@ impl Daemon {
             "key": self.local.public,
             "instance": self.local.instance,
             "listen": self.listen,
+            "transports": {
+                "tcp": self.cfg.tcp, "iroh": self.cfg.iroh.is_some(),
+            },
+            "iroh": self.iroh_status(),
             "ledger": {
                 "id": self.local.ledger, "head": self.head, "items": self.listing.len(),
                 "pending": self.pending.len(),
@@ -1840,6 +2209,10 @@ impl Daemon {
             "dialing": dialing,
             "remote": { "name": self.cfg.remote, "last": self.remote_last, "error": self.remote_error },
             "work": self.slots.json(),
+            "chores": self.chores.json(),
+            "log": self.dir.join(log::FILE).display().to_string(),
+            "board": self.board.as_ref().map(|b| json!({ "url": b.url() })),
+            "warnings": self.warnings,
         });
         let tmp = self.dir.join("status.json.tmp");
         let text = serde_json::to_string_pretty(&status).unwrap_or_default();
@@ -1851,9 +2224,29 @@ impl Daemon {
 
 // ---- status and stop
 
-fn read_status(dir: &Path) -> Option<Json> {
+pub(crate) fn read_status(dir: &Path) -> Option<Json> {
     let text = std::fs::read_to_string(dir.join("status.json")).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The daemon's status as `serve status --json` gives it, and its directory, for `status --machine`.
+pub(crate) fn daemon_json(core: &Core) -> Result<(Json, PathBuf)> {
+    let dir = serve_dir(core)?;
+    let Some(mut s) = read_status(&dir).filter(|_| dir.exists()) else {
+        return Ok((json!({ "running": false }), dir));
+    };
+    if let Some(o) = s.as_object_mut() {
+        o.insert("running".into(), json!(running(&dir)));
+    }
+    Ok((s, dir))
+}
+
+fn size(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{} KiB", n / 1024),
+        _ => format!("{} MiB", n / 1_048_576),
+    }
 }
 
 fn ago(ms: u64) -> String {
@@ -1866,6 +2259,9 @@ fn ago(ms: u64) -> String {
 }
 
 fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
+    if a.has("machine") {
+        return crate::machine::status(ctx, &a);
+    }
     a.only(&["json"])?;
     let mut core = Core::open(ctx, &a)?;
     let dir = serve_dir(&core)?;
@@ -1911,6 +2307,16 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             ago(num(&s, "/updated"))
         )
     }];
+    if let Some(url) = s.pointer("/board/url").and_then(Json::as_str) {
+        lines.push(format!("board: {url} (`ratchet board` opens it)"));
+    }
+    if let Some(id) = s.pointer("/iroh/id").and_then(Json::as_str) {
+        lines.push(format!(
+            "iroh: node {id}, relay {}, discovery {}; `ratchet serve ticket` prints its ticket",
+            text(&s, "/iroh/relay"),
+            text(&s, "/iroh/discovery"),
+        ));
+    }
     lines.push(format!(
         "ledger: {} item(s){}{}",
         num(&s, "/ledger/items"),
@@ -1923,24 +2329,48 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             n => format!(", {n} waiting for events they refer to"),
         }
     ));
+    if s.pointer("/chores/paused/paused").and_then(Json::as_bool) == Some(true) {
+        lines.push(format!(
+            "paused: {}; it starts no work run",
+            text(&s, "/chores/paused/why")
+        ));
+    }
+    for w in s
+        .get("warnings")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        lines.push(format!("warning: {}", w.as_str().unwrap_or("")));
+    }
     for p in s
         .get("peers")
         .and_then(Json::as_array)
         .cloned()
         .unwrap_or_default()
     {
+        let transport = match text(&p, "/transport").as_str() {
+            "" => "tcp".to_string(),
+            t => t.to_string(),
+        };
         lines.push(format!(
-            "peer {} at {} ({}), connected {}, {} item(s) received, {} sent",
+            "peer {} at {} ({}, over {transport}{}), connected {}, {} item(s) received, {} sent; {} sent, {} received",
             text(&p, "/seat"),
-            text(&p, "/addr"),
+            ticket::shown(&text(&p, "/addr")),
             if p.get("dialed").and_then(Json::as_bool) == Some(true) {
                 "dialed"
             } else {
                 "accepted"
             },
+            match p.get("node").and_then(Json::as_str) {
+                Some(n) => format!(", node {n}"),
+                None => String::new(),
+            },
             ago(num(&p, "/since")),
             num(&p, "/received"),
             num(&p, "/sent"),
+            size(num(&p, "/bytes/sent")),
+            size(num(&p, "/bytes/received")),
         ));
     }
     for d in s
@@ -1950,14 +2380,11 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
         .unwrap_or_default()
     {
         let err = text(&d, "/error");
+        let addr = ticket::shown(&text(&d, "/addr"));
         lines.push(if err.is_empty() {
-            format!("dialing {}", text(&d, "/addr"))
+            format!("dialing {addr}")
         } else {
-            format!(
-                "can't reach {}: {err} ({} tries)",
-                text(&d, "/addr"),
-                num(&d, "/fails")
-            )
+            format!("can't reach {addr}: {err} ({} tries)", num(&d, "/fails"))
         });
     }
     match s.pointer("/remote/name").and_then(Json::as_str) {
@@ -2001,6 +2428,11 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             ));
         }
     }
+    if let Some(log) = s.get("log").and_then(Json::as_str) {
+        lines.push(format!(
+            "log: {log}; `ratchet status --machine` shows its tail"
+        ));
+    }
     core.say(lines.join("\n"))
 }
 
@@ -2022,4 +2454,154 @@ fn stop(ctx: &mut Ctx, a: Args) -> Result<()> {
     Err(Error::new(
         "asked the daemon to stop; it hasn't yet (it may be running hooks or a sync)",
     ))
+}
+
+// ---- tickets and this clone's peers
+
+/// `serve ticket`: this machine's iroh ticket as the running daemon has it now, to paste where the
+/// team will see it; `--json` adds what it holds.
+fn ticket(ctx: &mut Ctx, a: Args) -> Result<()> {
+    a.only(&["json"])?;
+    let mut core = Core::open(ctx, &a)?;
+    let dir = serve_dir(&core)?;
+    let found = read_status(&dir)
+        .filter(|_| dir.exists() && running(&dir))
+        .and_then(|s| {
+            s.pointer("/iroh/ticket")
+                .and_then(Json::as_str)
+                .map(str::to_string)
+        });
+    let Some(text) = found else {
+        return Err(Error::new(
+            "no daemon here serves iroh: add \"iroh\" to [serve] transports and run `ratchet serve`, \
+             then `ratchet serve ticket`",
+        ));
+    };
+    if a.has("json") {
+        let t = ticket::Ticket::parse(&text).map_err(Error::new)?;
+        return core.say(
+            json!({
+                "ticket": text, "node": t.node_hex(),
+                "addrs": t.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "relay": t.relay,
+            })
+            .to_string(),
+        );
+    }
+    core.say(text)
+}
+
+/// One peers-file line's peer: an iroh ticket's node id, or a TCP address as written.
+fn peer_key(entry: &str) -> String {
+    match ticket::Ticket::parse(entry) {
+        Ok(t) => t.node_hex(),
+        Err(_) => entry.to_string(),
+    }
+}
+
+fn describe(entry: &str) -> String {
+    match ticket::Ticket::parse(entry) {
+        Ok(t) => format!("iroh {}", t.describe()),
+        Err(_) => format!("tcp {entry}"),
+    }
+}
+
+/// `serve peers`: this clone's own peers file. `add <ticket|host:port>...` lists peers, a ticket in
+/// place of one for the same node id; `remove <ticket|node id|host:port>...` takes them off. A daemon
+/// running reads the file again when it changes.
+fn peers_cmd(ctx: &mut Ctx, mut a: Args) -> Result<()> {
+    a.only(&[])?;
+    let verb = a.take();
+    let mut core = Core::open(ctx, &a)?;
+    let dir = serve_dir(&core)?;
+    let path = peers_file(&dir);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let entry_of = |l: &str| l.split('#').next().unwrap_or("").trim().to_string();
+    match verb.as_deref() {
+        None => {
+            let listed = read_peers(&dir);
+            if listed.is_empty() {
+                return core.say(format!(
+                    "serve: no peers listed in {} (`ratchet serve peers add <ticket>`)",
+                    path.display()
+                ));
+            }
+            let lines: Vec<String> = listed.iter().map(|e| describe(e)).collect();
+            core.say(lines.join("\n"))
+        }
+        Some("add") => {
+            if a.pos.is_empty() {
+                return Err(Error::new(
+                    "`serve peers add <ticket|host:port>...`: a teammate's `ratchet serve ticket`",
+                ));
+            }
+            for e in &a.pos {
+                if !ticket::is_iroh(e) && !e.contains(':') {
+                    return Err(Error::new(format!(
+                        "`{e}` is neither an iroh ticket nor a host:port"
+                    )));
+                }
+                if ticket::is_iroh(e) {
+                    ticket::Ticket::parse(e).map_err(Error::new)?;
+                }
+            }
+            let adding: BTreeSet<String> = a.pos.iter().map(|e| peer_key(e)).collect();
+            let mut out: Vec<String> = text
+                .lines()
+                .filter(|l| {
+                    let e = entry_of(l);
+                    e.is_empty() || !adding.contains(&peer_key(&e))
+                })
+                .map(str::to_string)
+                .collect();
+            let mut said = Vec::new();
+            for e in &a.pos {
+                out.push(e.trim().to_string());
+                said.push(format!("serve: listed {}", describe(e)));
+            }
+            std::fs::create_dir_all(&dir)?;
+            write_peers(&path, &out)?;
+            core.say(said.join("\n"))
+        }
+        Some("remove") => {
+            let removing: BTreeSet<String> = a
+                .pos
+                .iter()
+                .map(|e| {
+                    if e.len() == 64 {
+                        e.clone()
+                    } else {
+                        peer_key(e)
+                    }
+                })
+                .collect();
+            let before = read_peers(&dir).len();
+            let out: Vec<String> = text
+                .lines()
+                .filter(|l| {
+                    let e = entry_of(l);
+                    e.is_empty() || !removing.contains(&peer_key(&e))
+                })
+                .map(str::to_string)
+                .collect();
+            write_peers(&path, &out)?;
+            let after = read_peers(&dir).len();
+            core.say(format!(
+                "serve: removed {} peer(s)",
+                before.saturating_sub(after)
+            ))
+        }
+        Some(other) => Err(Error::new(format!(
+            "no `serve peers {other}`: `serve peers`, `serve peers add <ticket>...` or `serve peers remove <ticket|node id>...`"
+        ))),
+    }
+}
+
+fn write_peers(path: &Path, lines: &[String]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut text = lines.join("\n");
+    text.push('\n');
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }

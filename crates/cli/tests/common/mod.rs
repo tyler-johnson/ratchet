@@ -12,6 +12,8 @@
     reason = "test scaffolding"
 )]
 
+pub mod ledger;
+
 use client::host::{InProcess, Launcher, Serve};
 use ratchet_http::{Fake, Http, Log, Request, Response};
 use serde_json::json;
@@ -67,11 +69,15 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 pub fn plugins(github: Arc<dyn Http>, linear: Arc<dyn Http>) -> InProcess {
     let gh: Serve = Arc::new(move |io, env| ratchet_github::serve_with(io, env, &*github));
     let li: Serve = Arc::new(move |io, env| ratchet_linear::serve_with(io, env, &*linear));
+    let live: Serve = Arc::new(move |io, env| ratchet_live::serve_with(io, env, refusing()));
     InProcess::new()
         .serve("git", Arc::new(ratchet_git::serve))
         .serve("flow", Arc::new(ratchet_flow::serve))
         .serve("review", Arc::new(ratchet_review::serve))
         .serve("work", Arc::new(ratchet_work::serve))
+        .serve("ops", Arc::new(ratchet_ops::serve))
+        .serve("gate", Arc::new(ratchet_gate::serve))
+        .serve("live", live)
         .serve("github", gh)
         .serve("linear", li)
 }
@@ -120,6 +126,8 @@ impl Who {
             "RATCHET_CONFIG_DIR".to_string(),
             config.to_string_lossy().into_owned(),
         );
+        // Every state a command advances is compared with a load of the same version.
+        env.insert("RATCHET_CHECK_STATE".to_string(), "1".to_string());
         Who { config, env }
     }
 

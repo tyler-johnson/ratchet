@@ -71,17 +71,41 @@ pub fn sync(store: &dyn Store, remote: &str) -> Result<Option<String>> {
 
 /// Signs what `make` drafts on the store's current state and writes it, pushing it if asked. `make`
 /// may run more than once, each time on a newer state; it returns content to keep by digest.
-pub fn publish<F>(store: &dyn Store, me: &Me, to: &Target, mut make: F) -> Result<Vec<Digest>>
+pub fn publish<F>(store: &dyn Store, me: &Me, to: &Target, make: F) -> Result<Vec<Digest>>
 where
     F: FnMut(&State, &mut Signer) -> Result<Vec<(Digest, Vec<u8>)>>,
+{
+    publish_on(
+        store,
+        me,
+        to,
+        || State::load(store, None).map(Box::new),
+        make,
+    )
+}
+
+/// [`publish`], with the state of the store's local version from `load`, as a caller that keeps it
+/// loaded gives it.
+pub fn publish_on<F, L, S>(
+    store: &dyn Store,
+    me: &Me,
+    to: &Target,
+    mut load: L,
+    mut make: F,
+) -> Result<Vec<Digest>>
+where
+    F: FnMut(&State, &mut Signer) -> Result<Vec<(Digest, Vec<u8>)>>,
+    L: FnMut() -> Result<S>,
+    S: std::ops::Deref<Target = State>,
 {
     for _ in 0..TRIES {
         if let Some(remote) = &to.remote {
             pull(store, remote)?;
         }
-        let state = State::load(store, None)?;
-        let mut signer = Signer::new(&state, me)?;
-        let details = make(&state, &mut signer)?;
+        let loaded = load()?;
+        let state: &State = &loaded;
+        let mut signer = Signer::new(state, me)?;
+        let details = make(state, &mut signer)?;
         if signer.made.is_empty() {
             return Ok(Vec::new());
         }
