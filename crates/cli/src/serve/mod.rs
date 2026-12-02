@@ -68,8 +68,13 @@ const WAITING: Bounds = Bounds {
     events: HELD_LIMIT,
     bytes: PENDING_LIMIT,
 };
-/// Charter blocks held for a version this kernel lacks that the daemon keeps in the store (P306).
-const HELD_BLOCKS: usize = 1_024;
+/// Charter blocks held for a version this kernel lacks that the daemon keeps in the store for one maker's seat,
+/// counted from the store at each reload (P306, P318).
+const HELD_PER_SEAT: usize = 16;
+/// How long the items of one reply may keep coming before they are merged: a merge waits until no items have come
+/// for `SETTLE`, or the oldest waiting to be tried has waited `HOLD`, so a reply is offered as one batch (P315).
+const SETTLE: Duration = Duration::from_secs(2);
+const HOLD: Duration = Duration::from_secs(30);
 /// Connections from one member's key.
 const PER_KEY: usize = 4;
 /// Paths in one `list` message, and in all of a peer's list.
@@ -478,8 +483,10 @@ struct Daemon {
     next_merge: Instant,
     /// Whether a drain is due though nothing new came: the ledger was rebuilt under what waits.
     drain_due: bool,
-    /// Charter blocks held for a version kept in the store since the daemon started.
-    held_blocks: usize,
+    /// Charter blocks held for a version in the store, by their maker's seat, counted at the last reload.
+    held_by_seat: BTreeMap<Digest, usize>,
+    /// When items last came from a peer.
+    last_items: Option<Instant>,
     refused: u64,
     refused_last: Option<String>,
     next_refusals: Instant,
@@ -638,7 +645,8 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         named: BTreeSet::new(),
         next_merge: now,
         drain_due: false,
-        held_blocks: 0,
+        held_by_seat: BTreeMap::new(),
+        last_items: None,
         refused: 0,
         refused_last: None,
         next_refusals: now + REFUSALS_EVERY,
@@ -1048,6 +1056,7 @@ impl Daemon {
                         kept += 1;
                     }
                 }
+                self.last_items = Some(now);
                 if let Some(c) = self.conns.get_mut(&conn) {
                     c.received += kept;
                 }
@@ -1117,11 +1126,14 @@ impl Daemon {
         }
     }
 
-    /// Whether these very bytes wait already, to be tried or in the kernel. How many copies of one event may
-    /// wait is the kernel's `copies` bound, applied when they are offered.
+    /// Whether these very bytes wait already, to be tried or in the kernel, or `COPIES` copies of the path wait
+    /// to be tried: at most that many go into one batch, so a batch costs about its bytes (P315). How many
+    /// copies of one event wait in the kernel is its `copies` bound, applied when they are offered.
     fn has_event(&self, path: &str, bytes: &[u8]) -> bool {
-        let mut tried = self.pending.events.get(path).into_iter().flatten();
-        tried.any(|i| i.bytes == bytes) || self.waiting_at(path).iter().any(|w| w.wire == bytes)
+        let tried = self.pending.events.get(path).map_or(&[][..], Vec::as_slice);
+        tried.len() >= COPIES
+            || tried.iter().any(|i| i.bytes == bytes)
+            || self.waiting_at(path).iter().any(|w| w.wire == bytes)
     }
 
     /// Takes an item a peer sent, to keep once the kernel admits it: only at its own path, not held
@@ -1205,7 +1217,23 @@ impl Daemon {
     fn tick(&mut self, core: &mut Core) -> Result<()> {
         let now = Instant::now();
         let waiting = !self.pending.events.is_empty() || !self.pending.details.is_empty();
-        if (waiting || self.drain_due) && now >= self.next_merge {
+        // A reply comes in many messages: merge once it has all come, so it is one batch (P315).
+        let oldest = self
+            .pending
+            .events
+            .values()
+            .flatten()
+            .map(|i| i.since)
+            .min();
+        let held_long = oldest.is_some_and(|t| {
+            now_ms().saturating_sub(t) >= u64::try_from(HOLD.as_millis()).unwrap_or(u64::MAX)
+        });
+        let settled = self
+            .last_items
+            .is_none_or(|t| now.saturating_duration_since(t) >= SETTLE)
+            || held_long
+            || self.pending.bytes >= PENDING_LIMIT / 2;
+        if (waiting || self.drain_due) && settled && now >= self.next_merge {
             self.next_merge = now + MERGE_GAP;
             if let Err(e) = self.merge(core) {
                 Self::say(core, format!("keeping what peers sent: {e}"));
@@ -1311,22 +1339,28 @@ impl Daemon {
                 s.ledger.set_bounds(WAITING);
                 if let Some(old) = self.ledger.as_mut() {
                     if !s.ledger.take_waiting(old) {
-                        // The store lost an event this machine admitted (a keep that failed): what waits is
-                        // offered again at the next merge, oldest first.
+                        // The store lost an event this machine admitted (a keep that failed): what waits is offered
+                        // to the ledger as it now is, oldest first, within its bounds; what that admits is kept at
+                        // the next merge.
                         for w in old.release(|_| false) {
-                            let item = Item {
-                                bytes: w.wire,
-                                from: String::from_utf8_lossy(&w.account).into_owned(),
-                                since: w.stamp,
-                                signed: w.signed,
-                            };
-                            let path = store::event_path(&w.id);
-                            self.pending.events.entry(path).or_default().push(item);
+                            if let Offered::Admitted(_) =
+                                s.ledger.offer(&w.wire, &w.account, w.stamp)
+                            {
+                                let item = Item {
+                                    bytes: w.wire,
+                                    from: String::from_utf8_lossy(&w.account).into_owned(),
+                                    since: w.stamp,
+                                    signed: true,
+                                };
+                                let path = store::event_path(&w.id);
+                                self.pending.events.entry(path).or_default().push(item);
+                            }
                         }
                         self.pending.recount();
                     }
                     self.drain_due = true;
                 }
+                self.held_by_seat = self.held_counts(&s);
                 let members = members_of(&s);
                 for c in self.conns.values() {
                     if !members.contains_key(&c.key) {
@@ -1351,6 +1385,27 @@ impl Daemon {
     /// which admits it once they are (formats §3, Waiting); one that can never be an event is dropped; of
     /// several copies of one event, the first the kernel admits is kept. A detail is kept once a stored or
     /// kept event names it. What can't be kept now waits to be tried again.
+    /// Charter blocks the store holds for a version this kernel lacks, by their maker's seat.
+    fn held_counts(&self, s: &State) -> BTreeMap<Digest, usize> {
+        let mut out: BTreeMap<Digest, usize> = BTreeMap::new();
+        let oids: Vec<String> = s
+            .unadmitted
+            .iter()
+            .filter(|(_, why)| why.starts_with("held for kernel version"))
+            .filter_map(|(path, _)| self.listing.get(path).cloned())
+            .collect();
+        for wire in self.store.read(&oids).unwrap_or_default() {
+            let seat = kernel::Event::open(&wire)
+                .and_then(|(b, _)| kernel::Event::read(&b))
+                .and_then(|e| s.ledger.grant(&e.under))
+                .map(|g| g.seat);
+            if let Some(seat) = seat {
+                *out.entry(seat).or_default() += 1;
+            }
+        }
+        out
+    }
+
     fn merge(&mut self, core: &mut Core) -> Result<()> {
         let Some(ledger) = self.ledger.as_mut() else {
             return Ok(());
@@ -1360,8 +1415,8 @@ impl Daemon {
         for (path, copies) in std::mem::take(&mut self.pending.events) {
             trying.extend(copies.into_iter().map(|i| (path.clone(), i)));
         }
-        // Each after what it names in the batch, then by chain, then the oldest first: a batch that holds all
-        // it names is admitted by its offers and never waits (P315).
+        // Each after what it names in the batch, then by chain, then the oldest first: no event in a batch that
+        // holds all it names waits (P315).
         trying.sort_by_key(|(_, i)| i.since);
         let batch: Vec<&[u8]> = trying.iter().map(|(_, i)| i.bytes.as_slice()).collect();
         let order = kernel::arrange(&batch);
@@ -1376,43 +1431,80 @@ impl Daemon {
             .filter(|p| p.starts_with("events/"))
             .cloned()
             .collect();
-        // Admitted here, or before and not kept yet.
-        let mut admitted: Vec<Digest> = Vec::new();
+        // Admitted here, or before and not kept yet, with the account each came for.
+        let mut admitted: Vec<(Digest, String)> = Vec::new();
         let mut refused = 0usize;
-        // Charter blocks held for a version this kernel lacks: kept in the store, as P306 asks, so peers aren't
-        // asked for them again; a kernel that has the version admits them.
-        let mut held: Vec<(String, Vec<u8>)> = Vec::new();
+        // Charter blocks held for a version this kernel lacks, with their maker's seat.
+        let mut held: Vec<(String, Vec<u8>, Option<Digest>)> = Vec::new();
+        let seat_of = |l: &Ledger, wire: &[u8]| {
+            kernel::Event::open(wire)
+                .and_then(|(b, _)| kernel::Event::read(&b))
+                .and_then(|e| l.grant(&e.under))
+                .map(|g| g.seat)
+        };
+        let mut drained = Vec::new();
         for (path, item) in trying {
             match ledger.offer(&item.bytes, item.from.as_bytes(), item.since) {
-                Offered::Admitted(id) => admitted.push(id),
+                Offered::Admitted(id) => {
+                    admitted.push((id, item.from.clone()));
+                    // Something waits for what was just admitted: a drain now, so what comes next in the batch
+                    // finds it admitted too (P316).
+                    if ledger.drain_due() {
+                        drained.push(ledger.drain());
+                    }
+                }
                 // It waits in the kernel, or a bound keeps it out and a peer sends it again.
                 Offered::Waiting(_) | Offered::Unkept(..) => {}
-                Offered::Refused(kernel::Refused::Held(_)) => held.push((path, item.bytes)),
+                Offered::Refused(kernel::Refused::Held(_)) => {
+                    let seat = seat_of(ledger, &item.bytes);
+                    held.push((path, item.bytes, seat));
+                }
                 Offered::Refused(_) => refused += 1,
             }
         }
         // Then a drain, so what waits is signed, or not, as the ledger now stands.
-        let drained = ledger.drain();
-        admitted.extend(drained.admitted);
-        for (copy, why) in drained.refused {
-            match why {
-                kernel::Refused::Held(_) => held.push((store::event_path(&copy.id), copy.wire)),
-                _ => refused += 1,
+        drained.push(ledger.drain());
+        for d in drained {
+            for id in d.admitted {
+                // Its copy is gone from what waits: if it must be offered again, it is its maker's seat's.
+                let account = ledger
+                    .event(&id)
+                    .and_then(|e| ledger.grant(&e.under))
+                    .map(|g| String::from_utf8_lossy(&g.seat_name).into_owned())
+                    .unwrap_or_default();
+                admitted.push((id, account));
+            }
+            for (copy, why) in d.refused {
+                match why {
+                    kernel::Refused::Held(_) => {
+                        let seat = seat_of(ledger, &copy.wire);
+                        held.push((store::event_path(&copy.id), copy.wire, seat));
+                    }
+                    _ => refused += 1,
+                }
             }
         }
         let mut events: Vec<(String, Vec<u8>)> = Vec::new();
-        let room = HELD_BLOCKS.saturating_sub(self.held_blocks);
-        for (path, wire) in held.into_iter().take(room) {
-            if !self.listing.contains_key(&path) && done.insert(path.clone()) {
-                self.held_blocks += 1;
+        let mut accounts: BTreeMap<String, String> = BTreeMap::new();
+        // At most HELD_PER_SEAT a maker's seat, counted from the store at the last reload (P318).
+        let mut counts = self.held_by_seat.clone();
+        for (path, wire, seat) in held {
+            let Some(seat) = seat else {
+                continue;
+            };
+            let n = counts.entry(seat).or_default();
+            if *n < HELD_PER_SEAT && !self.listing.contains_key(&path) && done.insert(path.clone())
+            {
+                *n += 1;
                 events.push((path, wire));
             }
         }
-        for id in admitted {
+        for (id, account) in admitted {
             let path = store::event_path(&id);
             if let Some(wire) = ledger.wire(&id)
                 && done.insert(path.clone())
             {
+                accounts.insert(path.clone(), account);
                 events.push((path, wire.to_vec()));
             }
         }
@@ -1427,15 +1519,22 @@ impl Daemon {
             named.extend(digests_in(wire));
         }
         let mut keep = events;
+        // A detail is kept once an event names it; one that only a copy still waiting names waits with it; any
+        // other is dropped now, so details nothing names never hold `take()`'s room (P316).
         let details = std::mem::take(&mut self.pending.details);
+        let mut waiting_named: Option<BTreeSet<Digest>> = None;
         for (path, item) in details {
-            let is_named = path
-                .strip_prefix("details/")
-                .and_then(hex::parse_digest)
-                .is_some_and(|d| named.contains(&d));
-            if is_named {
+            let Some(d) = path.strip_prefix("details/").and_then(hex::parse_digest) else {
+                continue;
+            };
+            if named.contains(&d) {
                 keep.push((path, item.bytes));
-            } else {
+                continue;
+            }
+            let waits = waiting_named.get_or_insert_with(|| {
+                ledger.waiting().flat_map(|w| digests_in(&w.wire)).collect()
+            });
+            if waits.contains(&d) {
                 self.pending.details.insert(path, item);
             }
         }
@@ -1450,7 +1549,7 @@ impl Daemon {
             for (path, bytes) in keep {
                 let item = Item {
                     bytes,
-                    from: String::new(),
+                    from: accounts.get(&path).cloned().unwrap_or_default(),
                     since,
                     signed: true,
                 };

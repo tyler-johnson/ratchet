@@ -1043,6 +1043,13 @@ impl Ledger {
         true
     }
 
+    /// Whether something held since the last drain is waited for by some copy: a drain now may admit or
+    /// refuse what waits. For a caller offering a batch that wants each item to find what came before it
+    /// admitted, as the daemon does after an offer that admits.
+    pub fn drain_due(&self) -> bool {
+        !self.pool.woken.is_empty()
+    }
+
     /// The copies that wait, by arrival.
     pub fn waiting(&self) -> impl Iterator<Item = &Waiting> {
         self.pool.iter()

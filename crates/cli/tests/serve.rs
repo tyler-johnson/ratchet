@@ -420,11 +420,10 @@ fn a_copy_nobody_can_check_doesnt_stop_the_asking() {
         asked,
         "the daemon didn't ask for an event only a forged copy of waits"
     );
-    let st = status(&t.dev_a, a);
-    assert_eq!(
-        st["ledger"]["held"], 1,
-        "the copy waits in the kernel: {st}"
-    );
+    // Once the merge has run (after items stop coming for a moment), the copy waits in the kernel.
+    wait("the copy to wait in the kernel", || {
+        status(&t.dev_a, a)["ledger"]["held"] == 1
+    });
     stop(&t.dev_a, a, ha);
 }
 
@@ -855,5 +854,175 @@ fn a_second_machine_on_one_key_is_dialed_again_after_it_restarts() {
     wait("b to reach c's new run", || peers(&dev_b, b).len() == 2);
     stop(&dev_b, b, hb);
     stop(&t.dev_a, c, hc);
+    stop(&t.dev_a, a, ha);
+}
+
+/// An event's wire bytes, of a kind the kernel doesn't know, signed by a key.
+fn note(
+    key: &Key,
+    lid: &kernel::Digest,
+    under: &kernel::Digest,
+    seq: i64,
+    prev: Option<kernel::Digest>,
+    seen: Option<kernel::Digest>,
+) -> (kernel::Digest, Vec<u8>) {
+    use kernel::cbor::Value;
+    let body = kernel::cbor::encode(&client::constitution::fields([
+        (0, lid.value()),
+        (1, Value::Text("note".into())),
+        (2, under.value()),
+        (3, Value::Int(seq)),
+        (4, prev.map_or(Value::Null, |p| p.value())),
+        (
+            5,
+            Value::Array(seen.into_iter().map(|d| d.value()).collect()),
+        ),
+        (
+            6,
+            Value::Array(vec![Value::Int(0), Value::Text("x".into())]),
+        ),
+    ]));
+    let id = kernel::Digest::of(kernel::id::EVENT, &body);
+    (id, kernel::Event::seal(&body, &key.sign(&body)))
+}
+
+/// Round 3's F1 (A726 through the daemon): a peer's reply to a catch-up comes in messages of about 1 MiB, in
+/// path order, so each message is a random slice of each chain. The daemon merges once the reply has come, as
+/// one batch, so no event in it waits and the seat's share never fills: two chains of 1,500, each event naming
+/// the other's latest, all kept without asking again.
+#[test]
+fn a_catch_up_in_many_messages_is_one_batch() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    let ha = start(
+        &t.dev_a,
+        a,
+        &["--listen", "127.0.0.1:0", "--remote", "", "--for", "400"],
+    );
+    let addr = listening(&t.dev_a, a);
+    let ledger = status(&t.dev_a, a)["ledger"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lid = client::hex::parse_digest(&ledger).unwrap();
+    let genesis = kernel::Genesis::read(&blob(a, "genesis")).unwrap();
+    let key_a = Key::parse(&t.dev_a.key_text(), "a").unwrap();
+    let key_b = Key::parse(&t.dev_b.key_text(), "b").unwrap();
+    let seat = |k: &Key| {
+        genesis
+            .seats()
+            .into_iter()
+            .find(|(name, _)| genesis.seat(name).map(|s| s.key) == k.public().ok())
+            .unwrap()
+            .1
+    };
+    let (sa, sb) = (seat(&key_a), seat(&key_b));
+    let mut items: Vec<(String, Vec<u8>)> = Vec::new();
+    let (mut la, mut lb): (Option<kernel::Digest>, Option<kernel::Digest>) = (None, None);
+    for i in 0..1_500 {
+        // Each on a chain of its own from 0: a second chain beside any the seat has is still events.
+        let (ia, wa) = note(&key_a, &lid, &sa, i, la, lb);
+        la = Some(ia);
+        items.push((client::store::event_path(&ia), wa));
+        let (ib, wb) = note(&key_b, &lid, &sb, i, lb, la);
+        lb = Some(ib);
+        items.push((client::store::event_path(&ib), wb));
+    }
+    items.sort();
+    let mut s = Session::connect(
+        &addr,
+        Key::parse(&t.dev_b.key_text(), "dev-b").unwrap(),
+        &ledger,
+    )
+    .unwrap();
+    assert_eq!(s.recv().unwrap()["op"], "sum");
+    // As `give` sends them: in path order, a moment apart; in messages of 256 KiB of hex, smaller than its
+    // 1 MiB, so the reply comes in more slices.
+    let mut message: Vec<Json> = Vec::new();
+    let mut size = 0usize;
+    let mut messages = 0;
+    for (path, wire) in &items {
+        let data = client::hex::encode(wire);
+        size += data.len();
+        message.push(json!({ "path": path, "data": data }));
+        if size > 256 * 1024 {
+            s.send(&json!({ "op": "items", "items": std::mem::take(&mut message) }))
+                .unwrap();
+            messages += 1;
+            size = 0;
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+    s.send(&json!({ "op": "items", "items": message })).unwrap();
+    assert!(messages >= 4, "{messages} messages");
+    let wanted: BTreeSet<String> = items.iter().map(|(p, _)| p.clone()).collect();
+    // Keeping 3,000 items writes 3,000 objects to the store one at a time, which takes a while.
+    let until = Instant::now() + Duration::from_secs(200);
+    while !wanted.is_subset(&paths(a)) {
+        assert!(
+            Instant::now() < until,
+            "not every event of the reply was kept"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let st = status(&t.dev_a, a);
+    assert_eq!(st["ledger"]["held"], 0, "nothing waited: {st}");
+    stop(&t.dev_a, a, ha);
+}
+
+/// Round 3's F3 (A735): details nothing names, nearly a seat's whole room to be tried, then the member's
+/// honest approval and its reason. The merge drops the details, so the approval is taken and kept.
+#[test]
+fn details_nothing_names_hold_no_room() {
+    let t = Team::new(|s| s);
+    let (a, b) = (&t.a, &t.b);
+    let ha = start(
+        &t.dev_a,
+        a,
+        &["--listen", "127.0.0.1:0", "--remote", "", "--for", "180"],
+    );
+    let addr = listening(&t.dev_a, a);
+    let ledger = status(&t.dev_a, a)["ledger"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p = propose_local(&t, &t.dev_a, "src/one.txt");
+    t.dev_a.ok(a, &["sync"]);
+    t.dev_b.ok(b, &["sync"]);
+    t.dev_b.ok(b, &["approve", &p]);
+    let honest: Vec<String> = paths(b).difference(&paths(a)).cloned().collect();
+    assert!(honest.iter().any(|p| p.starts_with("events/")));
+    let mut s = Session::connect(
+        &addr,
+        Key::parse(&t.dev_b.key_text(), "dev-b").unwrap(),
+        &ledger,
+    )
+    .unwrap();
+    assert_eq!(s.recv().unwrap()["op"], "sum");
+    // 64 MiB less 100 bytes of details nothing names, each a valid detail at its own path.
+    let mut left = (64usize << 20) - 100;
+    let mut k = 0u8;
+    while left > 0 {
+        let n = left.min(7_000_000);
+        let mut bytes = vec![b'x'; n];
+        bytes[0] = k;
+        k += 1;
+        let d = kernel::Digest::of(client::constitution::QUESTION, &bytes);
+        let path = client::store::detail_path(&d);
+        s.send(&json!({ "op": "items", "items": [{ "path": path, "data": client::hex::encode(&bytes) }] }))
+            .unwrap();
+        left -= n;
+    }
+    // A merge after the details have all come drops them.
+    std::thread::sleep(Duration::from_millis(4000));
+    let items: Vec<Json> = honest
+        .iter()
+        .map(|h| json!({ "path": h, "data": client::hex::encode(&blob(b, h)) }))
+        .collect();
+    s.send(&json!({ "op": "items", "items": items })).unwrap();
+    wait("the honest approval and its reason kept", || {
+        let now = paths(a);
+        honest.iter().all(|h| now.contains(h))
+    });
     stop(&t.dev_a, a, ha);
 }

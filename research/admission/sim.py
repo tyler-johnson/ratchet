@@ -1,6 +1,7 @@
 """Grows random sets of bytes (events, bad signatures, unknown grants, missing references, both, broken chains,
-references to the ledger id, charter verdicts, shares and their forged copies), offers them in random orders under
-random bounds, and checks formats section 3's promises; then the scenarios A700 to A716.
+references to the ledger id, charter verdicts, shares, charter blocks that make seats, and forged copies), offers
+them in random orders and in arranged batches under random bounds, drains, releases, prechecks and moves, and checks
+formats section 3's promises; then the scenarios A700 to A736 the model can express.
 
     PYTHONHASHSEED=0 python research/admission/sim.py [worlds] [seed]
 """
@@ -33,12 +34,13 @@ PROMISES = {
     'P22': 'a move into a ledger that lacks an event the other holds is refused, moving nothing',
     'P23': 'after a move each ledger gives arrivals no copy it holds has',
     'P24': 'a precheck answers as trying would up to check 6, and admits nothing',
+    'P25': 'offered as arranged, with a drain after an offer that admits what waits, no event of a closed batch waits',
 }
 
 
 def world(rng, n):
     """Bodies in an order where each names only earlier ones, ghosts or the ledger id; then copies of each."""
-    bodies, chains, shares = [], {}, {}
+    bodies, chains, shares, made_by = [], {}, {}, {}
     scale = rng.choice((0.0, 0.5, 1.0))          # how faulty the world is
     odds = lambda: rng.random() / scale if scale else 1.0
     grants = list(SEATS)
@@ -62,6 +64,7 @@ def world(rng, n):
             r = odds()
             if r < 0.03: refs.add('ghost-%d' % rng.randrange(5))
             elif r < 0.045: refs.add(M.LEDGER)
+            elif r < 0.08 and made_by: refs.add(rng.choice(sorted(made_by)))      # a seat a block made
             elif bodies: refs.add(rng.choice(bodies).id)
         deep = rng.choice(M.DEEP) if odds() < 0.04 else None
         share = None
@@ -74,11 +77,17 @@ def world(rng, n):
             at = (rng.choice(bodies).id if roll < 0.7 else M.LEDGER if roll < 0.85 else 'ghost-%d' % rng.randrange(5))
             target = rng.choice(bodies).id if rng.random() < 0.9 else rng.choice(list(SEATS))
             verdict = (target, at)
+        makes = {}
+        if share is None and proposal is None and verdict is None and rng.random() < 0.06:
+            # A charter block that makes a seat; what is under the seat names the block.
+            makes = {'seat-%s' % id: 'k-seat-%s' % id}
+        if under in made_by: refs.add(made_by[under])
         b = M.Body(id, under, seq, prev, sorted(refs), deep, share, verdict,
-                   bytes_ok=odds() > 0.015, ledger_ok=odds() > 0.015, proposal=proposal)
+                   bytes_ok=odds() > 0.015, ledger_ok=odds() > 0.015, proposal=proposal, makes=makes)
         bodies.append(b)
         chains.setdefault(under, []).append(b)
         if share: grants.append(id); shares[id] = share
+        for seat, key in makes.items(): grants.append(seat); shares[seat] = key; made_by[seat] = id
     keys = dict(SEATS, **shares)
     copies = []
     for b in bodies:
@@ -285,6 +294,16 @@ def one(rng, check, n, bounded):
         else: K3.release(lambda w, cut=call[1]: w.stamp >= cut)
     sig = lambda K: (K.L.order, [(w.copy.wire, w.arrival, sorted(w.list)) for w in K.listing()])
     check('P17', sig(K2) == sig(K3))
+    # P25: every event's copy that is one, and some other copies, as one batch in a shuffled order, arranged and
+    # offered to a fresh kernel under tight bounds: no event waits, whatever the junk.
+    batch = list(E.values()) + rng.sample(copies, min(len(copies), rng.randrange(6)))
+    rng.shuffle(batch)
+    K5 = M.Kernel(SEATS, {'copies': 2, 'share': 4, 'events': 8, 'bytes': 1 << 30})
+    for i in M.arrange(batch):
+        r = K5.offer(batch[i], 'peer')
+        if r[0] == 'admitted' and any(r[1] in w.list for w in K5.waiting): K5.drain()
+    K5.drain()
+    check('P25', set(E) <= set(K5.L.events), sorted(set(E) - set(K5.L.events)))
     # P6: one copy, tried on two ledgers holding the same events admitted in different orders.
     held = [E[b.id] for b in bodies if b.id in E]
     if held:
@@ -537,6 +556,19 @@ def scenarios():
     # A721: the charge is the bytes, the account's length, 1,280 and 160 for each reference.
     K = k(); K.offer(M.Copy(M.Body('cg', 's0', 1, 'gx', ['gy']), 'k0', 300), 'account7')
     out['A721'] = K.waiting[0].charge == 300 + len('account7') + 1280 + 160 * 2
+    # A734: a block that makes seat c, and an event that names c (in `seen`, not the block), before it: arranged,
+    # the block first.
+    # The block's chain sorts after the event's, so only what the block makes puts it first.
+    blk = M.Body('blk', 's1', 0, None, makes={'seat-c': 'kc'})
+    under_c = M.Body('uc', 's0', 0, None, ['seat-c'])
+    batch = [M.Copy(under_c, 'k0'), M.Copy(blk, 'k1')]
+    order = M.arrange(batch)
+    K = k({'copies': 3, 'share': 2, 'events': 2, 'bytes': 1 << 30})
+    rs = [K.offer(batch[i], 'p') for i in order]
+    out['A734'] = order == [1, 0] and [r[0] for r in rs] == ['admitted', 'admitted']
+    # Bytes that don't read go first, as given, and nothing names them.
+    junk = M.Body('jj', 's0', 0, None, bytes_ok=False)
+    out['A734'] = out['A734'] and M.arrange([M.Copy(under_c, 'k0'), M.Copy(blk, 'k1'), M.Copy(junk, 'k0')])[0] == 2
     # A718: one account stops at its share; another's copies are still kept.
     K = k({'copies': 4, 'share': 4, 'events': 40, 'bytes': 10 ** 9})
     n = 0

@@ -490,5 +490,10 @@ A ledger moves from one preset to another by [amendment](constitution.md).
 | A727 | One member's seat signs shares for eight keys and sends from each | One account, the seat's: it holds its one share of what waits, and another member's events that are admitted at once are still taken (P316) |
 | A728 | The same bytes wait in both ledgers at a move; then the moved ledger's copies are released by account, and the bytes offered again | The copy here keeps waiting, not moved twice; offered again, they still wait once (P317) |
 | A729 | A move into a ledger that lacks an event the other holds; and the other ledger's next copy after a move | Refused, nothing moved; the other ledger's next arrival goes on from its own, never given twice (P317) |
-| A730 | A move whose other ledger had wake-ups pending for what it holds and this one doesn't | None comes along: after the next drain each list is what trying finds missing (P317) |
-| A731 | A peer sends a charter block that a kernel lacking its version holds | The daemon keeps it in its store and doesn't ask for it again (P318) |
+| A730 | A move whose other ledger had wake-ups pending, for what it holds: into a ledger that lacks it, and into one that holds it too | The first is refused; into the second, none comes along, and after the next drain each list is what trying finds missing (P317) |
+| A731 | A peer sends a charter block that a kernel lacking its version holds | The daemon keeps it in its store and doesn't ask for it again, at most 16 for its maker's seat, counted from the store (P318) |
+| A732 | A peer's reply to a catch-up, two chains of 1,500 each naming the other's latest, in messages a moment apart in path order | Merged as one batch once it has come: every event kept, nothing waits (P319) |
+| A733 | A batch of n copies of one id nobody holds and m events naming it | `arrange` waits on the id once: about n + m steps, not n·m (P320) |
+| A734 | A batch holding a charter block that makes seat c and an event under c | The event comes after the block, and is admitted by its offer (P320) |
+| A735 | A valid detail that no event names, sent to the daemon | Dropped at the next merge: it holds no room (P321) |
+| A736 | A batch where an item names a copy that waits for an earlier item of the batch, under an account that is full | The offer that admits the earlier item is followed by a drain, so the item is admitted at once (P322) |

@@ -10,6 +10,7 @@ that bound (P18), and A711 lowered every bound before the drain. With those, 27 
 Draft 2 (round 1's findings) adds mutants of the wake rule (P311), the account's share (P310), the charge (P314),
 move (P312), signed (P313), release's order, a verdict's `at` and the genesis entry's order.
 Draft 3 (round 2) adds mutants of the move rules (P317), the account's part of the charge, precheck and arrange.
+Draft 4 (round 3) adds arrange ignoring seats made in the batch (P320) and putting unreadable bytes last.
 A first run, 150 worlds, caught 43 of 45: a move that checks bounds and one that takes the newest first, since the
 sim moved only into an empty ledger with the same bounds; A719 now also moves into one with tighter bounds that
 holds a copy, and catches both.
@@ -244,6 +245,26 @@ def copy_ledger(s):
     return copy.deepcopy(s.L)
 
 
+def arrange_with(makes=True, unreadable_first=True):
+    """The model's arrange with seats made in the batch ignored, or unreadable bytes last."""
+    def arrange(copies):
+        saved = [c.body.makes for c in copies]
+        if not makes:
+            for c in copies: c.body.makes = {}
+        try:
+            out = orig_arrange(copies)
+        finally:
+            for c, m in zip(copies, saved): c.body.makes = m
+        if not unreadable_first:
+            bad = [i for i in out if not copies[i].body.bytes_ok]
+            out = [i for i in out if copies[i].body.bytes_ok] + bad
+        return out
+    return arrange
+
+
+orig_arrange = M.arrange
+
+
 def arrange_by_chain(copies):
     return sorted(range(len(copies)), key=lambda i: (str(copies[i].body.under), copies[i].body.seq, i))
 
@@ -330,6 +351,8 @@ MUTANTS = [
     ('a charge that leaves out the account', Kernel, 'offer', offer_no_account_charge),
     ('a precheck that runs the deep checks', Kernel, 'precheck', precheck_deep),
     ('a batch arranged by chain alone', None, 'arrange', arrange_by_chain),
+    ('arrange ignores the seats a block in the batch makes', None, 'arrange', arrange_with(makes=False)),
+    ('arrange puts bytes that don\x27t read last', None, 'arrange', arrange_with(unreadable_first=False)),
     ('genesis: parent after the nonce', None, 'genesis_reason', genesis_parent_late),
     ('genesis: sealed runs adoption anyway', None, 'genesis_reason', genesis_unsealed),
     ('genesis: the last bad entry named', None, 'genesis_reason', genesis_entry_last),
