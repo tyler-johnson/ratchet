@@ -83,7 +83,7 @@ M=[
 ("if X in c.pins and len(s.back(c.pins[X]))>h: R,ch=c.reach&~(1<<c.at),c.up; break","pass","pinned status changes"),
 ("        return [j for j in evs if not any(o!=j and (s.reach[j]>>o)&1 for o in evs)]","        return evs","late reports count as first"),
 ("and s.full(j,R,ch,True)]","and s.full(j,R,ch)]","a former key takes back its report's status"),
-("if evs and all(s.valid[j][1] for j in evs): return 'matched'","if any(s.valid[j][1] for j in evs): return 'matched'","one matched report is enough"),
+("        if not all(s.valid[j][1] for j in evs): return 'unmatched'","        if not any(s.valid[j][1] for j in evs): return 'unmatched'","one matched report is enough"),
 ("or s.level(p,R,ch)!=2 or","or","dead proposals open"),
 ("or s.done(p,X,R,ch,below): return False",": return False","carried out twice"),
 ("s.E[c.at].body['change']==q and not (s.reach[p]>>c.at)&1","s.E[c.at].body['change']==q","a change can never be made again"),
@@ -91,6 +91,24 @@ M=[
 ("and l==2 and ch.live.get(seat[2])==seat: yes","and l==2: yes","former seats' approvals count"),
 ("and l==2 and ch.live.get(seat[2])==seat: yes","and l>=1 and ch.live.get(seat[2])==seat: yes","closing approvals count"),
 ("yes.add(seat)","yes.add(e.under)","every share is a voice"),
+# draft 6: a report judged again at its block's first pin, under every rule on its proposal's span (P250, P251)
+("        lo=s.left_out(evs,X,h,ch)\n        return 'unmatched' if lo is True","        lo=False\n        return 'unmatched' if lo is True","a pin judges nothing again (round 4's H2)"),
+("            if v not in out: out.append(v)\n        return out","            if v not in out: out.append(v)\n        return out[-1:]","only the rule in force where judged"),
+("            if v is None: return None\n","            if v is None: continue\n","a rule removed on the span is passed over"),
+("        return len(yes)>=max(r[1] for r in rules)","        return len(yes)>=min(r[1] for r in rules)","the easiest rule on the span"),
+("        path=s.path(ch); return path[path.index(s.line(s.reach[p])):]","        path=s.path(ch); return path[-1:]","the span is where it is judged alone"),
+("if not (c.reach>>j)&1]\n            changed=","]\n            changed=","every charter block before the pin is left out"),
+("            changed=[c for c in left if s.cchange(c)]","            changed=left","a left-out checkpoint judges again"),
+("            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)","            Rs=(s.reach[j]&~(1<<j))|changed[0].reach; ch_=s.line(Rs)","synced with the first left-out change only"),
+("            Rs=(s.reach[j]&~(1<<j))|changed[-1].reach; ch_=s.line(Rs)","            Rs=pin.reach&~(1<<pin.at); ch_=s.line(Rs)","judged again over all the pin knew"),
+("        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)","        return next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>len(s.back(b))-1),None)","the first pin of the height on any branch judges again"),
+("            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,h,j,kind)","            J_=lambda p=p,Rs=Rs,ch_=ch_,j=j: s.rjudge(p,Rs,ch_,None,j,kind)","judged again on the head, not as of the block before"),
+("        if any(J is None or J!='held' and not J['open'] for _,J in js): return True","        if js and all(J is None or J!='held' and not J['open'] for _,J in js): return True","one report judged again and matched shields the others"),
+# draft 9, from round 3: a pin only closes (P265); carried out once, its second clause (A694)
+("        if not all(s.own_ok(j,J) for j,J in s.own_pinned(evs,X,h,ch)): return 'unmatched'      # a pin only closes (P265)\n","","the blocks below never read as final at a pin (round 3's R3)"),
+# draft 10, round 4's C1: the trigger compares only the blocks below above the report's own line's last pin (P270)
+("        return len(s.back(cr.pins[X])) if c is cr else 1","        return len(s.back(cr.pins[X]))+1 if c is cr else 1","the as-final trigger skips the first block above the report's own line's last pin"),
+(" or any(s.E[j].body['proposal']==p for j in s.reports(b,h,R,X,ch))): return True","): return True","carried out only where the proposal hadn't seen its block reported"),
 ]
 # Two change nothing, and stay to say so. 'closes after seeing its own end': whatever reaches an event that saw a cut
 # saw it too, so nothing cites it. 'cites itself': an event under the cut grant can cite only if the cut honors it; an

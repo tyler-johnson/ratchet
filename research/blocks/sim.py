@@ -131,6 +131,73 @@ class World:
                 s.put(u,'unshare',dict(of=t,honor=honor))
         elif bad: s.naughty()
         if r.random()<.04 and bad: s.rival()
+    def offer(s,A,c,gs,stand=False):
+        """A proposal on main, from A, approved by every live grant that may: an open decision to land."""
+        r,m=s.r,s.m; ch=m.line(A); cur=m.manifest(m.chain(A,'main',ch)[0][-1]); n=r.choice('abc')
+        change=((n,cur.get(n),r.choice([q for q in (1,2,3,4) if q!=cur.get(n)])),)
+        a=[g for g in gs if 'propose' in m.grants[g]['acts']]
+        if not a: return None
+        p=s.put(r.choice(a),'proposal',dict(commons='main',change=change),A)
+        if p is None: return None
+        for g in gs:
+            if 'rule' in m.grants[g]['acts'] and r.random()<.8: s.put(g,'ruling',dict(target=p,say='approve'),A|m.reach[p])
+        return p
+    def support(s,q,K,gs,seat):
+        """Every grant but those of one seat approves a proposal, from K; gives K with the approvals."""
+        r,m=s.r,s.m; out=K
+        for g in gs:
+            if m.grants[g]['path'][0]!=seat and r.random()<.9:
+                i=s.put(g,'ruling',dict(target=q,say='approve'),K)
+                if i is not None: out|=m.reach[i]
+        return out
+    def tighten(s,ch):
+        """A charter change that tightens main's rule: one more approval."""
+        cur=ch.state.get('rule/main')
+        return (('rule/main',cur,('rule',(cur[1] if cur else 1)+s.r.randint(1,2))),)
+    def stale(s):
+        """An orderer whose chain predates a charter change (P250): it reports an open proposal of main from the line as
+        it stands; a charter change, most often of main's rule, lands without seeing that report; perhaps a second orderer
+        reports the same block, from the same reach or synced; perhaps the orderer's throwaway share reports it naming
+        nothing, and is revoked (round 1's A1); perhaps another proposal lands above it from a synced reach (A2); then a
+        checkpoint pins it. The proposal may carry a standing obligation, which binds the one above where the block
+        below is matched in its reach, or as final at its pin (P265)."""
+        r,m=s.r,s.m; c=s.main(); A=m.on(c); gs,seats=s.live(c)
+        ords=[g for g in gs if 'order' in m.grants[g]['acts']]
+        if 'main' not in c.pins or len(ords)<2: return
+        P=[p for p in bits(A) if m.E[p].kind=='proposal' and m.E[p].body['commons']=='main' and m.open(p,A,c)]
+        if not P or r.random()<.7: P=[s.offer(A,c,gs,True)]                     # most often a fresh proposal, approved
+        p=P[0] if P[0] is None else r.choice(P)
+        if p is None: return
+        A=m.on(s.main()); o=r.choice(ords); seat=m.grants[o]['path'][0]; b=s.body('main',A,p,m.E[p].body['change'])
+        if b is None: return
+        g=None
+        if r.random()<.3:                                                    # a throwaway share, made before the report (round 2's F5)
+            g=s.put(o,'share',dict(acts=tuple(sorted(m.grants[o]['acts'])),may=False,max=None,at=None),A)
+        j=s.put(o,'block',b,A)
+        if j is None or j not in m.valid: return
+        if g is not None: s.put(g,'block',dict(b,proposal=None),A|m.reach[g])  # its report naming nothing, from before the report
+        others=[g for g in ords if m.grants[g]['path'][0]!=seat]
+        if not others: return
+        v=r.choice(others); ch=m.line(A); change=s.tighten(ch) if r.random()<.6 else s.charter_change(ch,A)
+        if change:
+            q=s.put(v,'proposal',dict(commons='charter',change=change),A)
+            if q is not None:
+                K=s.support(q,A|m.reach[q],gs,seat)
+                if (K>>j)&1==0:
+                    cb=s.body('charter',K,q,change)
+                    if cb: s.put(v,'block',cb,K)
+        if r.random()<.4:                                                    # a second report of the same block
+            w=r.choice(ords)
+            if w!=o: s.put(w,'block',b,A if r.random()<.5 else s.all_on(w,s.main()))
+        if r.random()<.5:                                                    # another proposal lands above, synced
+            c2=s.main(); A2=m.on(c2); q2=s.offer(A2,c2,s.live(c2)[0])
+            if q2 is not None:
+                w=r.choice(ords); K=s.all_on(w,s.main()); b2=s.body('main',K,q2,m.E[q2].body['change'])
+                if b2: s.put(w,'block',b2,K)
+        if g is not None: s.put(o,'unshare',dict(of=g,honor={}),A)
+        if r.random()<.85:                                                   # a pin, after the change
+            z=r.choice(others); c2=s.main(); Z=m.on(c2); cb=s.body('charter',Z,None,())
+            if cb: cb['pins']={x:m.chain(Z,x,c2)[0][-1] for x in c2.pins}; s.put(z,'block',cb,Z)
     def rival(s):
         """Two blocks on one commons at once."""
         r,m=s.r,s.m; c=s.main(); A=m.on(c); gs,_=s.live(c); X=r.choice(['main','charter'])
@@ -169,6 +236,80 @@ class World:
             else: cur=m.manifest(m.chain(K,X,ch)[0][-1]); change=(('b',cur.get('b'),r.choice([8,9])),)
             b=s.body(X,K,p,change,True)
             if b: s.put(u,'block',b,K,fork)
+def plain_open(m,p,R,ch,h):
+    """A decision read off the text, the rule a number: full, not carried out below h, and, for every rule entry on the
+    span, at least that many live seats with a full approval and no closing veto."""
+    X=m.E[p].body['commons']; span=[]; x=ch; chP=m.line(m.reach[p])
+    while True:
+        span.append(x)
+        if x is chP: break
+        x=x.up
+    rs=[x.state.get('rule/'+X) for x in span]
+    if None in rs or m.level(p,R,ch)!=2 or m.done(p,X,R,ch,h): return False
+    yes=set()
+    for j in bits(R):
+        e=m.E[j]
+        if e.kind!='ruling' or e.body['target']!=p: continue
+        g=m.grants[e.under]['path'][0]; l=m.level(j,R,ch)
+        if e.body['say']=='veto' and l>=1: return False
+        if e.body['say']=='approve' and l==2 and ch.live.get(g[2])==g: yes.add(g)
+    return all(len(yes)>=x[1] for x in rs)
+def statuses(m,R,c,S,bad,w,judge=None):
+    """Every block's status read again off the text: by its first reports' own judgments, and at its first pin, where a
+    first report naming a proposal of its commons left out a charter block changing an entry, judged again as if its
+    maker had also cited the last of them, whatever the rule (P250); and at its first pin, each such report judged again
+    in its own reach with the blocks below read as final, where one reads otherwise there. The synced judgment reads them
+    as final too. Matched only if every judgment made is open: a pin only closes (P265)."""
+    judge=judge or (lambda p,Rs,lR,h,j: plain_open(m,p,Rs,lR,h))
+    def at(fz,f):
+        keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz
+        try: return f()
+        finally: m.forced,m.memo=keepf,keep_
+    def differs(j,X,h,pin,every=False):
+        """A block below the report reads otherwise in its own reach than at its pin: status, first reports, bare status.
+        Only those above X's last pin on the report's own line are compared (P270); every=True compares all, to check that
+        the bound loses nothing."""
+        r=m.reach[j]&~(1<<j); cr=m.line(r); Rp=pin.reach
+        lo=1 if every or cr is None or cr not in m.path(pin) or X not in cr.pins else len(m.back(cr.pins[X]))
+        for k,x in enumerate(m.back(pin.pins[X])[lo:h],lo):
+            if m.status(r,X,x,cr)!=m.status(Rp,X,x,pin) or set(m.reports(x,k,r,X,cr))!=set(m.reports(x,k,Rp,X,pin)): return True
+            if hasattr(m,'bstatus') and any(m.bstatus(r,X,x,cr,q)!=m.bstatus(Rp,X,x,pin,q) for q in ('full','half')): return True
+        return False
+    for X in c.pins:
+        for h,bid in enumerate(m.chain(R,X,c)[0][1:],1):
+            line=m.path(c); pin=next((x for x in line[1:] if X in x.pins and bid in m.back(x.pins[X])),None); out=False
+            evs=m.reports(bid,h,R,X,c); own=[]
+            for j in evs:
+                p=m.E[j].body['proposal']; o=m.valid[j][1]
+                if pin is not None and p is not None and m.E[p].kind=='proposal' and m.E[p].body['commons']==X:
+                    r=m.reach[j]&~(1<<j); cj=m.line(r)
+                    d_=differs(j,X,h,pin)
+                    if d_!=differs(j,X,h,pin,True): bad('the as-final trigger differs bounded to the unpinned blocks below',w)
+                    if d_:
+                        S('pinned reports with a block below that reads otherwise at the pin')
+                        f_=m.E[p].body['change']==m.E[j].body['change'] and at({('below',r,X):(h,pin.at)},lambda: judge(p,r,cj,h,j))
+                        S('pinned reports closed only with the blocks below as final',bool(o) and not f_)
+                        o=bool(o) and bool(f_)
+                    left=[x for x in line[line.index(cj)+1:line.index(pin)] if not (x.reach>>j)&1]
+                    if any(m.E[x.at].body['change'] for x in left):
+                        Rs=r
+                        for x in left:
+                            if m.E[x.at].body['change']: Rs|=x.reach
+                        S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={('below',Rs,X):(h,pin.at)}
+                        S('pinned reports judged again under another rule',lR.state.get('rule/'+X)!=cj.state.get('rule/'+X))
+                        for Y in pin.pins:                                     # the chains the pin settles, read off the pins
+                            if Y not in lR.pins: continue
+                            cY=m.chain(Rs,Y,lR)[0]; stY=m.back(pin.pins[Y])
+                            if Y==X:
+                                if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
+                            elif cY[:len(stY)]!=stY:
+                                top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
+                        if len(fz)>1: S('pinned reports judged on chains the pin settles')
+                        if not at(fz,lambda: judge(p,Rs,lR,h,j)): out=True
+                own.append(o)
+            want='unmatched' if not evs else 'uncertified' if not any(m.valid[j][2] for j in evs) else 'matched' if all(own) and not out else 'unmatched'
+            S('pinned blocks unmatched on being judged again',bool(evs) and want=='unmatched' and all(m.valid[j][1] for j in evs))
+            if m.status(R,X,bid,c)!=want: bad('a status differs from the text',w)
 def ended(m,c,R):
     """Grants that were ended or revoked, read off the events with no help from the model's cuts."""
     out=set()
@@ -266,18 +407,122 @@ def scenarios(M=Model):
     # an event lists at most 64 others it has seen (formats section 3): 65 is no event, 64 is one
     b=book(); xs=[b.propose(s1,(('n%d'%i,None,1),),'main') for i in range(65)]
     ok('an event that lists 65 events it has seen is none',b.put(s0,'proposal',dict(commons='main',change=(('a',None,1),)),seen=xs) is None and b.put(s0,'proposal',dict(commons='main',change=(('a',None,1),)),seen=xs[1:]) is not None)
+    # ---- draft 6: a report judged again at its block's first pin, under every rule on its proposal's span (P250, P251)
+    st=lambda b,j: b.m.status(b.R(),'main',b.m.valid[j][0])
+    on=lambda b,j: b.m.valid[j][0] in b.m.chain(b.R(),'main')[0]
+    def stale(n,approvers=(s0,),also=None):
+        """A600 (round 4's H2): s0 proposes on main and approves; the charter tightens rule/main from 1 to n; s0, which
+        hasn't read the change, reports its block; a checkpoint pins it."""
+        b=book(); p=b.propose(s0,(('a',None,1),),'main')
+        for u in approvers: b.put(u,'ruling',dict(target=p,say='approve'))
+        before=b.all(); q=b.pass_(s1,up(1,n)); c=b.charter(s1,up(1,n),q)
+        if also: also(b)
+        j=b.report(s0,(('a',None,1),),p,seen=before); pre=st(b,j); pin=b.charter(s2); return b,j,c,pre,pin
+    for n in (2,9):
+        b,j,c,pre,pin=stale(n); R=b.R()
+        ok('A600 a report that hasn\'t read the change of main\'s rule to %d: matched in its own reach, unmatched at its pin, on the chain, and the same from every later reach'%n,
+           None not in (c,pin) and pre=='matched' and st(b,j)=='unmatched' and on(b,j) and b.m.first_pin('main',b.m.valid[j][0],b.m.line(R)).at==pin and b.charter(s1) in b.m.blocks and st(b,j)=='unmatched')
+    b,j,c,pre,pin=stale(2,(s0,s1))
+    ok('A600 the same report meeting the tighter rule stays matched at its pin',None not in (c,pin) and pre==st(b,j)=='matched')
+    # A601: loosening helps no proposal in flight: p made under count 2, one approval, landed after a change to count 1
+    b=book(); b.charter(s1,up(1,2),b.pass_(s1,up(1,2))); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve'))
+    c=b.charter(s1,up(2,1),b.pass_(s1,up(2,1))); j=b.report(s0,(('a',None,1),),p)
+    q=b.propose(s0,(('b',None,1),),'main'); b.put(s0,'ruling',dict(target=q,say='approve')); k=b.report(s0,(('b',None,1),),q)
+    ok('A601 a proposal made under a stricter rule and landed after a loosening must meet both: unmatched; one made after the loosening needs one approval',
+       None not in (c,j,k) and st(b,j)=='unmatched' and st(b,k)=='matched' and not b.m.open(p,b.R()))
+    # A602: a proposal spanning several changes: count 1, then 3, then 1 again; and main's rule removed and restored
+    for chg in ((up(1,3),up(3,1)),((('rule/main',('rule',1),None),),(('rule/main',None,('rule',1)),))):
+        for k_ in (2,3):
+            b=book(seats=('s0','s1','s2','s3')); p=b.propose(s0,(('a',None,1),),'main')
+            for u in (s0,s1,s2)[:k_]: b.put(u,'ruling',dict(target=p,say='approve'))
+            cs=[b.charter(s1,x,b.pass_(s1,x)) for x in chg]; j=b.report(s0,(('a',None,1),),p)
+            want='matched' if k_==3 and chg[0]==up(1,3) else 'unmatched'
+            ok('A602 a proposal spanning %s, %d approvals: %s'%('count 1, 3, 1' if chg[0]==up(1,3) else 'main\'s rule removed and restored',k_,want),None not in cs and j is not None and st(b,j)==want)
+    # A603: an ending by block fires whatever the status: a share of s0 ending at main's height 1 is cut by the stale
+    # report's block, matched before its pin and unmatched after
+    out3=[]
+    def tick(b):
+        g=b.share(s2,('main',1)); out3.append(g)
+    b,j,c,pre,pin=stale(2,also=tick); g=out3[0]; e=b.propose(g,(('z',None,1),),'main')
+    ok('A603 an ending by block fires at a block unmatched at its pin, as before it',None not in (c,pin,g,e) and pre=='matched' and st(b,j)=='unmatched' and b.level(e)==0 and b.m.cuts(g,b.R(),b.m.line(b.R())))
+    # A604: a left-out change that ends an approver: judged again without its vote
+    b=book(); b.charter(s1,up(1,2),b.pass_(s1,up(1,2))); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); b.put(s2,'ruling',dict(target=p,say='approve'))
+    before=b.all(); q=b.pass_(s1,(('seat/s2',b.m.root.state['seat/s2'],None),)); c=b.charter(s1,(('seat/s2',b.m.root.state['seat/s2'],None),),q)
+    j=b.report(s0,(('a',None,1),),p,seen=before); pre=st(b,j); pin=b.charter(s1)
+    ok('A604 a left-out ending of an approver: matched in its own reach, unmatched at the pin, where the ended seat\'s vote is gone',None not in (c,j,pin) and pre=='matched' and st(b,j)=='unmatched')
+    # A605: no report shields another: a co-report that read the change and a later approval is matched in its own reach;
+    # the stale one still sinks the block at the pin
+    b=book(); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); b.put(s1,'ruling',dict(target=p,say='approve'))
+    before=b.all(); c=b.charter(s1,up(1,3),b.pass_(s1,up(1,3))); b.put(s2,'ruling',dict(target=p,say='approve'))
+    j=b.report(s0,(('a',None,1),),p,seen=before); k=b.put(s2,'block',b.m.E[j].body,seen=[x for x in b.all() if x!=j]); pre=st(b,j); pin=b.charter(s1)
+    ok('A605 a stale report beside a synced one that meets the tighter rule: matched before the pin, unmatched at it',None not in (c,j,k,pin) and k in b.m.valid and b.m.valid[k][1] and pre=='matched' and st(b,j)=='unmatched')
+    # A606: a left-out checkpoint judges nothing again; a left-out change of another entry judges it again, the same
+    for x in ((),(('note',None,('note',1)),)):
+        b=book(); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); before=b.all()
+        c=b.charter(s1,x,b.pass_(s1,x) if x else None); j=b.report(s0,(('a',None,1),),p,seen=before); pin=b.charter(s2)
+        js=b.m.pin_judgments(b.m.reports(b.m.valid[j][0],1,b.R(),'main',b.m.line(b.R())),'main',1,b.m.line(b.R()))
+        ok('A606 a left-out %s: %s, matched'%('note' if x else 'checkpoint','judged again' if x else 'not judged again'),None not in (c,j,pin) and st(b,j)=='matched' and len(js)==(1 if x else 0))
+    # A607: a block unmatched at its pin carries nothing out
+    b,j,c,pre,pin=stale(2); p=b.m.E[j].body['proposal']; R=b.R(); ch=b.m.line(R)
+    ok('A607 the proposal of a block unmatched at its pin is not carried out by it',pre=='matched' and st(b,j)=='unmatched' and not b.m.done(p,'main',R,ch))
+    # A608: two left-out changes, count 1 to 2, then to 3; two approvals. Synced with the last, so judged under every rule
+    # on the span: unmatched; synced with the first alone it would pass
+    b=book(); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); b.put(s1,'ruling',dict(target=p,say='approve'))
+    before=b.all(); cs=[b.charter(s1,x,b.pass_(s1,x)) for x in (up(1,2),up(2,3))]; j=b.report(s0,(('a',None,1),),p,seen=before); pre=st(b,j); pin=b.charter(s2)
+    ok('A608 a report that left out two tightenings is judged as if synced with the last: unmatched',None not in cs+[j,pin] and pre=='matched' and st(b,j)=='unmatched')
+    # A609: a stale report of a block the pin doesn't follow: no first pin, not judged again (verdicts A144)
+    b=book(); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); before=b.all()
+    c=b.charter(s1,up(1,2),b.pass_(s1,up(1,2))); j=b.report(s0,(('a',None,1),),p,seen=before)
+    k=b.report(s1,(('a',None,2),),None,seen=[x for x in b.all() if x!=j]); bj,bk=b.m.valid[j][0],b.m.valid[k][0]
+    pin=b.charter(s2,pins={'main':bk}); R=b.R(); ch=b.m.line(R)
+    ok('A609 a stale report of a block off the chain its pin settles is not judged again: matched',None not in (c,j,k,pin) and bj not in b.m.chain(R,'main')[0] and b.m.status(R,'main',bj,ch)=='matched' and b.m.first_pin('main',bj,ch) is None)
+    # A610: a co-report the left-out change holds: the stale report is judged as of the block before, not on a chain
+    # that already holds its block, so it isn't carried out by its own block
+    b=book(); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); before=b.all()
+    k=b.report(s1,(('a',None,1),),p); c=b.charter(s2,(('note',None,('note',1)),),b.pass_(s2,(('note',None,('note',1)),)),{'main':G})   # holds k, pins nothing new
+    j=b.put(s0,'block',b.m.E[k].body,seen=before); pin=b.charter(s2)
+    ok('A610 a stale co-report, its left-out change holding the other report, is judged as of the block before: matched',None not in (k,c,j,pin) and j in b.m.valid and b.m.valid[j][0]==b.m.valid[k][0] and st(b,j)=='matched' and len(b.m.pin_judgments(b.m.reports(b.m.valid[j][0],1,b.R(),'main',b.m.line(b.R())),'main',1,b.m.line(b.R())))==1)
+    # A611: two stale reports of one block, both judged again: one meets the tighter rule, the other doesn't; no report
+    # shields another
+    b=book(); p=b.propose(s0,(('a',None,1),),'main'); b.put(s0,'ruling',dict(target=p,say='approve')); one=b.all()
+    c=b.charter(s2,up(1,2),b.pass_(s2,up(1,2))); a1=b.put(s1,'ruling',dict(target=p,say='approve'),seen=one)
+    j=b.report(s1,(('a',None,1),),p,seen=one+[a1]); k=b.put(s0,'block',b.m.E[j].body,seen=one); pin=b.charter(s2)
+    js=dict(b.m.pin_judgments(b.m.reports(b.m.valid[j][0],1,b.R(),'main',b.m.line(b.R())),'main',1,b.m.line(b.R())))
+    ok('A611 two stale reports of one block, judged again, one open and one closed: unmatched',None not in (c,j,k,pin) and len(js)==2 and js[j]['open'] and not js[k]['open'] and st(b,j)=='unmatched')
+    # ---- draft 9, from round 3 (P265)
+    # A696 (round 3's R3, carried out once, in this model): s1 lands p1 (b1); s0's throwaway share reports b1 naming
+    # nothing; s1 lands a revert (b2); s0 lands p1 again (b3) from its reach, where b1 is unmatched; the share revoked;
+    # a checkpoint. b1 ends matched and carries p1 out, so b3, judged again with it as final, is unmatched
+    b=book(); m=b.m; g0=b.put(s0,'share',dict(acts=model.ACTS,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=model.ACTS,may=False,max=None,at=None))
+    p1=b.pass_(s2,(('x',None,1),),'main'); before=b.all(); k1=b.report(s1,(('x',None,1),),p1); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
+    q=b.pass_(s2,(('x',1,None),),'main'); k2=b.report(s1,(('x',1,None),),q); k3=b.report(s0,(('x',None,1),),p1); rv=b.put(g0,'unshare',dict(of=g,honor={})); pin=b.charter(s2)
+    ok('A696 a proposal carried out by a block that ends matched is not carried out again: b3 unmatched at its pin',None not in (g1,k2,k3,rv,pin) and (st(b,k1),st(b,k2),st(b,k3))==('matched','matched','unmatched'))
+    # A694 (round 3's blind B7): carried out once, its second clause. p saw a report of b, by a share later revoked, and a
+    # first report of b names p: carried out
+    b=book(); m=b.m; g=b.share(s0); r0=b.put(g,'block',dict(commons='main',height=1,prev=G,change=(('a',None,1),),root=root_of({'a':1}),outside=None,proposal=None))
+    p=b.pass_(s1,(('a',None,1),),'main'); r1=b.put(s1,'block',dict(m.E[r0].body,proposal=p)); b.put(s0,'unshare',dict(of=g,honor={})); R=b.R(); ch=m.line(R)
+    ok('A694 a proposal that saw its block reported is carried out where a first report of that block names it',None not in (r0,p,r1) and st(b,r1)=='matched' and (m.reach[p]>>r0)&1 and m.done(p,'main',R,ch))
     return out
 def check(M,worlds,seed,stats=None,stop=True,only=None):
     fails={}
     def bad(k,w): fails[k]=fails.get(k,0)+1; fails.setdefault('worlds',[]).append((k,w))
     S=lambda k,n=1: stats.__setitem__(k,stats.get(k,0)+n) if stats is not None else None
-    for w in (only or range(worlds)):
-        r=random.Random(seed*100003+w); W=World(r,M); dirty=r.random()<.6; W.dirty=dirty
-        for _ in range(r.randint(10,50)): W.step(dirty)
+    def grown():
+        for w in (only or range(worlds)):
+            r=random.Random(seed*100003+w); W=World(r,M); dirty=r.random()<.6; W.dirty=dirty
+            for _ in range(r.randint(10,50)): W.step(dirty)
+            yield w,r,W
+        for w in ([] if only else range(worlds//4)):                       # stale worlds: orderers behind a charter change (P250)
+            r=random.Random(seed*100019+w); W=World(r,M); dirty=r.random()<.6; W.dirty=dirty
+            for _ in range(r.randint(10,40)): W.step(dirty)
+            for _ in range(r.randint(1,3)): W.stale()
+            S('stale worlds'); yield 100000+w,r,W                       # numbered from 100000
+    for w,r,W in grown():
         m=W.m; ls=m.leaves(); S('events',sum(e is not None for e in m.E)); S('refused',sum(e is None for e in m.E)); S('lines',len(ls)); S('worlds forked',len(ls)>1)
         c=W.main() if r.random()<.7 else r.choice(ls); R=m.on(c); now=snap(m,c,R); path=m.path(c)
         S('charter blocks',c.height); S('checkpoints',sum(m.E[x.at].body['proposal'] is None for x in path[1:])); S('seats ended',sum(len(x.ends) for x in path[1:]))
         for (x,b),v in now['status'].items(): S('%s'%v)
+        statuses(m,R,c,S,bad,w)                                                  # P0b every status, read again off the text
         S('halted',sum(h for _,h in now['chains'].values())); S('pinned',sum(len(m.back(p))-1 for p in c.pins.values())); 
         for l in now['levels'].values(): S('level %d'%l)
         # P0 plainly: no two full events at one place of a chain; nothing a live seat never vouched for is full after its grant ended
@@ -387,5 +632,7 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
         if stop and fails: break
     return fails
 if __name__=='__main__':
+    import os
+    if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order (round 2's F6)
     sc=scenarios(); print('scenarios: %d of %d hold'%(sum(v for _,v in sc),len(sc)),[n for n,v in sc if not v])
     st={}; f=check(Model,int(sys.argv[1]),int(sys.argv[2]) if len(sys.argv)>2 else 1,st,stop=False); f['worlds']=f.get('worlds',[])[:8]; print(f); print(st)
