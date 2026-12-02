@@ -4,6 +4,7 @@ description = "The ratchet-mux plugin: runs a work item's command in a tmux, Rex
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lib]

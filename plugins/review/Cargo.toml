@@ -4,6 +4,7 @@ description = "The ratchet-review plugin: findings that only escalate, review ro
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lib]

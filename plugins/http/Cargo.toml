@@ -4,6 +4,7 @@ description = "HTTP for ratchet plugins: a small blocking client with rustls, an
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
