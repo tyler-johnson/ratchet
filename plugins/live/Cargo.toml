@@ -4,6 +4,7 @@ description = "The ratchet-live plugin: live checks of frozen criteria as eviden
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lib]
