@@ -33,10 +33,30 @@ fn flag(p: &Plugin, name: &str) -> Result<PathBuf> {
     Ok(dir.join(name.replace(':', "~")))
 }
 
+/// The gate a session stopped by a pause waits on: open once no pause says stop.
+pub const PAUSE: &str = "ops:pause";
+
+/// Whether a pause of this machine or the fleet says running sessions stop (`ratchet pause --stop`),
+/// from `ratchet-ops`'s query `paused`; not, where it isn't installed.
+pub fn pause_stops(p: &mut Plugin) -> bool {
+    p.ask(
+        "query",
+        json!({ "plugin": "ops", "method": "paused", "params": {} }),
+    )
+    .ok()
+    .is_some_and(|st| {
+        st.get("paused").and_then(Json::as_bool) == Some(true)
+            && st.get("stop").and_then(Json::as_bool) == Some(true)
+    })
+}
+
 /// Whether a gate is open now.
 pub fn open(p: &mut Plugin, cfg: &Config, name: &str) -> Result<bool> {
     if !name_ok(name) {
         return Err(Error::new(format!("`{name}` isn't a gate's name")));
+    }
+    if name == PAUSE {
+        return Ok(!pause_stops(p));
     }
     if let Some(agent) = name.strip_prefix("agent:") {
         let a = crate::agent::Agent::open(p, agent)?;

@@ -434,6 +434,8 @@ struct Drive<'a> {
     stuck_since: Option<Instant>,
     said: Instant,
     began: Instant,
+    /// When a pause was last looked for.
+    paused_look: Instant,
 }
 
 fn secs(cfg: &Config, key: &str, default: u64) -> Duration {
@@ -481,6 +483,7 @@ impl<'a> Drive<'a> {
             stuck_since: None,
             said: Instant::now(),
             began: Instant::now(),
+            paused_look: Instant::now(),
         }
     }
 
@@ -899,6 +902,17 @@ impl<'a> Drive<'a> {
 
     /// One look at a session: its reports, then whatever its phase waits on.
     fn tick(&mut self, p: &mut Plugin, mut phase: Phase) -> Result<Phase> {
+        // A pause that says stop (`ratchet pause --stop`) stops the session where it is: it waits on
+        // the gate `ops:pause`, and starts again with its agent's resume once no pause says stop. Looked
+        // for before the reports, so a slow look never stands between a report and the exit after it.
+        if phase == Phase::Running && self.paused_look.elapsed() >= secs(self.cfg, "pause_poll", 30)
+        {
+            self.paused_look = Instant::now();
+            if crate::gate::pause_stops(p) {
+                let r = json!({ "what": "deferred", "gate": crate::gate::PAUSE });
+                return self.on_report(p, &r, phase);
+            }
+        }
         let (reports, off) = crate::report::since(&self.rec.dir, self.offset);
         self.offset = off;
         for r in reports {

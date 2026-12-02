@@ -19,6 +19,7 @@ pub mod agent;
 pub mod ask;
 pub mod config;
 pub mod gate;
+pub mod holds;
 pub mod manage;
 pub mod record;
 pub mod report;
@@ -62,6 +63,15 @@ fn describe() -> Json {
                 about: "answer [<question> <text...>]: answer a session's question, or list the open ones"
                     .into(),
             },
+            CommandDef {
+                name: "holds".into(),
+                about: "holds [--json]: everything holding work for a person, across work and sessions"
+                    .into(),
+            },
+            CommandDef {
+                name: "hold".into(),
+                about: "hold release <id> [--force]: let a hold go; safe to run again".into(),
+            },
         ],
         hooks: Vec::new(),
         config: Some("session".into()),
@@ -104,7 +114,12 @@ fn describe() -> Json {
             "session.answer".into(),
             "work.done".into(),
         ],
-        queries: vec!["capacity".into(), "roles".into()],
+        queries: vec![
+            "capacity".into(),
+            "roles".into(),
+            "holds".into(),
+            "sessions".into(),
+        ],
     })
 }
 
@@ -123,6 +138,8 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 let role = s(&p.request, "/params/role").to_string();
                 Ok(json!({ "role": role, "agents": cfg.role(&role).agents() }))
             }
+            Some("holds") => holds::query(p),
+            Some("sessions") => Ok(json!({ "sessions": manage::rows(p)? })),
             _ => Ok(Json::Null),
         },
         "command" => {
@@ -130,6 +147,12 @@ fn handle(p: &mut Plugin) -> Result<Json> {
             let mut command = p.field("command").unwrap_or("").to_string();
             if command == "answer" {
                 return manage::answer(p, &args);
+            }
+            if command == "holds" {
+                return holds::list(p, &args);
+            }
+            if command == "hold" {
+                return holds::release(p, &args);
             }
             if command == "session" {
                 command = if args.is_empty() {
