@@ -429,6 +429,7 @@ impl<'d, 'j> Built<'d, 'j> {
         let line = cfg["line"].as_array().map(|_| self.ids_of(&cfg["line"]));
         let limit = cfg["limit"].as_u64().map(|n| n as usize);
         Checker::new(ledger, implements.as_deref(), line, limit)
+            .judging_every_as(worlds::rules_of(self.world))
     }
 
     /// The answer the prover gives at some anchors, to a question.
@@ -598,7 +599,7 @@ fn check_world(t: &mut Tally, wi: usize, world: &J, answers: &J, defs: &Defs) {
             .or_default() += 1;
         let ok = match (&got, want) {
             (Outcome::Accepted(answer), w) if w.get("accepted").is_some() => {
-                let value = b.tagged(&w["accepted"]["value"], None);
+                let value = padded(b.tagged(&w["accepted"]["value"], None));
                 answer.encode() == encode(&value)
             }
             (Outcome::Refused(r), w) if w.get("refused").is_some() => {
@@ -623,9 +624,16 @@ fn check_world(t: &mut Tally, wi: usize, world: &J, answers: &J, defs: &Defs) {
             _ => false,
         };
         if !ok {
-            let shown = match &got {
-                Outcome::Accepted(a) => format!("accepted {:?}", decode(&a.encode()).unwrap()),
-                other => format!("{other:?}"),
+            let shown = match (&got, want.get("accepted")) {
+                (Outcome::Accepted(a), Some(w)) => {
+                    let value = padded(b.tagged(&w["value"], None));
+                    let at = first_difference(&decode(&a.encode()).unwrap(), &value, String::new());
+                    format!("accepted, differing at {at:?}")
+                }
+                (Outcome::Accepted(a), None) => {
+                    format!("accepted {:?}", decode(&a.encode()).unwrap())
+                }
+                (other, _) => format!("{other:?}"),
             };
             let mut shown = shown;
             shown.truncate(600);
@@ -730,7 +738,7 @@ fn materialize(b: &Built, c: &J) -> Result<(Vec<u8>, BTreeMap<usize, Digest>), S
     let mut question = b.question(&c["question"], case);
     let mut answer = match c["answer"].get("proved") {
         Some(p) => b.proved(p)?,
-        None => b.tagged(&c["answer"]["value"], case),
+        None => padded(b.tagged(&c["answer"]["value"], case)),
     };
     if c["relabel"].as_bool().unwrap_or(false) {
         let ns: Vec<usize> = events.iter().map(|(n, _)| *n).collect();
@@ -762,7 +770,7 @@ fn materialize(b: &Built, c: &J) -> Result<(Vec<u8>, BTreeMap<usize, Digest>), S
         }
     }
     let mut map = Map::new();
-    map.insert(Value::Int(0), Value::Int(1));
+    map.insert(Value::Int(0), Value::Int(proof::VERSION));
     map.insert(Value::Int(1), Value::Bytes(genesis));
     map.insert(Value::Int(2), Value::Array(anchors));
     map.insert(Value::Int(3), Value::Array(wires));
@@ -774,6 +782,45 @@ fn materialize(b: &Built, c: &J) -> Result<(Vec<u8>, BTreeMap<usize, Digest>), S
     Ok((encode(&Value::Map(map)), relabeled))
 }
 
+/// Where two answers first differ: the path, and each side there.
+fn first_difference(a: &Value, b: &Value, at: String) -> Option<String> {
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x
+            .iter()
+            .zip(y)
+            .enumerate()
+            .find_map(|(i, (p, q))| first_difference(p, q, format!("{at}/{i}"))),
+        _ if a == b => None,
+        _ => {
+            let mut shown = format!("{at}: kernel {a:?}, model {b:?}");
+            shown.truncate(400);
+            Some(shown)
+        }
+    }
+}
+
+/// A status answer as a model before version 2 gave it, two judgments to a first report, in the format
+/// that gives three: the third, with the blocks below read as final, is never made there (P265).
+fn padded(answer: Value) -> Value {
+    let Value::Array(mut parts) = answer else {
+        return answer;
+    };
+    if let Some(Value::Array(said)) = parts.get_mut(2)
+        && said.len() == 6
+        && matches!(said.first(), Some(Value::Int(_)))
+        && let Some(Value::Array(rows)) = said.get_mut(4)
+    {
+        for row in rows.iter_mut() {
+            if let Value::Array(row) = row
+                && row.len() == 4
+            {
+                row.push(Value::Null);
+            }
+        }
+    }
+    Value::Array(parts)
+}
+
 #[test]
 fn the_kernel_checks_proofs_as_the_model_does() {
     // WORLDS and ANSWERS name larger files made the same way: `research/proofs/dump.py`.
@@ -781,11 +828,15 @@ fn the_kernel_checks_proofs_as_the_model_does() {
         std::env::var(var)
             .unwrap_or_else(|_| format!("{}/../../vectors/{file}", env!("CARGO_MANIFEST_DIR")))
     };
-    let file: J =
-        serde_json::from_slice(&std::fs::read(path("WORLDS", "proofs.json")).unwrap()).unwrap();
-    let answers: Vec<J> =
-        serde_json::from_slice(&std::fs::read(path("ANSWERS", "proofs-answers.json")).unwrap())
-            .unwrap();
+    compare(
+        &path("WORLDS", "proofs.json"),
+        &path("ANSWERS", "proofs-answers.json"),
+    );
+}
+
+fn compare(worlds: &str, answers: &str) {
+    let file: J = serde_json::from_slice(&std::fs::read(worlds).unwrap()).unwrap();
+    let answers: Vec<J> = serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();
     let defs = Defs::new(&file["obligations"]);
     let worlds = file["worlds"].as_array().unwrap();
     assert_eq!(worlds.len(), answers.len());

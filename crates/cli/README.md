@@ -719,6 +719,14 @@ kernel's waiting set and `arrange` ([formats](../../docs/formats.md) §3); a ker
 
 What a domain needed that the kernel or the text doesn't give. Those closed since say how.
 
+**Closed in kernel version 2, for ledgers that move to it.** The kernel implements version 2, rules carried forward
+(decisions P250 to P279): a decision holds every rule on its proposal's span, and a block's first pin judges each first
+report again whatever the rule, and with the blocks below read as final. That closes a proposal carried out twice (round
+3's R3: a landing above read a block below as unmatched that ended matched at its pin) and an orderer behind a charter
+change landing past a tightened rule, an obligation or a seat's end it hadn't seen (H2). A trial ledger keeps version 1,
+and both holes, until a charter block sets `kernel` to 2, judged under 1. Its genesis must list 2 (`[ledger] kernel =
+[1, 2]` in `ratchet.toml` before `init`); one that lists only 1 moves by starting a new ledger.
+
 1. **A commons can't start from an existing state.** Genesis gives every commons an empty manifest, so adopting
    Ratchet on a living repository takes an `uncertified` import block at the bottom of every chain.
 2. **A body is at most 64 KiB, with a change inline** (formats §3): about 500 to 1,000 file paths. A first import

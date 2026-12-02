@@ -225,3 +225,17 @@ for bad in ([1,[nest]],[8,0,1,nest,0],[3,b'waive',0,1,0],[4,b'a',0,3,2,0],[6,b'v
     sys.exit('read a bad rule')
 assert trie({})==digest(T%'trie',enc([b'',None,[]]))
 print('genesis, %d seats, %d events (%d obligations defined, a verdict, slices on real tries) and %d refusals agree'%(len(v['seats']),len(known),len(defs),len(v['not-cbor'])))
+# ---- version 2's model worlds (vectors/v2): each says the rules it was judged under and has its answers, and a
+# genesis the model took as one lists versions as formats section 9 says, its kernel entry naming one of them
+here=os.path.dirname(os.path.abspath(__file__)); n2=0
+for name in ('judging','verdicts'):
+    w2=json.load(open(os.path.join(here,'v2',name+'.json')))['worlds']; a2=json.load(open(os.path.join(here,'v2',name+'-answers.json')))
+    assert len(w2)==len(a2),'every world has its answers'
+    for w,a in zip(w2,a2):
+        assert w['judging']==2,'judged under version 2'
+        if not a['fit']: continue
+        ks=w.get('kernels',[1]); assert ks and all(isinstance(x,int) and x>0 for x in ks) and ks==sorted(set(ks)),'kernel versions'
+        assert all(e[1][1] in ks for e in w['genesis'] if e[0]=='kernel'),'a kernel entry names a listed version'
+        assert w.get('impl') is None or set(w['impl'])<set(ks),'a kernel lacking a version implements some listed ones'
+    n2+=len(w2)
+print('and %d worlds of vectors/v2, each judged under version 2'%n2)

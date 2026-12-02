@@ -319,8 +319,7 @@ fn certificate<'a>(view: &View<'a>, p: usize, at: At) -> Certificate {
         return (BTreeSet::new(), Some(BTreeSet::new()));
     };
     let terms = |v: &View<'a>| -> Vec<Term<'a>> {
-        let rule = v.tip().and_then(|c| c.text.rules.get(&proposal.commons));
-        let terms = rule.map(Rule::certified_terms).unwrap_or_default();
+        let terms = v.certified_terms(p, &proposal.commons);
         let term = |t: &'a Rule| match t {
             Rule::Certified { seats, apart, .. } => Some(Term {
                 seats,
@@ -425,6 +424,18 @@ fn status(view: &View, commons: &[u8], block: &Digest) -> Result<Said, Unprovabl
             },
         );
     }
+    // And its judgments with the blocks below read as final, the same way (P265).
+    let mut last: BTreeMap<usize, Judgment> = BTreeMap::new();
+    if let Some(pin) = view.first_pin_at(block) {
+        let mut differs = BTreeMap::new();
+        for (j, stored) in view.finals_of(block) {
+            let there = l.final_view(pin, commons, height, *j, Mode::Ruled, &mut differs);
+            if let (Some((there, place)), Rejudged::Judged(full, ..)) = (there, stored) {
+                let cert = certificate(&there, place.0, at_place(place));
+                last.insert(*j, shown(full, cert));
+            }
+        }
+    }
     let mut reports = BTreeMap::new();
     for at in first {
         let (Some(record), Some(report)) = (l.record(at), report_of(l, at)) else {
@@ -436,18 +447,21 @@ fn status(view: &View, commons: &[u8], block: &Digest) -> Result<Said, Unprovabl
                 proposal: None,
                 own: None,
                 again: None,
+                last: None,
             }
         } else if l.names_other(report) {
             First {
                 proposal: report.proposal,
                 own: None,
                 again: None,
+                last: None,
             }
         } else {
             First {
                 proposal: report.proposal,
                 own: landed(view, at),
                 again: again.remove(&at),
+                last: last.remove(&at),
             }
         };
         reports.insert(record.event.id, row);

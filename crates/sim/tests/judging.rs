@@ -23,6 +23,21 @@ fn the_kernel_judges_as_the_model_does() {
     );
 }
 
+/// The same under version 2's rules, which carry rules forward (P250 to P274): the model's worlds and
+/// answers since that design, each world saying the rules it was judged under. WORLDS2 and ANSWERS2 name
+/// larger files.
+#[test]
+fn the_kernel_judges_as_the_model_does_under_version_2() {
+    let path = |var: &str, file: &str| {
+        std::env::var(var)
+            .unwrap_or_else(|_| format!("{}/../../vectors/v2/{file}", env!("CARGO_MANIFEST_DIR")))
+    };
+    compare(
+        &path("WORLDS2", "judging.json"),
+        &path("ANSWERS2", "judging-answers.json"),
+    );
+}
+
 /// Worlds the model's scenarios don't reach, built by its own `Book` and dumped as `dump.py` dumps
 /// scenarios: unknown evidence that could only silence a pass current by carrying, as made or unpinned,
 /// either way round (judging §4, P127); and a fail naming, at genesis, a commons that exists neither
@@ -57,7 +72,7 @@ fn compare(worlds: &str, answers: &str) {
         check(&mut t, n, world, answer, &defs);
     }
     println!(
-        "{} worlds ({scenarios} from scenarios, {refused} geneses refused), {} events, {} levels, {} judgments ({} by the lowest of several reports), {} obligation states ({} binding one way only), {} bare statuses ({} unlike the status), {} queries whose line differs bare, {} bare values unknown: {} differences",
+        "{} worlds ({scenarios} from scenarios, {refused} geneses refused), {} events, {} levels, {} judgments ({} by the lowest of several reports), {} obligation states ({} binding one way only), {} bare statuses ({} unlike the status), {} queries whose line differs bare, {} bare values unknown; {} statuses, at their pins {} judgments in a synced set and {} with the blocks below as final ({} closed): {} differences",
         worlds.len(),
         t.events,
         t.levels,
@@ -69,6 +84,10 @@ fn compare(worlds: &str, answers: &str) {
         t.bare_differ,
         t.line_differs,
         t.unknown,
+        t.statuses,
+        t.synced,
+        t.finals,
+        t.finals_closed,
         t.differences.len()
     );
     for d in t.differences.iter().take(40) {

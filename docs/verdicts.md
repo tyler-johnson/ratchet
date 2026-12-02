@@ -136,6 +136,13 @@ commons, which no verdict binds (section 10).
 - **A kernel implements a set of versions.** Every judgment in a reach is made under the version in force there, so a
   charter block is judged under the version in force before it, and the block that names a new version is judged under
   the old one (A119). To follow a ledger across an upgrade, a kernel implements both.
+- **Version 2 carries rules forward:** P250 to P274, this draft's sections 2, 4 to 6 and blocks §5, judging §7 and
+  proofs §3 as they now read, are how version 2 judges. Version 1 judges as the drafts before them did, and a ledger in
+  force under 1 is judged so until a charter block sets `kernel` to 2 (P275). The version is read where each judgment
+  is made and never carried: a decision judged under 2 holds every rule on its span, one judged under 1 the rule in
+  force there alone (P276). A pin judges under the version in force before it: under 2, each first report again
+  whatever the rule and with the blocks below as final, and the status combined as section 6 says; under 1, again
+  only under a `certified` rule (P277). Each judgment at a pin is under the version of its own set (section 6).
 - **The version in force bare** is the bare charter's `kernel` entry, or the list's first ([judging](judging.md) §4). A
   block that set a version only through a waiver or set-aside isn't in force bare, so bare judgments in its reach are
   made under the version before it (A206). A version in force bare and not with rulings was in force with rulings until

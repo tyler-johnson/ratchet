@@ -24,6 +24,8 @@ struct Kept {
 pub struct Checker {
     ledger: Digest,
     implements: Option<Vec<u64>>,
+    /// Every version judged under this one's rules, for checking against a model.
+    every: Option<u64>,
     line: Option<Vec<Digest>>,
     limit: Option<usize>,
     store: BTreeMap<Digest, Kept>,
@@ -129,6 +131,13 @@ fn refs(
 }
 
 impl Checker {
+    /// The same checker judging every version under one version's rules, as a model that knows one set
+    /// of rules does (see [`Ledger::judging_every_as`]). Never a checker in use.
+    pub fn judging_every_as(mut self, rules: u64) -> Self {
+        self.every = Some(rules);
+        self
+    }
+
     /// A checker of one ledger, by its id. `implements`: the versions it judges under, or every one
     /// genesis lists. `line`: the ledger's id, then the charter blocks from genesis to one it trusts.
     /// `limit`: the most events a proof may carry.
@@ -141,6 +150,7 @@ impl Checker {
         Checker {
             ledger,
             implements: implements.map(<[u64]>::to_vec),
+            every: None,
             line,
             limit,
             store: BTreeMap::new(),
@@ -303,9 +313,12 @@ impl Checker {
             return Err(Refusal::Missing.into());
         }
         // 8. Admission: the whole reach, each after what it refers to.
-        let mut ledger = match &self.implements {
-            Some(versions) => Ledger::implementing(genesis, versions),
-            None => Ledger::new(genesis),
+        let mut ledger = match (&self.implements, self.every) {
+            (versions, Some(rules)) => {
+                Ledger::judging_every_as(genesis, versions.as_deref(), rules)
+            }
+            (Some(versions), None) => Ledger::implementing(genesis, versions),
+            (None, None) => Ledger::new(genesis),
         };
         let order = topological(&reach, &deps, pick);
         let mut found: BTreeMap<Digest, Found> = BTreeMap::new();
@@ -432,7 +445,7 @@ mod tests {
     use super::Checker;
     use crate::cbor::{Map, Value, encode};
     use crate::id::{Digest, GENESIS};
-    use crate::proof::{Outcome, Question, Refusal};
+    use crate::proof::{Outcome, Question, Refusal, VERSION};
 
     /// A proof of no ledger: its genesis bytes are a map `Genesis::read` refuses.
     fn proof(genesis: &[u8], events: usize) -> Vec<u8> {
@@ -443,7 +456,7 @@ mod tests {
             Value::Bytes(vec![0; 64]),
         ]);
         let parts = [
-            (0, Value::Int(1)),
+            (0, Value::Int(VERSION)),
             (1, Value::Bytes(genesis.to_vec())),
             (2, Value::Array(vec![id.value()])),
             (3, Value::Array(vec![event; events])),
