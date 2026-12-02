@@ -10,7 +10,8 @@
 # A scenario is { "launch": [steps], "resume": [[steps], [steps], ...] }, one list per resume in order
 # (the last repeats). A step: ["report", what, text...], ["wait", text] (until the session was typed
 # text holding it), ["commit", path, content], ["write", path, content], ["push"], ["propose"],
-# ["sleep", seconds], ["exit", code], ["env", file].
+# ["sleep", seconds], ["exit", code], ["env", file], ["output", json] (a pipeline step's answer, written
+# to $RATCHET_OUTPUT).
 #
 # Hosted: `launch` writes <state>/hosted-<n>.json as {"state": "running"} and gives the handle n; its
 # `status` reads the file back, so the test drives a hosted agent by writing that file.
@@ -162,6 +163,10 @@ def session(mode, prompt):
         elif op == "env":
             with open(step[1], "w") as f:
                 json.dump(dict(os.environ), f)
+        elif op == "output":
+            # A pipeline step's answer, where the runner says to write it; JSON as given.
+            with open(os.environ["RATCHET_OUTPUT"], "w") as f:
+                f.write(step[1] if isinstance(step[1], str) else json.dumps(step[1]))
 
 
 if sys.argv[1] == "plugin":

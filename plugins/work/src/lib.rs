@@ -15,6 +15,8 @@
 //! lease renews its claim, so a long session keeps its item. Claims and their outcomes are on the ledger,
 //! so any machine can say who is on what.
 
+mod ui;
+
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
 use client::{Error, Result};
@@ -94,7 +96,7 @@ fn describe() -> Json {
             },
         ],
         emits: vec!["work.claim".into(), "work.done".into()],
-        queries: vec!["held".into()],
+        queries: vec!["held".into(), "ui".into()],
     })
 }
 
@@ -120,6 +122,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 other => Err(Error::new(format!("no `work {other}`"))),
             }
         }
+        "query" if p.field("method") == Some("ui") => ui::panels(p),
         "hook" => Ok(json!({})),
         "query" => match p.field("method") {
             Some("held") => held(p),
@@ -251,9 +254,13 @@ fn units(p: &mut Plugin, intake: bool) -> Result<Vec<Unit>> {
         for w in waits {
             let (target, what) = match w.as_str() {
                 "implement" => (s(&item, "/share").to_string(), String::new()),
+                // A later pass on one proposal (a second opinion) is work of its own.
                 "review" => (
                     s(&item, "/proposal").to_string(),
-                    s(&item, "/size").to_string(),
+                    match s(&item, "/pass") {
+                        "" => s(&item, "/size").to_string(),
+                        pass => format!("{} {pass}", s(&item, "/size")),
+                    },
                 ),
                 "respond" => (s(&item, "/proposal").to_string(), list_of(&item, "respond")),
                 "recheck" | "reply" | "mechanical" => {

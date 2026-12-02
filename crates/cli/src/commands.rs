@@ -46,6 +46,8 @@ Core commands:
   serve status [--json] | serve stop       what the daemon is doing; stop it
   serve ticket [--json]                    this machine's iroh ticket, for teammates' peers files
   serve peers [add|remove <ticket>...]     this clone's own peers file (iroh tickets, host:port)
+  board [url] | board data [--json] [--who me|<seat>]
+                                           open the board the daemon serves ([serve.board]); what it shows
   signer serve [--config F] | signer status [--json] | signer stop
                                            hold keys in a process of their own, each signing only what its policy allows
 
@@ -79,6 +81,7 @@ const CORE: &[&str] = &[
     "intake",
     "serve",
     "signer",
+    "board",
 ];
 
 pub(crate) fn run(raw: &[String], ctx: &mut Ctx) -> Result<()> {
@@ -156,6 +159,7 @@ pub(crate) fn run_status(raw: &[String], ctx: &mut Ctx) -> Result<u8> {
         "plugins" => crate::scaffold::plugins(ctx, a),
         "intake" => crate::intake::run(ctx, a),
         "serve" => crate::serve::run(ctx, a),
+        "board" => crate::board::run(ctx, a),
         "signer" => crate::signer::run(ctx, a),
         other => Err(Error::new(format!("no command `{other}`"))),
     };
