@@ -249,6 +249,9 @@ pub struct Share {
     pub may_share: bool,
     /// What ends it.
     pub endings: Vec<Ending>,
+    /// The obligations every proposal made under it, or under a share below it, carries where they touch
+    /// its change, under kernel version 3 (formats §4, judging §2). None standing.
+    pub obligations: Vec<Obligation>,
 }
 
 /// What ends a share.
@@ -480,6 +483,12 @@ fn read_share(map: &mut Map) -> Option<Share> {
         may_share: shape::boolean(map.take(2)?)?,
         endings: shape::optional(map.take(3), |value| {
             shape::list(value, read_ending).filter(|endings| !endings.is_empty())
+        })?
+        .unwrap_or_default(),
+        // A share's obligations are per proposal, never standing (P284).
+        obligations: shape::optional(map.take(4), |value| {
+            shape::list(value, Obligation::read)
+                .filter(|list| !list.is_empty() && list.iter().all(|d| !d.standing))
         })?
         .unwrap_or_default(),
     })

@@ -13,7 +13,8 @@ pub mod rng;
 pub mod world;
 
 pub use make::{
-    Draft, Signer, approvals, cap, genesis, genesis_listing, genesis_of, share, unshare,
+    Draft, Signer, approvals, cap, genesis, genesis_listing, genesis_of, share, share_obliging,
+    unshare,
 };
 pub use rng::Rng;
 
