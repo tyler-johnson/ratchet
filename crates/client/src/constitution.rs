@@ -57,7 +57,7 @@ pub struct Toml {
 pub struct LedgerT {
     /// At least 32 hex digits.
     pub nonce: Option<String>,
-    /// Kernel versions, `[1]` by default.
+    /// Kernel versions, `[3]` by default: version 3 in force, so a share's obligations bind (P281).
     pub kernel: Option<Vec<i64>>,
 }
 
@@ -244,7 +244,7 @@ impl Toml {
             .ledger
             .as_ref()
             .and_then(|l| l.kernel.clone())
-            .unwrap_or_else(|| vec![1]);
+            .unwrap_or_else(|| vec![3]);
         let mut entries: Vec<(String, Value)> = Vec::new();
         let mut details = Vec::new();
         if self.seat.is_empty() {
@@ -618,7 +618,7 @@ nonce = "@NONCE@"
 # A capability is "action commons [names]": `rule/*` is every ruling, `*` every commons.
 # `refine main` lets a member mark an intent ready and grant an agent the work; `may_share`
 # lets them make that grant. `oblige main` lets a member or CI add an obligation to a proposal,
-# as binding an intent's frozen checks to the agent's proposals: an obligation can only close.
+# as binding an adopted line's checks to a member's proposals: an obligation can only close.
 # `evidence/inspection main` lets a member record what they saw, for a check shown by inspection, and
 # `evidence/answer main` answer a blocking review finding (ratchet-review); CI's `evidence/repro main`
 # shows one fixed by its reproduction.
@@ -642,7 +642,7 @@ caps = [
   "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
-# The CI seat: it gives the `ci` evidence, binds intents' checks, and reports blocks when the
+# The CI seat: it gives the `ci` evidence, binds adopted lines' checks, and reports blocks when the
 # branch moves.
 # Its key lives only in a GitHub environment limited to the default branch.
 [[seat]]

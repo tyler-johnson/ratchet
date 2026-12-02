@@ -21,9 +21,9 @@ pub use advance::Advanced;
 /// around it. The kernel keeps it and gives it no effect (formats §3).
 pub const REVISION: &str = "ratchet.revision";
 
-/// The core's own kind that names an obligation an `obligation` event added, for people: `obligation`
-/// (its id), `name` and `about`. It counts only from the grant that signed an `obligation` event with
-/// that definition, so nobody else can rename a check.
+/// The core's own kind that names an obligation, for people: `obligation` (its id), `name` and `about`.
+/// It counts only from a grant that wrote the definition into what binds the proposal, a share's maker
+/// or an `obligation` event's signer ([`State::name_of`]), so nobody else can rename a check.
 pub const NAME: &str = "ratchet.name";
 
 /// An obligation an `obligation` event added to a proposal.
@@ -365,6 +365,34 @@ impl State {
         Ok(out)
     }
 
+    /// The kernel version in force on the line read: the charter's `kernel` entry, else the first
+    /// version genesis lists (verdicts §2). A share's obligations bind only under 3 or more (P288).
+    pub fn kernel_version(&self) -> Result<u64> {
+        let view = self.view()?;
+        let mut charter = self.genesis.manifest().clone();
+        let mut last = self.lid();
+        for id in view.charter() {
+            if id == last {
+                continue;
+            }
+            last = id;
+            if let Some(Body::Charter(block)) = self.event(&id).map(|l| &l.event.body) {
+                charter = charter
+                    .apply(&block.change)
+                    .ok_or_else(|| Error::new("a charter block's change doesn't apply"))?;
+            }
+        }
+        let versions = self.genesis.versions();
+        let named = charter.get(b"kernel").and_then(|d| {
+            versions.iter().copied().find(|v| {
+                i64::try_from(*v).is_ok_and(|v| {
+                    Digest::of(kernel::id::ENTRY, &cbor::encode(&Value::Int(v))) == d
+                })
+            })
+        });
+        Ok(named.or(versions.first().copied()).unwrap_or(0))
+    }
+
     /// Proposals on a commons: `(id, proposal, grant)`.
     pub fn proposals(&self, commons: &str) -> Vec<(Digest, &Proposal, Digest)> {
         self.events
@@ -566,63 +594,59 @@ impl State {
         }
     }
 
-    fn names_seat(&self, grant: &Digest) -> bool {
-        !self.is_share(grant)
-            && self
-                .caps_of(grant)
-                .iter()
-                .any(|c| c.actions.contains(b"oblige"))
+    /// The obligations a proposal's grant path lists, which bind it where they touch its change under
+    /// kernel version 3, then those `obligation` events added to it; each definition once.
+    pub fn obligations_on(&self, p: &Digest) -> Vec<kernel::Obligation> {
+        let mut out: Vec<kernel::Obligation> = self
+            .proposal(p)
+            .and_then(|(_, grant)| self.ledger.grant(&grant))
+            .map(|g| g.obligations)
+            .unwrap_or_default();
+        for a in self.added_on(p) {
+            if !out.iter().any(|o| o.id == a.obligation.id) {
+                out.push(a.obligation);
+            }
+        }
+        out
     }
 
-    /// The name and about line a `ratchet.name` event gives an obligation. A seat's name counts if the
-    /// seat holds `oblige`; a share's only if that share added the definition. A seat's comes first,
-    /// so a share that bound a definition before its owner can't name it for good; of each, the first.
-    pub fn added_name(&self, ob: &Digest) -> Option<(String, String)> {
-        let want = hex::digest(ob);
-        let adders: BTreeSet<Digest> = self
-            .events
+    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P291). A name
+    /// counts only from a grant that wrote the definition into what binds the proposal: the maker of a
+    /// share on its grant's path whose list holds it, first; else the signer of an `obligation` event
+    /// that added it to the proposal. Of each, the first.
+    pub fn name_of(&self, p: &Digest, ob: &Digest) -> Option<(String, String)> {
+        let path = self
+            .proposal(p)
+            .and_then(|(_, grant)| self.ledger.grant(&grant))
+            .map(|g| g.path)
+            .unwrap_or_default();
+        let makers: BTreeSet<Digest> = path
             .iter()
-            .filter_map(|l| match &l.event.body {
-                Body::Obligation { obligation, .. } if obligation.id == *ob => Some(l.event.under),
-                _ => None,
-            })
+            .filter_map(|share| self.event(share))
+            .filter(|l| matches!(&l.event.body, Body::Share(s) if s.obligations.iter().any(|o| o.id == *ob)))
+            .map(|l| l.event.under)
             .collect();
+        let adders: BTreeSet<Digest> = self
+            .added_on(p)
+            .into_iter()
+            .filter(|a| a.obligation.id == *ob)
+            .map(|a| a.grant)
+            .collect();
+        let want = hex::digest(ob);
         let named: Vec<(&Loaded, Json)> = self
             .domain(NAME)
             .into_iter()
             .filter(|(_, b)| b.get("obligation").and_then(Json::as_str) == Some(want.as_str()))
             .collect();
-        let (_, b) = named
+        let (_, b) = [makers, adders]
             .iter()
-            .find(|(l, _)| self.names_seat(&l.event.under))
-            .or_else(|| {
-                named
-                    .iter()
-                    .find(|(l, _)| self.is_share(&l.event.under) && adders.contains(&l.event.under))
-            })?;
-        Some((
-            b.get("name")
-                .and_then(Json::as_str)
-                .unwrap_or("")
-                .to_string(),
-            b.get("about")
-                .and_then(Json::as_str)
-                .unwrap_or("")
-                .to_string(),
-        ))
+            .find_map(|by| named.iter().find(|(l, _)| by.contains(&l.event.under)))?;
+        let field = |k: &str| b.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+        Some((field("name"), field("about")))
     }
 
-    /// Whether a seat's name counts for an obligation already: see `added_name`.
-    pub fn named_by_seat(&self, ob: &Digest) -> bool {
-        let want = hex::digest(ob);
-        self.domain(NAME).into_iter().any(|(l, b)| {
-            b.get("obligation").and_then(Json::as_str) == Some(want.as_str())
-                && self.names_seat(&l.event.under)
-        })
-    }
-
-    /// An obligation on a proposal by name: the charter's first, then one an event added to it, by its
-    /// `ratchet.name` or by the start of its id.
+    /// An obligation on a proposal by name: the charter's first, then one its share path lists or an
+    /// event added to it, by its `ratchet.name` or by the start of its id.
     pub fn obligation_on(&self, p: Option<&Digest>, name: &str) -> Option<kernel::Obligation> {
         if let Some((_, o)) = self.charter.obligations.iter().find(|(n, _)| n == name) {
             return Some(o.clone());
@@ -632,20 +656,17 @@ impl State {
             (lower.len() >= 6 && hex::hash_part(id).starts_with(&lower)) || hex::digest(id) == lower
         };
         if let Some(p) = p {
-            let added = self.added_on(p);
-            let named: Vec<&Added> = added
+            let on = self.obligations_on(p);
+            let named: Vec<&kernel::Obligation> = on
                 .iter()
-                .filter(|a| {
-                    self.added_name(&a.obligation.id)
-                        .is_some_and(|(n, _)| n == name)
-                })
+                .filter(|o| self.name_of(p, &o.id).is_some_and(|(n, _)| n == name))
                 .collect();
             // A name two obligations share names neither: address them by id.
             if let [one] = named.as_slice() {
-                return Some(one.obligation.clone());
+                return Some((*one).clone());
             }
-            if let Some(a) = added.iter().find(|a| by_id(&a.obligation.id)) {
-                return Some(a.obligation.clone());
+            if let Some(o) = on.iter().find(|o| by_id(&o.id)) {
+                return Some(o.clone());
             }
         }
         self.charter

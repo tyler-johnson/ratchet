@@ -227,12 +227,7 @@ const INSTALL: &str = r#"      - name: Install ratchet
 
 const ACTIONS_READ: &str = "      actions: read\n";
 
-const CHECK_STEPS: &str = r#"      - name: Bind the proposal to its intent's checks, if no member has yet (only if the CI seat may)
-        continue-on-error: true
-        env:
-          RATCHET_CI_KEY: ${{ secrets.RATCHET_CI_KEY }}
-        run: ratchet --key-env RATCHET_CI_KEY --push "$RATCHET_REMOTE" intent bind "$HEAD_SHA"
-      - name: Sign each check's job and each reproduction's, found by a name this step computes
+const CHECK_STEPS: &str = r#"      - name: Sign each check's job and each reproduction's, found by a name this step computes
         if: always()
         env:
           RATCHET_CI_KEY: ${{ secrets.RATCHET_CI_KEY }}

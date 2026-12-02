@@ -217,13 +217,13 @@ ratchet intent ready ENG-9 --agent <agent key> --names "src/*" --events 20
 
 `intent ready`, by a member holding `refine`, signs an intent and a share for the agent's key holding only `propose`
 on those names, ending after that many events. With `--checks checks.md` it also freezes the acceptance checks: one
-`criterion` per list item, each becoming an obligation on every proposal the agent makes under that share, bound by
-the first clone with `oblige` that sees it (or `ratchet intent bind`). `ratchet intent check` runs the checks that
-name a command and signs CI's result; a member other than the author records an inspection with `ratchet evidence
-record --obligation C2 --result pass`. The agent then runs `ratchet propose` with its own key: with no intent
-there is no grant, and a change outside its names is refused. Its proposals are the granting member's voice, so that
-member's approval doesn't count and another's does. On a landing, the issue moves to Done and the signal's source
-hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole flow.
+`criterion` per list item, each becoming an obligation the share itself lists, so every proposal the agent makes under
+it carries them from admission (kernel version 3, gap 17). `ratchet intent check` runs the checks that name a command
+and signs CI's result; a member other than the author records an inspection with `ratchet evidence record --obligation
+C2 --result pass`. The agent then runs `ratchet propose` with its own key: with no intent there is no grant, and a
+change outside its names is refused. Its proposals are the granting member's voice, so that member's approval doesn't
+count and another's does. On a landing, the issue moves to Done and the signal's source hears it was addressed.
+[Plugins](../../docs/plugins.md) §12 walks the whole flow.
 
 ## Core commands
 
@@ -400,8 +400,9 @@ respond = 1
   decides who gets past `hello`. A filter is required, so a daemon never dials a whole company's tailnet. Tailscale's
   coordination finds machines and carries the connection; nothing of the ledger passes through it but the tunnel.
 - **Hooks.** What arrives from a peer fires the hooks a `sync` does (`status-changed`, `signal-added`), so a member's
-  machine binds an agent's checks moments after the agent proposes, and the binding reaches the agent's machine the
-  same way. What hooks sign is published to the remote when there is one.
+  machine binds an adopted line's revision to its checks, or a revision to its open blocking findings, moments after
+  it is proposed, and the binding reaches the author's machine the same way. What hooks sign is published to the
+  remote when there is one.
 - **The git remote**, when there is one, is synced every `remote_every`, hooks and `after-sync` included: the
   always-available copy, for machines that were asleep, and where landings go.
 - **Work slots.** A free slot starts `ratchet work run --actions <action>` as its own process, at once when the ledger
@@ -633,12 +634,13 @@ that decided, and is checked against that seat's capability by every reader, wit
 costs is gap 38: who may pause is each reader's check against its own `ratchet.toml`.
 
 **Adoption** names a line of work, where an agent's intent names its share: a member's own proposal works under no
-share, so `flow.adopt` records the author's seat and the branch the domain found, with criteria frozen as an
-intent's, by a seat holding `refine`. Every proposal of that line is then bound to them by `obligation` events,
-signed by the first clone holding `oblige` that sees it, as a share's proposals are (gap 17), and CI's per-check
-jobs, `intent check`, `ratchet live` and the session self-check read them as they read an intent's. Obligations
-only close a decision, so an adoption can make a proposal harder to land, never easier ([ratchet-flow](../../plugins/flow/README.md#adoption-a-persons-proposal-in-the-flow)).
-The line is the client's grouping, though: gap 37.
+share, so `flow.adopt` records the author's seat and the branch the domain found, with criteria frozen as an intent's,
+by a seat holding `refine`. Every proposal of that line is then bound to them by `obligation` events, signed by the
+first clone holding `oblige` that sees it (an agent's proposals carry their share's instead, gap 17), and CI's per-check
+jobs, `intent check`, `ratchet live` and the session self-check read them as they read an intent's. Obligations only close a
+decision, so an adoption can make a proposal harder to land, never easier
+([ratchet-flow](../../plugins/flow/README.md#adoption-a-persons-proposal-in-the-flow)). The line is the client's
+grouping, though: gap 37.
 
 Configuration is `[ops]` and `[ops.notify]` ([ratchet-ops](../../plugins/ops/README.md)), `[work] admit` (the
 plugin `ratchet-work` asks before it claims; `ops` by default), `[session] pause_poll`, and `[serve] log_max` and
@@ -727,7 +729,8 @@ report again whatever the rule, and with the blocks below read as final. That cl
 3's R3: a landing above read a block below as unmatched that ended matched at its pin) and an orderer behind a charter
 change landing past a tightened rule, an obligation or a seat's end it hadn't seen (H2). A trial ledger keeps version 1,
 and both holes, until a charter block sets `kernel` to 2, judged under 1. Its genesis must list 2 (`[ledger] kernel =
-[1, 2]` in `ratchet.toml` before `init`); one that lists only 1 moves by starting a new ledger.
+[1, 2]` in `ratchet.toml` before `init`); one that lists only 1 moves by starting a new ledger. A new ledger lists `[3]`
+by default, so it starts under version 3, which is 2 with a share's obligations added (gap 17).
 
 1. **A commons can't start from an existing state.** Genesis gives every commons an empty manifest, so adopting
    Ratchet on a living repository takes an `uncertified` import block at the bottom of every chain.
@@ -763,6 +766,13 @@ and both holes, until a charter block sets `kernel` to 2, judged under 1. Its ge
 17. **A share can't carry obligations.** An intent's frozen checks reach the agent's proposals only by `obligation`
     events someone with `oblige` signs after each proposal exists, so a proposal is briefly bound to less than its
     intent froze. Obligations a share's proposals must carry, checked by the kernel, would close it.
+    **Closed by kernel version 3** (decisions P281 to P291): a share lists obligations, and every proposal made
+    under it, or under a share below it, carries them from admission. `intent ready` freezes the checks into the
+    share it makes, and its maker names them; `intent bind`, the flow's binding hook for agents' proposals, CI's
+    bind step and the defenses around who names a check first are gone, and a check's name counts only from a
+    grant that wrote it into what binds the proposal. A ledger needs version 3 in force: new ledgers list `[3]` by
+    default, the client refuses to freeze checks into a share under 1 or 2, and a ledger whose genesis lists no 3
+    needs a new ledger that does (O102). A member's own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
@@ -869,12 +879,12 @@ and both holes, until a charter block sets `kernel` to 2, judged under 1. Its ge
     attempt counts as fully as a clean one. Gap 12 is the other half: a fail, once signed, stays. A result a rule
     could weigh, or an outcome for "passed on a retry", isn't in the formats.
 
-37. **An adoption binds a line the client draws.** A member's own proposal works under no share, so `ratchet
-    adopt` names its line by the author's seat and the branch the domain found, and its checks reach each
-    proposal of the line by `obligation` events signed after the proposal exists (gap 17's window). Nothing the
-    kernel reads ties a later proposal to the adoption: one proposed from another branch is another line, and
-    carries none of it. Obligations a member's own work must carry, bound to an intent the kernel reads (as a
-    share's could be), would close it.
+37. **An adoption binds a line the client draws.** A member's own proposal works under no share, so `ratchet adopt`
+    names its line by the author's seat and the branch the domain found, and its checks reach each proposal of the
+    line by `obligation` events signed after the proposal exists (the window gap 17 closed for shares). Nothing the
+    kernel reads ties a later proposal to the adoption: one proposed from another branch is another line, and carries
+    none of it. Obligations a member's own work must carry, bound to an intent the kernel reads (as a share's could
+    be), would close it.
 38. **Who may pause the fleet is the client's.** `ops.pause` is a kind the kernel admits from any key (gap 15), so
     each machine checks its signer's capability (`[ops] pause_by`) and the seats its own `ratchet.toml` names;
     machines whose files differ disagree on whether the fleet is paused. A capability action for a kind of the
@@ -965,7 +975,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/prepush.rs` | The pre-push hook through a real `git push`: proposes and syncs, idempotent, never blocks, leaves another hook alone |
 | `crates/cli/tests/sources.rs` | The Python feedback source: idempotent pulls, a schema refusal, an unconfigured seat ignored, the HMAC on push, `signal-added` order |
 | `crates/cli/tests/copies.rs` | A member who can push: a forged copy ground to sort below an honest event, and an agent's, judged by the share's key; a forged detail; events dropped from the remote; each put right by the next sync and pushed back; joins in any order agreeing, and two forgeries keeping the lower; a clone that only saw the forged copy put right by a peer's daemon |
-| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; a copy under a grant nobody here holds not stopping the daemon asking another peer for that event; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; a member's binding of an agent's checks reaching the agent's clone by peers; two stores of 5,000 paths differing by five agreeing in about 13 KB of comparing, counted by both ends; a machine meeting its own key on another warning once. Over iroh (`tests/serve/over_iroh.rs`, loopback only, no relay, no discovery, no port mapping): two daemons gossiping by ticket, each peer's transport and node id in the status; TCP and iroh side by side on one daemon, a proposal carried from a TCP peer to an iroh one, and a TCP-only daemon saying why it doesn't dial a ticket; a node offering only X25519 with ML-KEM-768 finishing QUIC's handshake; a stranger that is a valid iroh node told only `refused`, another ledger not finishing the handshake; a restart keeping its node id (key file at 0600, refused at 0644) and the old ticket reaching the new run; `serve ticket` into another clone's peers file, dialed while running, replaced and removed, refused as not a ticket and in `ratchet.toml`; junk and silence on the stream dropped, a connection that opens no stream dropped, another ALPN unanswered, and strangers holding connections proving themselves while the daemon's own dial goes through |
+| `crates/cli/tests/serve.rs` | Daemons on loopback: a proposal and an approval carried both ways with no remote between them; strangers and another ledger told only `refused`; a relay in between reading nothing; an unsigned copy sent ahead of an event, paths in capitals or with a space, a detail that isn't its digest's and a genesis not kept, and the honest copy kept after; a copy under a grant nobody here holds not stopping the daemon asking another peer for that event; junk and silence before proving dropped; strangers holding connections open while the daemon's own dial goes through; a restarted peer back at once, and a second machine on one key dialed again after it restarts; one daemon per clone; a store read only at canonical paths; peers found by tag through a stand-in `tailscale`; the remote synced; work slots one run at a time; an agent's proposal reaching a member's clone by peers already carrying its checks, with nothing signed for it there; two stores of 5,000 paths differing by five agreeing in about 13 KB of comparing, counted by both ends; a machine meeting its own key on another warning once. Over iroh (`tests/serve/over_iroh.rs`, loopback only, no relay, no discovery, no port mapping): two daemons gossiping by ticket, each peer's transport and node id in the status; TCP and iroh side by side on one daemon, a proposal carried from a TCP peer to an iroh one, and a TCP-only daemon saying why it doesn't dial a ticket; a node offering only X25519 with ML-KEM-768 finishing QUIC's handshake; a stranger that is a valid iroh node told only `refused`, another ledger not finishing the handshake; a restart keeping its node id (key file at 0600, refused at 0644) and the old ticket reaching the new run; `serve ticket` into another clone's peers file, dialed while running, replaced and removed, refused as not a ticket and in `ratchet.toml`; junk and silence on the stream dropped, a connection that opens no stream dropped, another ALPN unanswered, and strangers holding connections proving themselves while the daemon's own dial goes through |
 | `crates/cli/tests/serve_batches.rs` | The daemon's batches (round 4's attacks): another peer's trickle not splitting a reply of 3,000, kept in one version; empty `items` holding back no drain; a junk copy keeping no details, and a detail a signed waiting copy names kept with it; one account's forged copies leaving room for the honest one; a reply giving events first and no message past the limit |
 | `crates/cli/src/serve/ticket.rs` | Tickets read back as written (IPv4, IPv6, a relay, a node id alone) with only shell-safe characters; what isn't a ticket refused: TCP addresses, capitals, short ids, bad base32, unknown versions and records, a relay that isn't a URL |
 | `crates/cli/tests/scale.rs` | A state advanced by new events, a command's approval, an event waiting for one held back and then taken, the same as a load of each version; rounds of events claiming times before, between and after those held, two in one millisecond and later ones on a chain claiming earlier times, put where a load puts them; a version that drops a path loaded in full. Ignored: the timing of a load and of commands on 10,000 and 50,000 events |

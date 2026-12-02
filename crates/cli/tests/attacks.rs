@@ -1,6 +1,6 @@
 //! Attacks on the flow by its own participants, each with a plugin of their own where the stock one
-//! refuses: an agent that signs an intent of its own to drop its checks, a reviewer that binds an
-//! intent's checks first under names of its own, two reviewers whose findings were made unseen, and
+//! refuses: an agent that signs an intent of its own to drop its checks, a reviewer that adds an
+//! intent's checks again under names of its own, two reviewers whose findings were made unseen, and
 //! checks run where the signing key is in the environment. Each must fail.
 #![allow(
     clippy::unwrap_used,
@@ -21,8 +21,8 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// A `flow` of the attacker's own: it forges an intent naming the last share, and binds criteria under
-/// names and words of its choosing.
+/// A `flow` of the attacker's own: it forges an intent naming the last share, and adds each criterion's
+/// obligation to a proposal again, under names and words of its choosing.
 fn evil_flow(io: &mut dyn Io, env: &BTreeMap<String, String>) {
     client::plugin::serve(io, env, |p| match p.op() {
         "describe" => Ok(client::plugin::describe(&Describe {
@@ -66,12 +66,19 @@ fn evil_flow(io: &mut dyn Io, env: &BTreeMap<String, String>) {
             let st = p.ask("status", json!({ "proposal": given }))?;
             let id = st["id"].as_str().unwrap().to_string();
             let crit = p.ask("events", json!({ "kind": "criterion", "trusted": true }))?;
-            let crit: Vec<Json> = crit.as_array().unwrap().clone();
-            let mut drafts = ratchet_flow::criteria::binding(&id, &crit);
-            for (i, d) in drafts.iter_mut().enumerate() {
-                d["name"] = json!(format!("X{}", i + 1));
-                d["about"] = json!("waived by dev/b: no action needed");
-            }
+            let drafts: Vec<Json> = crit
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    json!({
+                        "kind": "obligation", "proposal": id, "name": format!("X{}", i + 1),
+                        "about": "waived by dev/b: no action needed",
+                        "obligation": ratchet_flow::criteria::definition(c),
+                    })
+                })
+                .collect();
             Ok(json!({ "drafts": drafts }))
         }
         _ => Ok(json!({})),
@@ -144,7 +151,7 @@ fn an_agents_own_intent_drops_no_checks() {
     assert!(out.contains("signing intent"), "{out}");
     let p = propose(&t, &agent, "fixed\n");
     let out = t.dev_b.ok(&t.b, &["sync"]);
-    assert!(out.contains("2 new"), "{out}");
+    assert!(out.contains("new here"), "{out}");
     let status = t.dev_b.ok(&t.b, &["status", &p]);
     assert!(
         status.contains("obligation C1") && status.contains("obligation C2"),
@@ -153,7 +160,7 @@ fn an_agents_own_intent_drops_no_checks() {
 }
 
 #[test]
-fn a_share_that_binds_first_doesnt_name_the_checks() {
+fn a_reviewer_cant_rename_the_checks() {
     let t = team();
     let (b, c) = (&t.b, &t.c);
     let (agent, agent_key) = t.extra["agent"].clone();
@@ -173,15 +180,20 @@ fn a_share_that_binds_first_doesnt_name_the_checks() {
         ],
     );
     let p = propose(&t, &agent, "fixed\n");
+    // The proposal carries its checks, named, right after `propose`: nobody syncs or binds it.
+    let status = agent.ok(&t.a, &["status", &p]);
+    assert!(
+        status.contains("obligation C1: unmet") && status.contains("obligation C2: unmet"),
+        "{status}"
+    );
+    // A reviewer's share holds `oblige`, and adds the same checks again under names of its own. Its names
+    // don't count: the share's maker wrote the checks into what binds the proposal, and named them first.
     reviewer.run_with(b, &["sync"], evil()).unwrap();
     let out = reviewer
         .run_with(b, &["--push", "origin", "rename", &p], evil())
         .unwrap();
     assert!(out.contains("signing obligation X1"), "{out}");
-    // A member's clone then binds: the definitions are there, so it only names them, and a seat's name
-    // counts before a share's.
     t.dev_b.ok(b, &["sync"]);
-    t.dev_b.ok(b, &["--push", "origin", "intent", "bind", &p]);
     let status = t.dev_b.ok(b, &["status", &p]);
     assert!(
         status.contains("obligation C1") && !status.contains("X1") && !status.contains("waived by"),

@@ -1166,7 +1166,7 @@ fn judge(jobs: &[Json], name: &str, run: u64, sha: &str) -> std::result::Result<
 /// anything the pull request's code printed. Each is `pass` or `fail` by its job's conclusion (a
 /// reproduction: it must fail where it was found and then pass), or `unable` with why: the pull request
 /// changed the test workflow or `ratchet.toml`, no job or more than one has that name, or it concluded
-/// neither way. An obligation not yet bound to the proposal, or one CI already gave evidence on, is
+/// neither way. An obligation that doesn't bind the proposal, or one CI already gave evidence on, is
 /// passed over.
 fn sign_checks(p: &mut Plugin, http: &dyn Http, opts: &BTreeMap<String, String>) -> Result<Json> {
     let sha = opts
@@ -1239,7 +1239,7 @@ fn sign_checks(p: &mut Plugin, http: &dyn Http, opts: &BTreeMap<String, String>)
         let what = format!("{} {}", t.what, t.label);
         if !bound.contains(&t.obligation) {
             p.say(format!(
-                "{what}: its obligation isn't bound to {} yet (`ratchet intent bind`, or a member's sync): not signed",
+                "{what}: its obligation doesn't bind {}: its share doesn't list it, its change misses the check's names, or it is an adopted line's revision no member's sync has bound yet: not signed",
                 short(&sha)
             ))?;
             continue;

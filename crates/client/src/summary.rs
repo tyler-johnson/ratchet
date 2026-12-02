@@ -167,12 +167,13 @@ pub fn overlap(
         .collect()
 }
 
-/// An obligation's name: in the charter, else the one the event that added it gave, else its short id.
-fn obligation_name(state: &State, ob: &Digest) -> String {
+/// An obligation's name on a proposal: in the charter, else the one the grant that bound it gave
+/// ([`State::name_of`]), else its short id.
+fn obligation_name(state: &State, p: &Digest, ob: &Digest) -> String {
     state.charter.obligation_name(ob).map_or_else(
         || {
             state
-                .added_name(ob)
+                .name_of(p, ob)
                 .map(|(n, _)| n)
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| hex::short(ob))
@@ -204,7 +205,7 @@ fn onto_head(
                     (!matches!(st, St::Met | St::Waived)).then(|| {
                         format!(
                             "obligation `{}` is {}",
-                            obligation_name(state, ob),
+                            obligation_name(state, id, ob),
                             st.name()
                         )
                     })
@@ -258,8 +259,8 @@ impl Summary {
         let evidence = state.evidence_on(id);
         if let Some(j) = &judgment {
             for (ob_id, judged) in &j.states {
-                let name = obligation_name(state, ob_id);
-                let about = state.added_name(ob_id).map(|(_, a)| a).unwrap_or_default();
+                let name = obligation_name(state, id, ob_id);
+                let about = state.name_of(id, ob_id).map(|(_, a)| a).unwrap_or_default();
                 let kinds: Vec<String> = state
                     .charter
                     .obligations
@@ -269,10 +270,9 @@ impl Summary {
                     .cloned()
                     .or_else(|| {
                         state
-                            .added_on(id)
+                            .obligations_on(id)
                             .into_iter()
-                            .find(|a| a.obligation.id == *ob_id)
-                            .map(|a| a.obligation)
+                            .find(|o| o.id == *ob_id)
                     })
                     .map(|o| {
                         o.kinds

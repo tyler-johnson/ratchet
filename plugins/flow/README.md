@@ -17,11 +17,10 @@ Roles: `process`. Not normative.
 | `signal show <id>`, `signal link <signal> <proposal or issue>` | One signal; a link |
 | `problem open <KEY> --signals a,b --summary T --verdict V [--layer L] [--replay R] [--reproduction REF] [--issue ISSUE]` | Frames signals as one problem; with an issue, links each signal to it |
 | `problem list`, `problem show <KEY>` | The problems framed, latest per key |
-| `intent ready <ISSUE> --agent <key> [--names P] [--events N] [--notes T] [--checks FILE]` | Signs a share for the agent's key with `propose` only on the names, ending after N events, a criterion per check in the file, and the intent naming them |
+| `intent ready <ISSUE> --agent <key> [--names P] [--events N] [--notes T] [--checks FILE]` | Signs a share for the agent's key with `propose` only on the names, ending after N events and listing each check's obligation (kernel version 3 in force), a criterion per check in the file, and the intent naming them |
 | `intent show <ISSUE>` | Its intents, who refined them, and their checks |
-| `intent bind [<proposal>]` | Binds each proposal under an intent's share to its checks, by `obligation` events; needs `oblige` |
 | `intent check [<proposal>]` | Runs each check that names a command in a checkout of the proposal, and signs the result toward it |
-| Hook `status-changed` | Binds a new proposal under an intent's share to its checks, when the signer may |
+| Hook `status-changed` | Binds a new proposal of an adopted line to its checks, when the signer may; an agent's proposal carries its share's |
 | Query `checks` | For `{ proposal }`: the checks of its intent that name a command, live ones aside, each with its id, its obligation's id and the command; what `intent check` runs, and `ratchet-github` runs a job for each |
 | Query `criteria` | For `{ proposal }`: every check of its intent, with its method, obligation id and kinds, its command, and for a live one its tool and the command after it; what `ratchet live` reads |
 | Hook `after-land` | Asks the source of each signal linked to the landed proposal, or to its intent's issue, to report it addressed |
@@ -141,7 +140,7 @@ branch the domain found, as `ratchet-review` groups proposals.
 | Query `adoptions` | Every adopted line, for `ratchet-ops`'s `[ops] person_lines` |
 
 Each later proposal of the line is bound by the first clone holding `oblige` that sees it (the `status-changed`
-hook, or `intent bind`), and the queries `checks` and `criteria`, `intent check` and the session self-check read
+hook), and the queries `checks` and `criteria`, `intent check` and the session self-check read
 an adopted line's checks as they read an intent's. Run again, `adopt` binds what isn't bound and signs nothing
 else. Obligations only close a decision, so a member adopting their own proposal makes it harder to land; what
 they drop from the draft is named in `dropped`. A revision proposed from another branch is another line, and

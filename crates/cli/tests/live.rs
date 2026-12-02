@@ -172,11 +172,9 @@ fn agent_proposes(l: &Live, file: &str, text: &str) -> String {
         &t.a,
         &["push", "--quiet", "--force", "origin", "agent-work"],
     );
+    // Nobody binds it: it carries its intent's checks from its share.
     let out = l.runner.ok(&t.b, &["sync"]);
-    assert!(
-        out.contains("bound to intent ENG-7's 3 check(s), 3 new"),
-        "{out}"
-    );
+    assert!(!out.contains("bound to"), "{out}");
     common::git(
         &t.b,
         &["fetch", "--quiet", "origin", "+agent-work:agent-work"],
