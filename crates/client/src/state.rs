@@ -2,6 +2,7 @@
 //! it: chains of blocks with the revisions their domains named, proposals, rulings, evidence, grants,
 //! and the events of kinds the kernel doesn't know, which plugins define.
 
+use crate::cache::Checks;
 use crate::constitution::{Charter, Toml};
 use crate::store::{self, Listing, Store};
 use crate::{Error, Result, hex, json};
@@ -100,21 +101,30 @@ fn refusal(r: &Refused) -> String {
 
 /// Offers stored events, sorted by claimed time and path, to the kernel, which keeps what waits for what it
 /// refers to and admits it once that is held (formats §3, Waiting); what is never admitted goes to
-/// `unadmitted` with its reason. Everything offered is in memory already, so nothing bounds what waits. What
+/// `unadmitted` with its reason. Everything offered is in memory already, so nothing bounds what waits. With
+/// `checks`, each event offered with a record of its signature's check (formats §3, Kept checks), which gives
+/// the answers and the order offering it alone gives, and a record kept of each admitted that had none. What
 /// it admitted, with each one's claimed time, in the order the kernel took them.
 fn admit_all(
     ledger: &mut Ledger,
     pending: Vec<(String, Vec<u8>, i64)>,
     unadmitted: &mut Vec<(String, String)>,
+    checks: Option<&Checks>,
 ) -> Vec<(Digest, i64)> {
     ledger.set_bounds(Bounds::NONE);
     let mut admitted: Vec<Digest> = Vec::new();
     let mut times: BTreeMap<Digest, i64> = BTreeMap::new();
     for (path, wire, time) in pending {
-        if let Some((body, _)) = Event::open(&wire) {
-            times.insert(Digest::of(kernel::id::EVENT, &body), time);
+        let id = Event::open(&wire).map(|(body, _)| Digest::of(kernel::id::EVENT, &body));
+        if let Some(id) = id {
+            times.insert(id, time);
         }
-        match ledger.offer(&wire, b"", 0) {
+        let given = id.zip(checks).and_then(|(id, c)| c.given(&id));
+        let offered = match &given {
+            Some(v) => ledger.offer_verified(&wire, b"", 0, v),
+            None => ledger.offer(&wire, b"", 0),
+        };
+        match offered {
             Offered::Admitted(id) => admitted.push(id),
             Offered::Waiting(_) => {}
             Offered::Unkept(..) => unadmitted.push((path, NEVER_HELD.into())),
@@ -128,6 +138,9 @@ fn admit_all(
     }
     for copy in ledger.release(|_| false) {
         unadmitted.push((store::event_path(&copy.id), LACKS.into()));
+    }
+    if let Some(c) = checks {
+        c.keep(ledger, &admitted);
     }
     admitted
         .into_iter()
@@ -208,7 +221,7 @@ impl State {
         }
         pending.sort_by_key(|(p, _, t)| (*t, p.clone()));
         let mut unadmitted = unadmitted_paths;
-        let admitted = admit_all(&mut ledger, pending, &mut unadmitted);
+        let admitted = admit_all(&mut ledger, pending, &mut unadmitted, store.checks());
         // In the order passes over them, sorted by claimed time and path, would admit them: each in the pass
         // where the last of what it names is in, which readers that take the first of something see.
         let admitted: Vec<Loaded> = admitted

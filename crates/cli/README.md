@@ -267,7 +267,12 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
   full. Every load and advance is the state `State::load` gives for that version, which the tests check on every
   advance they make (`RATCHET_CHECK_STATE`). A run's first load reads the store's content through a cache in
   `<git dir>/ratchet/cache/blobs`, each entry checked against its git id, so it reads one file rather than asking
-  git for every object.
+  git for every object. It also gives the kernel a record of each signature check an earlier run made, kept in
+  `<git dir>/ratchet/cache/checks/`, a file for each user, under a secret in the user's config directory
+  (`checks.secret`), and keeps a record of each event it admits that had none (formats §3, Kept checks). A record
+  the kernel finds isn't of the bytes and their grant's key under that secret is passed over and the signature
+  checked, so whoever writes the cache can cost a run time and can't admit anything; whoever reads the secret can.
+  `RATCHET_CHECK_ALL` checks every signature.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
   No server beyond the git remote.
 - **Two copies at one path.** An event's path is the digest of its signed body, so two copies can differ only in
@@ -697,12 +702,16 @@ kernel's waiting set and `arrange` ([formats](../../docs/formats.md) §3); a ker
   version where those names are unchanged: a rebase onto a moved `main`, or a revision that touched other files. How
   honestly a run reports what it read is the team's; a fail that carried wrongly is cleared by a marked set-aside.
 - **State is loaded in full once per process**, and every run re-describes the plugins it uses. Across processes
-  only the store's bytes are cached: a run checks every signature again, which is most of a load (gap 21). On 50,000
-  events a load takes about 1.8 s on a laptop: 1.07 s of it signature checks, 0.35 s the rest of admission, 0.25 s
-  reading objects from git (0.09 s through the cache), 0.08 s CBOR, 0.04 s listing. Advancing by ten new events
-  takes 0.05 s. `ratchet approve`, which loaded four times, took 7.8 s and takes 1.9 s; `ratchet status` took 1.9 s
-  and takes 1.7 s once the cache is filled. At 10,000 events `approve` went from 1.6 s to 0.5 s, and `status` stays
-  at 0.4 s. `cargo test --release -p cli --test scale -- --ignored --nocapture` measures it.
+  the store's bytes are cached, and so is each signature check, as a keyed record (gap 21, closed): a run checks
+  only the signatures no earlier run of the same user checked. On 50,000 events a load took about 1.8 s on a
+  laptop, checking every signature: 1.07 s of it signature checks, 0.35 s the rest of admission, 0.25 s reading
+  objects from git (0.09 s through the cache), 0.08 s CBOR, 0.04 s listing. Advancing by ten new events takes
+  0.05 s. `ratchet approve`, which loaded four times, took 7.8 s and took 1.9 s with the memo and the advance;
+  `ratchet status` took 1.9 s and 1.7 s once the cache is filled. Kept checks, measured on a slower and noisier
+  machine at 50,000 events: a load through the cache from 3.2 s to 1.8 s, `status` from 4.5 s to 2.6 s, `status
+  <p>` from 4.4 s to 2.4 s and `approve` from 5.1 s to 2.8 s; at 10,000, `status` from 1.4 s to 0.74 s and
+  `approve` from 1.7 s to 1.1 s. What is left is reading the store and the rest of admission, so the memo and the
+  advance within a process stay. `cargo test --release -p cli --test scale -- --ignored --nocapture` measures it.
 - **No strength report, no verdicts, no charter amendments** beyond checkpoints; one line followed.
 - **Overlap by name**: a proposal lands onto a moved head only when no file it changes moved there, and nothing tests
   the merged tree before it lands; the check after landing finds a semantic conflict one landing late. Same files
@@ -795,7 +804,14 @@ and both holes, until a charter block sets `kernel` to 2, judged under 1. Its ge
     `Event::verify(wire, &key)`, so a client can check signatures in parallel or keep a keyed record of which it
     checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
     divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
-    in the order of claimed time and path, and readers that take the first of something depend on it.
+    in the order of claimed time and path, and readers that take the first of something depend on it. Closed in the
+    kernel by kept checks (formats §3, Kept checks; decisions P290 to P298): `Ledger::admit_verified` and
+    `offer_verified` take a `Verified` in place of the signature check where it is of the bytes and their grant's
+    key, either a check the kernel made apart (`Verified::check`, on any thread) or a keyed record of one under the
+    caller's secret (`Verified::recorded`); the client keeps a record of each check under a secret in the user's
+    config directory, so a command checks only what is new, at 50,000 events `status` from 4.5 s to 2.6 s. No answer
+    of the kernel changes, and the order stays the client's. The first option was rejected as trusting the file for
+    every answer, the third as halving the cost at best with a check sound only up to a chance.
 22. **A session is not a grant.** Every session an agent's machine runs signs under the one share its key holds, on
     one chain, so two sessions at once contend for it (gap 4) and nothing on the ledger says which session signed
     what. Claims and questions carry the session's id in their bodies, which anyone can write. A share made per
