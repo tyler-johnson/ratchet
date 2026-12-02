@@ -834,6 +834,20 @@ fn the_kernel_checks_proofs_as_the_model_does() {
     );
 }
 
+/// The same under version 2's rules, which carry rules forward (P250 to P274), in proofs whose first
+/// reports have three judgments, each with its certificate. WORLDS2 and ANSWERS2 name larger files.
+#[test]
+fn the_kernel_checks_proofs_as_the_model_does_under_version_2() {
+    let path = |var: &str, file: &str| {
+        std::env::var(var)
+            .unwrap_or_else(|_| format!("{}/../../vectors/v2/{file}", env!("CARGO_MANIFEST_DIR")))
+    };
+    compare(
+        &path("WORLDS2", "proofs.json"),
+        &path("ANSWERS2", "proofs-answers.json"),
+    );
+}
+
 fn compare(worlds: &str, answers: &str) {
     let file: J = serde_json::from_slice(&std::fs::read(worlds).unwrap()).unwrap();
     let answers: Vec<J> = serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();
