@@ -13,22 +13,7 @@ use std::process::{Command, Stdio};
 /// `session list [--json]`: every session here, with its state, and why a held one is held.
 pub fn list(p: &mut Plugin, args: &[String]) -> Result<Json> {
     let (_, opts) = plugin::flags(args, &["json"]);
-    let mut rows = Vec::new();
-    for r in all(p)? {
-        let state = r.state();
-        let orphaned = matches!(
-            state.as_str(),
-            "starting" | "running" | "blocked" | "deferred"
-        ) && !r.driven();
-        rows.push(json!({
-            "session": r.id(), "role": s(&r.data, "/role"), "agent": s(&r.data, "/agent"),
-            "kind": s(&r.data, "/kind"), "state": if orphaned { "orphaned".to_string() } else { state },
-            "item": s(&r.data, "/item/item"), "worktree": r.worktree().map(|w| w.to_string_lossy().into_owned()),
-            "why": r.data.pointer("/hold/why"), "question": r.data.pointer("/question/text"),
-            "gate": r.data.get("gate"), "url": r.data.get("url"), "usage": r.data.get("usage"),
-            "restarts": r.data.get("restarts"),
-        }));
-    }
+    let rows = rows(p)?;
     if opts.contains_key("json") {
         p.say(Json::Array(rows.clone()).to_string())?;
     } else if rows.is_empty() {
@@ -57,6 +42,27 @@ pub fn list(p: &mut Plugin, args: &[String]) -> Result<Json> {
         }
     }
     Ok(json!({ "sessions": rows }))
+}
+
+/// Every session here as `session list --json` gives it; the query `sessions`.
+pub fn rows(p: &mut Plugin) -> Result<Vec<Json>> {
+    let mut rows = Vec::new();
+    for r in all(p)? {
+        let state = r.state();
+        let orphaned = matches!(
+            state.as_str(),
+            "starting" | "running" | "blocked" | "deferred"
+        ) && !r.driven();
+        rows.push(json!({
+            "session": r.id(), "role": s(&r.data, "/role"), "agent": s(&r.data, "/agent"),
+            "kind": s(&r.data, "/kind"), "state": if orphaned { "orphaned".to_string() } else { state },
+            "item": s(&r.data, "/item/item"), "worktree": r.worktree().map(|w| w.to_string_lossy().into_owned()),
+            "why": r.data.pointer("/hold/why"), "question": r.data.pointer("/question/text"),
+            "gate": r.data.get("gate"), "url": r.data.get("url"), "usage": r.data.get("usage"),
+            "restarts": r.data.get("restarts"),
+        }));
+    }
+    Ok(rows)
 }
 
 /// Ends this signer's latest claim of an item with an outcome, as `ratchet work run` would have.

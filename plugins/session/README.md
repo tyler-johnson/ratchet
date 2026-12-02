@@ -15,6 +15,7 @@ of the role's agents in turn and exits 0 (`done`), 76 (`held`, for a person) or 
 | `session release <session> [--force]` | Lets a held session go: cleanup, worktree, and the item's claim given back |
 | `session resume <session>` | Drives again a session whose runner went away, and ends its claim |
 | `session doctor [--json]` | Each role's agents and whether each is ready, or that a person does it; the room in use |
+| `holds [--json]`, `hold release <id> [--force]` | Every hold across work and sessions, and letting one go (below) |
 | `session gate open\|close <name>`, `session gate list` | Local gates |
 | `answer [<question> <text...>]` | The questions no person has answered; answers one |
 
@@ -169,6 +170,28 @@ when its agent isn't ready, it stopped too often, it made no progress, its self-
 would lose work, a cleanup command failed, the runner couldn't make its worktree or files, or its role has no agent.
 `session release` lets it go: it refuses while work would be lost unless `--force`, runs the cleanup commands,
 removes the worktree, and gives the claim back (`work.done released`), so the item can be taken again.
+
+**Every hold in one place.** `ratchet holds` lists what holds work for a person, from this machine's sessions and
+from every machine's claims on the ledger (by `ratchet-work`'s own rules, its query `held`), each with its cause,
+item, machine, since when, and what releases it; the query `holds` gives the same to `ratchet-ops`'s notifications
+and to `status --machine`.
+
+| Cause | Id | Released by |
+| --- | --- | --- |
+| `held` | the session's | `hold release <session> [--force]`, which is `session release` |
+| `claim` | `claim:<id>` | `hold release` on the claim's own machine: a held claim with no session here, or another machine's |
+| `failed` | `failed:<digest>` | `hold release`, which is a person's `ratchet now` ([`ratchet-ops`](../ops/README.md)) |
+| `question` | `question:<id>` | `ratchet answer` |
+| `gate` | the session's | `hold release`, which opens the gate |
+| `budget` | the session's | its agent's limits resetting |
+| `taken`, `pause` | `take:<id>`, `pause` | `ratchet give-back`, `ratchet resume` |
+
+Releasing is retry-safe: a session's release records what it releases before it tears down, so one cut short
+gives the claim back on the next try, and a hold already let go is said to be so, with nothing signed twice.
+
+**A pause that stops.** Every `[session] pause_poll` seconds (30) the runner asks `ratchet-ops`'s query `paused`:
+when a pause of this machine or the fleet says `stop`, the running session is stopped and waits on the gate
+`ops:pause`, which opens once none does, and starts again with its agent's resume.
 
 ## Rounds
 
