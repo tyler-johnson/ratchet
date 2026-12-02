@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 14. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 15. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
@@ -15,7 +15,8 @@ ledger that holds what the old one did; a copy whose grant isn't held is not sig
 after what it names. Draft 14, after a third round, counts a seat a charter block in a batch makes as that block,
 waits on each id of a batch once, so arranging costs about the batch, and drains after an offer that admits what a
 copy waits for. It also says when a drain is due, and leaves how the daemon batches what peers send to its own
-README (`crates/cli/README.md`, Daemon sync).
+README (`crates/cli/README.md`, Daemon sync). Draft 15 is kernel version 3: a share may list obligations (section 4),
+read only on a ledger whose genesis lists version 3 or more, and a kernel reads them for any grant it holds (section 9).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -129,7 +130,7 @@ The checks run in this order, and the first that fails gives the answer:
 
 | # | Check | Needs held | Fails as |
 | --- | --- | --- | --- |
-| 1 | The bytes are `[1, body, signature]` and the body is the one encoding of an event: rule 1 but the ledger | Nothing | `bytes` |
+| 1 | The bytes are `[1, body, signature]` and the body is the one encoding of an event: rule 1 but the ledger. A share's 4 reads only where genesis lists a version of 3 or more (section 4) | Nothing | `bytes` |
 | 2 | Its `ledger` is this ledger's id | Nothing | `ledger` |
 | 3 | `under` is a grant (rule 3). Checked only if `under` is held; a held id that is an event but not a share is no grant | `under` | `grant` |
 | 4 | `prev` is null and `seq` is 0, or `prev` isn't null and `seq` isn't 0. If `prev` is held, it is an event under the same grant at `seq - 1` (rule 4); a held `prev` that is a seat fails | `prev`, for its second half | `chain` |
@@ -283,7 +284,8 @@ other. The ended id stays as a tombstone.
 
 ```
 cap   = [ action-from, action-to / null, commons / null, name-from, name-to / null ]
-share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [+ ending] }     ending: under Revocation
+share = { 0: [alg, public], 1: [+ cap], 2: may-share, ? 3: [+ ending], ? 4: [+ obligation] }
+                                                     ending: under Revocation; obligation: section 8
 ```
 
 Actions are names too. A capability is a rectangle: a range of actions over a range of names. A null end is open, and an empty range is
@@ -295,6 +297,14 @@ malformed. A null commons means every one, later ones included.
 Two adjacent capabilities don't combine. One act whose scope spans both needs a grant that does. An act's
 action and each of its regions must likewise lie inside a single capability.
 Paths are at most 16 shares deep.
+
+**A share's obligations** (4, kernel version 3). Definitions of section 8's form, none `standing`, at least
+one if 4 is present. A share whose list breaks this doesn't read. Every proposal made under the share, or under a share
+below it, carries each that touches its change ([judging](judging.md) §2): naming them needs no capability, and a share
+below can't shed them, since its proposals carry the list of every share on their path. A 4 reads only on a ledger
+whose genesis lists a version of 3 or more (section 9): elsewhere the share isn't one encoding of an event, `bytes`, so
+a kernel that implements only versions 1 and 2 and one that implements 3 agree on every ledger that can't name 3. The
+version in force decides only whether they bind, where each judgment is made ([verdicts](verdicts.md) §2).
 
 | Action | Lets a key | On names |
 | --- | --- | --- |
@@ -497,7 +507,7 @@ genesis is unchanged: the reasons only say why some aren't.
 
 **Reading grants.** A kernel answers, for any grant it holds, a seat or a share: its key, its capabilities, whether it
 may share, its `max-events` and block endings, its seat and that seat's name, its path, the seat and then each share
-down to it, and one answer for the whole path, `sound`: whether every share on it was made within the grant above it,
+down to it, its obligations, those of every share on its path, rising by id, each once, and one answer for the whole path, `sound`: whether every share on it was made within the grant above it,
 that is, each of its capabilities lies inside a single capability of that grant, that grant may share, that grant has
 no `max-events` ending, and that grant is fewer than 16 shares from the seat, so the share is at most 16 deep (section 4). For genesis, without a ledger: each seat's name, id, key, capabilities and whether it may share,
 and the rules, obligations, commons and manifest of the first charter. Reading changes nothing.

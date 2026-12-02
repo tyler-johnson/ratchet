@@ -1,4 +1,7 @@
-"""The rules of docs/judging.md, draft 24: obligations, evidence, rulings, counting and the rule language. A decision
+"""The rules of docs/judging.md, draft 25, kernel version 3's: obligations, evidence, rulings, counting and the rule language.
+A share may list obligations ('obliges', definitions, none standing), and a proposal carries those of every share on its
+grant's path that touch its change, from admission (P281 to P289); a share lists them only on a ledger whose genesis
+lists 3 or more (kernels, (1,2,3) unless a model says otherwise). A decision
 holds every rule on its proposal's span, and a report is judged again at its block's first pin whatever the rule
 (P250, P251), and there also with the blocks below read as final; it is matched only if every judgment made of it is
 open, so a pin only closes (P265); unknown in its own reach and known closed at its pin, it is unmatched (P257). Built on
@@ -185,7 +188,9 @@ class BareValid:
         v=s._get(j); return d if v is None else v
 class Model(B.Model):
     BARE=False; HALF=False; inert=False; muted=frozenset(); admitting=None      # inert, muted: for oracle.py, rulings that do nothing
-    def __init__(s,genesis,evs):
+    kernels=(1,2,3)                                                             # genesis's list: a share's list reads only where it holds 3 or more
+    def __init__(s,genesis,evs,kernels=None):
+        if kernels is not None: s.kernels=tuple(kernels)
         s.ats={}; s.voices={}; s.fit=True; s.bmemo={}; s.hmemo={}; s.bvoices={}; s.twins={}; s.bats={}; s.bv=BareValid(s); s.hv=BareValid(s); s._ruled=None; s._rvalid=None; s.clmemo={}
         super().__init__(genesis,[])
         s.fit=shape(s.gen,{}) and not any(n.startswith('ended/') for n in s.gen) and ('sealed' in s.gen or s.could_open(s.root,0))   # as a charter block with nothing before
@@ -356,7 +361,7 @@ class Model(B.Model):
     def defined(s,i,R):
         """Whether a reach holds a definition with that id: a charter entry on its line, a proposal's list, or an obligation event."""
         if any(n.startswith('oblige/') and oid(v[1])==i for c in s.path(s.line(R)) for n,v in c.state.items()): return True
-        return any(s.E[j].kind=='proposal' and any(oid(d)==i for d in s.E[j].body.get('obliges',())) or s.E[j].kind=='obligation' and oid(s.E[j].body['def'])==i for j in bits(R))
+        return any(s.E[j].kind in('proposal','share') and any(oid(d)==i for d in s.E[j].body.get('obliges',())) or s.E[j].kind=='obligation' and oid(s.E[j].body['def'])==i for j in bits(R))
     def refs(s,e):
         out=super().refs(e); b=e.body; k=e.kind
         if k=='evidence': out|={x for x in (b['p'],b['base'])+tuple(j for _,j in b['heads']) if x is not None and x!=G}
@@ -368,12 +373,15 @@ class Model(B.Model):
         s.admitting=len(s.E)
         try:
             n=super().admit(e)
-            if n is not None and not s.reads(n): s.E[n]=None; s.reach[n]=0; return None
+            if n is not None and not s.reads(n): s.E[n]=None; s.reach[n]=0; s.grants.pop(n,None); return None
             return n
         finally: s.bv.d.pop(s.admitting,None); s.admitting=None
     def reads(s,n):
         e=s.E[n]; b=e.body; k=e.kind
         if k=='proposal': return all(ob_ok(d) for d in b.get('obliges',())) and (b['commons']=='charter' or isinstance(b.get('base'),str))
+        if k=='share':                                                       # a list of definitions, none standing, on a ledger that may name 3
+            if 'obliges' not in b: return True
+            return bool(b['obliges']) and max(s.kernels)>=3 and all(ob_ok(d) and not D(d)['standing'] for d in b['obliges'])
         if k=='obligation':
             if not ob_ok(b['def']) or D(b['def'])['commons']=='charter': return False     # nothing a key adds binds the charter
             return s.E[b['target']].kind=='proposal' and not D(b['def'])['standing'] if b['target'] is not None else D(b['def'])['standing']
@@ -789,6 +797,8 @@ class Model(B.Model):
             for n,v in c.state.items():
                 if n.startswith('oblige/') and touch(v[1]): out[oid(v[1])]=v[1]
         for d in b.get('obliges',()): out[oid(d)]=d
+        for d in s.chain_obliges(p):                                         # its share chain's, from admission, where they touch it
+            if touch(d): out[oid(d)]=d
         if X!='charter':                                                     # the charter binds only by its entries and the proposal's own list
             for j in bits(R):
                 e=s.E[j]
@@ -802,6 +812,9 @@ class Model(B.Model):
                     if D(d)['standing'] and stand(d) and oid(d) not in out: out[oid(d)]=d; un.add(oid(d))
             s.memo[('unsure',p,R,ch.at,below)]=un
         s.memo[key]=out; return out
+    def chain_obliges(s,p):
+        """What every share on a proposal's grant's path lists, from the seat down (P283): a share below can't shed it."""
+        return tuple(d for q in s.grants[s.E[p].under]['path'][1:] for d in s.E[q].body.get('obliges',()))
     def unsure(s,p,R,ch,below):
         """The obligations that bind bare only through a block below whose bare status is UNK: whether they bind is UNK."""
         s.obligations(p,R,ch,below); return s.memo.get(('unsure',p,R,ch.at,below),set())

@@ -1,6 +1,6 @@
 # Verdicts
 
-Status: draft 29. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
+Status: draft 30. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
 which judging §4 reads below every bare result; the bare charter line: the version, the rule, the block judged and the
 re-judgment at a pin, bare (sections 2, 4 and 6); an act's bare answer (section 6); a verdict judged by what a charter
 ruling changed is unknown bare, and so is what rests on it (section 4, judging §4), exactly: a verdict onto a block the
@@ -40,7 +40,9 @@ each judgment of a report reads the blocks below as its own set has them, so a p
 from round 3, restores its closing half (P265): at the pin a report is also judged in its own reach with the blocks
 below read as final, the synced judgment reads them so too, and every judgment made must be open (section 6). Draft
 29, from round 4, changes no rule: it states the test for a block below reading otherwise as blocks §5 does, bounded to
-the blocks below the report's own line hasn't pinned (section 6, P271), and names the limit of P270.
+the blocks below the report's own line hasn't pinned (section 6, P271), and names the limit of P270. Draft 30 adds
+kernel version 3, a share's obligations ([judging](judging.md) §2), and says what this kernel implements: versions 1, 2
+and 3, holding every other (section 2, P281, P290).
 Verdicts, certificates, the `certified` term, acts and `uncertified`: how several judges stand between an orderer and a
 landing. It answers [blocks](blocks.md) §8, "what a charter block reaches is its maker's choice", and settles the first
 item of [judging](judging.md) §8. The model is `research/verdicts/model.py`, on top of the judging model, which it
@@ -135,7 +137,10 @@ commons, which no verdict binds (section 10).
   list.
 - **A kernel implements a set of versions.** Every judgment in a reach is made under the version in force there, so a
   charter block is judged under the version in force before it, and the block that names a new version is judged under
-  the old one (A119). To follow a ledger across an upgrade, a kernel implements both.
+  the old one (A119). To follow a ledger across an upgrade, a kernel implements both. `crates/kernel` implements 1, 2
+  and 3, and lacks every other: genesis may list a version no text yet defines, and where a charter block puts one in
+  force, the kernel holds as the table below says (P290, A760). A model, which knows one set of rules, judges every
+  version under it.
 - **Version 2 carries rules forward:** P250 to P274, this draft's sections 2, 4 to 6 and blocks §5, judging §7 and
   proofs §3 as they now read, are how version 2 judges. Version 1 judges as the drafts before them did, and a ledger in
   force under 1 is judged so until a charter block sets `kernel` to 2 (P275). The version is read where each judgment
@@ -143,6 +148,13 @@ commons, which no verdict binds (section 10).
   force there alone (P276). A pin judges under the version in force before it: under 2, each first report again
   whatever the rule and with the blocks below as final, and the status combined as section 6 says; under 1, again
   only under a `certified` rule (P277). Each judgment at a pin is under the version of its own set (section 6).
+- **Version 3 is version 2 with a share's obligations** (P281 to P289): a proposal carries the obligations of every
+  share on its grant's path, from admission ([judging](judging.md) §2). Nothing else changes: the span carries what it
+  carries under 2, and pins judge as under 2. Under 1 and 2 a share's list binds nothing, and a share can carry one
+  only on a ledger whose genesis lists 3 or more ([formats](formats.md) §4). As with 2, the version is read where each
+  judgment is made: a proposal made under 2 and judged under 3 carries its share's list, and one judged under 2 doesn't,
+  whatever its span crossed. Bare, the version in force bare: where a block that sets 3 is in force only through a
+  ruling, the share's obligations bind with rulings and not bare, and the line's marks name the ruling.
 - **The version in force bare** is the bare charter's `kernel` entry, or the list's first ([judging](judging.md) §4). A
   block that set a version only through a waiver or set-aside isn't in force bare, so bare judgments in its reach are
   made under the version before it (A206). A version in force bare and not with rulings was in force with rulings until

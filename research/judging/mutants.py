@@ -9,6 +9,14 @@ def bm(a,b,name):
     assert BSRC.count(a)==1,(BSRC.count(a),name)
     return (LOADB,"exec(compile(open(_p).read().replace(%r,%r),_p,'exec'),B.__dict__)"%(a,b),name)
 M=[
+# a share's obligations (version 3, P281 to P289)
+("        for d in s.chain_obliges(p):","        for d in ():","a share's list binds nothing"),
+("['path'][1:] for d in s.E[q].body.get('obliges',())","['path'][2:] for d in s.E[q].body.get('obliges',())","a share below sheds its parent's list"),
+("            if touch(d): out[oid(d)]=d\n        if X!='charter':","            out[oid(d)]=d\n        if X!='charter':","a share's list binds whatever its region"),
+("        for d in s.chain_obliges(p):","        for d in (s.chain_obliges(p) if below is None else ()):","a share's list binds only where the proposal stands"),
+("all(ob_ok(d) and not D(d)['standing'] for d in b['obliges'])","all(ob_ok(d) for d in b['obliges'])","a share lists a standing obligation"),
+("bool(b['obliges']) and max(s.kernels)>=3 and ","bool(b['obliges']) and ","a share lists obligations on a ledger that can't name 3"),
+("s.E[j].kind in('proposal','share') and any(oid(d)==i","s.E[j].kind=='proposal' and any(oid(d)==i","a share's list defines nothing a citer may name"),
 # evidence: carry, contradiction, floors, narrowing
 ("return A is not None and all(s.get(V,of) is not None and s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v) for of,lo,hi,v in sl)","return True","carry ignores slices"),
 ("s.rr(s.get(A,of),lo,hi,v)==s.rr(s.get(V,of),lo,hi,v)","s.rr(s.get(A,of),lo,hi,'names')==s.rr(s.get(V,of),lo,hi,'names')","every slice reads names only"),

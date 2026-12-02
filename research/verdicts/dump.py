@@ -10,7 +10,7 @@ entry its digest is of, so another implementation can make real digests. A bare 
 "unknown"; where a proposal landed by one of several first reports, the answer is given for each choice (judging's dump)."""
 import itertools, json, os, random, sys
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
-RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
+RULES=3   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275, P281
 import model, sim
 from model import B, D, G, Ev, bits, inr
 J=model.J

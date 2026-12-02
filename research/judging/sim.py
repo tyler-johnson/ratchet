@@ -1422,6 +1422,48 @@ def scenarios(M=Model):
         ok('A741 a block below read as final has its marks as fixed at its pin: %s'%('with a pass on S, the judgment as final open and unmarked' if met else 'the judgment as final closed, open bare, naming the waiver'),
            None not in (w,c,j1,P1,p2,j2,P2) and (m.status(R,'main',b1_,ch),m.bstatus(R,'main',b1_,ch))==('matched','unmatched') and w in m.block_marks(R,'main',b1_,ch)
            and fin==([(True,True,set())] if met else [(False,True,{w})]) and (w in m.block_marks(R,'main',b2_,ch))==(not met) and inert_ok(b))
+    # A750 to A759, kernel version 3 (P281 to P289): a share lists obligations, and every proposal under it, or under a
+    # share below it, carries those that touch its change from admission. A756, A757 and A760 are about versions, which
+    # the model doesn't tell apart: the kernel's case tests hold them.
+    Tz=ob('main','a','z',('test',),q='T3'); Ub=ob('main','b','b\0',('review',),q='U3'); Tc=ob('charter','commons/','commons0',('review',),q='Tc')
+    def shared(*lists,may=True):
+        b=BookR(genesis(seats,{'charter':C1,'main':MM})); g=[s0]
+        for i,l in enumerate(lists): g.append(b.put(g[-1],'share',dict(acts=('propose',),may=may or i<len(lists)-1,max=None,at=None,obliges=l)))
+        return b,g[1:]
+    b,(k,)=shared((Tz,)); m=b.m
+    p=b.propose(k,[('b',None,1)]); a=b.say(s1,p,'approve'); J0=b.judge(p); early=b.all(); lone=b.land(s1,p); R0=b.R()
+    e=b.evidence(s1,Tz,'pass',p,base=G,seen=early); J1=b.m.judge(p,functools.reduce(lambda x,y: x|y,[m.reach[i] for i in early+[e] if i is not None],0))
+    b2,(k2,)=shared((Tz,)); p2=b2.propose(k2,[('b',None,1)]); b2.say(s1,p2,'approve'); e2=b2.evidence(s1,Tz,'pass',p2); j=b2.land(s1,p2)
+    ok('A750 a proposal under a share is bound by its list from admission, with no obligation event: closed, then open once met; landed only then',
+       None not in (k,p,a,e,j,lone,e2) and not any(e_.kind=='obligation' for e_ in m.E if e_ is not None) and J0['states'].get(oid(Tz),(None,))[0]=='unmet' and not J0['open']
+       and J1['open'] and J1['states'].get(oid(Tz),(None,))[0]=='met' and m.status(R0,'main',m.valid[lone][0],m.line(R0))=='unmatched' and b2.status(j)=='matched' and inert_ok(b) and inert_ok(b2))
+    b,(k,k2)=shared((Tz,),(Ub,)); m=b.m
+    p1=b.propose(k2,[('b',None,1)]); p2=b.propose(k2,[('c',None,1)]); p3=b.propose(k,[('b',None,2)])
+    ok('A751 shares chain: the share below carries its parent\'s list and its own, each where it touches the change',
+       None not in (k,k2,p1,p2,p3) and set(b.judge(p1)['states'])=={oid(Tz),oid(Ub)} and set(b.judge(p2)['states'])=={oid(Tz)} and set(b.judge(p3)['states'])=={oid(Tz)})
+    b,(k,)=shared((Tz,)); m=b.m
+    p=b.propose(k,[('b',None,1)]); a=b.say(s1,p,'approve'); wv=b.say(s1,p,'waive',ob=oid(Tz)); J=b.judge(p)
+    ok('A752 a waiver of a share\'s obligation: open and marked by it; closed bare',
+       None not in (p,a,wv) and J['states'].get(oid(Tz),(None,None))[:2]==('waived','unmet') and J['open'] and not J['bare'] and wv in J['mark'] and inert_ok(b))
+    St3=ob('main','a','z',('test',),standing=True,q='S3')
+    b=Book(genesis(seats,{'charter':C1,'main':MM})); k_st=b.put(s0,'share',dict(acts=('propose',),may=False,max=None,at=None,obliges=(St3,)))
+    k_empty=b.put(s0,'share',dict(acts=('propose',),may=False,max=None,at=None,obliges=()))
+    old=globals()['Book'](genesis(seats,{'charter':C1,'main':MM}),lambda g_,e_: M(g_,e_,kernels=(1,2)))
+    k_old=old.put(s0,'share',dict(acts=('propose',),may=False,max=None,at=None,obliges=(Tz,))); k_plain=old.put(s0,'share',dict(acts=('propose',),may=False,max=None,at=None))
+    ok('A753 a share listing a standing definition or an empty list is no event; nor one listing any on a ledger that lists only 1 and 2',
+       (k_st,k_empty,k_old)==(None,)*3 and k_plain is not None and all(g not in b.m.grants for g in range(len(b.m.E)) if b.m.E[g] is None))
+    b,(k,)=shared((Tz,)); m=b.m
+    p=b.propose(k,[('b',None,1)]); a=b.say(s1,p,'approve'); u=b.put(s0,'unshare',dict(of=k,honor={k:p})); J=b.judge(p)
+    ok('A754 a revoked share\'s proposal, honored, is still bound by its list',None not in (p,a,u) and oid(Tz) in J['states'] and not J['open'])
+    b=BookR(genesis(seats,{'charter':C1,'main':MM})); m=b.m; k=b.put(s0,'share',dict(acts=('propose',),may=False,max=None,at=None,obliges=(Tc,)))
+    q1=b.propose(k,[('commons/side',None,('commons',))],X='charter'); q2=b.propose(s1,[('commons/side',None,('commons',))],X='charter')
+    ok('A755 on the charter a share\'s list binds its own charter proposals only, and the genesis needs no second waiver for it',
+       None not in (k,q1,q2) and oid(Tc) in b.judge(q1)['states'] and oid(Tc) not in b.judge(q2)['states'] and m.fit)
+    b,(k,)=shared((Tz,)); m=b.m
+    p=b.propose(k,[('b',None,1)]); a=b.say(s1,p,'approve'); e=b.evidence(s2,Tz,'pass',p)
+    o=b.put(s1,'obligation',{'target':p,'def':Tz}); J=b.judge(p)
+    ok('A758 and A759 evidence cites a share\'s obligation it alone defines, as A752\'s waiver does; an obligation event with its definition adds nothing',
+       None not in (p,a,e,o) and list(J['states']).count(oid(Tz))==1 and J['states'].get(oid(Tz),(None,))[0]=='met' and J['open'] and J['bare'])
     return out
 # ---- a second computation: states, counts and rules from the text, comparing manifests and not roots
 def capture(E,roots,S,gone):
@@ -1512,6 +1554,7 @@ class Plain:
         free=lambda d: all('lifted/'+oid(d) in c.state for c in span)
         for c in span: out.update({oid(v[1]):v[1] for n,v in c.state.items() if n.startswith('oblige/') and hits(v[1])})
         out.update({oid(d):d for d in b.get('obliges',())})
+        out.update({oid(d):d for d in chain_list(m,p) if hits(d)})             # its share chain's, from admission (P283)
         if X=='charter': return out
         for j in bits(R):
             e=m.E[j]
@@ -1643,6 +1686,15 @@ class Plain:
         return st,not s.done(p,X,R,ch,below,False) and all(s.holds(r[1],p,R,ch,st,True) for r in rules),not s.done(p,X,R,ch,below,True) and all(s.holds(r[1],p,R,ch,st,False) for r in rules)
 # ---- random worlds
 NAMES=('a','b','b1','b2','c','x','y')
+def chain_list(m,p):
+    """Every definition the shares p was signed under list, read off the events: its grant, that share's grant, and on up
+    to the seat (P283)."""
+    out=[]; g=m.E[p].under
+    while not isinstance(g,tuple): out+=list(m.E[g].body.get('obliges',())); g=m.E[g].under
+    return out
+def share_ob(r):
+    """A definition a share lists: never standing (P284), on main mostly, on the charter sometimes (P285)."""
+    x=D(rand_ob(r,'charter' if r.random()<.15 else 'main')); x['standing']=False; return tuple(sorted(x.items()))
 def check_of(d,V):
     """What an honest key's check finds on a version, and the slices it read."""
     x=D(d); X,prop,cur=V
@@ -1684,6 +1736,13 @@ class World(BS.World):
         if not M(s.gen,[]).fit: s.gen={k:v for k,v in s.gen.items() if not k.startswith('oblige/')}
         if r.random()<.03: s.gen[r.choice(['ended/zz','root/zz'])]=('ended',('seat',G,'zz'),()) if r.random()<.5 else ('root',)   # a genesis nobody can adopt
         s.m=M(s.gen,[]); s.know={}; s.n=0; s.honest={}; s.lies=set()
+    def put(s,u,kind,body,K=None,fork=False):
+        if not hasattr(s,'r3'): s.r3=random.Random(repr(s.r.getstate()[1][:8]))   # its own draws: worlds whose shares list none grow as before
+        r=s.r3
+        if kind=='share' and 'obliges' not in body and r.random()<.4:          # version 3: a share lists obligations (P281)
+            k=r.random()
+            body=dict(body,obliges=() if k<.02 else (tuple(sorted(dict(D(share_ob(r)),standing=True).items())),) if k<.04 else tuple(share_ob(r) for _ in range(r.randint(1,2))))
+        return super().put(u,kind,body,K,fork)
     def charter_change(s,ch,K,u=None):
         r=s.r; st=ch.state; x=r.choice(s.names+s.spare); k=r.random(); cur=st.get('seat/'+x); out=[]
         if k<.3:
@@ -1826,8 +1885,41 @@ class World(BS.World):
                 if q is not None:
                     for y in seats: s.put(voice(y),'ruling',dict(target=q,say='approve'),K0|m.reach[q],True)
                     o=voice(r.choice(seats)); s.put(o,'block',dict(b,proposal=q),K0|m.reach[q]|functools.reduce(lambda x,y: x|y,[m.reach[j] for j in bits(m.on(c)) if m.E[j].kind=='ruling' and m.E[j].body['target']==q],0),True)
+    def agent(s):
+        """An intent's agent (A761): a live seat shares `propose` listing obligations, perhaps on to a share below adding
+        its own; the agent proposes on main, others give evidence toward what binds it and approve, and someone lands it.
+        Drawn from its own stream, so the worlds' other draws are as before."""
+        r,m=s.r,s.m; c=s.main(); A=m.on(c); gs,_=s.live(c)
+        seats=[g for g in gs if isinstance(g,tuple) and m.grants[g]['may'] and 'propose' in m.grants[g]['acts']]
+        if not seats: return
+        u=r.choice(seats); k=s.put(u,'share',dict(acts=('propose',),may=True,max=None,at=None,obliges=tuple(share_ob(r) for _ in range(r.randint(1,2)))),s.join(u,A))
+        if k is None: return
+        if r.random()<.5: k=s.put(k,'share',dict(acts=('propose',),may=False,max=None,at=None,obliges=(share_ob(r),) if r.random()<.7 else ()),A|m.reach[k]) or k
+        if 'obliges' in m.E[k].body and not m.E[k].body['obliges']: return
+        K=A|m.reach[k]; ch=m.line(K)
+        if ch is None or 'main' not in ch.pins: return
+        cur=m.manifest(m.chain(K,'main',ch)[0][-1]); n=r.choice(NAMES)
+        change=((n,cur.get(n),r.choice([q for q in (1,2,3,4) if q!=cur.get(n)])),)
+        p=s.put(k,'proposal',dict(commons='main',change=change,obliges=(),base=root_of(cur)),K)
+        if p is None: return
+        K|=m.reach[p]
+        for d in m.obligations(p,K,ch).values():
+            ev=[g for g in gs if any(a_.startswith('evidence/') for a_ in m.grants[g]['acts'])]
+            if ev and r.random()<.85: i=s.evidence(r.choice(ev),p,d,K); K|=m.reach[i] if i is not None else 0
+        for g in gs:
+            if 'rule' in m.grants[g]['acts'] and r.random()<.8:
+                i=s.put(g,'ruling',dict(target=p,say='approve'),K)
+                if i is not None: K|=m.reach[i]
+        o=[g for g in gs if 'order' in m.grants[g]['acts']]
+        if o and r.random()<.8:
+            b=s.body('main',K,p,change)
+            if b: s.put(r.choice(o),'block',b,K)
     def step(s,bad=True):
         r=s.r
+        if hasattr(s,'r3') and s.r3.random()<.06:
+            s.r,keep=s.r3,s.r
+            try: return s.agent()
+            finally: s.r=keep
         if r.random()<.2:
             c=s.main(); gs,_=s.live(c); u=r.choice(gs); return s.act(u,s.join(u,s.need(u),s.m.on(c)))
         return super().step(bad)
@@ -2004,6 +2096,13 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
             if same(ch) and {i:v[:2] for i,v in J['states'].items()}!=st: bad('states differ from the text',w)
             if same(ch) and (J['open'],J['bare'])!=(o,ob_): bad('decision differs from the text',w)
             if not same(ch) and ({i:v[0] for i,v in J['states'].items() if v[0] is not None}!={i:v[0] for i,v in st.items() if v[0] is not None} or J['open']!=o): bad('decision differs from the text',w)
+            # 1b a proposal under a share is bound by every obligation the share chain names, from admission (P281, A761)
+            names={n for n,_,_ in m.E[p].body['change']}
+            chain={oid(d) for d in chain_list(m,p) if D(d)['commons']==m.E[p].body['commons'] and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)}
+            if chain and J['V'] is not None:                                   # no version, no states (section 7)
+                S('judgments bound by a share chain'); S('share obligations judged',len(chain))
+                if not chain<=set(J['states']) or any(J['states'][i][0] is None for i in chain): bad('a share chain obligation not on its proposal',w)
+                S('share obligations met or waived',sum(J['states'][i][0] in('met','waived') for i in chain if i in J['states']))   # what each does to the decision: the text's, above
             if len(ctx)>4:
                 j=ctx[4]
                 if j in m.blocks and not J['open']: bad('a charter block whose decision was closed',w)
