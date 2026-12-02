@@ -15,7 +15,7 @@ path = "src/main.rs"
 default = ["iroh"]
 # The daemon's iroh transport: QUIC dialed by node id. About 200 crates more to build, a clean release build
 # about 2.5 times as long, and the binary 5 MB to 16 MB stripped: `--no-default-features` builds without it.
-iroh = ["dep:iroh", "tokio/rt-multi-thread", "tokio/time", "tokio/sync"]
+iroh = ["dep:iroh", "dep:rustls", "tokio/rt-multi-thread", "tokio/time", "tokio/sync"]
 
 [dependencies]
 kernel.workspace = true
@@ -27,7 +27,9 @@ toml = "0.9"
 snow = "0.10.3"
 serde = { version = "1", features = ["derive"] }
 # Only for the iroh transport, which owns a runtime of its own; the rest of the daemon is threads.
-iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring", "portmapper"], optional = true }
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-aws-lc-rs", "portmapper"], optional = true }
+# iroh's TLS, named here so the daemon chooses its key exchange: X25519 with ML-KEM-768 first (`serve/iroh_net.rs`).
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
 # For the OS's peer credentials on the signer's socket, which std doesn't offer on stable (no runtime runs
 # there), and the iroh transport's own runtime. Nothing else is async.
 tokio = { version = "1", default-features = false, features = ["net", "rt"] }
@@ -47,7 +49,9 @@ ratchet-gate = { path = "../../plugins/gate" }
 ratchet-live = { path = "../../plugins/live" }
 ratchet-ops = { path = "../../plugins/ops" }
 # A stranger's iroh node for the tests: on loopback, with no relay and no discovery.
-iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-aws-lc-rs"] }
+# A stranger offering only the post-quantum key exchange, to show the daemon takes it.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
 [lints]

@@ -6,6 +6,10 @@
 //! nothing more; iroh's own TLS proves only that the other end holds it, and membership is still the
 //! `hello`'s.
 //!
+//! iroh's TLS agrees its keys by X25519 with ML-KEM-768 ([`tls`]), so bytes recorded on the way can't be read
+//! later by whoever breaks X25519 alone. The Noise channel inside is X25519 only, under a key derived from the
+//! ledger's id, which everyone who can read the repository knows.
+//!
 //! Nothing here is contacted unless configured: no relay (iroh's public ones, or a team's own, only when
 //! `relay` says so), no discovery (n0's DNS and pkarr only when `discovery = "n0"`), and no port mapping on
 //! the router (UPnP, NAT-PMP, PCP only when `portmap = true`).
@@ -57,6 +61,22 @@ fn addr(text: &str) -> Result<SocketAddr> {
         .ok_or_else(|| Error::new(format!("iroh: `{text}` isn't an address and port")))
 }
 
+/// iroh's TLS: aws-lc-rs, offering X25519 with ML-KEM-768 first, so two daemons always agree on it. The
+/// classical groups follow only for what the endpoint reaches over HTTPS: a relay, and DNS over HTTPS with
+/// discovery, which may not speak the hybrid. Named here, not left to iroh's preset, which picks ring when any
+/// crate turns on `tls-ring`, or to rustls's `prefer-post-quantum`, which puts the hybrid last when off.
+pub(crate) fn tls() -> Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    let mut provider = default_provider();
+    provider.kx_groups = vec![
+        kx_group::X25519MLKEM768,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+        kx_group::SECP384R1,
+    ];
+    Arc::new(provider)
+}
+
 /// An iroh endpoint and the runtime that drives it.
 pub(crate) struct Iroh {
     rt: Arc<Runtime>,
@@ -89,7 +109,8 @@ impl Iroh {
             .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
             .receive_window(VarInt::from_u32(WINDOW_STRANGER))
             .build();
-        let mut b = Endpoint::builder(presets::Minimal)
+        let mut b = Endpoint::builder(presets::Empty)
+            .crypto_provider(tls())
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![ALPN.to_vec()])
             .transport_config(quic)
