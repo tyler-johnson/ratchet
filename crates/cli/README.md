@@ -27,6 +27,7 @@ git, cargo and gh extensions work.
 | `plugins/agent-claude` | `ratchet-agent-claude`: one agent plugin, Claude Code, through the same interface as any other |
 | `plugins/gate` | `ratchet-gate`: per-machine resources a process takes a slot of (gates), and heavier ones brought up, shared and brought down when idle (leases), with a library a runner calls |
 | `plugins/live` | `ratchet-live`: runs the frozen criteria marked `live:<tool>` under their gates and leases, signs one evidence event per criterion, and keeps their artifacts in a store |
+| `plugins/ops` | `ratchet-ops`: a person's controls (this machine's pause and the fleet's, notifications) and the operations a person runs on a line of work: take and give back, review-only, skip, now, recheck |
 | `plugins/http` | The small HTTP client the service plugins share, and the fake tests use |
 | `plugins/sdk` | The protocol's framing for Python and TypeScript |
 | `examples/feedback-source` | A source plugin in about 100 lines of Python |
@@ -47,6 +48,7 @@ cargo install --path plugins/session     # optional: a role's agents run unatten
 cargo install --path plugins/agent-claude   # optional: one agent plugin among any; none is built in
 cargo install --path plugins/gate        # optional: per-machine resource gates and leases
 cargo install --path plugins/live        # optional: live checks of frozen criteria, and their artifacts
+cargo install --path plugins/ops         # optional: pause, notifications, and a person's operations on work
 ratchet plugins                          # what this repository can run, with each protocol version
 ```
 
@@ -215,6 +217,7 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `evidence run --obligation O [--reads P] -- <cmd...>` | Runs a command in a checkout the domain makes, signs pass or fail; `--reads` narrows it to what it read |
 | `evidence record --obligation O --result R [--reason T] [--reads P]` | Signs a result found elsewhere; `unable` may give why. `O` is a charter obligation's name or one an event added to that proposal, as `C1` |
 | `status [<p>] [--json] [--all]` | The kernel's decision and states, rulings, evidence, the grant, what is missing |
+| `status --machine [--json]` (or `serve status --machine`) | This machine: the daemon, a pause and why, gates and leases, sessions and holds, the queue, recent outcomes, the daemon log's tail ([below](#operator-controls)) |
 | `land <p> [--checkpoint] [--local] [--ff-only] [--no-check]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it. Onto a head that moved since the proposal, when no name it changes moved (below) |
 | `check-landed [<block>] [-- <cmd...>]` | Runs the commons' `check_after_land` on a landed tree, the head's by default, and records the outcome; fails when the check does |
 | `observe [<rev>]`, `checkpoint`, `log [--all]` | A block for where the commons is; a pin; the chain |
@@ -420,6 +423,10 @@ respond = 1
   ticket, each peer, the transport it came over (and its node id, over iroh), and what it sent and received, in items and in bytes (in all, and of comparing), each address being dialed and why it
   failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and anything else that shows the
   daemon, as a UI, can too. `serve stop` asks the daemon to stop.
+- **Log, pause and notifications.** What the daemon says also goes to `<git dir>/ratchet/serve/serve.log`, each line
+  with its time, rotated at `[serve] log_max` bytes (1 MiB) into `serve.log.1` up to `log_keep` (3). With
+  `ratchet-ops` installed, a paused machine or fleet starts no work run, and the status says why; with `[ops.notify]`
+  set, a notification pass runs every `every` seconds ([operator controls](#operator-controls)).
 
 ## The signer: `ratchet signer`
 
@@ -530,6 +537,43 @@ Some checks need a machine rather than a clean checkout: a running stack, a brow
   revision that didn't touch those names carries it, and naming its screenshots by digest and by links pinned to
   their content in an artifact store (a repository pushed to, a forge's API, a directory, or a command). Criteria
   that need a person are listed for the user and left open. Gaps 34 to 36.
+
+## Operator controls
+
+What a person runs on a machine, on the fleet, and on a line of work. Each command is idempotent, and is what a
+board calls through the core, as `ratchet` does.
+
+| Command | Does | Plugin |
+| --- | --- | --- |
+| `pause [reason] [--stop]`, `resume` | This machine claims nothing new: its daemon starts no work run, `ratchet work` takes nothing; running sessions go on, or with `--stop` stop until resumed | `ratchet-ops` |
+| `pause --fleet ...`, `resume --fleet [<pause>]` | Every machine, by a signed `ops.pause` from a seat holding `[ops] pause_by` (`refine`) or named in `pause_seats`; never a share | `ratchet-ops` |
+| `holds [--json]`, `hold release <id> [--force]` | Every hold across work and sessions (held sessions, held claims on any machine, items that failed too often, questions, gates, budgets, takes, the pause): its cause, item, since, and what releases it. Releasing is retry-safe | `ratchet-session` |
+| `notify [--once] [--dry-run]`, `notify test` | What waits on a person, sent once per key until its cause clears, through the machine's multiplexer (Herdr's `notification show`, Rex's OSC 777, tmux's `display-message`), a command, or nowhere | `ratchet-ops` |
+| `status --machine [--json]` | The daemon, the pause and why, gates and leases, sessions and holds, the queue, this key's recent outcomes, and the tail of `serve.log` | core |
+| `recheck <proposal>` | A `recheck` item for the author's voice: a sweep of every open item, not just the delta | `ratchet-ops` |
+| `adopt <proposal> [--issue K]`, then `--accept <draft>` or `--checks FILE` | A member's own proposal brought into the flow: checks the `drafter` role writes from the issue, frozen by a member, bound to the proposal and every later revision of its line | `ratchet-flow` |
+| `take <item\|proposal> [--lease DUR]`, `give-back <item\|proposal>` | A person does a line's work by hand: no machine takes those actions there; each push renews the lease, and giving back records a watermark, so signals before it don't count again | `ratchet-ops` |
+| `review-only <proposal> [--off]` | By its author: reviews, and no agent round for the author | `ratchet-ops` |
+| `skip <item\|proposal> [--undo]`, `now <item\|proposal>` | Nobody takes the item; or it goes past its waits now: the quiet window, the wait to ask a waiting agent again, and failures counted before it | `ratchet-ops` |
+
+**The fleet's pause is a ledger event, not a file on the default branch.** A committed file would be reviewed and
+visible, but it lands through the process it means to stop, so it waits on an approval or on someone who can push
+past it; machines see it only by fetching that branch, which peers syncing over their daemons may never do; and it
+says that someone could push, not who decided. A signed `ops.pause` reaches every peer in moments, names the seat
+that decided, and is checked against that seat's capability by every reader, with nothing to land. What that
+costs is gap 38: who may pause is each reader's check against its own `ratchet.toml`.
+
+**Adoption** names a line of work, where an agent's intent names its share: a member's own proposal works under no
+share, so `flow.adopt` records the author's seat and the branch the domain found, with criteria frozen as an
+intent's, by a seat holding `refine`. Every proposal of that line is then bound to them by `obligation` events,
+signed by the first clone holding `oblige` that sees it, as a share's proposals are (gap 17), and CI's per-check
+jobs, `intent check`, `ratchet live` and the session self-check read them as they read an intent's. Obligations
+only close a decision, so an adoption can make a proposal harder to land, never easier ([ratchet-flow](../../plugins/flow/README.md#adoption-a-persons-proposal-in-the-flow)).
+The line is the client's grouping, though: gap 37.
+
+Configuration is `[ops]` and `[ops.notify]` ([ratchet-ops](../../plugins/ops/README.md)), `[work] admit` (the
+plugin `ratchet-work` asks before it claims; `ops` by default), `[session] pause_poll`, and `[serve] log_max` and
+`log_keep`.
 
 ## What is deliberately simplified
 
@@ -700,6 +744,22 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     attempt counts as fully as a clean one. Gap 12 is the other half: a fail, once signed, stays. A result a rule
     could weigh, or an outcome for "passed on a retry", isn't in the formats.
 
+37. **An adoption binds a line the client draws.** A member's own proposal works under no share, so `ratchet
+    adopt` names its line by the author's seat and the branch the domain found, and its checks reach each
+    proposal of the line by `obligation` events signed after the proposal exists (gap 17's window). Nothing the
+    kernel reads ties a later proposal to the adoption: one proposed from another branch is another line, and
+    carries none of it. Obligations a member's own work must carry, bound to an intent the kernel reads (as a
+    share's could be), would close it.
+38. **Who may pause the fleet is the client's.** `ops.pause` is a kind the kernel admits from any key (gap 15), so
+    each machine checks its signer's capability (`[ops] pause_by`) and the seats its own `ratchet.toml` names;
+    machines whose files differ disagree on whether the fleet is paused. A capability action for a kind of the
+    process layer, checked by the kernel, would make it the constitution's.
+39. **A pause stops runners, not keys.** A fleet pause is honored by every machine that runs `ratchet-work` and
+    `ratchet-session` with `ratchet-ops`; an agent already running, or a key used by hand, still signs and
+    proposes, and the kernel counts it. A grant suspended by an event until another lifts it (a share's, or every
+    share under a seat) would make the kill switch bind the keys themselves; today only ending a share does, for
+    good.
+
 ## Tests
 
 All offline: git repositories in temp directories with a bare local remote; GitHub and Linear through fakes that
@@ -732,7 +792,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, two machines that claimed one item unseen agreeing on its holder, a run's environment only the identity's and `[work] env`, and an item waiting on its agent taken again with its handle, never failed |
 | `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
-| `crates/cli/tests/session.rs` | The session runner through the binary, against a fake agent plugin (`fake_agent.py`, local or hosted) and the fake tmux: an author's private branch pushed and torn down, settings and charter rendered read-only, the prompt sent again, restarts then a hold that closes the item until released, the memory of earlier attempts, a question on the ledger answered and typed in, a deferral until a gate opens, a dirty worktree held, the self-check refusing `ready` until a frozen check passes, the cap on sessions, an agent not ready and one out of budget, a hosted agent from hand-over to a fetched branch, Linear as the ask channel (in-process, through the fake), a role with no agent, and a drafter named like any role and asked through its agent plugin, answering later |
+| `crates/cli/tests/session.rs` | The session runner through the binary, against a fake agent plugin (`fake_agent.py`, local or hosted) and the fake tmux: an author's private branch pushed and torn down, settings and charter rendered read-only, the prompt sent again, restarts then a hold that closes the item until released, the memory of earlier attempts, a question on the ledger answered and typed in, a deferral until a gate opens, a dirty worktree held, the self-check refusing `ready` until a frozen check passes, the cap on sessions, an agent not ready and one out of budget, a hosted agent from hand-over to a fetched branch, Linear as the ask channel (in-process, through the fake), a role with no agent, a drafter named like any role and asked through its agent plugin, answering later, and a pause that stops a running session until it is lifted |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/signer.rs` | The signer in a thread on a temp directory's socket: an approval signed through it only once a stand-in dialog says yes, and pushed with compare-and-swap; CI's signer, through a key file naming it, signing evidence and refusing another kind; refusals of a kind not allowed, another ledger, bytes the kernel can't read, another purpose, a ruling unconfirmed or unanswered; one question for a decision signed again; the socket 0600 in a 0700 directory, and a directory others may open refused; a daemon proving itself to its peer with a handshake the signer signed, and handshakes for another key or ledger refused (Unix only) |
 | `crates/cli/tests/triage.rs` | The triage source against a stand-in command printing customer text: none of it in the ledger's bytes, values off their lists as `other`, unreadable items skipped and counted, a problem linking two signals to an issue the intent then names |
@@ -742,6 +802,7 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/checks.rs` | Frozen checks: criteria with the intent, the agent unable to bind or drop them, bound on a member's sync and again on a revision, CI running a check's command, the author's inspection not counting and another member's counting |
 | `crates/cli/tests/flow.rs` | The whole flow: signal, issue, intent, agent refused without and outside its grant, CI, the grantor's approval not counting, land, Done, the signal resolved |
 | `crates/cli/tests/live.rs` | Live checks through `ratchet`, against stand-in scripts for a stack and a browser runner: CI's `intent check` skipping a live criterion and `live check` refusing a key in the environment; the plan; deferred (75) while another process holds the only browser, run once it is gone and its slot reclaimed, under the gate's port and the lease's slot; one event for the one criterion run, naming its reads and its screenshot's digest and link, kept in a local bare repository; a docs-only revision carrying it with no run; a regression failing twice and passing on main, then not run again; a flaky pass on its retry; the lease down with its cleanup told the slot's name; `gate run` passing on its command's status and deferring when full |
+| `crates/cli/tests/ops.rs` | Operator controls, against stand-ins for a notifier, tmux, Herdr and Rex's terminal: a machine's pause and the fleet's, refused from a share and CI's seat, which lacks `refine`, honored after a sync and lifted; `status` and `status --machine` saying why; a line taken by hand, refused to another, given back, renewed by a push; skip and its undo; review-only by its author alone, keeping the author's round; a recheck asked once; an item that failed too often listed by `holds` and released by a person's `now`, again harmlessly; notifications once per key, again after their cause cleared and came back, a dry run sending nothing, the last mile once reviewed and CI passed; the daemon starting no run while paused, its log stamped, notification passes, and runs once resumed; `adopt` from a checks file, again binding nothing new, a revision bound, a share refused, and from a stand-in drafter's draft frozen by a member. `crates/cli/src/serve/log.rs`: lines stamped and rotated |
 | `plugins/gate/tests/gates.rs`, `plugins/live/tests/store.rs` | Gates and leases through the library (`plugins/gate/README.md`); artifact stores: a directory, a local bare repository, a forge's API through the HTTP fake, a command |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
 | `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |

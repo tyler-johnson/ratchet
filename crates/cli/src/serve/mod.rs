@@ -25,8 +25,10 @@
 //! A command run beside it, as `ratchet approve`, writes the store as always; the daemon sees the store move
 //! and announces it. The ledger is loaded once, and advanced by what each move adds ([`Core::state_at`]).
 
+mod chores;
 #[cfg(feature = "iroh")]
 pub(crate) mod iroh_net;
+pub(crate) mod log;
 pub mod peer;
 mod recon;
 mod slots;
@@ -622,6 +624,8 @@ struct Daemon {
     remote_last: Option<u64>,
     remote_error: Option<String>,
     slots: slots::Slots,
+    /// The pause, and notification passes.
+    chores: chores::Chores,
     started: u64,
     next_compare: Instant,
     next_remote: Instant,
@@ -686,6 +690,22 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         }
     }
     let _ = std::fs::remove_file(dir.join("stop"));
+    // Everything the daemon says goes to its log too, rotated by size.
+    let log_cfg = |name: &str, default: i64| {
+        core.toml
+            .raw
+            .get("serve")
+            .and_then(|t| t.get(name))
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(default)
+    };
+    let rotating = log::Rotating::open(
+        dir.join(log::FILE),
+        u64::try_from(log_cfg("log_max", 1_048_576)).unwrap_or(1_048_576),
+        usize::try_from(log_cfg("log_keep", 3)).unwrap_or(3),
+    );
+    let out = std::mem::replace(&mut core.ctx.out, Box::new(std::io::sink()));
+    core.ctx.out = Box::new(log::Tee::new(out, rotating));
     let state = core.load()?;
     // A machine whose grant is only on its peers so far still starts: they decide whether it is a member.
     let seat = core.me(&state).map_or_else(
@@ -786,6 +806,13 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => std::env::current_exe()?,
     };
+    let chores = chores::Chores::new(
+        &core,
+        program.clone(),
+        args.clone(),
+        env.clone(),
+        dir.clone(),
+    );
     let slots = slots::Slots::new(
         cfg.work.clone(),
         cfg.work_every,
@@ -846,6 +873,7 @@ fn daemon(ctx: &mut Ctx, a: Args) -> Result<()> {
         remote_last: None,
         remote_error: None,
         slots,
+        chores,
         started: now_ms(),
         next_compare: now,
         next_remote: now,
@@ -1431,7 +1459,10 @@ impl Daemon {
             changed |= self.refresh(core)?;
         }
         let mut lines = Vec::new();
-        self.slots.tick(changed, now_ms(), &mut |l| lines.push(l));
+        let start = self.chores.may_start(core, changed);
+        self.slots
+            .tick(changed, now_ms(), &mut |l| lines.push(l), start);
+        self.chores.tick(now_ms(), &mut |l| lines.push(l));
         for l in lines {
             Self::say(core, l);
         }
@@ -1866,6 +1897,8 @@ impl Daemon {
             "dialing": dialing,
             "remote": { "name": self.cfg.remote, "last": self.remote_last, "error": self.remote_error },
             "work": self.slots.json(),
+            "chores": self.chores.json(),
+            "log": self.dir.join(log::FILE).display().to_string(),
             "warnings": self.warnings,
         });
         let tmp = self.dir.join("status.json.tmp");
@@ -1881,6 +1914,18 @@ impl Daemon {
 fn read_status(dir: &Path) -> Option<Json> {
     let text = std::fs::read_to_string(dir.join("status.json")).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The daemon's status as `serve status --json` gives it, and its directory, for `status --machine`.
+pub(crate) fn daemon_json(core: &Core) -> Result<(Json, PathBuf)> {
+    let dir = serve_dir(core)?;
+    let Some(mut s) = read_status(&dir).filter(|_| dir.exists()) else {
+        return Ok((json!({ "running": false }), dir));
+    };
+    if let Some(o) = s.as_object_mut() {
+        o.insert("running".into(), json!(running(&dir)));
+    }
+    Ok((s, dir))
 }
 
 fn size(n: u64) -> String {
@@ -1901,6 +1946,9 @@ fn ago(ms: u64) -> String {
 }
 
 fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
+    if a.has("machine") {
+        return crate::machine::status(ctx, &a);
+    }
     a.only(&["json"])?;
     let mut core = Core::open(ctx, &a)?;
     let dir = serve_dir(&core)?;
@@ -1965,6 +2013,12 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
             n => format!(", {n} waiting for events they refer to"),
         }
     ));
+    if s.pointer("/chores/paused/paused").and_then(Json::as_bool) == Some(true) {
+        lines.push(format!(
+            "paused: {}; it starts no work run",
+            text(&s, "/chores/paused/why")
+        ));
+    }
     for w in s
         .get("warnings")
         .and_then(Json::as_array)
@@ -2057,6 +2111,11 @@ fn status(ctx: &mut Ctx, a: Args) -> Result<()> {
                 num(w, "/slots")
             ));
         }
+    }
+    if let Some(log) = s.get("log").and_then(Json::as_str) {
+        lines.push(format!(
+            "log: {log}; `ratchet status --machine` shows its tail"
+        ));
     }
     core.say(lines.join("\n"))
 }
