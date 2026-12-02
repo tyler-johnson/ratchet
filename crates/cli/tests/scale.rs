@@ -164,6 +164,95 @@ fn events_out_of_time_order_stand_where_a_load_puts_them() {
     same(&s, &State::load(&store, Some(&dropped)).unwrap());
 }
 
+/// Kept checks (formats §3, Kept checks): a load that gives the kernel records of the checks an earlier load
+/// made is the load that checks every signature, and so is an advance through them; and so it stays with the
+/// records file cut short, reordered, made under another secret, or with every record changed. A forged
+/// event in the store stays out whatever the file holds.
+#[test]
+fn kept_checks_give_the_state_a_load_gives() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    let store = GitRefs::open(a);
+    grow(a, &[&t.dev_a, &t.dev_b], 40);
+    // A forged event: one more on dev_a's chain, its signature junk.
+    let mut c = Chains::of(a, &[&t.dev_a]);
+    let (path, wire) = c.sign(0, 1000, now_ms());
+    let (body, _) = Event::open(&wire).unwrap();
+    let forged = Event::seal(&body, &[1; 64]);
+    let head = write_items(a, &[(path.clone(), forged)]);
+    let plain = State::load(&store, Some(&head)).unwrap();
+    assert!(
+        plain
+            .unadmitted
+            .iter()
+            .any(|(p, why)| *p == path && why.contains("Signature")),
+        "{:?}",
+        plain.unadmitted
+    );
+    let dir = std::env::temp_dir().join(format!("ratchet-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("checks");
+    let secret = [5u8; 32];
+    let load = || {
+        let checks = client::cache::Checks::at(&secret, file.clone());
+        let cached = client::cache::Cached::with_checks(&store, Some(&checks));
+        let s = State::load(&cached, Some(&head)).unwrap();
+        (s, checks.len())
+    };
+    // The first load keeps a record of each event it admitted; the next gives them.
+    let (first, kept) = load();
+    same(&first, &plain);
+    assert_eq!(kept, plain.ledger.len());
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(bytes.len(), 32 + 65 * kept);
+    let (again, _) = load();
+    same(&again, &plain);
+    // Cut short, mid-record: the records before stand, and the load keeps the rest again.
+    std::fs::write(&file, &bytes[..bytes.len() - 100]).unwrap();
+    let (cut, held) = load();
+    same(&cut, &plain);
+    assert_eq!(held, kept);
+    assert_eq!(std::fs::read(&file).unwrap().len(), 32 + 65 * kept);
+    // Reordered: records are by id, so any order gives them.
+    let mut entries: Vec<&[u8]> = bytes[32..].chunks(65).collect();
+    entries.reverse();
+    let mut reordered = bytes[..32].to_vec();
+    reordered.extend(entries.concat());
+    std::fs::write(&file, &reordered).unwrap();
+    let (r, _) = load();
+    same(&r, &plain);
+    // Every record changed: each is passed over and its signature checked.
+    let mut junk = bytes.clone();
+    for at in (32..junk.len()).step_by(65) {
+        junk[at + 40] ^= 0xff;
+    }
+    std::fs::write(&file, &junk).unwrap();
+    let (j, _) = load();
+    same(&j, &plain);
+    // Another secret's file reads as none, and is written anew under this one.
+    let other = client::cache::Checks::at(&[6; 32], file.clone());
+    assert!(other.is_empty());
+    let cached = client::cache::Cached::with_checks(&store, Some(&other));
+    same(&State::load(&cached, Some(&head)).unwrap(), &plain);
+    assert_eq!(
+        client::cache::Checks::at(&[6; 32], file.clone()).len(),
+        kept
+    );
+    assert!(client::cache::Checks::at(&secret, file.clone()).is_empty());
+    // An advance through the records is the load of the newer version.
+    let checks = client::cache::Checks::at(&secret, file.clone());
+    let cached = client::cache::Cached::with_checks(&store, Some(&checks));
+    let mut s = State::load(&cached, Some(&head)).unwrap();
+    let h = grow(a, &[&t.dev_a, &t.dev_b], 12);
+    assert!(matches!(
+        s.advance(&cached, &h).unwrap(),
+        Advanced::Added { events: 12, .. }
+    ));
+    same(&s, &State::load(&store, Some(&h)).unwrap());
+    assert_eq!(checks.len(), kept + 12);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- timing
 
 fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
@@ -220,6 +309,20 @@ fn breakdown(dir: &Path) {
     let (_, t_cold) = timed(|| cached.read(&ids).unwrap());
     let (_, t_warm) = timed(|| cached.read(&ids).unwrap());
     let (_, t_cached_load) = timed(|| State::load(&cached, None).unwrap());
+    // Kept checks: a load that makes the records, then one that gives them, through the content cache.
+    let file = store
+        .local_dir()
+        .unwrap()
+        .join("cache")
+        .join("bench-checks");
+    let _ = std::fs::remove_file(&file);
+    let checks = client::cache::Checks::at(&[3; 32], file.clone());
+    let kept = client::cache::Cached::with_checks(&store, Some(&checks));
+    let (_, t_keeping) = timed(|| State::load(&kept, None).unwrap());
+    let (checks, t_read_records) = timed(|| client::cache::Checks::at(&[3; 32], file.clone()));
+    let kept = client::cache::Cached::with_checks(&store, Some(&checks));
+    let (_, t_kept) = timed(|| State::load(&kept, None).unwrap());
+    let _ = std::fs::remove_file(&file);
     println!(
         "  one load of {} paths, {} events: {} in all; ls-tree {}, cat-file {}, CBOR {}, signatures ({ok} \
          checked) {}, the rest of admission {}; a copy of the state {}",
@@ -239,6 +342,13 @@ fn breakdown(dir: &Path) {
         ms(t_cold),
         ms(t_warm),
         ms(t_cached_load),
+    );
+    println!(
+        "  kept checks: a load through the cache that keeps a record of each check {}; the records read in \
+         {}, and a load given them {}",
+        ms(t_keeping),
+        ms(t_read_records),
+        ms(t_kept),
     );
 }
 
@@ -276,15 +386,41 @@ fn time_commands_on_a_large_ledger() {
             w
         };
         let (dev_a, dev_b) = (plain(&t.dev_a), plain(&t.dev_b));
-        let _ = std::fs::remove_file(store.local_dir().unwrap().join("cache").join("blobs"));
-        let cold = command(&dev_a, &t.a, &["status"]);
+        let cache = store.local_dir().unwrap().join("cache");
+        let _ = std::fs::remove_file(cache.join("blobs"));
+        let _ = std::fs::remove_dir_all(cache.join("checks"));
+        // Every signature checked, as before kept checks: `RATCHET_CHECK_ALL`.
+        let all = |w: &Who| {
+            let mut w = w.clone();
+            w.env.insert("RATCHET_CHECK_ALL".into(), "1".into());
+            w
+        };
+        let (all_a, all_b) = (all(&dev_a), all(&dev_b));
+        let cold = command(&all_a, &t.a, &["status"]);
+        let warm = command(&all_a, &t.a, &["status"]);
+        let one = command(&all_a, &t.a, &["status", &p]);
+        let approve = command(&all_b, &t.a, &["approve", &p, "-m", "reviewed"]);
+        let after = command(&all_a, &t.a, &["status", &p]);
+        println!(
+            "  checking every signature: `status`: {} with no cache, {} with it; `status <p>`: {}, `approve`: {}, \
+             `status <p>` after it: {}",
+            ms(cold),
+            ms(warm),
+            ms(one),
+            ms(approve),
+            ms(after)
+        );
+        // With kept checks: each user's first run keeps them, under their own secret, and the rest give them.
+        let first = command(&dev_a, &t.a, &["status"]);
+        let _ = command(&dev_b, &t.a, &["status"]);
         let warm = command(&dev_a, &t.a, &["status"]);
         let one = command(&dev_a, &t.a, &["status", &p]);
-        let approve = command(&dev_b, &t.a, &["approve", &p, "-m", "reviewed"]);
+        let approve = command(&dev_b, &t.a, &["approve", &p, "-m", "again"]);
         let after = command(&dev_a, &t.a, &["status", &p]);
         println!(
-            "  `status`: {} with no cache, {} with it; `status <p>`: {}, `approve`: {}, `status <p>` after it: {}",
-            ms(cold),
+            "  with kept checks: `status`: {} keeping them, {} given them; `status <p>`: {}, `approve`: {}, \
+             `status <p>` after it: {}",
+            ms(first),
             ms(warm),
             ms(one),
             ms(approve),

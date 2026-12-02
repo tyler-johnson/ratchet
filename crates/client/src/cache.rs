@@ -4,28 +4,43 @@
 //! the cache holds no trust of its own: an entry that doesn't match is passed over and read from the store.
 //! Only large reads use it; a few objects come quicker from git than the whole file.
 //!
-//! The kernel's signature checks are most of a load and are not cached: the kernel has no way to admit an
-//! event without checking it again (see "What is deliberately simplified" in `crates/cli/README.md`).
+//!
+//! The kernel's signature checks, most of a load, are kept too, as [`Checks`]: a keyed record of each check a
+//! load made, under a secret in the user's config directory, which the next load gives the kernel in place of
+//! checking the signature again (formats §3, Kept checks). A record the kernel finds isn't of the bytes and
+//! their grant's key under that secret is passed over and the signature checked, so a file anyone wrote can
+//! cost time and never admits anything: only whoever can read the secret can make a record.
 
 use crate::store::{Listing, Pushed, Store, Update};
-use crate::{Result, hex};
+use crate::{Result, hex, hmac};
+use kernel::{Digest, Ledger, Record, Secret, Verified};
 use sha2::{Digest as _, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Reads this large or larger go through the cache.
 const LARGE: usize = 256;
 
-/// A store whose large reads go through the cache file.
+/// A store whose large reads go through the cache file, and whose loads keep their checks.
 pub struct Cached<'a> {
     inner: &'a dyn Store,
+    checks: Option<&'a Checks>,
 }
 
 impl<'a> Cached<'a> {
     /// The store, its large reads through the cache in its local directory.
     pub fn new(inner: &'a dyn Store) -> Cached<'a> {
-        Cached { inner }
+        Cached {
+            inner,
+            checks: None,
+        }
+    }
+
+    /// The store, as [`Cached::new`], with the checks its loads give the kernel and keep.
+    pub fn with_checks(inner: &'a dyn Store, checks: Option<&'a Checks>) -> Cached<'a> {
+        Cached { inner, checks }
     }
 
     fn cached_read(&self, file: &PathBuf, ids: &[String]) -> Result<Vec<Vec<u8>>> {
@@ -69,7 +84,7 @@ fn record(out: &mut Vec<u8>, id: &str, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn append(file: &PathBuf, bytes: &[u8]) -> Result<()> {
+fn append(file: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -194,7 +209,184 @@ fn sha1(mut msg: Vec<u8>) -> [u8; 20] {
     out
 }
 
+/// The secret records are made under, in the user's config directory.
+pub const SECRET_FILE: &str = "checks.secret";
+
+/// What a file of records starts with: the MAC of this under the secret, so a file made under another
+/// secret is read as empty, and replaced.
+const HEADER: &[u8] = b"ratchet kept checks file v1";
+
+/// One record in the file: the event's id, then the record.
+const ENTRY: usize = 33 + 32;
+
+/// Keyed records of the signature checks loads made, kept across processes in a file under the store's
+/// local directory (formats §3, Kept checks). A load gives the kernel each event's record in place of checking
+/// its signature, and keeps records of what it admitted that had none.
+///
+/// What it trusts: the secret, which is the user's, in their config directory, never in the repository. A
+/// writer of the records file who can't read the secret can drop records, keep stale ones or write junk: each
+/// costs a signature check, and changes no answer of the kernel's. A record that is junk is passed over and
+/// not made again, so a file written to slow loads stays slow until it is removed.
+pub struct Checks {
+    secret: Secret,
+    header: [u8; 32],
+    file: PathBuf,
+    /// The records read, and those kept since.
+    have: RefCell<BTreeMap<Digest, Record>>,
+    /// Whether the file is of this secret, so records are appended to it; else it is written anew.
+    ours: RefCell<bool>,
+}
+
+impl Checks {
+    /// The records in a store's local directory, under the secret in `config` (made there if there is none):
+    /// in `cache/checks/`, a file for each secret, named by its header's first bytes, so users who share a
+    /// clone each keep their own. None where the secret can't be read or made: then every signature is checked.
+    pub fn open(config: &Path, store: &dyn Store) -> Option<Checks> {
+        let secret = secret(&config.join(SECRET_FILE))?;
+        let name = hex::encode(hmac::sha256(&secret, HEADER).get(..8)?);
+        let file = store
+            .local_dir()
+            .ok()?
+            .join("cache")
+            .join("checks")
+            .join(name);
+        Some(Checks::at(&secret, file))
+    }
+
+    /// The records in a file, under a secret.
+    pub fn at(secret: &[u8; 32], file: PathBuf) -> Checks {
+        let header = hmac::sha256(secret, HEADER);
+        let mut have = BTreeMap::new();
+        let all = std::fs::read(&file).unwrap_or_default();
+        let mine = all.get(..32) == Some(header.as_slice());
+        let entries = all.get(32..).unwrap_or_default();
+        // An entry cut short, by a write still going on or one that stopped, ends it; the next records kept
+        // write the file anew, since one appended after it wouldn't be read.
+        let (whole, cut) = entries.as_chunks::<ENTRY>();
+        let ours = mine && cut.is_empty();
+        if mine {
+            for entry in whole {
+                let (id, record) = entry.split_at(33);
+                if let (Some(id), Ok(record)) =
+                    (Digest::from_bytes(id), <[u8; 32]>::try_from(record))
+                {
+                    have.insert(id, Record::from_bytes(record));
+                }
+            }
+        }
+        Checks {
+            secret: Secret::new(secret),
+            header,
+            file,
+            have: RefCell::new(have),
+            ours: RefCell::new(ours),
+        }
+    }
+
+    /// The record of an event's check, to give the kernel, if one is kept.
+    pub fn given(&self, id: &Digest) -> Option<Verified> {
+        let record = *self.have.borrow().get(id)?;
+        Some(Verified::recorded(&self.secret, record))
+    }
+
+    /// How many records are kept.
+    pub fn len(&self) -> usize {
+        self.have.borrow().len()
+    }
+
+    /// Whether none is.
+    pub fn is_empty(&self) -> bool {
+        self.have.borrow().is_empty()
+    }
+
+    /// Keeps a record of each of these events the ledger admitted that has none. Best effort: records that
+    /// can't be written are made again by a later load.
+    pub fn keep(&self, ledger: &Ledger, ids: &[Digest]) {
+        let mut out = Vec::new();
+        {
+            let mut have = self.have.borrow_mut();
+            for id in ids {
+                if have.contains_key(id) {
+                    continue;
+                }
+                if let Some(record) = ledger.record_of(id, &self.secret) {
+                    have.insert(*id, record);
+                    out.extend_from_slice(id.as_bytes());
+                    out.extend_from_slice(&record.to_bytes());
+                }
+            }
+        }
+        if out.is_empty() {
+            return;
+        }
+        let mut ours = self.ours.borrow_mut();
+        if *ours {
+            let _ = append(&self.file, &out);
+            return;
+        }
+        // Another secret's file, or none: written anew, with every record held.
+        let mut all = self.header.to_vec();
+        for (id, record) in self.have.borrow().iter() {
+            all.extend_from_slice(id.as_bytes());
+            all.extend_from_slice(&record.to_bytes());
+        }
+        *ours = write_new(&self.file, &all).is_ok();
+    }
+}
+
+/// The secret in a file, made there if there is none: 32 bytes from the system's randomness, as hex, readable
+/// only by the user where the system says who may read a file.
+fn secret(file: &Path) -> Option<[u8; 32]> {
+    let read = |file: &Path| -> Option<[u8; 32]> {
+        let text = std::fs::read_to_string(file).ok()?;
+        hex::decode(text.lines().next()?.trim())?.try_into().ok()
+    };
+    if file.exists() {
+        return read(file);
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    std::fs::create_dir_all(file.parent()?).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(file) {
+        Ok(mut f) => {
+            let text = format!(
+                "{}\n# The secret this user's ratchet keeps records of signature checks under. Keep it \
+                 private: whoever reads it can make a record the kernel takes.\n",
+                hex::encode(&bytes)
+            );
+            f.write_all(text.as_bytes()).ok()?;
+            Some(bytes)
+        }
+        // Another process made it first: its secret is the one.
+        Err(_) => read(file),
+    }
+}
+
+fn write_new(file: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(file)?;
+    // One writer at a time; the file is emptied only once this one holds it.
+    f.lock()?;
+    f.set_len(0)?;
+    f.write_all(bytes)?;
+    f.flush()?;
+    Ok(())
+}
+
 impl Store for Cached<'_> {
+    fn checks(&self) -> Option<&Checks> {
+        self.checks
+    }
     fn local(&self) -> Result<Option<String>> {
         self.inner.local()
     }
@@ -258,6 +450,23 @@ mod tests {
         // The empty blob, as every git names it.
         assert!(blob_id("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b""));
         assert!(!blob_id("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"x"));
+    }
+
+    #[test]
+    fn a_secret_is_made_once_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("ratchet-secret-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join(SECRET_FILE);
+        let made = secret(&file).unwrap();
+        assert_eq!(secret(&file), Some(made));
+        assert_ne!(made, [0; 32]);
+        std::fs::write(&file, "not hex\n").unwrap();
+        assert_eq!(
+            secret(&file),
+            None,
+            "a secret that doesn't read is none, never replaced"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
