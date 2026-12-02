@@ -1,6 +1,6 @@
 # Judging
 
-Status: draft 21. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
+Status: draft 22. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
 are read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every
 event is read as it was made, and what read what a charter ruling changed is unknown (section 4, P116); and unknown is
 exact, so every checker gives one answer: evidence known bare is read on the bare line, unknown evidence makes a state
@@ -38,7 +38,9 @@ modeled: at its first pin a report reads the blocks below by their statuses as p
 otherwise and in its synced set, so that standing obligations and carried-out proposals bind as the blocks below end up
 (section 7, blocks §5, P256); a report known closed bare at its pin is unmatched bare though its own reach's bare result
 is unknown (section 4, P257); a kernel keeps each judgment at a pin once made (P258); and where a rule entry is absent
-on a span, that side reads no rules (section 7, P259).
+on a span, that side reads no rules (section 7, P259). Draft 22, from round 2 on draft 21, withdraws P256 both ways: each
+judgment of a report reads the blocks below as its own set has them, so a pin only closes, and nothing a key signs after
+a landing frees or sinks it, except through a charter block the report left out (section 7, P262, P263).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -104,8 +106,8 @@ An obligation is a definition. Its id is the digest of the definition, so a chec
   a later block removed it. So does every `rule/<commons>` entry (section 7, P251).
 - **Where it is judged** includes its landing's first pin. A report judged again there ([blocks](blocks.md) §5) is
   judged in the set synced with the last charter block it left out **that changed an entry**, so its span runs to that
-  block: what the report's maker didn't read binds it. A checkpoint after it is not read (A652, P260). There, and in its
-  own reach at the pin, the standing obligations of the blocks below bind as those blocks are pinned (P256).
+  block: what the report's maker didn't read binds it. A checkpoint after it is not read (A652, P260). There, as in its
+  own reach, the standing obligations of the blocks below bind as that set has those blocks (P262).
 - **Nothing a key adds binds the charter.** An `obligation` event on the charter isn't an event, and a proposal's
   standing obligation on the charter binds only that proposal. The charter's obligations are its `oblige/` entries
   and each proposal's own list. A key that should be able to stop charter changes gets a veto in the rule.
@@ -669,15 +671,17 @@ again, whatever the rule ([blocks](blocks.md) §5, P250): the same judgment, in 
 so under every rule and obligation on the span to there, the version in force there, and its graph and seats. Its
 marks join the block's (section 4).
 
-**At the pin, the blocks below are read as pinned** ([blocks](blocks.md) §5, P256). A report's judgment reads the
-blocks below it three ways: their standing obligations bind it where they are matched, a matched one that makes its
-change carries it out, and a landing keeps the judgment of the one that names it. In its own reach a report reads them
-provisionally. At its first pin both of its judgments, the synced one and, wherever a block below reads otherwise
-there than as pinned (its status, its first reports or its bare status), its own judgment made again in its own reach,
-read every block below by its status and first reports as pinned. So an obligation dodged through a block below that
-was unmatched only in the lander's reach binds it (A650), and one that bound only because a stale block below looked
-matched there binds nothing (A651). A report is matched only if that own judgment is open, and where judged in its
-synced set, that one too. Its marks join the block's.
+**The blocks below are read as each judgment's own set has them** ([blocks](blocks.md) §5, P262). A report's judgment
+reads the blocks below it three ways: their standing obligations bind it where they are matched, a matched one that
+makes its change carries it out, and a landing keeps the judgment of the one that names it. Its own judgment reads them
+in its own reach, and its synced judgment at the pin in its synced set, never as they end up at the pin. So a pin only
+closes, and nothing a key signs after a landing frees or sinks it, except through a charter block the report left out:
+a revocation, or a report signed later, that changes a block below changes no landing above that didn't hold it (A680,
+A681), and a stale block that ends unmatched frees nothing its obligation closed (A651, A682). The landed judgment is
+the one that decided, and a block's marks come only from judgments that decided (A683). Draft 21 read the blocks below
+as pinned (P256), which let any of those, signed after an honest landing, sink or free it; one consequence of the
+withdrawal is stated in blocks §8: a block below kept unmatched for a while by its own orderer's throwaway report lets a
+landing past its obligation meanwhile (A650, P263).
 
 **Carried out once** gains one case, for [blocks](blocks.md) §5. A proposal is carried out while some matched block on
 the chain makes exactly its change and the proposal hadn't seen that block reported, **or a first report of that block
@@ -839,6 +843,16 @@ nothing is an event on that ledger.
 
 "On paper" means an attack written out, then a scenario that now fails if the rule comes back. Every row runs in
 `research/judging/sim.py`.
+
+**Draft 21, from round 2 of the attack,** on P256, which read the blocks below as pinned. The first three rows are P256's
+freeing and sinking halves, each a promise broken; P262 withdraws both:
+
+| Rule | What happened | Now |
+| --- | --- | --- |
+| The blocks below as pinned, sinking | s0's throwaway share reported b1 naming nothing, so b1's S bound nothing where honest s1 landed p; s0 then revoked the share, signed after the landing and held by no charter block: b1 matched at the pin, S on p, the landing unmatched for good | Read as its own set has them: matched (A680) |
+| The blocks below as pinned, freeing | p, sunk by S in its own reach, was freed when a report of b1 from a share made in advance, signed after the landing, sank b1 at its pin: carried out with S unmet and no mark, against promise 3 | Unmatched, not carried out (A681) |
+| The same, one level up | A stale b1 ending unmatched freed b2, whose own S2 then bound a fully synced b3 that raced nothing: unmatched at its pin | Matched (A682) |
+| The own judgment made again at the pin | The judgment it replaced stayed the landed one, and the block's marks named a waiver that changed nothing at the pin; proofs accepted both | Only judgments that decide; the landed one is the one that matched (A683) |
 
 **Draft 20, from round 1 of an attack on it, a blind build from the text alone, and a comparison of the two over 16,524
 worlds.** Each repro gave the same values on both builds, so each fault below was the text's, but for the first in the
@@ -1241,6 +1255,15 @@ differs. `oracle.py 1200 1` and `oracle.py 1200 1 verdicts`: 0 mismatches, every
 200`: 218 of 218 caught (213 before): five new, of the blocks below as pinned and of what is kept, and two re-aimed
 at the new status code. Round 1's `f_cost_nested.py`, counting judgments made: 1, 7, 13, 19, 25, 31, 43 and 55 for
 2, 4, 6, 8, 10, 12, 16 and 20 stacked landings, 0.05 seconds at ten, where draft 20 made 41,553 in 16.5 seconds.
+
+**Draft 22's runs,** on the same machine: `sim.py 1000` holds all 208 scenarios (204 before: A680 to A683 new, A650 and
+A651 changed as P262 and P263 say) and nothing fails. Its stale worlds now make the throwaway share before the report,
+so 85 of 89 throwaway reports are first reports (2 before); they judged 81 reports again in their synced sets, 50 under
+another rule, and 10 blocks ended unmatched, and 32 reports had a block below that ended otherwise at the pin than their
+reach read it, which changes nothing. `oracle.py 1200 1` and `1200 2`, plain and `verdicts`: 0 mismatches, every figure
+as draft 21's. `mutants.py 200`: 215 of 215 caught (218 before): P256's three went with it. Round 1's stack makes 1, 5,
+9, 13, 17, 21, 29 and 37 judgments at pins for 2, 4, 6, 8, 10, 12, 16 and 20 landings, 2n - 3; round 2's wide worlds,
+linear in reports and pins.
 
 **The kernel** (`crates/kernel`) was built from this text and checked against the model by
 `crates/sim/tests/judging.rs`, with real keys, encodings, signatures, tries and ids. [Formats](formats.md) §10 has the

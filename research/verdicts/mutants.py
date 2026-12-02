@@ -91,12 +91,7 @@ bm('                forced[(Rs,X)]=(s.back(pin.pins[X])[:h],False)','           
 bm('        return next((c for c in s.path(ch)[1:] if X in c.pins and b in s.back(c.pins[X])),None)','        return next((c for c in s.path(ch)[1:] if X in c.pins and len(s.back(c.pins[X]))>len(s.back(b))-1),None)','the first pin of any block at that height'),
 bm("            if c[:len(st)]==st: continue                                                  # Rs's own chain goes past the pin\n",'            continue\n','other commons at their heads in the synced set'),
 bm('            out[(Rs,Y)]=(st[:held[-1]+1],False)','            out[(Rs,Y)]=(st,False)','other commons settled past what the set holds'),
-# Deleted for draft 26 as equivalent: "a nested re-judgment drops the outer one's settled chains". Since P256 and P258 a
-# report's judgments at its pin are made only after its own-reach check (below_differs) has read every block below it as
-# pinned, with rulings, bare and with the line as it is, and each of those statuses is kept once fixed; so a block below
-# is never first judged inside the report's forced judgment, no judgment at a pin nests in another's forced memory, and
-# what the outer one's chains would lose is never read. A143's second check replays its world on a fresh model, the
-# upper block first, to keep the case built.
+jm('            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep','            finally: s.memo,s.forced,s.bmemo,s.hmemo,s._ruled=keep; s.forced={}',"a nested re-judgment drops the outer one's settled chains"),
 # draft 12: bare, the blocks below are read bare too
 jm('        lo=s.left_out(evs,X,h,ch)\n        if a is False','        lo=s.left_out(evs,X,h,ch) if not s.BARE else False\n        if a is False',"a bare status forgives the pin's re-judgments"),
 ('        keep=s.ord; s.ord=s.vo(s.seat_of(n)); r=s.reach[n]&~(1<<n)','        keep=s.ord; s.ord=s.vo(s.seat_of(n)) if not s.BARE else None; r=s.reach[n]&~(1<<n)','a report matched bare with its maker among the judges'),
@@ -123,7 +118,7 @@ jm("        return 'held' if lo=='held' else UNK if lo is UNK else 'matched'"," 
 ("s.ownbare[j]=jd['bare'] if X=='charter' or s.ruled_call(s.on_bare_chain,j) else UNK","s.ownbare[j]=jd['bare']","bare, a verdict's judged decision read onto a block bare isn't on its chain"),
 ("(s.inforce(s.blocks[a]) is not True or bool(s.differs(a,'full')))","(s.inforce(s.blocks[a]) is not True and bool(s.differs(a,'full')))",'bare, a charter verdict naming a change in force bare is known, whatever its charter there'),
 ("            if st in('matched','held') or st is UNK:\n","            if st=='matched' or st is UNK or st=='held' and not s.BARE:\n",'a kernel lacking a version passes over a block held only bare'),
-jm('        for _,J in s.own_pinned(evs,X,h,ch,kind)+s.pin_judgments(evs,X,h,ch,kind):\n','        for _,J in s.own_pinned(evs,X,h,ch)+s.pin_judgments(evs,X,h,ch):\n',"a block's marks with the line as it is take its pin's re-judgment bare"),
+jm('        for _,J in s.pin_judgments(evs,X,h,ch,kind):\n','        for _,J in s.pin_judgments(evs,X,h,ch):\n',"a block's marks with the line as it is take its pin's re-judgment bare"),
 # draft 17: the judgment against which marks are found, and the listed known tests
 ("        own=s.ownhalf if s.HALF else s.ownbare\n","        own=s.ownbare\n",'half mode reads a verdict\'s judged decision on the bare line'),
 ("                if v in gone or v not in L or not inside(v) or s.level(j,R,ch)!=2: continue","                if v in gone or not inside(v) or s.level(j,R,ch)!=2 or (ruled or not(s.vunknown(j) or own.get(j) is UNK or jd['open'] is UNK)) and v not in L: continue",'bare, an unknown verdict from a voice not live where the proposal was made counts as unknown'),

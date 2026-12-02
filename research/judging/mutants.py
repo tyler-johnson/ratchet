@@ -244,10 +244,8 @@ M=[
 ("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[-1:]]","only the rule in force where judged"),
 ("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules[:1]]","only the rule in force where the proposal was made"),
 ('        lo=s.left_out(evs,X,h,ch)\n        if a is False','        lo=False\n        if a is False',"a pin judges nothing again (round 4's H2)"),
-# draft 21, from round 1: the blocks below read as pinned (P256), mutants of the blocks code as this model loads it
-bm("            if not s.can_judge(cr) or not s.below_differs(j,X,h,pin.at): continue","            continue","a report's own judgment never read with the blocks below as pinned (round 1's A1, A2)"),
-bm("            forced[('below',Rs,X)]=(h,pin.at)                                                # the blocks below, as pinned (P256)","            pass","a synced judgment reads the blocks below as its set has them"),
-bm("            if s.status(r,X,x,cr)!=s.status(Rp,X,x,cp) or ","            if ","a block below whose status alone differs leaves the judgment as made"),
+# draft 21, from round 1: what a pin fixes is kept (P258), mutants of the blocks code as this model loads it. Draft 22
+# withdrew P256 (P262), and with it its three mutants: the blocks below read as pinned, in the own reach and synced
 bm("        return None if P0 is None else ('st',X,b,P0.at)+s.mode_key()","        return None if P0 is None else ('st',X,b,P0.at)","a fixed status kept across modes"),
 ("        mk=None if key is None else key+s.mode_key()\n        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]\n        def call(f):","        mk=key\n        if mk is not None and mk in s.pinmemo: return s.pinmemo[mk]\n        def call(f):","a judgment at a pin kept across modes"),
 ("        c=OR(True if J is None else False if J=='held' else NOT(J[k]) for _,J in js)","        c=OR(True if J is None else False for _,J in js)","a pin forgives what it knew"),

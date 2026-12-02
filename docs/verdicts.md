@@ -1,6 +1,6 @@
 # Verdicts
 
-Status: draft 26. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
+Status: draft 27. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
 which judging §4 reads below every bare result; the bare charter line: the version, the rule, the block judged and the
 re-judgment at a pin, bare (sections 2, 4 and 6); an act's bare answer (section 6); a verdict judged by what a charter
 ruling changed is unknown bare, and so is what rests on it (section 4, judging §4), exactly: a verdict onto a block the
@@ -35,7 +35,8 @@ tightening of an uncertified rule landed under the older one, matched and final 
 25, is modeled: at the pin a report's judgments read the blocks below as pinned, its own made again wherever one reads
 otherwise (section 6, P256); unmatched comes first from whatever is known, bare too (P257); a side whose span lacks
 the rule entry somewhere reads no rules, for the gate and the certificate (sections 4 and 5, P259); and the race a
-plain note change can win is stated (section 10, P260).
+plain note change can win is stated (section 10, P260). Draft 27, from round 2, withdraws the first of those (P262):
+each judgment of a report reads the blocks below as its own set has them, so a pin only closes (section 6).
 Verdicts, certificates, the `certified` term, acts and `uncertified`: how several judges stand between an orderer and a
 landing. It answers [blocks](blocks.md) §8, "what a charter block reaches is its maker's choice", and settles the first
 item of [judging](judging.md) §8. The model is `research/verdicts/model.py`, on top of the judging model, which it
@@ -387,11 +388,10 @@ Presets, as illustrations:
     before, since it passes through the block. On every other commons, where the pin's chain of it isn't a prefix of the
     set's own (the set's stops short, or turns onto a rival), the pin's chain is taken up to the highest block the set
     holds any valid report of, full there or not, genesis always counting (A143). Elsewhere the set's own
-    chains stand, other commons at their heads there. The blocks below the report on the chain the pin settles are read
-    by their statuses and first reports **as pinned**, and, bare, by their bare statuses as pinned (judging §4, P256);
-    standing obligations come only from those matched below the report (judging §7, A142). The report is matched only
-    if its own judgment is open, made again with the blocks below as pinned wherever one reads otherwise in its own
-    reach (blocks §5), and the decision is open there too (A125 to A144). Its validity isn't judged again: a left-out
+    chains stand, other commons at their heads there. The blocks below keep the statuses blocks §5 gives them in the
+    set, and, bare, their bare statuses (judging §4), never as they end up at the pin (P262), and standing obligations
+    come only from those matched below the report (judging §7, A142). The report is matched only if it was, and the
+    decision is open there (A125 to A144). Its validity isn't judged again: a left-out
     revocation of its maker is blocks §5's to judge, where the block is backed. Verdicts count there as anywhere: they
     must name the block before, under the rule and version of the last left-out block that changed an entry. Other first
     reports of the same block in that set carry nothing out there, judged as of the block before, and change nothing.
@@ -399,16 +399,14 @@ Presets, as illustrations:
     revocation or another commons' tick that came after the landing counts against it only if that block held it, which
     its maker chose, with an approved change (section 10). That is the sense in which nothing is retroactive here
     (foundations guarantee 6): without a clock, "before" across two keys is only what one had seen.
-  - **Its own judgment at the pin.** Wherever a block below the report reads otherwise in its own reach than as pinned
-    (its status, its first reports or its bare status), the pin also judges the report again in its own reach, as of
-    the block before, its maker apart, with the blocks below as pinned; that judgment stands for its own (blocks §5,
-    P256). It is made whether or not the report left anything out, and both are made where both apply. A block below
-    is read as pinned by its status and its first reports together, from one place. Bare, where the bare line is unknown
-    at the pin, that place is the charter block before it that fixed them (judging §4's bstatus); where none did, its
-    bare status is unknown and its first reports are those of the report's own reach. A first report that names no
-    proposal carries nothing out (A663).
-  - **The status of the block,** at its first pin: `unmatched` if any first report is unmatched, by its own judgment
-    (made again where it was) or judged again in its synced set, a first report that names no proposal counting as
+  - **A pin only closes** (blocks §5, P262). Its judgment of a report reads the blocks below as the synced set has them,
+    and the report's own judgment stands as made in its own reach. Nothing a key signs after a landing frees or sinks
+    it, except through a charter block the report left out. Draft 26 also judged the report again in its own reach with
+    the blocks below as pinned (P256); round 2 found that it let a revocation or a report signed after an honest landing
+    sink or free it (judging A680 to A683), and it is withdrawn. A first report that names no proposal carries nothing
+    out (A663).
+  - **The status of the block,** at its first pin: `unmatched` if any first report is unmatched, in its own reach or
+    judged again, a first report that names no proposal counting as
     unmatched where another names one (blocks §5); otherwise `held` if any is held, by the version in its own reach or
     at its re-judgment (section 2); otherwise `matched`. Unmatched comes first, from whatever is known, so a kernel that
     lacks one re-judgment's version agrees with one that has it wherever another report settles it, and a report
@@ -428,8 +426,7 @@ Presets, as illustrations:
     this text uses stricter fullness for them. The one strict test is the act's (below), for an event not yet made.
   - **Marks.** A proposal carried out keeps the judgment its report was made with, in its own reach (judging §7), for its
     states and obligations. A block's marks are the union, over its first reports naming a proposal, of each report's
-    own judgment's marks and, where the pin judged it again, in its own reach or synced, those judgments' marks,
-    matched or not; a report naming
+    own judgment's marks and, where the pin judged it again, that judgment's marks, matched or not; a report naming
     another commons' proposal has neither. A report unmatched in its own reach is judged again like the others, and adds
     its marks; where the version is one a kernel lacks, no judgment is made and none are added. So a ruling that the
     left-out block held and that the block's match rests on shows on it (A135), and so does one that closed it there.
@@ -596,6 +593,9 @@ without `certified` needs none. A `kernel` entry must name a version in genesis'
 Newest first. Each draft went to an attacker's scripts and, from draft 2 on, to a second implementation written from
 the text alone and compared with the model; each row is now a scenario in `research/verdicts/sim.py` that fails if the
 rule comes back. "Later" marks a fix that a later draft replaced.
+
+**Draft 26,** from round 2 of the attack: its own judgment made again at the pin with the blocks below as pinned (P256)
+let a revocation or a report signed after a landing sink or free it, and is withdrawn (P262; judging §10, A680 to A683).
 
 **Draft 25,** from round 1 of an attack on it, a blind build and a comparison (judging §10 has the rest):
 
@@ -951,6 +951,11 @@ blocks below as pinned. `mutants.py 200`: 134 of 134 caught (134 of 134 before):
 re-aimed at judging's new status and marks code, and one deleted as equivalent, argued in `mutants.py`: since a
 report's judgments at its pin first read every block below as pinned outside their own memory, and keep each status
 fixed there (P258), none nests in another's.
+
+Draft 27's runs, on the same machine: `sim.py 400 1` holds all 223 scenarios (219 before: judging's A680 to A683 run here) and
+nothing fails; every figure of its worlds comes out as draft 26's. `mutants.py 200`: 135 of 135 caught (134 before):
+"a nested re-judgment drops the outer one's settled chains", deleted as equivalent under P256, is back, since a judgment
+at a pin can again first meet a block below inside another's memory, and A143's replay on a fresh model catches it.
 
 | Test | Result |
 | --- | --- |

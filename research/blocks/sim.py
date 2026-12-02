@@ -170,12 +170,12 @@ class World:
         if p is None: return
         A=m.on(s.main()); o=r.choice(ords); seat=m.grants[o]['path'][0]; b=s.body('main',A,p,m.E[p].body['change'])
         if b is None: return
+        g=None
+        if r.random()<.3:                                                    # a throwaway share, made before the report (round 2's F5)
+            g=s.put(o,'share',dict(acts=tuple(sorted(m.grants[o]['acts'])),may=False,max=None,at=None),A)
         j=s.put(o,'block',b,A)
         if j is None or j not in m.valid: return
-        g=None
-        if r.random()<.3:                                                    # a throwaway share's report naming nothing
-            g=s.put(o,'share',dict(acts=tuple(sorted(m.grants[o]['acts'])),may=False,max=None,at=None),A)
-            if g is not None: s.put(g,'block',dict(b,proposal=None),A)
+        if g is not None: s.put(g,'block',dict(b,proposal=None),A|m.reach[g])  # its report naming nothing, from before the report
         others=[g for g in ords if m.grants[g]['path'][0]!=seat]
         if not others: return
         v=r.choice(others); ch=m.line(A); change=s.tighten(ch) if r.random()<.6 else s.charter_change(ch,A)
@@ -255,10 +255,11 @@ def plain_open(m,p,R,ch,h):
         if e.body['say']=='approve' and l==2 and ch.live.get(g[2])==g: yes.add(g)
     return all(len(yes)>=x[1] for x in rs)
 def statuses(m,R,c,S,bad,w,judge=None):
-    """Every block's status read again off the text: by its first reports' own judgments; at its first pin, each first
-    report naming a proposal of its commons judged again in its own reach with the blocks below read by their statuses
-    as pinned, where one of them reads otherwise there (P256), and, where it left out a charter block changing an entry,
-    judged again as if its maker had also cited the last of them, the blocks below as pinned too, whatever the rule (P250)."""
+    """Every block's status read again off the text: by its first reports' own judgments, and at its first pin, where a
+    first report naming a proposal of its commons left out a charter block changing an entry, judged again as if its
+    maker had also cited the last of them, whatever the rule (P250). Each judgment reads the blocks below as its own set
+    has them: a pin only closes (P262). Also counted, for coverage: reports with a block below that reads otherwise at
+    the pin than in their own reach (round 1's A1 and A2, round 2's F1 to F3), which change nothing."""
     judge=judge or (lambda p,Rs,lR,h,j: plain_open(m,p,Rs,lR,h))
     def at(fz,f):
         keep_,keepf=m.memo,m.forced; m.memo={}; m.forced=fz
@@ -280,15 +281,13 @@ def statuses(m,R,c,S,bad,w,judge=None):
                 if pin is not None and p is not None and m.E[p].kind=='proposal' and m.E[p].body['commons']==X:
                     r=m.reach[j]&~(1<<j); cj=m.line(r)
                     if differs(j,X,h,pin):
-                        S('pinned reports read with the blocks below as pinned')
-                        o=m.E[p].body['change']==m.E[j].body['change'] and at({('below',r,X):(h,pin.at)},lambda: judge(p,r,cj,h,j))
-                        S('pinned reports whose own judgment changes at the pin',o!=m.valid[j][1])
+                        S('pinned reports with a block below that reads otherwise at the pin')
                     left=[x for x in line[line.index(cj)+1:line.index(pin)] if not (x.reach>>j)&1]
                     if any(m.E[x.at].body['change'] for x in left):
                         Rs=r
                         for x in left:
                             if m.E[x.at].body['change']: Rs|=x.reach
-                        S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={('below',Rs,X):(h,pin.at)}
+                        S('pinned reports judged again'); lR=m.line(Rs); prev=m.E[j].body['prev']; fz={}
                         S('pinned reports judged again under another rule',lR.state.get('rule/'+X)!=cj.state.get('rule/'+X))
                         for Y in pin.pins:                                     # the chains the pin settles, read off the pins
                             if Y not in lR.pins: continue
@@ -297,7 +296,7 @@ def statuses(m,R,c,S,bad,w,judge=None):
                                 if not (len(cY)>=h and cY[h-1]==prev): fz[(Rs,Y)]=(stY[:h],False)
                             elif cY[:len(stY)]!=stY:
                                 top=max(i for i,x in enumerate(stY) if x==G or any(e in m.valid and m.valid[e][0]==x for e in bits(Rs))); fz[(Rs,Y)]=(stY[:top+1],False)
-                        if len(fz)>1: S('pinned reports judged on chains the pin settles')
+                        if fz: S('pinned reports judged on chains the pin settles')
                         if not at(fz,lambda: judge(p,Rs,lR,h,j)): out=True
                 own.append(o)
             want='unmatched' if not evs else 'uncertified' if not any(m.valid[j][2] for j in evs) else 'matched' if all(own) and not out else 'unmatched'
@@ -612,5 +611,7 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
         if stop and fails: break
     return fails
 if __name__=='__main__':
+    import os
+    if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order (round 2's F6)
     sc=scenarios(); print('scenarios: %d of %d hold'%(sum(v for _,v in sc),len(sc)),[n for n,v in sc if not v])
     st={}; f=check(Model,int(sys.argv[1]),int(sys.argv[2]) if len(sys.argv)>2 else 1,st,stop=False); f['worlds']=f.get('worlds',[])[:8]; print(f); print(st)

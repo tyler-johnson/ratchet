@@ -83,7 +83,7 @@ M=[
 ("if X in c.pins and len(s.back(c.pins[X]))>h: R,ch=c.reach&~(1<<c.at),c.up; break","pass","pinned status changes"),
 ("        return [j for j in evs if not any(o!=j and (s.reach[j]>>o)&1 for o in evs)]","        return evs","late reports count as first"),
 ("and s.full(j,R,ch,True)]","and s.full(j,R,ch)]","a former key takes back its report's status"),
-("        if not all(s.own_ok(j,own[j]) if j in own else s.valid[j][1] for j in evs): return 'unmatched'","        if not any(s.own_ok(j,own[j]) if j in own else s.valid[j][1] for j in evs): return 'unmatched'","one matched report is enough"),
+("        if not all(s.valid[j][1] for j in evs): return 'unmatched'","        if not any(s.valid[j][1] for j in evs): return 'unmatched'","one matched report is enough"),
 ("or s.level(p,R,ch)!=2 or","or","dead proposals open"),
 ("or s.done(p,X,R,ch,below): return False",": return False","carried out twice"),
 ("s.E[c.at].body['change']==q and not (s.reach[p]>>c.at)&1","s.E[c.at].body['change']==q","a change can never be made again"),

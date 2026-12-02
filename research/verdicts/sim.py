@@ -56,7 +56,7 @@ def scenarios(M=Model):
     J4={'s%d'%i:EVERY for i in range(4)}
     VET=('all',C1,('none','veto',ALL,()))
     for k,v in JS0.scenarios(M):                                            # bare, below too: judging's scenarios on this model
-        if k[:4] in ('A180','A181','A182','A183','A184','A290','A620','A621','A622','A623','A624','A625','A626','A650','A651','A652','A653'): ok(k,v)
+        if k[:4] in ('A180','A181','A182','A183','A184','A290','A620','A621','A622','A623','A624','A625','A626','A650','A651','A652','A653','A680','A681','A682','A683'): ok(k,v)
     # A106: one orderer, s0, leaves out s3's veto. t=2: its own verdict and one other's aren't enough; two judges who
     # signed before the veto are; a judge who signed after it brings the veto in
     def omit(X,used):

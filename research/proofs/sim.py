@@ -237,7 +237,7 @@ def scenarios(P=model):
     r_=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=keep)
     own=b.st(r_,[r_]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(r_,[cp]); dec=b.prove([cp],('decision',p))
     ok('A170 a report naming another commons\' proposal: unmatched, naming it, with no judgment, at its pin too',r_ is not None and acc(b.check(own)) and acc(b.check(fin))
-       and result(own)[:2]==(1,1) and result(own)[4]==((m.ids[r_],m.ids[q],None,None,None),) and result(fin)[:3]==(1,1,True) and result(fin)[4]==result(own)[4])
+       and result(own)[:2]==(1,1) and result(own)[4]==((m.ids[r_],m.ids[q],None,None),) and result(fin)[:3]==(1,1,True) and result(fin)[4]==result(own)[4])
     ok('A170 a decision that reads that block is proved as usual',acc(b.check(dec)) and result(dec)[0][:3]==('landed',m.ids[l],True))
     b=Bk(g); m=b.m; b.charter(s2,[('kernel',None,('kernel',2))],s3); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.verdict(s2,p); l=b.land(s0,p); q=b.propose(s1,[('x',None,1)],X='acts')
     r_=b.put(s0,'block',dict(commons='main',height=2,prev=m.valid[l][0],change=(('b',None,1),),root=model.root_of({'a':1,'b':1}),outside=None,proposal=q),seen=[q]+b.all())
@@ -583,7 +583,7 @@ def scenarios(P=model):
     ch=b.ch(); new=P.V.J.apply(ch.state,[('commons/side',None,('commons',))])
     cb=b.put(s0,'block',dict(commons='charter',prev=ch.at,change=(('commons/side',None,('commons',)),),root=P.V.J.root_of(new),proposal=q,pins={'main':G,'side':G}))
     p=b.propose(s1,[('a',None,1)],X='side'); l=b.land(s0,p,X='side'); z=b.say(s3,p,'note'); st=b.st(l,[z]); r_=result(st)
-    old=lambda F: (F[0],F[1],(F[2][0],True,())+F[2][3:],F[3],F[4])
+    old=lambda F: (F[0],F[1],(F[2][0],True,())+F[2][3:],F[3])
     lie=restate(st,r_[:4]+((old(r_[4][0]),),())+r_[6:])
     ok('A292 a landing on a commons only a waiver added: the status proof says matched, unmatched bare, marked by the waiver, the report open, closed bare; draft 11\'s answer, open bare and unmarked, is refused',
        None not in (cb,l,z) and acc(b.check(st)) and r_[:2]==(0,1) and r_[5]==(m.ids[w],) and r_[4][0][2][:3]==(True,False,(m.ids[w],)) and b.check(lie)==('refused','differs'))
@@ -653,20 +653,20 @@ def scenarios(P=model):
     lie=restate(dec,(side(d[0]),side(d[1]))+d[2:])
     ok('A641 a decision proof\'s certificate counts a verdict by a certified term of an earlier rule on the span, both ways; read off the rule in force alone, refused',
        None not in (hc,v2,z) and acc(b.check(dec)) and d[0][0]=='judged' and d[0][3][4:6]==((m.ids[v2],),(m.ids[v2],)) and b.check(lie)==('refused','differs'))
-    # A670: judging A650 as proofs (P256). A standing obligation dodged through a block below that a throwaway share's
-    # report keeps unmatched in the lander's reach. From the report: matched, provisional, no judgment at a pin. From the
-    # pin: unmatched, final, the report's own judgment again with the block below as pinned shown in its fifth place,
-    # no synced judgment; a proof that leaves that judgment out, or claims the block matched, is refused
+    # A670: judging A650 as proofs (P262, a stated limit, P263). A block below kept unmatched in the lander's reach by a
+    # throwaway share's report, revoked after the landing. From the report: matched, provisional. From the pin: matched,
+    # final, no judgment at the pin (nothing left out), and the block below matched there; a proof claiming the landing
+    # unmatched at its pin, as draft 21 had it, is refused
     St=model.ob('main','a','a\0',('test',),standing=True); MM=('all',C1,('met',))
     b=Bk(genesis(J4,{'charter':C1,'main':MM})); m=b.m; g0=b.put(s0,'share',dict(acts=EVERY,may=True,max=None,at=None)); g=b.put(g0,'share',dict(acts=EVERY,may=False,max=None,at=None))
     p1=b.propose(s1,[('x',None,1)],obliges=(St,)); b.say(s1,p1,'approve'); b.evidence(s2,St,'pass',p1,[]); before=b.all()
     k1=b.land(s0,p1,seen=before); g1=b.put(g,'block',dict(m.E[k1].body,proposal=None),seen=before)
     p=b.propose(s2,[('a',None,1)]); b.say(s1,p,'approve'); j=b.land(s0,p); pre=b.st(j,[j])
     b.put(g0,'unshare',dict(of=g,honor={}),seen=[x for x in b.all() if not (m.reach[x]>>j)&1]); cp=b.land(s2,None,change=[],X='charter'); fin=b.st(j,[cp]); rf=result(fin)
-    lie=restate(fin,rf[:4]+(tuple(x[:4]+(None,) for x in rf[4]),)+rf[5:]); lie2=restate(fin,(0,0)+rf[2:])
-    ok('A670 a status proof of a block judged at its pin with the blocks below as pinned: matched and provisional from the report; unmatched and final from the pin, its own judgment as pinned shown; without it, or claimed matched, refused',
-       None not in (g,k1,g1,j,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and result(pre)[4][0][4] is None and acc(b.check(fin)) and rf[:3]==(1,1,True)
-       and rf[4][0][4] is not None and rf[4][0][3] is None and b.check(lie)==('refused','differs') and b.check(lie2)==('refused','differs'))
+    below=result(b.st(k1,[cp])); lie=restate(fin,(1,1)+rf[2:])
+    ok('A670 a status proof of a landing whose block below ends otherwise at the pin than its reach had it: matched and provisional from the report; matched and final from the pin, no judgment there, the block below matched; claimed unmatched, refused',
+       None not in (g,k1,g1,j,cp) and acc(b.check(pre)) and result(pre)[:3]==(0,0,False) and acc(b.check(fin)) and rf[:3]==(0,0,True)
+       and rf[4][0][3] is None and below[:3]==(0,0,True) and b.check(lie)==('refused','differs'))
     return out
 # ---- random worlds
 def worlds(P,r,w):
