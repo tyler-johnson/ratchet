@@ -5,7 +5,12 @@ Abstract, as the rules allow. An event's body is the fields the early checks rea
 references, and `deep`: what checks 8 to 13 find once every reference is held. Those read only the bytes and what they
 refer to (formats section 3), so a body fixes them. A copy is a body and the key that signed it, and its size. Ids are
 names; the ledger id is LEDGER, which no event is. Seats are genesis's, by id, with their keys. A body that is a
-proposal says so, and whether it is the charter's; a verdict names its proposal and its `at`."""
+proposal says so, and whether it is the charter's; a verdict names its proposal and its `at`.
+
+Kept checks (formats section 3, Kept checks): a check that a key signed a copy is ('checked', key, id, signer), made
+only where the signer is the key; a record of one under a secret is its MAC, modeled as the tuple it covers, which a
+caller without the secret can't make; a record given is ('recorded', secret, mac). Trying takes either in place of
+the signature check only where it is of the grant's key, the copy's id and its signer."""
 LEDGER = 'ledger-id'
 # Checks 8 to 13, in their order; 'held' stands for held for a version.
 DEEP = ('lines', 'seat', 'honor', 'target', 'version', 'charter', 'held')
@@ -13,6 +18,30 @@ BOUNDS = ('copies', 'share', 'events', 'bytes')
 NONE = float('inf')
 REFERENCE_CHARGE = 160
 COPY_CHARGE = 1280
+
+
+def mac(secret, key, id, signer): return ('mac', secret, key, id, signer)
+
+
+def check(c, key):
+    """A check that `key` signed the copy, or None: the kernel's own, apart from trying."""
+    return ('checked', key, c.body.id, c.signer) if c.body.bytes_ok and c.signer == key else None
+
+
+def recorded(secret, record): return ('recorded', secret, record)
+
+
+def record(v, secret):
+    """The record of a check under a secret; None for a record or nothing."""
+    return mac(secret, *v[1:]) if v is not None and v[0] == 'checked' else None
+
+
+def holds(v, key, id, signer):
+    """Whether a check or record given says that `key` signed the copy `(id, signer)`."""
+    if v is None: return False
+    if v[0] == 'checked': return v[1:] == (key, id, signer)
+    if v[0] == 'recorded': return v[2] == mac(v[1], key, id, signer)
+    return False
 
 
 class Body:
@@ -42,6 +71,28 @@ class Ledger:
     """What a kernel holds: events by id, as the copy admitted, and grants by id, as their keys."""
     def __init__(s, seats):
         s.events = {}; s.grants = dict(seats); s.order = []
+        s.given = None        # a check or record given with the copy being tried
+        s.checked = []        # the copies whose signature trying checked, in order
+
+    def signed(s, c):
+        """Check 5 with the grant held: a check given that holds, or else the signature itself."""
+        key = s.grants[c.body.under]
+        if holds(s.given, key, c.body.id, c.signer): return True
+        s.checked.append(c.wire)
+        return key == c.signer
+
+    def try_given(s, c, v):
+        """Trying with a check or record given (formats section 3, Kept checks)."""
+        s.given = v
+        try: return s.try_(c)
+        finally: s.given = None
+
+    def verified(s, x):
+        """A check of an admitted event's signature: its grant's key signed the copy admitted."""
+        c = s.events.get(x)
+        return ('checked', s.grants[c.body.under], x, c.signer) if c is not None else None
+
+    def record_of(s, x, secret): return record(s.verified(x), secret)
 
     def held(s, x): return x in s.events or x in s.grants
 
@@ -73,7 +124,7 @@ class Ledger:
         if b.prev is not None and s.held(b.prev):
             p = s.events.get(b.prev)
             if p is None or p.body.under != b.under or p.body.seq + 1 != b.seq: return 'chain'
-        if b.under in s.grants and s.grants[b.under] != c.signer: return 'signature'
+        if b.under in s.grants and not s.signed(c): return 'signature'
         return None
 
     def deep(s, b):
@@ -116,6 +167,18 @@ class Kernel:
         s.tries = 0             # tries a drain made, for its cost
 
     def admit(s, c): return s.L.try_(c)
+
+    def admit_verified(s, c, v): return s.L.try_given(c, v)
+
+    def offer_verified(s, c, account, stamp, v):
+        """An offer with a check or record given: the answers of `offer`; a copy that waits keeps it, and bytes that
+        wait already take it if they have none."""
+        s.L.given = v
+        try: r = s.offer(c, account, stamp)
+        finally: s.L.given = None
+        w = s.same(c)
+        if w is not None and getattr(w, 'verified', None) is None: w.verified = v
+        return r
 
     def same(s, c): return next((w for w in s.waiting if w.copy.wire == c.wire), None)
 
@@ -178,7 +241,7 @@ class Kernel:
             ready.discard(id(w)); s.waiting.remove(w)
             s.tries += 1; w.tried = getattr(w, 'tried', 0) + 1
             was = w.copy.body.id in s.L.events
-            r = s.L.try_(w.copy)
+            r = s.L.try_given(w.copy, getattr(w, 'verified', None))
             if r[0] == 'admitted':
                 if not was: admitted.append(r[1])
             elif r[0] == 'missing':
