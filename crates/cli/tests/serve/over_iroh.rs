@@ -244,6 +244,25 @@ fn a_stranger_on_iroh_is_refused() {
     );
 }
 
+#[test]
+fn iroh_agrees_its_keys_by_x25519_with_ml_kem() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    let ha = start(&t.dev_a, a, &args("127.0.0.1:0", &[]));
+    ticket(&t.dev_a, a);
+    let to = addr_of(&t.dev_a, a);
+    // A node offering the hybrid and nothing else finishes QUIC's handshake only if the daemon takes it.
+    let mut hybrid = rustls::crypto::aws_lc_rs::default_provider();
+    hybrid.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    let (rt, ep) = stranger_with(Arc::new(hybrid));
+    rt.block_on(async {
+        let conn = ep.connect(to, ALPN).await.unwrap();
+        conn.close(0u32.into(), b"done");
+        ep.close().await;
+    });
+    stop(&t.dev_a, a, ha);
+}
+
 // Unix only: the key's mode, and the refusal of a key others may read, are Unix permissions.
 #[cfg(unix)]
 #[test]
@@ -343,10 +362,16 @@ fn a_ticket_goes_from_serve_ticket_into_the_peers_file() {
 
 /// An iroh node of the test's own: loopback only, no relay, no discovery, no port mapping.
 fn stranger() -> (tokio::runtime::Runtime, Endpoint) {
+    stranger_with(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
+/// The same, with a TLS of the test's choosing.
+fn stranger_with(tls: Arc<rustls::crypto::CryptoProvider>) -> (tokio::runtime::Runtime, Endpoint) {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let ep = rt
         .block_on(
-            Endpoint::builder(presets::Minimal)
+            Endpoint::builder(presets::Empty)
+                .crypto_provider(tls)
                 .relay_mode(RelayMode::Disabled)
                 .portmapper_config(PortmapperConfig::Disabled)
                 .clear_ip_transports()
