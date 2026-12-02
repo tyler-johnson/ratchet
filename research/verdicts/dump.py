@@ -10,6 +10,7 @@ entry its digest is of, so another implementation can make real digests. A bare 
 "unknown"; where a proposal landed by one of several first reports, the answer is given for each choice (judging's dump)."""
 import itertools, json, os, random, sys
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
+RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
 import model, sim
 from model import B, D, G, Ev, bits, inr
 J=model.J
@@ -86,7 +87,7 @@ def version_of(m,b):
     return X,prop,cur
 def export(m):
     R=rules(m)
-    return dict(genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None if m.impl is None else sorted(m.impl),
+    return dict(judging=RULES,genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None if m.impl is None else sorted(m.impl),
                 events=[dict(kind=e.kind,under=plain(e.under),seq=e.seq,prev=e.prev,seen=sorted(e.seen),body={k:plain(v) for k,v in e.body.items()},**extra(m,e,R)) for e in m.offered])
 # ---- what the model says
 def judged(J_):
@@ -122,14 +123,14 @@ def here(m,p,R,c,below=None,o=None,stripped=False):
     return out
 def certs(m,p,R,c,below,o):
     """The verdicts each certified term counts, in pairs: the i-th, in order, holds the verdicts the i-th certified term
-    of the rule in force with rulings counts with rulings, and those the i-th certified term of the rule in force bare
-    counts bare (P153), [] where that rule has fewer terms. Bare, "unknown" where the bare line is, for each term of the
+    of the rules on the span with rulings counts with rulings, and those the i-th certified term of the rules on the bare
+    span counts bare (P153, P251), [] where those rules have fewer terms. Bare, "unknown" where the bare line is, for each term of the
     rule with rulings, or where some verdict of the term has unknown currency bare, whatever its voice (P146)."""
-    X=m.E[p].body['commons']; rule=c.state.get('rule/'+X); tw=m.twin(c)
-    rt=sim.terms(rule[1]) if rule is not None else []
+    tw=m.twin(c)                                                             # the terms of every rule on the span, in order (P251)
+    rt=[t for r_ in m.rules(p,c) or () for t in sim.terms(r_[1])]
     ruled=lambda i: sorted(m.judges(rt[i],p,R,c,below,o)[2]) if i<len(rt) else []
     if tw is model.UNKLINE: return [[ruled(i),'unknown'] for i in range(len(rt))]
-    br=tw.state.get('rule/'+X); bt=sim.terms(br[1]) if br is not None else []
+    bt=[t for r_ in m.bare_call(m.rules,p,tw) or () for t in sim.terms(r_[1])]
     def bare(i):
         if i>=len(bt): return []
         x=m.bare_certified(bt[i],p,R,c,below,o); return 'unknown' if x is model.UNK else sorted(x)

@@ -1,0 +1,25 @@
+[package]
+name = "ratchet-work"
+description = "The ratchet-work plugin: claims work from the queue on the ledger and runs it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_work"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-work"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

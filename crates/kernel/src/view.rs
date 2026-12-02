@@ -8,6 +8,7 @@ use crate::id::Digest;
 use crate::judge::{Closure, Judgment, Pass, State, Tri, Version, union};
 use crate::ledger::{Ledger, Rejudged};
 use crate::manifest::Root;
+use crate::rule::Rule;
 use crate::scope::Range;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,6 +161,27 @@ pub(crate) type ReadClosures = BTreeMap<(usize, Option<usize>, Kind), Closure>;
 /// Obligations' states with nothing waived or set aside, and the evidence current there.
 pub(crate) type PlainStates = BTreeMap<(Digest, usize, Option<usize>), (State, Vec<usize>)>;
 
+/// Where a judgment at a pin reads the blocks below its report as final (P265): those on the chain of a
+/// commons the pin settles below a height, by their statuses, first reports and marks as fixed at their
+/// own first pins, which the pin's line holds. They are read in the pin's own view.
+pub(crate) struct Final<'a> {
+    pub(crate) commons: Vec<u8>,
+    pub(crate) pin: usize,
+    pub(crate) height: usize,
+    view: OnceCell<View<'a>>,
+}
+
+impl Final<'_> {
+    pub(crate) fn new(commons: &[u8], pin: usize, height: usize) -> Rc<Self> {
+        Rc::new(Final {
+            commons: commons.to_vec(),
+            pin,
+            height,
+            view: OnceCell::new(),
+        })
+    }
+}
+
 /// A set of events on one line, and what follows from it. Nothing outside it matters.
 pub struct View<'a> {
     pub(crate) ledger: &'a Ledger,
@@ -202,6 +224,8 @@ pub struct View<'a> {
     /// chain doesn't hold in the verdict's own reach (verdicts §4, proofs §3, A266). Only a proof's
     /// answer makes such a view.
     pub(crate) off_bare: bool,
+    /// At a pin, where it reads the blocks below a report as final.
+    finals: Option<Rc<Final<'a>>>,
 }
 
 impl<'a> View<'a> {
@@ -264,7 +288,35 @@ impl<'a> View<'a> {
             read: RefCell::default(),
             line_marks: OnceCell::new(),
             off_bare: false,
+            finals: None,
         }
+    }
+
+    /// The same view, reading the blocks below a report as final, as a pin does (P265).
+    pub(crate) fn reading_final(mut self, finals: Rc<Final<'a>>) -> Self {
+        self.finals = Some(finals);
+        self
+    }
+
+    /// Whether it reads some blocks below as final.
+    pub(crate) fn reads_final(&self) -> bool {
+        self.finals.is_some()
+    }
+
+    /// The pin's own view, where a block is one this view reads as final.
+    pub(crate) fn as_final(&self, block: &Digest) -> Option<&View<'a>> {
+        let f = self.finals.as_ref()?;
+        let l = self.ledger;
+        let pin = l.charter(f.pin)?;
+        let depth = l.depth(block);
+        let chain = pin.chains.get(&f.commons)?;
+        if depth == 0 || depth >= f.height || chain.get(depth) != Some(block) {
+            return None;
+        }
+        Some(
+            f.view
+                .get_or_init(|| View::new(l, pin.reach.clone(), f.pin)),
+        )
     }
 
     /// A view whose judgments' bare passes are unknown, with its own memory: a truth's judged decision
@@ -301,6 +353,7 @@ impl<'a> View<'a> {
             if self.mode == Mode::Ruled {
                 view.ruled_facts = Some(self.facts.clone());
             }
+            view.finals = self.finals.clone();
             Box::new(view)
         })
     }
@@ -314,14 +367,9 @@ impl<'a> View<'a> {
         self.ruled_view.get_or_init(|| {
             let (set, forced) = (self.set.clone(), self.forced.clone());
             let facts = self.ruled_facts.clone().unwrap_or_default();
-            Box::new(Self::make(
-                self.ledger,
-                set,
-                self.line,
-                forced,
-                Mode::Ruled,
-                facts,
-            ))
+            let mut view = Self::make(self.ledger, set, self.line, forced, Mode::Ruled, facts);
+            view.finals = self.finals.clone();
+            Box::new(view)
         })
     }
 
@@ -422,6 +470,13 @@ impl<'a> View<'a> {
     /// reports again: unmatched first, then held (verdicts §6). In a view without rulings, as that pass
     /// finds it.
     pub fn status(&self, block: &Digest) -> &'static str {
+        if let Some(pin) = self.as_final(block) {
+            return match self.mode {
+                Mode::Ruled => pin.status(block),
+                Mode::Bare => pin.bare_status(block),
+                Mode::Half => pin.sibling(Kind::Half).status(block),
+            };
+        }
         if let Some(found) = self.statuses.borrow().get(block) {
             return found;
         }
@@ -434,6 +489,9 @@ impl<'a> View<'a> {
     /// the charter line read bare (judging §4, verdicts §6), and `unknown` where the record can't say.
     /// Where the bare line is unknown, a status a charter block before it fixed stands (A243).
     pub fn bare_status(&self, block: &Digest) -> &'static str {
+        if let Some(pin) = self.as_final(block) {
+            return pin.bare_status(block);
+        }
         if !self.ledger.unknown(self.line) {
             return self.sibling(Kind::Full).status(block);
         }
@@ -448,20 +506,23 @@ impl<'a> View<'a> {
     /// Where the bare line is unknown: the bare status as the first charter block on its known part that
     /// pins the block's commons at its height or above fixed it there, or else unknown.
     fn fixed_status(&self, block: &Digest) -> &'static str {
+        self.fixed_view(block)
+            .map_or("unknown", |view| view.status(block))
+    }
+
+    /// Where the bare line is unknown: the bare view of the first charter block on its known part that
+    /// pins the block's commons at its height or above, if one does.
+    fn fixed_view(&self, block: &Digest) -> Option<View<'a>> {
         let l = self.ledger;
-        let Some(b) = l.blocks.get(block) else {
-            return "unknown";
-        };
+        let b = l.blocks.get(block)?;
         for c in self.path.iter().skip(1).copied() {
-            let Some(twin) = l.bare_charter(c) else {
-                break;
-            };
+            let twin = l.bare_charter(c)?;
             let pinned = twin.pins.get(&b.commons);
             if pinned.is_some_and(|pin| l.depth(pin) as u64 >= b.height) {
-                return View::in_mode(l, twin.reach.clone(), c, Mode::Bare).status(block);
+                return Some(View::in_mode(l, twin.reach.clone(), c, Mode::Bare));
             }
         }
-        "unknown"
+        None
     }
 
     /// A standing block's status in the pass set beside this one.
@@ -478,6 +539,12 @@ impl<'a> View<'a> {
     /// one may be, held where one is under a version this kernel lacks. With a report held for such a
     /// version, unmatched first, from what can be judged, then unknown, then held.
     fn find_status(&self, block: &Digest) -> &'static str {
+        let carried = self
+            .first_pin_at(block)
+            .is_some_and(|pin| self.ledger.pins_carrying(pin, self.mode == Mode::Bare));
+        if carried {
+            return self.find_status_carried(block);
+        }
         let reports = self.reports_of(block);
         let valid = |at: &usize| self.seen(*at);
         let again = self.again(block);
@@ -523,6 +590,85 @@ impl<'a> View<'a> {
             Tri::False if held => "held",
             Tri::False => "matched",
         }
+    }
+
+    /// Version 2's status at a block's first pin (blocks §5, verdicts §6, P265): each first report must be
+    /// open in its own reach, with the blocks below read as final where the pin judged it so, and in its
+    /// synced set where the pin judged it there, so a pin only closes. Unmatched first, from whatever is
+    /// known, then unknown, then held, then matched (P257, P269). Bare, each judgment by its bare result.
+    fn find_status_carried(&self, block: &Digest) -> &'static str {
+        let reports = self.reports_of(block);
+        if reports.is_empty() {
+            return "unmatched";
+        }
+        let seen: Vec<(usize, Option<Seen>)> =
+            reports.iter().map(|at| (*at, self.seen(*at))).collect();
+        if !seen.iter().any(|(_, v)| v.is_some_and(|v| v.named)) {
+            return "uncertified";
+        }
+        let finals = self.finals_open(block);
+        let held = |v: &Option<Seen>| v.is_some_and(|v| v.held);
+        let own = seen.iter().filter(|(_, v)| !held(v)).map(|(at, v)| {
+            let matched = v.map_or(Tri::False, |v| v.matched);
+            match finals.get(at) {
+                Some(open) => Tri::all([matched, *open]),
+                None => matched,
+            }
+        });
+        let matched = Tri::all(own);
+        let again = self.again(block);
+        let closed = Tri::any(again.iter().map(|o| o.map_or(Tri::False, Tri::not)));
+        if matched == Tri::False || closed == Tri::True {
+            return "unmatched";
+        }
+        if seen.iter().any(|(_, v)| held(v)) {
+            return if closed == Tri::Unknown || matched == Tri::Unknown {
+                "unknown"
+            } else {
+                "held"
+            };
+        }
+        if matched == Tri::Unknown || closed == Tri::Unknown {
+            "unknown"
+        } else if again.iter().any(Option::is_none) {
+            "held"
+        } else {
+            "matched"
+        }
+    }
+
+    /// Whether each first report a block's first pin judged again with the blocks below read as final is
+    /// open there in this pass (P265), by the report.
+    fn finals_open(&self, block: &Digest) -> BTreeMap<usize, Tri> {
+        let Some(pin) = self.first_pin_at(block) else {
+            return BTreeMap::new();
+        };
+        if self.mode == Mode::Bare
+            && let Some(twin) = self.ledger.twin(pin)
+        {
+            let opens = twin.final_opens.get(block).into_iter().flatten();
+            return opens.map(|(at, open)| (*at, *open)).collect();
+        }
+        let finals = self.ledger.charter(pin).and_then(|c| c.finals.get(block));
+        let open = |r: &Rejudged| match r {
+            Rejudged::Held => None,
+            Rejudged::Judged(full, half, _) => Some(match self.mode {
+                Mode::Ruled => Tri::known(full.open),
+                Mode::Half => half.as_ref().unwrap_or(full).bare,
+                Mode::Bare => full.bare,
+            }),
+        };
+        let finals = finals.into_iter().flatten();
+        finals
+            .filter_map(|(at, r)| open(r).map(|o| (*at, o)))
+            .collect()
+    }
+
+    /// The first reports a block's first pin on this line judged again with the blocks below read as
+    /// final (P265), each with that judgment.
+    pub(crate) fn finals_of(&self, block: &Digest) -> &'a [(usize, Rejudged)] {
+        let finals = self.first_pin(block).and_then(|c| c.finals.get(block));
+        finals.map_or(&[], Vec::as_slice)
     }
 
     /// Whether each first report a block's first pin judged again is open there in this pass, or none
@@ -643,8 +789,7 @@ impl<'a> View<'a> {
                 .collect()
         };
         let terms = |view: &View<'a>| -> Vec<crate::judge::Term<'a>> {
-            let rule = view.tip().and_then(|c| c.text.rules.get(&proposal.commons));
-            let terms = rule.map(|r| r.certified_terms()).unwrap_or_default();
+            let terms = view.certified_terms(at, &proposal.commons);
             let term = |t: &'a crate::Rule| match t {
                 crate::Rule::Certified { seats, apart, .. } => Some(crate::judge::Term {
                     seats,
@@ -698,6 +843,19 @@ impl<'a> View<'a> {
             .collect()
     }
 
+    /// Under version 2, the first reports a block's first pin on this line judged again in their own
+    /// reach with the blocks below read as final, each with that judgment (P265).
+    pub fn finals(&self, block: &Digest) -> Vec<(Digest, Judgment)> {
+        let id = |at: usize| self.ledger.record(at).map(|r| r.event.id);
+        let finals = self.finals_of(block).iter();
+        finals
+            .filter_map(|(at, r)| match r {
+                Rejudged::Held => None,
+                Rejudged::Judged(j, ..) => Some((id(*at)?, (**j).clone())),
+            })
+            .collect()
+    }
+
     /// A block's marks: over its first reports naming a proposal, the marks of each one's own judgment
     /// and, where its first pin judged it again, of that judgment (verdicts §6).
     pub fn marks(&self, block: &Digest) -> BTreeSet<Digest> {
@@ -706,13 +864,17 @@ impl<'a> View<'a> {
 
     /// A block's marks against a pass.
     pub(crate) fn marks_of(&self, block: &Digest, kind: Kind) -> BTreeSet<Digest> {
+        // A block below read as final has its marks as fixed at its first pin (P274).
+        if let Some(pin) = self.as_final(block) {
+            return pin.marks_of(block, kind);
+        }
         let mut out = BTreeSet::new();
         for at in self.reports_of(block) {
             if let Some(judged) = self.landing(at, kind) {
                 out.extend(judged.mark.iter().copied());
             }
         }
-        for (_, again) in self.rejudged_of(block) {
+        for (_, again) in self.rejudged_of(block).iter().chain(self.finals_of(block)) {
             if let Rejudged::Judged(full, half, _) = again {
                 let judged = match (kind, half) {
                     (Kind::Half, Some(half)) => half,
@@ -728,11 +890,14 @@ impl<'a> View<'a> {
     /// pin judged one again, of that judgment, every mark they give whatever reads them (judging §4,
     /// P152).
     pub(crate) fn block_closure(&self, block: &Digest, kind: Kind) -> Closure {
+        if let Some(pin) = self.as_final(block) {
+            return pin.block_closure(block, kind);
+        }
         let mut parts = Vec::new();
         for at in self.reports_of(block) {
             parts.extend(self.landing_closure(at, kind, false));
         }
-        for (_, again) in self.rejudged_of(block) {
+        for (_, again) in self.rejudged_of(block).iter().chain(self.finals_of(block)) {
             if let Rejudged::Judged(.., [full, half]) = again {
                 parts.push(match kind {
                     Kind::Full => full.clone(),
@@ -1339,6 +1504,19 @@ impl<'a> View<'a> {
 
     /// A block's first reports: as they stood where it was first pinned, or else here.
     pub(crate) fn reports_of(&self, block: &Digest) -> Vec<usize> {
+        // Read as final, where its status is: at the pin, and bare where the bare line is unknown there,
+        // at the charter block that fixed its bare status, or else here (P273).
+        if let Some(pin) = self.as_final(block) {
+            if self.mode != Mode::Bare {
+                return pin.reports_of(block);
+            }
+            if !self.ledger.unknown(pin.line) {
+                return pin.sibling(Kind::Full).reports_of(block);
+            }
+            if let Some(view) = pin.fixed_view(block) {
+                return view.reports_of(block);
+            }
+        }
         if let Some(found) = self.first_pin(block).and_then(|c| c.reports.get(block)) {
             return found.clone();
         }
@@ -1437,6 +1615,34 @@ impl<'a> View<'a> {
 
     pub(crate) fn open(&self, at: usize) -> bool {
         self.judgment(at, None).open
+    }
+
+    /// The rule entries of a proposal's commons that its decision holds here, each once, in order: under
+    /// version 2, every one in force on its span, from the charter block in force where it was made to
+    /// this line's last (judging §7, P251); under version 1, the one in force here. `None` where one is
+    /// absent, so nothing opens (P259). Bare, on the bare line.
+    pub(crate) fn rules_on(&self, p: usize, commons: &[u8]) -> Option<Vec<&'a Rule>> {
+        let rule = |at: usize| self.ch(at)?.text.rules.get(commons);
+        if !self.ledger.carries(self.line, self.mode == Mode::Bare) {
+            return rule(self.line).map(|r| vec![r]);
+        }
+        let made = self.ledger.record(p).map(|r| r.line);
+        let from = self.path.iter().position(|c| Some(*c) == made);
+        let mut out: Vec<&'a Rule> = Vec::new();
+        for c in self.path.get(from.unwrap_or(0)..).unwrap_or_default() {
+            let r = rule(*c)?;
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        Some(out)
+    }
+
+    /// The `certified` terms of every rule a proposal's decision holds here, in order, each before those
+    /// inside it.
+    pub(crate) fn certified_terms(&self, p: usize, commons: &[u8]) -> Vec<&'a Rule> {
+        let rules = self.rules_on(p, commons).unwrap_or_default();
+        rules.into_iter().flat_map(Rule::certified_terms).collect()
     }
 
     /// Whether a change was carried out on this line: by a matched block the proposal hadn't seen

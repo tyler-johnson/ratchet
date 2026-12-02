@@ -1,0 +1,25 @@
+[package]
+name = "ratchet-agent-claude"
+description = "The ratchet-agent-claude plugin: Claude Code as an agent a session runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ratchet_agent_claude"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ratchet-agent-claude"
+path = "src/main.rs"
+
+[dependencies]
+client.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -8,14 +8,33 @@ use crate::{Error, Result, hex, json};
 use kernel::cbor::{self, Value};
 use kernel::event::Change;
 use kernel::{
-    Body, Digest, Event, Genesis, Ledger, Manifest, Proposal, Refused, Report, Root, View,
+    Body, Bounds, Digest, Event, Genesis, Ledger, Manifest, Offered, Proposal, Refused, Report,
+    Root, View,
 };
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod advance;
+pub use advance::Advanced;
+
 /// The core's own kind: a proposal's revision in its commons' domain, with what the domain found
 /// around it. The kernel keeps it and gives it no effect (formats §3).
 pub const REVISION: &str = "ratchet.revision";
+
+/// The core's own kind that names an obligation an `obligation` event added, for people: `obligation`
+/// (its id), `name` and `about`. It counts only from the grant that signed an `obligation` event with
+/// that definition, so nobody else can rename a check.
+pub const NAME: &str = "ratchet.name";
+
+/// An obligation an `obligation` event added to a proposal.
+pub struct Added {
+    /// The `obligation` event.
+    pub event: Digest,
+    /// The grant that signed it.
+    pub grant: Digest,
+    /// Its definition.
+    pub obligation: kernel::Obligation,
+}
 
 /// One event, as read.
 pub struct Loaded {
@@ -65,6 +84,57 @@ pub struct State {
     pub unadmitted: Vec<(String, String)>,
 }
 
+/// Why stored bytes wait: what they name isn't in the store.
+const LACKS: &str = "held: it refers to events this store lacks";
+/// Why stored bytes that name the ledger id as an event never will be one here.
+const NEVER_HELD: &str = "held: it refers to the ledger id as an event, which no event is";
+
+/// The kernel's refusal, said.
+fn refusal(r: &Refused) -> String {
+    match r {
+        Refused::NotAnEvent(why) => format!("not an event: {why:?}"),
+        Refused::Held(v) => format!("held for kernel version {v}"),
+        Refused::Missing(_) => LACKS.into(),
+    }
+}
+
+/// Offers stored events, sorted by claimed time and path, to the kernel, which keeps what waits for what it
+/// refers to and admits it once that is held (formats §3, Waiting); what is never admitted goes to
+/// `unadmitted` with its reason. Everything offered is in memory already, so nothing bounds what waits. What
+/// it admitted, with each one's claimed time, in the order the kernel took them.
+fn admit_all(
+    ledger: &mut Ledger,
+    pending: Vec<(String, Vec<u8>, i64)>,
+    unadmitted: &mut Vec<(String, String)>,
+) -> Vec<(Digest, i64)> {
+    ledger.set_bounds(Bounds::NONE);
+    let mut admitted: Vec<Digest> = Vec::new();
+    let mut times: BTreeMap<Digest, i64> = BTreeMap::new();
+    for (path, wire, time) in pending {
+        if let Some((body, _)) = Event::open(&wire) {
+            times.insert(Digest::of(kernel::id::EVENT, &body), time);
+        }
+        match ledger.offer(&wire, b"", 0) {
+            Offered::Admitted(id) => admitted.push(id),
+            Offered::Waiting(_) => {}
+            Offered::Unkept(..) => unadmitted.push((path, NEVER_HELD.into())),
+            Offered::Refused(r) => unadmitted.push((path, refusal(&r))),
+        }
+    }
+    let drained = ledger.drain();
+    admitted.extend(drained.admitted);
+    for (copy, r) in drained.refused {
+        unadmitted.push((store::event_path(&copy.id), refusal(&r)));
+    }
+    for copy in ledger.release(|_| false) {
+        unadmitted.push((store::event_path(&copy.id), LACKS.into()));
+    }
+    admitted
+        .into_iter()
+        .map(|id| (id, times.get(&id).copied().unwrap_or(0)))
+        .collect()
+}
+
 fn claimed_time(body: &[u8]) -> i64 {
     match cbor::decode(body) {
         Ok(Value::Map(mut m)) => match m.take(7) {
@@ -109,10 +179,19 @@ impl State {
         let charter = Charter::read(&genesis)?;
         let mut ledger = Ledger::new(genesis.clone());
         let mut pending: Vec<(String, Vec<u8>, i64)> = Vec::new();
+        let mut unadmitted_paths: Vec<(String, String)> = Vec::new();
         for (path, _) in &event_paths {
             let wire = blobs
                 .next()
                 .ok_or_else(|| Error::new("the store ended early"))?;
+            // Only at its own path: the same event under another spelling would be a second copy.
+            let canonical = Event::open(&wire).is_some_and(|(body, _)| {
+                store::event_path(&Digest::of(kernel::id::EVENT, &body)) == **path
+            });
+            if !canonical {
+                unadmitted_paths.push(((*path).clone(), "not at its own path".to_string()));
+                continue;
+            }
             let time = Event::open(&wire).map_or(0, |(body, _)| claimed_time(&body));
             pending.push(((*path).clone(), wire, time));
         }
@@ -121,50 +200,29 @@ impl State {
             let bytes = blobs
                 .next()
                 .ok_or_else(|| Error::new("the store ended early"))?;
-            if let Some(d) = path.strip_prefix("details/").and_then(hex::parse_digest) {
+            if let Some(d) = path.strip_prefix("details/").and_then(hex::parse_digest)
+                && store::detail_path(&d) == **path
+            {
                 details.insert(d, bytes);
             }
         }
         pending.sort_by_key(|(p, _, t)| (*t, p.clone()));
-        let mut unadmitted = Vec::new();
-        let mut admitted: Vec<(Digest, i64)> = Vec::new();
-        loop {
-            let mut progress = false;
-            let mut waiting = Vec::new();
-            for (path, wire, time) in pending {
-                match ledger.admit(&wire) {
-                    Ok(id) => {
-                        admitted.push((id, time));
-                        progress = true;
-                    }
-                    Err(Refused::Missing(_)) => waiting.push((path, wire, time)),
-                    Err(Refused::NotAnEvent(why)) => {
-                        unadmitted.push((path, format!("not an event: {why:?}")));
-                    }
-                    Err(Refused::Held(v)) => {
-                        unadmitted.push((path, format!("held for kernel version {v}")));
-                    }
-                }
-            }
-            pending = waiting;
-            if pending.is_empty() || !progress {
-                break;
-            }
-        }
-        for (path, _, _) in pending {
-            unadmitted.push((path, "held: it refers to events this store lacks".into()));
-        }
+        let mut unadmitted = unadmitted_paths;
+        let admitted = admit_all(&mut ledger, pending, &mut unadmitted);
+        // In the order passes over them, sorted by claimed time and path, would admit them: each in the pass
+        // where the last of what it names is in, which readers that take the first of something see.
+        let admitted: Vec<Loaded> = admitted
+            .into_iter()
+            .filter_map(|(id, time)| {
+                let event = ledger.event(&id)?.clone();
+                Some(Loaded { id, event, time })
+            })
+            .collect();
         let mut events = Vec::new();
         let mut index = BTreeMap::new();
-        for (id, time) in admitted {
-            if let Some(event) = ledger.event(&id) {
-                index.insert(id, events.len());
-                events.push(Loaded {
-                    id,
-                    event: event.clone(),
-                    time,
-                });
-            }
+        for (_, l) in advance::order(&ledger, &[], &[], &BTreeMap::new(), admitted) {
+            index.insert(l.id, events.len());
+            events.push(l);
         }
         Ok(State {
             head,
@@ -470,6 +528,131 @@ impl State {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Obligations `obligation` events added to a proposal, in admission order, one per definition.
+    pub fn added_on(&self, p: &Digest) -> Vec<Added> {
+        let mut out: Vec<Added> = Vec::new();
+        for l in &self.events {
+            if let Body::Obligation {
+                proposal: Some(on),
+                obligation,
+            } = &l.event.body
+                && on == p
+                && !out.iter().any(|a| a.obligation.id == obligation.id)
+            {
+                out.push(Added {
+                    event: l.id,
+                    grant: l.event.under,
+                    obligation: obligation.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The capabilities a grant holds: a seat's from genesis, or a share's from its event.
+    pub fn caps_of(&self, grant: &Digest) -> Vec<crate::constitution::CapInfo> {
+        if let Some(seat) = self.charter.seats.iter().find(|s| s.id == *grant) {
+            return seat.caps.clone();
+        }
+        match self.event(grant).map(|l| &l.event.body) {
+            Some(Body::Share(share)) => share
+                .caps
+                .iter()
+                .map(crate::constitution::CapInfo::of)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn names_seat(&self, grant: &Digest) -> bool {
+        !self.is_share(grant)
+            && self
+                .caps_of(grant)
+                .iter()
+                .any(|c| c.actions.contains(b"oblige"))
+    }
+
+    /// The name and about line a `ratchet.name` event gives an obligation. A seat's name counts if the
+    /// seat holds `oblige`; a share's only if that share added the definition. A seat's comes first,
+    /// so a share that bound a definition before its owner can't name it for good; of each, the first.
+    pub fn added_name(&self, ob: &Digest) -> Option<(String, String)> {
+        let want = hex::digest(ob);
+        let adders: BTreeSet<Digest> = self
+            .events
+            .iter()
+            .filter_map(|l| match &l.event.body {
+                Body::Obligation { obligation, .. } if obligation.id == *ob => Some(l.event.under),
+                _ => None,
+            })
+            .collect();
+        let named: Vec<(&Loaded, Json)> = self
+            .domain(NAME)
+            .into_iter()
+            .filter(|(_, b)| b.get("obligation").and_then(Json::as_str) == Some(want.as_str()))
+            .collect();
+        let (_, b) = named
+            .iter()
+            .find(|(l, _)| self.names_seat(&l.event.under))
+            .or_else(|| {
+                named
+                    .iter()
+                    .find(|(l, _)| self.is_share(&l.event.under) && adders.contains(&l.event.under))
+            })?;
+        Some((
+            b.get("name")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+            b.get("about")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ))
+    }
+
+    /// Whether a seat's name counts for an obligation already: see `added_name`.
+    pub fn named_by_seat(&self, ob: &Digest) -> bool {
+        let want = hex::digest(ob);
+        self.domain(NAME).into_iter().any(|(l, b)| {
+            b.get("obligation").and_then(Json::as_str) == Some(want.as_str())
+                && self.names_seat(&l.event.under)
+        })
+    }
+
+    /// An obligation on a proposal by name: the charter's first, then one an event added to it, by its
+    /// `ratchet.name` or by the start of its id.
+    pub fn obligation_on(&self, p: Option<&Digest>, name: &str) -> Option<kernel::Obligation> {
+        if let Some((_, o)) = self.charter.obligations.iter().find(|(n, _)| n == name) {
+            return Some(o.clone());
+        }
+        let lower = name.to_ascii_lowercase();
+        let by_id = |id: &Digest| {
+            (lower.len() >= 6 && hex::hash_part(id).starts_with(&lower)) || hex::digest(id) == lower
+        };
+        if let Some(p) = p {
+            let added = self.added_on(p);
+            let named: Vec<&Added> = added
+                .iter()
+                .filter(|a| {
+                    self.added_name(&a.obligation.id)
+                        .is_some_and(|(n, _)| n == name)
+                })
+                .collect();
+            // A name two obligations share names neither: address them by id.
+            if let [one] = named.as_slice() {
+                return Some(one.obligation.clone());
+            }
+            if let Some(a) = added.iter().find(|a| by_id(&a.obligation.id)) {
+                return Some(a.obligation.clone());
+            }
+        }
+        self.charter
+            .obligations
+            .iter()
+            .find(|(_, o)| by_id(&o.id))
+            .map(|(_, o)| o.clone())
     }
 
     /// Resolves a proposal by its id, short or full.

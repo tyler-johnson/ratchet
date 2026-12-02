@@ -10,12 +10,26 @@ publish.workspace = true
 name = "ratchet"
 path = "src/main.rs"
 
+[features]
+default = ["iroh"]
+# The daemon's iroh transport: QUIC dialed by node id. About 200 crates more to build, a clean release build
+# about 2.5 times as long, and the binary 5 MB to 16 MB stripped: `--no-default-features` builds without it.
+iroh = ["dep:iroh", "tokio/rt-multi-thread", "tokio/time", "tokio/sync"]
+
 [dependencies]
 kernel.workspace = true
 client.workspace = true
 sha2.workspace = true
 getrandom = "0.3"
 serde_json = "1"
+toml = "0.9"
+snow = "0.10.3"
+serde = { version = "1", features = ["derive"] }
+# Only for the iroh transport, which owns a runtime of its own; the rest of the daemon is threads.
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring", "portmapper"], optional = true }
+# For the OS's peer credentials on the signer's socket, which std doesn't offer on stable (no runtime runs
+# there), and the iroh transport's own runtime. Nothing else is async.
+tokio = { version = "1", default-features = false, features = ["net", "rt"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -24,6 +38,16 @@ ratchet-git = { path = "../../plugins/git" }
 ratchet-github = { path = "../../plugins/github" }
 ratchet-linear = { path = "../../plugins/linear" }
 ratchet-flow = { path = "../../plugins/flow" }
+ratchet-review = { path = "../../plugins/review" }
+ratchet-work = { path = "../../plugins/work" }
+ratchet-mux = { path = "../../plugins/mux" }
+ratchet-session = { path = "../../plugins/session" }
+ratchet-gate = { path = "../../plugins/gate" }
+ratchet-live = { path = "../../plugins/live" }
+ratchet-ops = { path = "../../plugins/ops" }
+# A stranger's iroh node for the tests: on loopback, with no relay and no discovery.
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

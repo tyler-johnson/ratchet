@@ -28,8 +28,14 @@ pub struct Ev {
 
 /// An obligation, as a summary shows it.
 pub struct Ob {
-    /// Its name in the charter, or its short id.
+    /// Its name in the charter, or the name the event that added it gave, or its short id.
     pub name: String,
+    /// What it checks, in a line, for one an event added.
+    pub about: String,
+    /// Its id.
+    pub id: Digest,
+    /// The evidence kinds that count toward it.
+    pub kinds: Vec<String>,
     /// Its state.
     pub state: String,
     /// Whether a ruling changed it.
@@ -72,6 +78,8 @@ pub struct Summary {
     pub based: bool,
     /// Whether its base is the commons' head.
     pub on_head: bool,
+    /// Where its base isn't the head and it hasn't landed: whether it lands on the moved head.
+    pub onto: Option<Onto>,
     /// Whether the decision differs without waivers and set-asides.
     pub differs: bool,
     /// Its obligations.
@@ -84,9 +92,127 @@ pub struct Summary {
     pub issues: Vec<String>,
     /// How many names it changes.
     pub files: usize,
+    /// The names it changes, up to 2,000.
+    pub changed: Vec<String>,
     /// Why an `unable` result was signed, where its signer gave a reason: as CI's guard finding that a
     /// pull request changed what produced its result.
     pub reason: Option<String>,
+}
+
+/// Where a proposal stands against a head that moved since its base: whether it lands there, as the
+/// block a landing reports would be judged (blocks §5: exactly its change, its decision open as of
+/// the block before, judged on that version, judging §7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Onto {
+    /// Its change doesn't overlap what landed since, and its decision is open on the landed tree.
+    Lands,
+    /// Names it changes that blocks since its base changed too: it must be proposed again on the head.
+    Overlaps(Vec<String>),
+    /// Its change applies, but its decision is closed on the landed tree: what isn't met there.
+    Closed(Vec<String>),
+    /// The commons lands fast-forward only.
+    FastForwardOnly,
+}
+
+impl Onto {
+    /// What it says, in a line.
+    pub fn text(&self, commons: &str) -> String {
+        match self {
+            Onto::Lands => "its change doesn't overlap what landed since: it can land on the moved head"
+                .into(),
+            Onto::Overlaps(names) => format!(
+                "what landed since changed {} too: propose it again on the new head",
+                shown(names)
+            ),
+            Onto::Closed(why) if why.is_empty() => {
+                "its change applies to the moved head, but its decision is closed on the landed tree: \
+                 rebase and propose again"
+                    .into()
+            }
+            Onto::Closed(why) => format!(
+                "its change applies to the moved head, but on the landed tree {}: evidence made on its own \
+                 tree counts there only where it carries, narrowed to what it read (--reads), so give such \
+                 evidence, or rebase and propose again",
+                why.join(", ")
+            ),
+            Onto::FastForwardOnly => format!(
+                "the branch has moved since it was proposed, and `{commons}` lands fast-forward only: \
+                 rebase and propose again to land"
+            ),
+        }
+    }
+}
+
+/// Names, at most five of them, then how many more.
+fn shown(names: &[String]) -> String {
+    let mut out: Vec<String> = names.iter().take(5).cloned().collect();
+    if names.len() > 5 {
+        out.push(format!("{} more", names.len() - 5));
+    }
+    out.join(", ")
+}
+
+/// The names a change sets that differ between its base and a later head: a block since the base
+/// changed them, so the change's starting digests no longer hold there and it can't be exactly that
+/// change on the head (blocks §5, `apply`). A name changed and then changed back doesn't overlap.
+pub fn overlap(
+    base: &kernel::Manifest,
+    head: &kernel::Manifest,
+    change: &[kernel::event::Change],
+) -> Vec<String> {
+    change
+        .iter()
+        .filter(|(name, _, _)| base.get(name) != head.get(name))
+        .map(|(name, _, _)| String::from_utf8_lossy(name).into_owned())
+        .collect()
+}
+
+/// An obligation's name: in the charter, else the one the event that added it gave, else its short id.
+fn obligation_name(state: &State, ob: &Digest) -> String {
+    state.charter.obligation_name(ob).map_or_else(
+        || {
+            state
+                .added_name(ob)
+                .map(|(n, _)| n)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| hex::short(ob))
+        },
+        str::to_string,
+    )
+}
+
+/// Where a proposal not on the head stands there.
+fn onto_head(
+    state: &State,
+    view: &View,
+    id: &Digest,
+    proposal: &kernel::Proposal,
+    base: &BlockInfo,
+    head: &BlockInfo,
+) -> Onto {
+    let names = overlap(&base.manifest, &head.manifest, &proposal.change);
+    if !names.is_empty() {
+        return Onto::Overlaps(names);
+    }
+    match view.judge_landing(id, head.height + 1) {
+        Some(j) if j.open => Onto::Lands,
+        Some(j) => Onto::Closed(
+            j.states
+                .iter()
+                .filter_map(|(ob, s)| {
+                    let st = s.state?;
+                    (!matches!(st, St::Met | St::Waived)).then(|| {
+                        format!(
+                            "obligation `{}` is {}",
+                            obligation_name(state, ob),
+                            st.name()
+                        )
+                    })
+                })
+                .collect(),
+        ),
+        None => Onto::Closed(Vec::new()),
+    }
 }
 
 fn level_name(level: Option<Level>) -> &'static str {
@@ -132,10 +258,29 @@ impl Summary {
         let evidence = state.evidence_on(id);
         if let Some(j) = &judgment {
             for (ob_id, judged) in &j.states {
-                let name = state
+                let name = obligation_name(state, ob_id);
+                let about = state.added_name(ob_id).map(|(_, a)| a).unwrap_or_default();
+                let kinds: Vec<String> = state
                     .charter
-                    .obligation_name(ob_id)
-                    .map_or_else(|| hex::short(ob_id), str::to_string);
+                    .obligations
+                    .iter()
+                    .map(|(_, o)| o)
+                    .find(|o| o.id == *ob_id)
+                    .cloned()
+                    .or_else(|| {
+                        state
+                            .added_on(id)
+                            .into_iter()
+                            .find(|a| a.obligation.id == *ob_id)
+                            .map(|a| a.obligation)
+                    })
+                    .map(|o| {
+                        o.kinds
+                            .iter()
+                            .map(|k| String::from_utf8_lossy(k).into_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let st = judged.state.map_or("doesn't bind", St::name);
                 let marked = judged.state != judged.bare;
                 let mut evs: Vec<Ev> = Vec::new();
@@ -172,6 +317,9 @@ impl Summary {
                 }
                 obligations.push(Ob {
                     name,
+                    about,
+                    id: *ob_id,
+                    kinds,
                     state: st.to_string(),
                     marked,
                     evidence: evs,
@@ -188,6 +336,12 @@ impl Summary {
                 author: state.who(&l.event.under) == author,
             })
             .collect();
+        let onto = match (&proposed, head) {
+            (Some((base, _)), Some(h)) if !on_head && landed.is_none() => {
+                Some(onto_head(state, view, id, proposal, base, h))
+            }
+            _ => None,
+        };
         let mut s = Summary {
             id: *id,
             commons: commons.to_string(),
@@ -199,12 +353,19 @@ impl Summary {
             open,
             based: proposed.is_some(),
             on_head,
+            onto,
             differs,
             obligations,
             rulings,
             missing: Vec::new(),
             issues: state.issues_of(id),
             files: proposal.change.len(),
+            changed: proposal
+                .change
+                .iter()
+                .take(2000)
+                .map(|(n, _, _)| String::from_utf8_lossy(n).into_owned())
+                .collect(),
             reason: evidence
                 .iter()
                 .filter(|(_, e)| e.outcome == Outcome::Unable)
@@ -222,9 +383,32 @@ impl Summary {
         Ok(s)
     }
 
+    /// For a commons that lands fast-forward only: a proposal off the head can't land there.
+    pub fn fast_forward_only(&mut self) {
+        let Some(onto) = &self.onto else { return };
+        if matches!(onto, Onto::Overlaps(_) | Onto::FastForwardOnly) {
+            return;
+        }
+        let old = onto.text(&self.commons);
+        let now = Onto::FastForwardOnly;
+        let text = now.text(&self.commons);
+        match self.missing.iter_mut().find(|m| **m == old) {
+            Some(m) => *m = text,
+            None => self.missing.push(text),
+        }
+        self.onto = Some(now);
+    }
+
     fn hint(&self, state: &State, proposal: &kernel::Proposal) -> Vec<String> {
-        if self.open || self.landed.is_some() {
+        if self.landed.is_some() {
             return Vec::new();
+        }
+        if self.open {
+            // Open on its base, which isn't the head: whether it lands there is the landed tree's.
+            return match &self.onto {
+                Some(o) if *o != Onto::Lands => vec![o.text(&self.commons)],
+                _ => Vec::new(),
+            };
         }
         if !self.based {
             return vec![
@@ -247,11 +431,10 @@ impl Summary {
                     .into(),
             );
         }
-        if !self.on_head {
-            out.push(
-                "the branch has moved since it was proposed: rebase and propose again to land"
-                    .into(),
-            );
+        if let Some(o) = &self.onto
+            && *o != Onto::Lands
+        {
+            out.push(o.text(&self.commons));
         }
         out
     }
@@ -442,6 +625,9 @@ impl Summary {
     pub fn headline(&self) -> String {
         let text = match self.word() {
             "landed" => "landed".to_string(),
+            "open" if !self.missing.is_empty() => {
+                format!("open on its base: {}", self.missing.join("; "))
+            }
             "open" => "open: may land".to_string(),
             _ => {
                 let missing = self.missing.join("; ");
@@ -482,6 +668,9 @@ impl Summary {
             ));
         }
         out.push(format!("  changes    {} file(s)", self.files));
+        if let Some(o) = &self.onto {
+            out.push(format!("  onto head  {}", o.text(&self.commons)));
+        }
         if let Some((block, commit)) = &self.landed {
             out.push(format!(
                 "  landed     block {}{}",
@@ -494,9 +683,14 @@ impl Summary {
         }
         for o in &self.obligations {
             out.push(format!(
-                "  obligation {}: {}{}",
+                "  obligation {}: {}{}{}",
                 o.name,
                 o.state,
+                if o.about.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", o.about)
+                },
                 if o.marked {
                     " (marked: a ruling changed it)"
                 } else {
@@ -565,7 +759,7 @@ impl Summary {
                         })
                     })
                     .collect();
-                serde_json::json!({ "name": o.name, "state": o.state, "marked": o.marked, "evidence": evidence })
+                serde_json::json!({ "name": o.name, "id": hex::digest(&o.id), "about": o.about, "kinds": o.kinds, "state": o.state, "marked": o.marked, "evidence": evidence })
             })
             .collect();
         let rulings: Vec<serde_json::Value> = self
@@ -586,6 +780,15 @@ impl Summary {
             "landed": self.landed.as_ref().map(|(b, r)| serde_json::json!({ "block": hex::digest(b), "revision": r })),
             "based": self.based,
             "on_head": self.on_head,
+            "onto_head": self.onto.as_ref().map(|o| {
+                let (lands, word, names) = match o {
+                    Onto::Lands => (true, "lands", Vec::new()),
+                    Onto::Overlaps(n) => (false, "overlaps", n.clone()),
+                    Onto::Closed(why) => (false, "closed", why.clone()),
+                    Onto::FastForwardOnly => (false, "fast-forward-only", Vec::new()),
+                };
+                serde_json::json!({ "lands": lands, "state": word, "names": names, "text": o.text(&self.commons) })
+            }),
             "blocked": self.blocked(),
             "marked": self.differs,
             "obligations": obligations,
@@ -593,6 +796,7 @@ impl Summary {
             "missing": self.missing,
             "issues": self.issues,
             "files": self.files,
+            "changed": self.changed,
             "reason": self.reason,
         })
     }

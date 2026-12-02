@@ -1,11 +1,11 @@
 //! `ratchet.toml`: a small constitution turned into a genesis (formats §9), the settings the core reads
 //! on every run, and each plugin's own section, passed to it as JSON. And the other way: what a genesis
-//! says, read back from its bytes.
+//! says, read back through the kernel.
 
 use crate::keys::{self, public_text};
 use crate::{Error, Result, hex, rules};
 use kernel::cbor::{self, Map, Value};
-use kernel::id::{Digest, ENTRY};
+use kernel::id::Digest;
 use kernel::scope::Range;
 use kernel::{Genesis, Manifest, Obligation, PublicKey, Root, Rule};
 use serde::Deserialize;
@@ -18,7 +18,8 @@ pub const QUESTION: &str = "application/vnd.ratchet.question.v1+text";
 
 /// Content kept by digest: `(digest, bytes)`.
 pub type Kept = Vec<(Digest, Vec<u8>)>;
-type One = Option<(Digest, Vec<u8>)>;
+/// Content kept by one digest, if any.
+pub type One = Option<(Digest, Vec<u8>)>;
 
 /// The whole file. Sections the core doesn't read belong to plugins.
 #[derive(Deserialize, Default, Clone)]
@@ -136,6 +137,9 @@ pub struct ObligationT {
     pub question: Option<String>,
     /// What CI runs for it. Not in genesis.
     pub command: Option<Command>,
+    /// What its command reads, as name patterns, for evidence a seat with `narrow/<kind>` gives: so a
+    /// pass carries to every version where those names are unchanged. Not in genesis.
+    pub reads: Option<Vec<String>>,
 }
 
 /// `[sync]`.
@@ -319,7 +323,8 @@ impl Toml {
 }
 
 impl ObligationT {
-    fn value(&self) -> Result<(Value, One)> {
+    /// Its definition as formats §8 writes it, and its question's text by digest, if it has one.
+    pub fn value(&self) -> Result<(Value, One)> {
         let (from, to) = rules::pattern(self.names.as_deref().unwrap_or("*"))?;
         let mut kinds: Vec<Vec<u8>> = self.kinds.iter().map(|k| k.as_bytes().to_vec()).collect();
         kinds.sort();
@@ -469,90 +474,60 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn read_cap(value: &Value) -> Option<CapInfo> {
-    let Value::Array(parts) = value else {
-        return None;
-    };
-    let b = |v: Option<&Value>| match v {
-        Some(Value::Bytes(b)) => Some(b.clone()),
-        _ => None,
-    };
-    let range =
-        |from: Option<&Value>, to: Option<&Value>| Range::new(b(from).unwrap_or_default(), b(to));
-    Some(CapInfo {
-        actions: range(parts.first(), parts.get(1))?,
-        commons: b(parts.get(2)),
-        names: range(parts.get(3), parts.get(4))?,
-    })
+/// The order of names in genesis's map: shorter first, then as bytes (formats §1).
+fn map_order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 impl Charter {
-    /// Reads a genesis back.
+    /// What a genesis says, as the kernel reads it: seats, rules, obligations and commons in the order its
+    /// map holds their entries.
     pub fn read(genesis: &Genesis) -> Result<Charter> {
-        let bad = || Error::new("genesis can't be read back");
-        let Value::Map(mut map) = cbor::decode(genesis.bytes()).map_err(|_| bad())? else {
-            return Err(bad());
-        };
-        let Some(Value::Map(entries)) = map.take(3) else {
-            return Err(bad());
-        };
-        let mut seats = Vec::new();
-        let mut rules_map = BTreeMap::new();
-        let mut obligations = Vec::new();
-        let mut commons = Vec::new();
-        let mut manifest = Manifest::new();
-        let ids: BTreeMap<Vec<u8>, Digest> = genesis.seats().into_iter().collect();
-        for (name, content) in entries.into_entries() {
-            let (Value::Bytes(name), Value::Bytes(content)) = (name, content) else {
-                return Err(bad());
+        let mut seats: Vec<(Vec<u8>, SeatInfo)> = Vec::new();
+        for (name, id) in genesis.seats() {
+            let seat = genesis
+                .seat(&name)
+                .ok_or_else(|| Error::new("genesis can't be read back"))?;
+            let info = SeatInfo {
+                name: text(&name),
+                id,
+                key: seat.key,
+                caps: seat.caps.iter().map(CapInfo::of).collect(),
+                may_share: seat.may_share,
             };
-            manifest = manifest.with(&name, Some(Digest::of(ENTRY, &content)));
-            let value = cbor::decode(&content).map_err(|_| bad())?;
-            if let Some(seat) = name.strip_prefix(b"seat/") {
-                let Value::Map(mut m) = value else {
-                    return Err(bad());
-                };
-                let key = match m.take(0) {
-                    Some(Value::Array(parts)) => match parts.as_slice() {
-                        [Value::Int(alg), Value::Bytes(public)] => {
-                            PublicKey::from_parts(*alg, public)
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                }
-                .ok_or_else(bad)?;
-                let caps = match m.take(1) {
-                    Some(Value::Array(caps)) => caps.iter().filter_map(read_cap).collect(),
-                    _ => Vec::new(),
-                };
-                let may_share = matches!(m.take(2), Some(Value::Bool(true)));
-                let id = *ids.get(seat).ok_or_else(bad)?;
-                seats.push(SeatInfo {
-                    name: text(seat),
-                    id,
-                    key,
-                    caps,
-                    may_share,
-                });
-            } else if let Some(c) = name.strip_prefix(b"rule/") {
-                if let Some(rule) = Rule::read(value) {
-                    rules_map.insert(text(c), rule);
-                }
-            } else if let Some(o) = name.strip_prefix(b"oblige/") {
-                if let Some(ob) = Obligation::read(value) {
-                    obligations.push((text(o), ob));
-                }
-            } else if let Some(c) = name.strip_prefix(b"commons/") {
-                commons.push(text(c));
-            }
+            seats.push(([b"seat/", name.as_slice()].concat(), info));
         }
+        seats.sort_by(|(a, _), (b, _)| map_order(a, b));
+        let rules = genesis
+            .rules()
+            .iter()
+            .map(|(commons, rule)| (text(commons), rule.clone()))
+            .collect();
+        let mut obligations: Vec<(&Vec<u8>, &Obligation)> = genesis.obligations().iter().collect();
+        obligations.sort_by(|(a, _), (b, _)| map_order(a, b));
+        let mut commons: Vec<Vec<u8>> = genesis
+            .commons()
+            .iter()
+            .map(|c| [b"commons/", c.as_slice()].concat())
+            .collect();
+        commons.sort_by(|a, b| map_order(a, b));
         Ok(Charter {
-            seats,
-            rules: rules_map,
-            obligations,
-            commons,
-            manifest,
+            seats: seats.into_iter().map(|(_, s)| s).collect(),
+            rules,
+            obligations: obligations
+                .into_iter()
+                .map(|(name, o)| {
+                    (
+                        text(name.strip_prefix(b"oblige/").unwrap_or(name)),
+                        o.clone(),
+                    )
+                })
+                .collect(),
+            commons: commons
+                .iter()
+                .map(|c| text(c.strip_prefix(b"commons/").unwrap_or(c)))
+                .collect(),
+            manifest: genesis.manifest().clone(),
         })
     }
 
@@ -642,14 +617,19 @@ nonce = "@NONCE@"
 # A seat is one voice. `key` is its holder's public key, from `ratchet key new`.
 # A capability is "action commons [names]": `rule/*` is every ruling, `*` every commons.
 # `refine main` lets a member mark an intent ready and grant an agent the work; `may_share`
-# lets them make that grant.
+# lets them make that grant. `oblige main` lets a member or CI add an obligation to a proposal,
+# as binding an intent's frozen checks to the agent's proposals: an obligation can only close.
+# `evidence/inspection main` lets a member record what they saw, for a check shown by inspection, and
+# `evidence/answer main` answer a blocking review finding (ratchet-review); CI's `evidence/repro main`
+# shows one fixed by its reproduction.
 [[seat]]
 name = "dev/a"
 key = "@ME@"
 may_share = true
 caps = [
   "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
-  "refine main", "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
+  "refine main", "oblige main", "evidence/inspection main", "evidence/answer main",
+  "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
 [[seat]]
@@ -658,15 +638,17 @@ key = "ed25519:REPLACE-with-the-second-member-key"
 may_share = true
 caps = [
   "propose main", "rule/approve main", "rule/veto main", "rule/waive main", "rule/set-aside main", "order main",
-  "refine main", "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
+  "refine main", "oblige main", "evidence/inspection main", "evidence/answer main",
+  "propose charter", "rule/approve charter", "rule/veto charter", "order charter",
 ]
 
-# The CI seat: it gives the `ci` evidence, and reports blocks when the branch moves.
+# The CI seat: it gives the `ci` evidence, binds intents' checks, and reports blocks when the
+# branch moves.
 # Its key lives only in a GitHub environment limited to the default branch.
 [[seat]]
 name = "ci"
 key = "ed25519:REPLACE-with-the-ci-key"
-caps = ["evidence/ci main", "order main"]
+caps = ["evidence/ci main", "evidence/repro main", "oblige main", "order main"]
 
 # A source seat signs signals, and nothing else. Not a root: it is no voice in any count.
 # [[seat]]
@@ -683,6 +665,11 @@ branch = "main"
 # Every obligation met, one approval from a member other than the author, and no member's veto.
 # An agent working under a member's grant is that member's voice, so the grantor is the author too.
 rule = "all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]"
+# A proposal lands onto a head that moved since it was made where no file it changes moved there, and
+# its decision is open on the tree that makes; `fast_forward_only = true` keeps to the block it was based
+# on. `check_after_land` runs an obligation's command on that tree once it lands, and records the outcome.
+# fast_forward_only = false
+# check_after_land = "tests"
 
 [charter]
 rule = "all[count(approve, dev/*, 2), none(veto, dev/*)]"
@@ -695,6 +682,10 @@ kinds = ["ci"]
 by = "ci"
 question = "The test suite passes on the proposed tree"
 command = ["cargo", "test"]
+# What the command reads. With `narrow/ci main` in CI's caps, its pass names only these, and carries to
+# every later tree, a rebase onto a moved main included, where they are unchanged. Leave it out, and a
+# pass counts only on the exact tree it ran on.
+# reads = ["src/*", "Cargo.toml", "Cargo.lock"]
 
 [sync]
 remote = "origin"
@@ -706,6 +697,9 @@ git = ""
 # github = ""
 # linear = ""
 # flow = ""
+# review = ""
+# work = ""
+# mux = ""
 # feedback = ["python", "plugins/ratchet_feedback.py"]
 
 [git]
@@ -714,6 +708,35 @@ issue_prefixes = []   # issue key prefixes to find in branches and commits, as [
 [github]
 # repo = "owner/name"          # default: GITHUB_REPOSITORY, then the remote's URL
 # environment = "ratchet-ci"   # the GitHub environment holding the CI key, limited to the default branch
+
+[flow]
+# agent_names = "*"            # what an agent's grant may change, by default
+# agent_events = 20            # how many events it may sign
+# check_text = true            # keep each frozen check's first 140 characters beside its digest
+# [flow.methods.test]          # what a check shown by test becomes; the default is CI's `ci` evidence
+# kinds = ["ci"]
+# by = "ci"
+# [flow.methods.inspection]    # and by inspection: a member's, not the author's
+# kinds = ["inspection"]
+# by = "dev/*"
+# apart = "author"
+
+[review]
+# repro = false                # let CI clear a finding by its reproduction; a member's answer always can
+# repro_programs = ["cargo"]   # what `finding repro` may run of a reviewer's reproduction
+# scoped_max = 20              # a round whose delta is larger than this many files is full
+# drift_budget = 60            # and so is one past this many files since the last full round
+
+[work]
+# actions = ["review", "respond", "implement"]   # what a machine takes; RATCHET_WORK_ACTIONS overrides
+# lease = 3600                                   # seconds a claim lives without an outcome
+# [work.run]                                     # the command for each, with {proposal}, {size}, {issue}, ...
+# review = ["my-session-runner", "review", "{proposal}", "--size", "{size}"]
+# or, in a tmux, Rex or Herdr session a person can attach to (ratchet-mux):
+# review = ["ratchet", "mux", "run", "--label", "review-{short}", "--", "my-agent", "review", "{proposal}"]
+# [mux]
+# backend = "tmux"             # or "rex", "herdr"; unset, the multiplexer ratchet runs inside, else tmux
+# keep_failed = true           # keep a failed run's session open for a person to look at
 
 [linear]
 # landed_state = "Done"        # move a linked issue here when its proposal lands

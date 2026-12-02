@@ -50,7 +50,7 @@ Software is the first domain.
 | `crates/sim` | Signs events and builds worlds to test it with. `tests/worlds` builds the models' worlds again, for `tests/judging.rs`, `tests/verdicts.rs` and `tests/proofs.rs`; `tests/*_cases.rs` cover what the models can't express |
 | `crates/client` | The trial's core library: keys, signing, the store, state and publishing, and the plugin protocol. Knows no git, GitHub or Linear |
 | `crates/cli` | `ratchet`, the trial's command line: core commands, plugin discovery, hooks, templates and pushed intake. See [its README](crates/cli/README.md) |
-| `plugins/*` | `git`, `github`, `linear` and `flow`, each its own binary, with Python and TypeScript SDKs; `examples/feedback-source` is a signal source |
+| `plugins/*` | `git`, `github`, `linear`, `flow`, `review`, `work` and `mux`, each its own binary, with Python and TypeScript SDKs; `examples/feedback-source` is a signal source |
 
 ```
 cargo test                                   # the kernel against its tests and the model's answers
@@ -97,6 +97,13 @@ builds it from its own copy of the world, with the outcome the model's checker g
 of [proofs](docs/proofs.md). `crates/sim/tests/proofs.rs` builds each proof again as bytes, with real keys, encodings,
 signatures and ids, checks it with the kernel's checker on checkers that see the same proofs in the same order, and
 compares every outcome; `proofs_cases.rs` covers what the model can't express.
+
+Those vectors are version 1's: the models that made them judged every version as version 1 does. `vectors/v2` holds
+version 2's (rules carried forward, [decisions](docs/decisions.md) P250 to P279), written by the same scripts since that
+design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json`,
+`python3 research/verdicts/dump.py 60 1 vectors/v2/verdicts.json vectors/v2/verdicts-answers.json` and
+`python3 research/proofs/dump.py 30 1 vectors/v2/proofs.json vectors/v2/proofs-answers.json`; each world says
+the rules it was judged under (`judging`), and the same tests read them under that version.
 
 `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
 `WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.

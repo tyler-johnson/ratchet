@@ -26,6 +26,7 @@ it. The proofs model is loaded as it is but for two lines that also keep the eve
 sim.py as it is but for a line that keeps each scenario's name for the proofs checked before it."""
 import itertools, json, os, random, sys, types
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
+RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
 HERE=os.path.dirname(os.path.abspath(__file__))
 NAMED=[]; LABELS=[]
 def load(name,path,patches,extra):
@@ -256,7 +257,7 @@ class World:
             return [{'side':v[0]} if v[0] in('landed','judged') else T(v[0]),T(v[1]),T(v[2]),Jd(v[3])]
         def res(r):
             if shape=='status' and isinstance(r,tuple) and len(r)==6:
-                rp=r[4]; reps={'rows':[[T(x[0]),T(x[1]),Jd(x[2]),Jd(x[3])] for x in rp]} if isinstance(rp,tuple) and all(isinstance(x,tuple) and len(x)==4 for x in rp) else T(rp)
+                rp=r[4]; reps={'rows':[[T(x[0]),T(x[1]),Jd(x[2]),Jd(x[3]),Jd(x[4])] for x in rp]} if isinstance(rp,tuple) and all(isinstance(x,tuple) and len(x)==5 for x in rp) else T(rp)
                 return [T(r[0]),T(r[1]),T(r[2]),T(r[3]),reps,S(r[5])]
             if shape=='decision' and isinstance(r,tuple) and len(r)==3: return [side(r[0]),None if r[1] is None else side(r[1]),S(r[2])]
             if shape=='truth' and isinstance(r,tuple) and len(r)==2: return [T(r[0]),Jd(r[1])]
@@ -589,7 +590,7 @@ def export(W):
     assert len(m.E)==len(m.offered)
     forged=[]
     for rec,x in W.forged: forged.append(rec)
-    return dict(genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None,
+    return dict(judging=RULES,genesis=plain(sorted(m.gen.items(),key=repr)),kernels=list(m.kernels),impl=None,
                 events=[event_json(m,e,R) for e in m.offered],forged=forged,checkers=[cfg for cfg,_ in W.checkers],proofs=W.cases)
 def stats(St,W):
     St('worlds'); St('cases',len(W.cases)); St('events',len(W.m.offered)); St('forged events',len(W.forged)); St('pick-dependent outcomes',W.choice)

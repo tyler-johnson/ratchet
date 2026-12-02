@@ -34,6 +34,29 @@ mode is in it because an executable bit changes what a file does. Digests are ca
 `checkout` and `release` (a temporary worktree), `prepare-landing` (the branch must fast-forward on the remote; the
 store pushes it with the block), `apply-landing` (fast-forwards the local branch), `blob` and `file`.
 
+## Landing onto a moved head
+
+When the core lands a proposal onto a head that moved since its base, `prepare-landing` gets `onto` (the head's
+commit) and `names` (the paths the proposal's change sets, in hex) beside `revision`, and makes the landing commit:
+
+- its tree is `onto`'s, with each of those paths as `revision` has it, or removed where `revision` has none, built in
+  a temporary index (`read-tree`, `update-index --index-info`, `write-tree`), so nothing else in the tree changes;
+- its parents are `onto`, first, and `revision`, so the branch moves forward from the head and the proposal's commits
+  stay in its history (`git log --first-parent` shows one commit per landing);
+- its author is `revision`'s, its message `revision`'s subject and a line naming the head and the proposal.
+
+It answers `{ "revision": <the landing commit>, "updates": [refs/heads/<branch> to it] }`. The core takes the commit
+only if its manifest's root is the head's with exactly the proposal's change, so a tree git can't hold (a file where
+the head has a directory) is refused, not landed. With `"local": true` it makes the commit and moves nothing.
+
+```toml
+[commons.main]
+domain = "git"
+branch = "main"
+fast_forward_only = false     # true: land only onto the block a proposal was based on
+check_after_land = "tests"    # optional: an obligation whose command runs on such a landing's tree
+```
+
 ## `ratchet git install-hooks [--force]`
 
 Writes `.git/hooks/pre-push`: for each branch pushed it runs `ratchet propose <sha>`, then `ratchet sync`. It never
