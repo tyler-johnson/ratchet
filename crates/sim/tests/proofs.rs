@@ -848,6 +848,19 @@ fn the_kernel_checks_proofs_as_the_model_does_under_version_2() {
     );
 }
 
+/// The same under version 3's rules, which add a share's obligations (P281 to P289). WORLDS3 and ANSWERS3 name larger files.
+#[test]
+fn the_kernel_checks_proofs_as_the_model_does_under_version_3() {
+    let path = |var: &str, file: &str| {
+        std::env::var(var)
+            .unwrap_or_else(|_| format!("{}/../../vectors/v3/{file}", env!("CARGO_MANIFEST_DIR")))
+    };
+    compare(
+        &path("WORLDS3", "proofs.json"),
+        &path("ANSWERS3", "proofs-answers.json"),
+    );
+}
+
 fn compare(worlds: &str, answers: &str) {
     let file: J = serde_json::from_slice(&std::fs::read(worlds).unwrap()).unwrap();
     let answers: Vec<J> = serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();

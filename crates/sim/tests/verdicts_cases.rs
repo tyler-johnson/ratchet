@@ -1664,3 +1664,255 @@ fn a_pin_judges_under_the_version_in_force_before_it() {
         assert_eq!(view.status(&block), want, "upgrade first: {upgrade_first}");
     }
 }
+
+// ---- a share's obligations: kernel version 3 (judging §2, formats §4, P281 to P290)
+
+/// T: a test over main's names `a` to `z`; standing, if asked, which a share can't list.
+fn test_az(standing: bool) -> Value {
+    let mut parts = vec![
+        (0, b("main")),
+        (1, b("a")),
+        (2, b("z")),
+        (3, list(vec![b("test")])),
+    ];
+    if standing {
+        parts.push((9, Value::Bool(true)));
+    }
+    fields(parts)
+}
+
+/// U: a review over main's `b` alone.
+fn review_b() -> Value {
+    fields([
+        (0, b("main")),
+        (1, b("b")),
+        (2, b("b\0")),
+        (3, list(vec![b("review")])),
+    ])
+}
+
+fn id_of(obligation: &Value) -> Digest {
+    Digest::of(OBLIGATION, &encode(obligation))
+}
+
+impl Group {
+    /// A share under a grant, to a fresh key, listing obligations, or none.
+    fn share_listing(
+        &mut self,
+        under: Digest,
+        key: u64,
+        may_share: bool,
+        obligations: Option<Vec<Value>>,
+    ) -> Result<Digest, Refused> {
+        let public = Signer::new(key).public();
+        let body = match obligations {
+            Some(list) => sim::share_obliging(&public, everything(), may_share, None, list),
+            None => sim::share(&public, everything(), may_share, None),
+        };
+        let id = self.sign(under, "share", body, &[])?;
+        self.keys.insert(id, key);
+        Ok(id)
+    }
+
+    /// A pass toward an obligation on a proposal from the empty manifest.
+    fn pass_toward(
+        &mut self,
+        by: Digest,
+        obligation: &Value,
+        p: Digest,
+        seen: &[Digest],
+    ) -> Digest {
+        let genesis = self.ledger.genesis().id;
+        let at = fields([(0, p.value()), (1, genesis.value())]);
+        let body = fields([
+            (0, id_of(obligation).value()),
+            (1, int(0)),
+            (2, b("test")),
+            (3, at),
+            (4, list(vec![])),
+        ]);
+        self.add(by, "evidence", body, seen)
+    }
+}
+
+/// Seats a and b, main under all[met, count 1], genesis listing these versions with `kernel` set to one.
+fn obliging(versions: &[i64], kernel: Option<i64>) -> Group {
+    let seats = [("a", everything()), ("b", everything())];
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let mut more = vec![("rule/main", encode(&met_and_one))];
+    if let Some(v) = kernel {
+        more.push(("kernel", encode(&int(v))));
+    }
+    Group::new(
+        &seats,
+        more,
+        versions.iter().map(|v| int(*v)).collect(),
+        None,
+    )
+}
+
+/// A753, A751: a share lists obligations only on a ledger whose genesis lists 3 or more, never a standing
+/// one and never an empty list; a grant reads the obligations of every share on its path, rising by id,
+/// each once.
+#[test]
+fn a_share_lists_obligations_only_where_genesis_lists_version_3() {
+    let mut old = obliging(&[1, 2], None);
+    let a = old.seat("a");
+    let refused = old.share_listing(a, 900, true, Some(vec![test_az(false)]));
+    assert_eq!(refused, Err(Refused::NotAnEvent(Why::Bytes)), "P289");
+    assert!(old.share_listing(a, 901, true, None).is_ok());
+
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    for bad in [vec![test_az(true)], vec![]] {
+        let refused = g.share_listing(a, 902, true, Some(bad));
+        assert_eq!(refused, Err(Refused::NotAnEvent(Why::Bytes)), "P284");
+    }
+    let top = g
+        .share_listing(a, 903, true, Some(vec![test_az(false)]))
+        .unwrap();
+    let below = g
+        .share_listing(top, 904, false, Some(vec![review_b(), test_az(false)]))
+        .unwrap();
+    let (t, u) = (id_of(&test_az(false)), id_of(&review_b()));
+    let read = |id: &Digest| -> Vec<Digest> {
+        let granted = g.ledger.grant(id).unwrap();
+        granted.obligations.iter().map(|d| d.id).collect()
+    };
+    assert_eq!(read(&top), vec![t]);
+    let mut both = vec![t, u];
+    both.sort();
+    assert_eq!(read(&below), both, "the path's, rising, each once");
+    assert!(read(&a).is_empty(), "a seat lists none");
+}
+
+/// A750, A751, A756: under version 3 a proposal under a share is bound by its chain's obligations from
+/// admission, each where it touches the change, and open once they are met; under 1 and 2 they bind
+/// nothing.
+#[test]
+fn a_shares_obligations_bind_under_version_3_alone() {
+    for version in [1, 2, 3] {
+        let mut g = obliging(&[1, 2, 3], Some(version));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let top = g
+            .share_listing(a, 910, true, Some(vec![test_az(false)]))
+            .unwrap();
+        let agent = g
+            .share_listing(top, 911, false, Some(vec![review_b()]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let yes = g.approve(b_, p, &[p]);
+        let judged = g.ledger.reach(&[yes]).unwrap().judge(&p).unwrap();
+        let (t, u) = (id_of(&test_az(false)), id_of(&review_b()));
+        if version < 3 {
+            assert!(judged.states.is_empty() && judged.open, "version {version}");
+            continue;
+        }
+        assert!(judged.states.contains_key(&t), "the parent's list binds");
+        assert!(!judged.states.contains_key(&u), "U's region misses c");
+        assert!(!judged.open, "closed until T is met");
+        let e = g.pass_toward(b_, &test_az(false), p, &[yes]);
+        let judged = g.ledger.reach(&[e]).unwrap().judge(&p).unwrap();
+        assert!(judged.open && judged.bare == Tri::known(true));
+    }
+}
+
+/// A756: a proposal made while 2 is in force is bound once a charter block sets 3: the version is read
+/// where it is judged.
+#[test]
+fn a_proposal_made_under_version_2_is_bound_where_judged_under_3() {
+    let mut g = obliging(&[2, 3], None);
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let agent = g
+        .share_listing(a, 920, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    assert!(
+        g.ledger.reach(&[yes]).unwrap().judge(&p).unwrap().open,
+        "under 2"
+    );
+    let up = g.amend(a, "kernel", encode(&int(3)), &[]);
+    let ok = g.approve(a, up, &[up]);
+    let block = g
+        .charter(
+            a,
+            genesis,
+            Some((up, "kernel", encode(&int(3)))),
+            &[ok, yes],
+        )
+        .unwrap();
+    let judged = g.ledger.reach(&[block]).unwrap().judge(&p).unwrap();
+    assert!(!judged.open, "under 3: bound by T");
+}
+
+/// A757: version 3 set only through a waiver binds a share's obligations with rulings alone; T's state
+/// differs, and its mark names the waiver.
+#[test]
+fn version_3_set_through_a_waiver_binds_a_shares_obligations_with_rulings_alone() {
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review())),
+        ("rule/main", encode(&met_and_one)),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(2), int(3)], None);
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let up = g.amend(a, "kernel", encode(&int(3)), &[]);
+    let yes = g.approve(a, up, &[up]);
+    let waive = fields([
+        (0, b("waive")),
+        (1, list(vec![int(2), up.value(), id_of(&review()).value()])),
+        (2, Digest::of("why", b"").value()),
+    ]);
+    let waiver = g.add(bb, "ruling", waive, &[up]);
+    let block = g
+        .charter(
+            a,
+            genesis,
+            Some((up, "kernel", encode(&int(3)))),
+            &[yes, waiver],
+        )
+        .unwrap();
+    let agent = g
+        .share_listing(a, 930, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[block]);
+    let ok = g.approve(bb, p, &[p]);
+    let judged = g.ledger.reach(&[ok]).unwrap().judge(&p).unwrap();
+    // Under 3, T binds and is unmet: closed. Bare, under 2, nothing binds: open. The waiver marks it.
+    assert!(judged.states.contains_key(&id_of(&test_az(false))));
+    assert_eq!((judged.open, judged.bare), (false, Tri::known(true)));
+    assert!(judged.mark.contains(&waiver));
+}
+
+/// A760, P290: genesis lists 4, which no text defines; this kernel judges under 1 to 3 and holds what
+/// needs a judgment under 4, never refusing it for good.
+#[test]
+fn this_kernel_holds_under_a_version_past_3() {
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("kernel", encode(&int(4))),
+        ("rule/main", encode(&count(1))),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1), int(2), int(3), int(4)], None);
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let checkpoint = g.charter(b_, genesis, None, &[]);
+    let checkpoint = checkpoint.expect("a checkpoint needs no judgment");
+    let q = g.amend(a, "note", encode(&int(1)), &[checkpoint]);
+    let yes = g.approve(a, q, &[q]);
+    let block = g.charter(a, checkpoint, Some((q, "note", encode(&int(1)))), &[yes]);
+    assert_eq!(block, Err(Refused::Held(4)));
+    let p = g.propose(b_, &[("a", 1)], &[checkpoint]);
+    let ok = g.approve(b_, p, &[p]);
+    let r = g.land(b_, p, &[("a", 1)], &[ok]);
+    let (block, matched, held) = g.ledger.report_of(&r).unwrap();
+    assert!(!matched && held);
+    let view = g.ledger.reach(&[r]).unwrap();
+    assert_eq!(view.status(&block), "held");
+    assert!(view.judge(&p).unwrap().states.is_empty());
+}

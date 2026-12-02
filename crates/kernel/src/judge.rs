@@ -733,6 +733,17 @@ impl<'a> View<'a> {
         for d in &proposal.obligations {
             out.insert(d.id, d);
         }
+        // Under version 3, those of every share on its grant's path that touch its change, from admission
+        // (judging §2, P281 to P288).
+        if l.binds_shares(self.line, self.mode == Mode::Bare)
+            && let Some(record) = l.record(p)
+        {
+            for (id, d) in l.chain_obligations(&record.event.under) {
+                if touch(d) {
+                    out.insert(id, d);
+                }
+            }
+        }
         if commons == CHARTER {
             return (out, BTreeSet::new());
         }
@@ -2846,8 +2857,8 @@ impl<'a> View<'a> {
 
     // ---- citing
 
-    /// A definition with this id in an event's reach: a charter entry on its line, a proposal's own list,
-    /// or an obligation event.
+    /// A definition with this id in an event's reach: a charter entry on its line, a proposal's own list, a
+    /// share's list, or an obligation event.
     pub(crate) fn defined_for(&self, w: usize, id: &Digest) -> Option<&'a Obligation> {
         let l = self.ledger;
         let line = l.record(w)?.line;
@@ -2864,6 +2875,7 @@ impl<'a> View<'a> {
             let found = match &l.record(*at)?.event.body {
                 Body::Proposal(p) => p.obligations.iter().find(|d| d.id == *id),
                 Body::Obligation { obligation, .. } => Some(obligation),
+                Body::Share(s) => s.obligations.iter().find(|d| d.id == *id),
                 _ => None,
             };
             if found.is_some() {

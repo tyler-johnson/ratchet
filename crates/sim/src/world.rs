@@ -445,7 +445,8 @@ impl Gen {
         g.versions = match g.rng.below(3) {
             0 => vec![1],
             1 => vec![1, 2],
-            _ => vec![1, 2, 3],
+            // 4 is a version no text defines: a kernel that implements 1 to 3 holds where it is in force.
+            _ => vec![1, 2, 3, 4],
         };
         let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         let mut founders: Vec<(Vec<u8>, u64, Role)> = Vec::new();

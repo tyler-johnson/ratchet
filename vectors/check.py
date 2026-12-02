@@ -243,3 +243,57 @@ for name in ('judging','verdicts','proofs'):
             assert all(c['impl'] is None or set(c['impl'])<set(ks) for c in w['checkers']),'a checker lacking a version implements some listed ones'
     n2+=len(w2)
 print('and %d worlds of vectors/v2, each judged under version 2'%n2)
+
+# ---- version 3 (vectors/v3): a share's obligations (formats §4). Its events with real signatures, each share's
+# list read strictly as definitions, none standing, never empty, on a genesis that lists 3; evidence and a waiver
+# naming obligations only the shares define; and share bodies that aren't one, each for its reason
+v3=json.load(open(os.path.join(here,'v3','events.json')))
+def share_list(b,versions):
+    """A share body's 4, as formats §4 reads it: the ids of its definitions. No if it doesn't read."""
+    need(isinstance(b,dict) and set(b)<={0,1,2,3,4} and {0,1,2}<=set(b))
+    if 4 not in b: return []
+    need(isinstance(b[4],list) and b[4] and any(x>=3 for x in versions))
+    for d in b[4]: need(9 not in d)
+    return [definition(d) for d in b[4]]
+gens={}
+for k in ('genesis','old'):
+    gb=h(v3[k]['bytes']); g3=decode(gb); gid=digest(T%'genesis',gb); assert gid==h(v3[k]['id'])
+    gens[k]=(gid,g3)
+gid,g3=gens['genesis']; assert 3 in g3[2] and decode(g3[3][b'kernel'])==3,'version 3 listed and in force'
+assert max(gens['old'][1][2])<3,'the old ledger lists no version past 2'
+keys={}
+for name,content in g3[3].items():
+    if name.startswith(b'seat/'):
+        sid=digest(T%'seat',b'\x82'+enc_bytes(gid)+enc_bytes(name[5:])); assert sid==h(v3['seats'][name[5:].decode()]); keys[sid]=decode(content)[0]
+known={}; defs3={}; chain={}; n3=0
+for row in v3['events']:
+    n,body,sig=decode(h(row['wire'])); e=decode(body); eid=digest(T%'event',body)
+    assert n==1 and eid==h(row['id']) and e[0]==gid and e[1]==row['kind'] and ok(keys[e[2]],pae(T%'event',body),sig),'signature'
+    b_=e[6][1]; known[eid]=e
+    if e[1]=='share':
+        keys[eid]=b_[0]; mine=share_list(b_,g3[2]); n3+=len(mine)
+        for d in b_.get(4,[]): defs3[definition(d)]=d
+        chain[eid]=chain.get(e[2],[])+mine                                     # the path's lists: a share below can't shed its parent's
+    if e[1]=='proposal': proposal=(eid,chain.get(e[2],[]))
+    if e[1]=='evidence': assert b_[0] in defs3 and b_[0] in proposal[1] and b_[3][0]==proposal[0],'evidence toward a share chain obligation'
+    if e[1]=='ruling' and b_[0]==b'waive': assert b_[1][2] in defs3 and b_[1][1]==proposal[0],'a waiver of a share chain obligation'
+assert len(proposal[1])==2,'the proposal carries both shares\' lists'
+for r in v3['refused']:
+    n,body,sig=decode(h(r['wire'])); e=decode(body); on=gens[r['genesis'] or 'genesis']
+    assert e[1]=='share' and e[0]==on[0]
+    try: share_list(e[6][1],on[1][2])
+    except No: continue
+    sys.exit('read a share that is no event: '+r['why'])
+print('vectors/v3: %d events, %d obligations shares list, %d share bodies refused'%(len(v3['events']),n3,len(v3['refused'])))
+n3=0
+for name in ('judging','verdicts','proofs'):
+    w3=json.load(open(os.path.join(here,'v3',name+'.json')))['worlds']; a3=json.load(open(os.path.join(here,'v3',name+'-answers.json')))
+    assert len(w3)==len(a3),'every world has its answers'
+    for w,a in zip(w3,a3):
+        assert w['judging']==3,'judged under version 3'
+        if not a['fit']: continue
+        ks=w.get('kernels',[1]); assert ks and all(isinstance(x,int) and x>0 for x in ks) and ks==sorted(set(ks)),'kernel versions'
+        assert all(e[1][1] in ks for e in w['genesis'] if e[0]=='kernel'),'a kernel entry names a listed version'
+        if name=='proofs': assert len(a['outcomes'])==len(w['proofs']),'every proof has its outcome'
+    n3+=len(w3)
+print('and %d worlds of vectors/v3, each judged under version 3'%n3)

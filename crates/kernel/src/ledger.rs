@@ -11,7 +11,7 @@ use crate::id::{Digest, EVENT};
 use crate::judge::{Closure, Judgment, Offered, Tri, Version, union};
 use crate::key::PublicKey;
 use crate::manifest::Manifest;
-use crate::rule::{Rule, SET_ASIDE, WAIVE};
+use crate::rule::{Obligation, Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
 use crate::view::{Chain, Final, Kind, Mode, View};
 use crate::waiting::{
@@ -22,6 +22,14 @@ use std::sync::Arc;
 
 /// A path from a seat may hold this many shares.
 pub const MAX_PATH: usize = 16;
+
+/// The kernel versions this kernel implements (verdicts §2, P290): 1; 2, which carries rules forward; and
+/// 3, which adds a share's obligations. It holds under any other.
+pub const IMPLEMENTED: [u64; 3] = [1, 2, 3];
+
+/// The first version under which a share's obligations bind, and the least a genesis lists for a share to
+/// carry them (P281, P289).
+pub const SHARE_OBLIGATIONS: u64 = 3;
 
 /// Why bytes weren't admitted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,7 +333,7 @@ pub struct Ledger {
     pub(crate) voices: BTreeMap<Digest, Digest>,
     /// The version each piece of evidence was made on.
     pub(crate) versions: BTreeMap<usize, Version>,
-    /// Events that carry a definition, by its id: proposals and obligation events.
+    /// Events that carry a definition, by its id: proposals, shares and obligation events.
     pub(crate) definitions: BTreeMap<Digest, Vec<usize>>,
     /// Evidence, by the obligation it is offered toward.
     pub(crate) evidence: BTreeMap<Digest, Offered>,
@@ -379,12 +387,16 @@ pub struct Granted {
     pub path: Vec<Digest>,
     /// Whether each share on the path lies within the grant above it.
     pub sound: bool,
+    /// The obligations of every share on the path, rising by id, each once: what a proposal made under it
+    /// carries where they touch its change, under kernel version 3 (§4, judging §2).
+    pub obligations: Vec<Obligation>,
 }
 
 impl Ledger {
-    /// An empty ledger, for a kernel that judges under every version genesis lists. This kernel knows two
-    /// sets of rules: version 1's, and version 2's, which carries rules forward (decisions P250 to P274),
-    /// and judges every later version under them too (P278).
+    /// An empty ledger, for this kernel, which implements versions 1, 2 and 3: version 1's rules, version
+    /// 2's, which carry rules forward (decisions P250 to P274), and version 3's, which add a share's
+    /// obligations (P281 to P289). Under any other version genesis lists it holds, as a kernel that lacks
+    /// it does (verdicts §2, P290).
     pub fn new(genesis: Genesis) -> Self {
         Self::make(genesis, None)
     }
@@ -551,16 +563,27 @@ impl Ledger {
         self.charters.get(at)
     }
 
-    /// Whether this kernel may lack a version: it implements only some.
+    /// Whether this kernel may lack a version: it implements only some, or genesis lists one past those
+    /// this kernel knows. A model's set of rules lacks none.
     pub(crate) fn lacks_some(&self) -> bool {
         self.implements.is_some()
+            || self.every.is_none() && self.kernels.iter().any(|v| !IMPLEMENTED.contains(v))
     }
 
-    /// Whether this kernel lacks a version: one it doesn't judge under.
+    /// Whether this kernel lacks a version: one it doesn't judge under. Without a set given, every version
+    /// but those it implements, unless it judges every version under one set of rules, as a model does.
     pub(crate) fn lacks(&self, version: u64) -> bool {
-        self.implements
-            .as_ref()
-            .is_some_and(|v| !v.contains(&version))
+        match (&self.implements, self.every) {
+            (Some(v), _) => !v.contains(&version),
+            (None, Some(_)) => false,
+            (None, None) => !IMPLEMENTED.contains(&version),
+        }
+    }
+
+    /// Whether a judgment on a charter line, or bare on the bare line, reads a share's obligations: under
+    /// version 3's rules (P281, P288). The version is read where it judges, never carried.
+    pub(crate) fn binds_shares(&self, charter: usize, bare: bool) -> bool {
+        self.rules_of(self.version_as(charter, bare)) >= SHARE_OBLIGATIONS
     }
 
     /// The version in force under a charter: its `kernel` entry, or genesis's first.
@@ -704,6 +727,12 @@ impl Ledger {
         let Some(event) = Event::read(&bytes) else {
             return never(Why::Bytes);
         };
+        // A share's obligations read only on a ledger whose genesis lists version 3 or more (§4, P289).
+        if matches!(&event.body, Body::Share(share) if !share.obligations.is_empty())
+            && !self.kernels.iter().any(|v| *v >= SHARE_OBLIGATIONS)
+        {
+            return never(Why::Bytes);
+        }
         if event.ledger != self.genesis.id {
             return never(Why::Ledger);
         }
@@ -857,6 +886,11 @@ impl Ledger {
             Body::Obligation { obligation, .. } => {
                 self.definitions.entry(obligation.id).or_default().push(at);
                 self.obligation_events.push(at);
+            }
+            Body::Share(share) => {
+                for d in &share.obligations {
+                    self.definitions.entry(d.id).or_default().push(at);
+                }
             }
             Body::Evidence(evidence) => {
                 if let Some(own) = &version {
@@ -1127,7 +1161,25 @@ impl Ledger {
             seat_name: grant.seat_name.clone(),
             path: grant.path.clone(),
             sound: grant.sound,
+            obligations: self.chain_obligations(id).into_values().cloned().collect(),
         })
+    }
+
+    /// The obligations of every share on a grant's path, from the seat down, by id (judging §2, P283): a share
+    /// below adds to its parent's and can't shed them.
+    pub(crate) fn chain_obligations(&self, grant: &Digest) -> BTreeMap<Digest, &Obligation> {
+        let mut out = BTreeMap::new();
+        let Some(path) = self.grants.get(grant).map(|g| &g.path) else {
+            return out;
+        };
+        for share in path {
+            if let Some(Body::Share(s)) = self.event(share).map(|e| &e.body) {
+                for d in &s.obligations {
+                    out.entry(d.id).or_insert(d);
+                }
+            }
+        }
+        out
     }
 
     /// An event's bytes as admitted, with the signature it was found with.

@@ -87,6 +87,21 @@ pub fn share(key: &PublicKey, caps: Vec<Value>, may_share: bool, max: Option<i64
     fields(entries)
 }
 
+/// A share's body listing obligations, definitions as formats §8 writes them (kernel version 3, formats §4).
+pub fn share_obliging(
+    key: &PublicKey,
+    caps: Vec<Value>,
+    may_share: bool,
+    max: Option<i64>,
+    obligations: Vec<Value>,
+) -> Value {
+    let Value::Map(mut map) = share(key, caps, may_share, max) else {
+        unreachable!("a share's body is a map")
+    };
+    assert!(map.insert(Value::Int(4), Value::Array(obligations)));
+    Value::Map(map)
+}
+
 /// A revocation's body.
 pub fn unshare(share: &Digest, honor: &[(Digest, Digest)]) -> Value {
     let mut map = Map::new();

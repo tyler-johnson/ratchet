@@ -407,6 +407,13 @@ impl World<'_> {
                 if !endings.is_empty() {
                     parts.push((3, Value::Array(endings)));
                 }
+                // Version 3: the obligations it lists, an empty list included, which doesn't read.
+                if let Some(obliges) = b.get("obliges").and_then(J::as_array) {
+                    parts.push((
+                        4,
+                        Value::Array(obliges.iter().map(|d| self.defs.value(d)).collect()),
+                    ));
+                }
                 self.shares.insert(n, signer);
                 ("share", fields(parts))
             }
