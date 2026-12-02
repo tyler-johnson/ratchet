@@ -244,6 +244,8 @@ fn a_stranger_on_iroh_is_refused() {
     );
 }
 
+// Unix only: the key's mode, and the refusal of a key others may read, are Unix permissions.
+#[cfg(unix)]
 #[test]
 fn a_restarted_daemon_keeps_its_node_id_and_its_ticket_still_holds() {
     use std::os::unix::fs::PermissionsExt;
