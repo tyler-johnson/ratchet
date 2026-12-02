@@ -48,10 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The oldest Python the models and the vector reader support.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.9'
+      # The runner's own python3: the models and the vector reader use only the standard library.
+      - run: python3 --version
       - name: Read the vectors independently of the kernel
         run: python3 vectors/check.py
       - name: Run each model on a few worlds
