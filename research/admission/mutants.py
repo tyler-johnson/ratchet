@@ -15,6 +15,9 @@ Draft 5 (round 4) adds `drain_due` saying due whenever something waits, or only 
 A first run, 150 worlds, caught 43 of 45: a move that checks bounds and one that takes the newest first, since the
 sim moved only into an empty ledger with the same bounds; A719 now also moves into one with tighter bounds that
 holds a copy, and catches both.
+Draft 6 (kept checks, formats section 3) adds a check or record taken with its key, secret or signature unread, in
+place of the early checks, dropped by a drain or a move, not taken by bytes that wait already, or replacing one. 64
+of 64 caught at 150 worlds.
 """
 import sys
 import model as M
@@ -37,7 +40,7 @@ def early_without(skip):
             p = s.events.get(b.prev)
             if p is None or p.body.under != b.under or p.body.seq + 1 != b.seq: return 'chain'
         if 'unheld' in skip and b.under not in s.grants: return 'signature'
-        if 'signature' not in skip and b.under in s.grants and s.grants[b.under] != c.signer: return 'signature'
+        if 'signature' not in skip and b.under in s.grants and not s.signed(c): return 'signature'
         return None
     return early
 
@@ -90,7 +93,7 @@ def references_with(at_ledger=False, any_proposal=False):
 
 
 def drain_with(ready_all=False, ready_any=False, newest=False, once=False, rearrive=False, triggers=None,
-               no_shrink=False, bounds=False, stale_signed=False):
+               no_shrink=False, bounds=False, stale_signed=False, drop_given=False):
     """The model's drain with one thing changed."""
     def drain(s):
         admitted, refused = [], []
@@ -120,7 +123,7 @@ def drain_with(ready_all=False, ready_any=False, newest=False, once=False, rearr
             ready.discard(id(w)); s.waiting.remove(w)
             s.tries += 1; w.tried = getattr(w, 'tried', 0) + 1
             was = w.copy.body.id in s.L.events
-            r = s.L.try_(w.copy)
+            r = s.L.try_given(w.copy, None if drop_given else getattr(w, 'verified', None))
             if r[0] == 'admitted':
                 if not was: admitted.append(r[1])
             elif r[0] == 'missing':
@@ -304,6 +307,49 @@ def genesis_ended_first(fails, sealed=False):
     return orig_genesis(fails, sealed)
 
 
+def holds_with(any_key=False, any_secret=False, any_signer=False):
+    """Kept checks (formats section 3): a check or record taken with one thing it is of left unread."""
+    def holds(v, key, id, signer):
+        if v is None: return False
+        if v[0] == 'checked':
+            k, i, g = v[1:]
+            return (any_key or k == key) and i == id and (any_signer or g == signer)
+        if v[0] == 'recorded' and v[2] is not None:
+            _, sec, k, i, g = v[2]
+            return ((any_secret or sec == v[1]) and (any_key or k == key) and i == id and (any_signer or g == signer))
+        return False
+    return holds
+
+
+def early_given_first(s, c):
+    """A check that holds taken in place of the grant and chain checks too."""
+    b = c.body
+    if b.bytes_ok and b.ledger_ok and b.under in s.grants and M.holds(s.given, s.grants[b.under], b.id, c.signer):
+        return None
+    return orig[('Ledger', 'early')](s, c)
+
+
+def offer_verified_with(first_only=False, replace=False):
+    def offer_verified(s, c, account, stamp, v):
+        was = s.same(c) is not None
+        s.L.given = v
+        try: r = s.offer(c, account, stamp)
+        finally: s.L.given = None
+        w = s.same(c)
+        if w is not None and (replace or (getattr(w, 'verified', None) is None and not (first_only and was))):
+            w.verified = v
+        return r
+    return offer_verified
+
+
+def move_dropping_checks(s, other):
+    moved = list(other.waiting)
+    ok = orig[('Kernel', 'move')](s, other)
+    if ok:
+        for w in moved: w.verified = None
+    return ok
+
+
 def due_when_anything_waits(s):
     return bool(s.waiting)
 
@@ -364,6 +410,15 @@ MUTANTS = [
     ('arrange puts bytes that don\x27t read last', None, 'arrange', arrange_with(unreadable_first=False)),
     ('a drain due whenever something waits', Kernel, 'drain_due', due_when_anything_waits),
     ('a drain due only when a list empties', Kernel, 'drain_due', due_when_a_list_empties),
+    ('kept: a check taken under any key', None, 'holds', holds_with(any_key=True)),
+    ('kept: a record taken under any secret', None, 'holds', holds_with(any_secret=True)),
+    ('kept: a check or record taken for any signature of its id', None, 'holds', holds_with(any_signer=True)),
+    ('kept: a check taken in place of the grant and chain checks', Ledger, 'early', early_given_first),
+    ("kept: a drain drops a waiting copy's check", Kernel, 'drain', drain_with(drop_given=True)),
+    ('kept: bytes that wait already take no check offered with them', Kernel, 'offer_verified',
+     offer_verified_with(first_only=True)),
+    ("kept: a later check replaces a waiting copy's", Kernel, 'offer_verified', offer_verified_with(replace=True)),
+    ("kept: a move drops what waits' checks", Kernel, 'move', move_dropping_checks),
     ('genesis: parent after the nonce', None, 'genesis_reason', genesis_parent_late),
     ('genesis: sealed runs adoption anyway', None, 'genesis_reason', genesis_unsealed),
     ('genesis: the last bad entry named', None, 'genesis_reason', genesis_entry_last),

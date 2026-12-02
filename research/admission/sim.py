@@ -1,7 +1,9 @@
 """Grows random sets of bytes (events, bad signatures, unknown grants, missing references, both, broken chains,
 references to the ledger id, charter verdicts, shares, charter blocks that make seats, and forged copies), offers
 them in random orders and in arranged batches under random bounds, drains, releases, prechecks and moves, and checks
-formats section 3's promises; then the scenarios A700 to A736 the model can express.
+formats section 3's promises; then the scenarios A700 to A736 the model can express. Then kept checks (formats
+section 3, Kept checks): the same calls given checks and records, right and wrong, against the same calls given none
+(P27 to P29), and scenarios A760 to A768.
 
     PYTHONHASHSEED=0 python research/admission/sim.py [worlds] [seed]
 """
@@ -36,6 +38,11 @@ PROMISES = {
     'P24': 'a precheck answers as trying would up to check 6, and admits nothing',
     'P25': 'offered as arranged, with a drain after an offer that admits what waits, no event of a closed batch waits',
     'P26': 'a drain is due exactly when it would take a reference out of some list; when it is not, a drain does nothing',
+    'P27': 'given checks or records, right or wrong, with any call, every answer, what waits and what is admitted are '
+           'what giving none gives',
+    'P28': 'a copy given a check or record that holds is not checked by that call, by a drain while it waits with it, '
+           'moved or not, or when a ledger is rebuilt with it',
+    'P29': 'a record is made only of an event admitted, and of the copy admitted',
 }
 
 
@@ -433,6 +440,149 @@ def bound_check(K, check):
     check('P7', len({w.copy.wire for w in K.waiting}) == len(K.waiting), 'the same bytes twice')
 
 
+# ---- kept checks
+
+SECRET, ATTACKER = 'secret', 'attacker'
+
+
+def holds(v, key, id, signer):
+    """Whether a check or record says `key` signed the copy, written apart from the model's."""
+    if not v: return False
+    if v[0] == 'checked': return (v[1], v[2], v[3]) == (key, id, signer) and key is not None
+    return v[0] == 'recorded' and v[2] == ('mac', v[1], key, id, signer) and key is not None
+
+
+def keys_of(bodies):
+    """Every grant's key, for grants the world makes or genesis has."""
+    out = dict(SEATS)
+    for b in bodies:
+        if b.share is not None: out[b.id] = b.share
+        out.update(b.makes)
+    return out
+
+
+def give(rng, c, keys, records, copies):
+    """What a caller gives with a copy: nothing, the right record or check, or a wrong one of each kind a caller can
+    be handed: a record under another secret, of another event, made by an attacker under its own secret for this
+    copy, of the honest copy for a forged one; a check under the forger's key, or of another copy."""
+    x, key = c.body.id, keys.get(c.body.under)
+    roll = rng.randrange(8)
+    if roll == 0: return None
+    if roll == 1: return M.recorded(SECRET, records.get(x))
+    if roll == 2: return M.check(c, key)
+    if roll == 3: return M.recorded(SECRET, M.mac('other', key, x, c.signer))
+    if roll == 4: return M.recorded(SECRET, records.get(rng.choice(sorted(records)))) if records else None
+    if roll == 5: return M.recorded(SECRET, M.mac(ATTACKER, key, x, c.signer))
+    if roll == 6: return M.check(c, c.signer)
+    o = rng.choice(copies)
+    return M.check(o, keys.get(o.body.under))
+
+
+def rebuilt(K, records, bounds, with_records):
+    """A ledger rebuilt from the events K holds, in its order, given their records or none, taking what waits."""
+    K2 = M.Kernel(SEATS, bounds)
+    for x in K.L.order:
+        c = K.L.events[x]
+        if with_records: K2.admit_verified(c, M.recorded(SECRET, records.get(x)))
+        else: K2.admit(c)
+    K2.move(K)
+    return K2
+
+
+def state(K):
+    return (K.L.order, sorted(K.L.grants.items()),
+            [(w.copy.wire, w.arrival, w.account, w.stamp, sorted(w.list), w.signed, w.charge) for w in K.listing()])
+
+
+def kept(rng, check, n, bounded):
+    """The same calls to two kernels, one given checks and records and one given none."""
+    bodies, copies = world(rng, n)
+    E = M.events_of(SEATS, copies)
+    keys = keys_of(bodies)
+    unbounded = {'copies': M.NONE, 'share': 2, 'events': M.NONE, 'bytes': M.NONE}
+    # A first run, in its own order: the records it makes of what it admitted.
+    first = M.Kernel(SEATS, unbounded)
+    order = list(copies); rng.shuffle(order)
+    for c in order: first.offer(c, 'a')
+    first.drain()
+    records = {x: first.L.record_of(x, SECRET) for x in first.L.events}
+    for x, r in records.items():
+        c = E.get(x)
+        check('P29', c is not None and r == M.mac(SECRET, keys[c.body.under], x, c.signer), x)
+    check('P29', all(first.L.record_of(b.id, SECRET) is None for b in bodies if b.id not in first.L.events))
+    # Some records lost, as a cache cut short.
+    for x in rng.sample(sorted(records), len(records) // 4): del records[x]
+    bounds = unbounded
+    if bounded:
+        bounds = {'copies': rng.choice((1, 2, 4)), 'share': rng.choice((1, 2, 3, 8)),
+                  'events': rng.choice((3, 8, 24, 1 << 30)), 'bytes': rng.choice((8000, 30000, 90000, 1 << 30))}
+    K = {'A': M.Kernel(SEATS, bounds), 'B': M.Kernel(SEATS, bounds)}
+    order = list(copies); rng.shuffle(order)
+    for _ in range(len(order) // 4):
+        order.insert(rng.randrange(len(order) + 1), rng.choice(copies))
+    byw = {c.wire: c for c in copies}
+    holding = lambda c, v: holds(v, keys.get(c.body.under), c.body.id, c.signer)
+    # What each copy that waits was given, as the rules have it: the check given with the offer that kept it, or,
+    # where that was none, the first given with the same bytes since.
+    tokens = {}
+
+    def watch(what, a, b):
+        check('P27', a == b and state(K['A']) == state(K['B']), (what, a, b))
+
+    def no_checks(since, wires, what):
+        bad = set(K['B'].L.checked[since:]) & set(wires)
+        check('P28', not bad, (what, sorted(bad)))
+
+    def settle_tokens():
+        waiting = {w.copy.wire for w in K['B'].waiting}
+        for w in list(tokens):
+            if w not in waiting: del tokens[w]
+
+    def drain():
+        trusted = [w for w, v in tokens.items() if holding(byw[w], v)]
+        since = len(K['B'].L.checked)
+        drained = lambda d: (d[0], [(w.copy.wire, r) for w, r in d[1]])
+        watch('drain', drained(K['A'].drain()), drained(K['B'].drain()))
+        no_checks(since, trusted, 'drain')
+        settle_tokens()
+
+    for step, c in enumerate(order):
+        A, B = K['A'], K['B']
+        v = give(rng, c, keys, records, copies)
+        acct = rng.choice(('a', 'b'))
+        since = len(B.L.checked)
+        if rng.random() < 0.15:
+            # Trying alone.
+            watch('admit', A.admit(c), B.admit_verified(c, v))
+        else:
+            ra = A.offer(c, acct, step)
+            rb = B.offer_verified(c, acct, step, v) if v is not None else B.offer(c, acct, step)
+            watch('offer', ra, rb)
+            if B.same(c) is not None and tokens.get(c.wire) is None: tokens[c.wire] = v
+        if holding(c, v): no_checks(since, [c.wire], 'the call')
+        settle_tokens()
+        if rng.random() < 0.3: drain()
+        if rng.random() < 0.06:
+            # Both rebuild, the one given checks with the records, and take what waits, their checks with them.
+            K['A'] = rebuilt(A, records, bounds, False)
+            K['B'] = rebuilt(B, records, bounds, True)
+            given = [B.L.events[x] for x in B.L.order]
+            no_checks(0, [c.wire for c in given if holding(c, M.recorded(SECRET, records.get(c.body.id)))], 'rebuild')
+            watch('rebuild', None, None)
+        if bounded and rng.random() < 0.08:
+            cut = rng.randrange(step + 1)
+            keep = lambda w, cut=cut: w.stamp >= cut
+            watch('release', [w.copy.wire for w in K['A'].release(keep)], [w.copy.wire for w in K['B'].release(keep)])
+            settle_tokens()
+    drain()
+    # Everything offered again with no bounds and drained: exactly the events, in both.
+    for k in ('A', 'B'):
+        K[k].bounds = dict(unbounded)
+        for c in copies: K[k].offer(c, 'again')
+    drain()
+    check('P27', set(K['B'].L.events) == set(E), sorted(set(K['B'].L.events) ^ set(E)))
+
+
 # ---- scenarios
 def scenarios():
     out = {}
@@ -610,6 +760,65 @@ def scenarios():
     x0 = M.Body('x0', 's1', 0, None); a_ = M.Body('a_', 's0', 0, None, ['x0', 'ghost-1']); b_ = M.Body('b_', 's0', 1, 'a_')
     K = k(); K.offer(M.Copy(a_, 'k0'), 'p', 0); K.offer(M.Copy(b_, 'k0'), 'p', 1); K.offer(M.Copy(x0, 'k1'), 'p', 2)
     K.drain(); out['A724'] = [w.copy.body.id for w in K.release(lambda w: False)] == ['a_', 'b_']
+    out.update(kept_scenarios())
+    return out
+
+
+def kept_scenarios():
+    """A760 to A768: kept checks (formats section 3, Kept checks)."""
+    out = {}
+    k = lambda: M.Kernel(SEATS, {'copies': M.NONE, 'share': 2, 'events': M.NONE, 'bytes': M.NONE})
+    x = M.Body('x', 's0', 0, None)
+    honest, evil = M.Copy(x, 'k0'), M.Copy(x, 'evil')
+    # A760: a forger's check of its own copy under its own key is passed over.
+    K = k(); r = K.admit_verified(evil, M.check(evil, 'evil'))
+    out['A760'] = r == ('never', 'signature') and not K.L.events
+    # A761: a record of the honest copy stands for no forged copy of the same id.
+    first = k(); first.admit(honest); rec = first.L.record_of('x', SECRET)
+    K = k(); r1 = K.admit_verified(evil, M.recorded(SECRET, rec)); r2 = K.admit_verified(honest, M.recorded(SECRET, rec))
+    out['A761'] = r1 == ('never', 'signature') and r2 == ('admitted', 'x') and K.L.checked == [evil.wire]
+    # A762: a record under another secret, or one an attacker made under its own, is passed over.
+    K = k(); r1 = K.admit_verified(evil, M.recorded(SECRET, M.mac(ATTACKER, 'k0', 'x', 'evil')))
+    r2 = K.admit_verified(honest, M.recorded('other', rec))
+    out['A762'] = r1 == ('never', 'signature') and r2 == ('admitted', 'x') and K.L.checked == [evil.wire, honest.wire]
+    # A763: a copy that waits keeps its check, and the drain takes it; a forged one waits and is refused.
+    sh = M.Body('sh', 's0', 0, None, share='ks'); ev = M.Body('ev', 'sh', 0, None)
+    good_ev, bad_ev = M.Copy(ev, 'ks'), M.Copy(ev, 'evil')
+    first = k(); first.admit(M.Copy(sh, 'k0')); first.admit(good_ev); rev = first.L.record_of('ev', SECRET)
+    K = k()
+    r1 = K.offer_verified(bad_ev, 'p', 0, M.check(bad_ev, 'evil'))
+    r2 = K.offer_verified(good_ev, 'p', 1, M.recorded(SECRET, rev))
+    K.offer(M.Copy(sh, 'k0'), 'p', 2); ad, rf = K.drain()
+    out['A763'] = (r1 == r2 == ('waiting', ['sh']) and ad == ['ev'] and [r for _, r in rf] == [('never', 'signature')]
+                   and good_ev.wire not in K.L.checked)
+    # A764: a rebuilt ledger takes what waits with its checks.
+    y = M.Body('y', 's1', 0, None, ['x'])
+    first = k(); first.admit(honest); first.admit(M.Copy(y, 'k1'))
+    ry, rx = first.L.record_of('y', SECRET), first.L.record_of('x', SECRET)
+    old = k(); old.offer_verified(M.Copy(y, 'k1'), 'p', 0, M.recorded(SECRET, ry))
+    new = k(); new.admit_verified(honest, M.recorded(SECRET, rx)); new.move(old); ad, _ = new.drain()
+    out['A764'] = ad == ['y'] and not new.L.checked
+    # A765: records only of events admitted.
+    K = k(); K.admit(evil)
+    out['A765'] = K.L.record_of('x', SECRET) is None and K.L.verified('x') is None
+    # A766: a check only where the key signed the copy.
+    out['A766'] = M.check(honest, 'k0') is not None and M.check(honest, 'k1') is None and M.check(evil, 'k0') is None
+    # A767: records cut short cost only checks; A768: records of a first run hold in any order.
+    z = M.Body('z', 's0', 1, 'x')
+    copies = [honest, M.Copy(y, 'k1'), M.Copy(z, 'k0')]
+    first = k()
+    for c in copies: first.admit(c)
+    records = {c.body.id: first.L.record_of(c.body.id, SECRET) for c in copies}
+    plain, short = k(), k()
+    for c in reversed(copies):
+        plain.offer(c, 'p')
+        short.offer_verified(c, 'p', 0, M.recorded(SECRET, None if c.body.id == 'y' else records[c.body.id]))
+    plain.drain(); short.drain()
+    out['A767'] = plain.L.order == short.L.order and set(short.L.checked) == {M.Copy(y, 'k1').wire}
+    every = k()
+    for c in reversed(copies): every.offer_verified(c, 'p', 0, M.recorded(SECRET, records[c.body.id]))
+    every.drain()
+    out['A768'] = every.L.order == plain.L.order and not every.L.checked
     return out
 
 
@@ -618,6 +827,10 @@ def run(worlds, seed, quiet=False):
     check = Check()
     for i in range(worlds):
         one(rng, check, rng.randrange(6, 26), bounded=i % 2 == 1)
+    # Kept checks, from a stream of their own, so the worlds above are as they were.
+    krng = random.Random(seed * 7919 + 1)
+    for i in range(worlds):
+        kept(krng, check, krng.randrange(6, 26), bounded=i % 2 == 1)
     sc = scenarios()
     return check, sc
 
