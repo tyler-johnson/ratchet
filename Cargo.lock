@@ -2497,6 +2497,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratchet-agent-codex"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "ratchet-agent-command",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ratchet-agent-command"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ratchet-agent-linear"
+version = "0.0.0"
+dependencies = [
+ "client",
+ "ratchet-agent-command",
+ "ratchet-http",
+ "ratchet-linear",
+ "serde_json",
+]
+
+[[package]]
 name = "ratchet-flow"
 version = "0.0.0"
 dependencies = [
@@ -2580,6 +2610,14 @@ dependencies = [
  "client",
  "ratchet-mux",
  "ratchet-work",
+ "serde_json",
+]
+
+[[package]]
+name = "ratchet-pipeline"
+version = "0.0.0"
+dependencies = [
+ "client",
  "serde_json",
 ]
 

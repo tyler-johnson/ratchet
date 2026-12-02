@@ -9,6 +9,7 @@
 )]
 
 mod args;
+pub mod board;
 mod commands;
 mod core;
 mod intake;

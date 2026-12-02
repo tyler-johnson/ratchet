@@ -26,6 +26,7 @@ pub mod report;
 pub mod resources;
 pub mod rounds;
 pub mod runner;
+mod ui;
 pub mod values;
 pub mod worktree;
 
@@ -119,6 +120,7 @@ fn describe() -> Json {
             "roles".into(),
             "holds".into(),
             "sessions".into(),
+            "ui".into(),
         ],
     })
 }
@@ -140,6 +142,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
             }
             Some("holds") => holds::query(p),
             Some("sessions") => Ok(json!({ "sessions": manage::rows(p)? })),
+            Some("ui") => ui::panels(p),
             _ => Ok(Json::Null),
         },
         "command" => {

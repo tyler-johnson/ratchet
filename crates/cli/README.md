@@ -15,7 +15,7 @@ git, cargo and gh extensions work.
 | --- | --- |
 | `crates/kernel` | The reference kernel. Unchanged |
 | `crates/client` | The library every tool shares: keys and signing, `ratchet.toml` to genesis, the store behind a trait (its default keeps events in a git repository's objects), state, summaries, proofs, and the protocol: its types, the host that runs plugins, and the plugin's end in Rust |
-| `crates/cli` | The `ratchet` binary: the core commands, and `ratchet <name> ...` for every other |
+| `crates/cli` | The `ratchet` binary: the core commands, `ratchet <name> ...` for every other, the daemon and the board it serves, assembled from plugins' panels |
 | `plugins/git` | `ratchet-git`, the software domain: a commit's tree as a manifest, proposing commits, landings as fast-forwards or onto a moved head, issue keys, a pre-push hook |
 | `plugins/github` | `ratchet-github`: the `ratchet` commit status, one summary comment, the two-file workflow with a job per frozen check, CI's guarded signing, and a dispatch after each sync |
 | `plugins/linear` | `ratchet-linear`: links to issues, one comment per issue, Done on a landing, and issues for signals |
@@ -25,6 +25,10 @@ git, cargo and gh extensions work.
 | `plugins/mux` | `ratchet-mux`: runs a command in a tmux, Rex or Herdr session a person can watch and type into, optionally in a worktree of a revision, and exits with its status, for `[work.run]` |
 | `plugins/session` | `ratchet-session`: runs a claimed item's agents unattended, from room on the machine and a worktree per role to holds and teardown; agents are plugins of the `agent` role |
 | `plugins/agent-claude` | `ratchet-agent-claude`: one agent plugin, Claude Code, through the same interface as any other |
+| `plugins/agent-codex` | `ratchet-agent-codex`: the Codex CLI as an agent, with its rate limits and a team's budget under them |
+| `plugins/agent-command` | `ratchet-agent-command`: any command-line agent, local or hosted, configured by templates |
+| `plugins/agent-linear` | `ratchet-agent-linear`: an agent in a Linear workspace, hosted, handed the item's issue |
+| `plugins/pipeline` | `ratchet-pipeline`: the brief, respond and implement pipelines, each step a session-runner role, signed through the existing commands |
 | `plugins/gate` | `ratchet-gate`: per-machine resources a process takes a slot of (gates), and heavier ones brought up, shared and brought down when idle (leases), with a library a runner calls |
 | `plugins/live` | `ratchet-live`: runs the frozen criteria marked `live:<tool>` under their gates and leases, signs one evidence event per criterion, and keeps their artifacts in a store |
 | `plugins/ops` | `ratchet-ops`: a person's controls (this machine's pause and the fleet's, notifications) and the operations a person runs on a line of work: take and give back, review-only, skip, now, recheck |
@@ -46,6 +50,8 @@ cargo install --path plugins/work        # optional: a machine that takes work f
 cargo install --path plugins/mux         # optional: that work in a tmux, Rex or Herdr session a person can watch
 cargo install --path plugins/session     # optional: a role's agents run unattended, held and torn down
 cargo install --path plugins/agent-claude   # optional: one agent plugin among any; none is built in
+cargo install --path plugins/agent-codex    # likewise; and agent-command, agent-linear
+cargo install --path plugins/pipeline    # optional: the brief, respond and implement pipelines over session roles
 cargo install --path plugins/gate        # optional: per-machine resource gates and leases
 cargo install --path plugins/live        # optional: live checks of frozen criteria, and their artifacts
 cargo install --path plugins/ops         # optional: pause, notifications, and a person's operations on work
@@ -160,13 +166,26 @@ so a rerun edits and never duplicates, and `--dry-run` says each write and makes
 last round (failed checks, a conflict after the base moved, people's reviews and comments, unanswered blocking
 threads, a label asking for a sweep) into `review.signals` events, which `review queue` makes `respond`, `recheck`,
 `reply` or `mechanical` work for the author; each records its watermark and why the round happens, and none
-changes a ruling. `[github.approvals] mode` is `off` by default; with `mirror`, `ratchet github approvals --once` on
+changes a ruling. A failed check that fails on the base's current head too is pre-existing: said, shown in the
+brief, and no round (`[github.signals.ci] base`). `[github.approvals] mode` is `off` by default; with `mirror`, `ratchet github approvals --once` on
 each member's own machine signs that member's own GitHub approval of the exact head with their own key, the GitHub
 login set in a file of their own, never in `ratchet.toml`; with `reflect`, ledger approvals show on GitHub as a status
 or a COMMENT review. `[github] land` is `ratchet` (the default: `ratchet land` pushes the branch and GitHub marks the
 pull request merged) or `github` (people merge there, and CI's `observe` records the landing where the kernel matches
 it, onto a moved head too). Both polls run after each sync with `on_sync = true`, so `ratchet serve` runs them. The
 [plugin's README](../../plugins/github/README.md) has the settings and the trust argument.
+
+**Pipelines.** [`ratchet-pipeline`](../../plugins/pipeline/README.md) is the `[work.run]` command that produces
+these events: for a review, the configured reviewer roles run at once, their findings are merged, placed on the
+diff, deduplicated against the line's and stripped of nits, an independent verifier role checks each (with a
+reproduction where a test shows it), and they are signed with `finding add` and the round with `review done`; a
+later round stays on the delta, and a finding on code unchanged since the first round is counted as a first-round
+miss and reaches the author only at or above a configured severity. A second opinion is a later pass on the same
+proposal, verified by another role, and the queue holds the author's work until every pass due has answered. For a
+response, the responder role takes the items in a configured order, its replies go through `github reply` and its
+decisions on the brief's asks through `finding decide`, once each; a round that shrinks neither the open findings
+nor the delta is held for a person. For an intent, a planner role plans and the author role implements, self-checks
+and proposes.
 
 ### 5. Linear
 
@@ -229,6 +248,7 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `serve status [--json]`, `serve stop` | What the daemon is doing, from its status file, each peer's transport and node id included; asks it to stop |
 | `serve ticket [--json]` | This machine's iroh ticket (node id, direct addresses, relay if any), as the running daemon has it, to paste where the team will see it |
 | `serve peers`, `serve peers add <ticket\|host:port>...`, `serve peers remove <ticket\|node id\|host:port>...` | This clone's own peers file, which nothing commits; a running daemon reads it again when it changes |
+| `board`, `board url`, `board data [--json] [--who me\|<seat>]` | Opens the board the daemon serves with `[serve.board]`; prints its address; composes it once and prints its panels |
 | `signer serve [--config F] [--socket P]`, `signer status [--json]`, `signer stop` | The signer: holds keys in a process of their own, each signing only what its policy allows; what it holds and has signed and refused; asks it to stop |
 | `<plugin> ...`, or a command a plugin declares | Runs the plugin: `github status`, `linear sync`, `signal list`, `intent ready` |
 
@@ -421,12 +441,56 @@ respond = 1
 - **Status.** A lock in `<git dir>/ratchet/serve/` held while the daemon runs, so one clone runs one daemon;
   `<git dir>/ratchet/serve/status.json`, rewritten every second: the seat, the address, the iroh node id and
   ticket, each peer, the transport it came over (and its node id, over iroh), and what it sent and received, in items and in bytes (in all, and of comparing), each address being dialed and why it
-  failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and anything else that shows the
-  daemon, as a UI, can too. `serve stop` asks the daemon to stop.
+  failed, the remote's last sync, each slot, and warnings. `serve status` reads it, and so does the board (below). `serve stop` asks the daemon to stop.
 - **Log, pause and notifications.** What the daemon says also goes to `<git dir>/ratchet/serve/serve.log`, each line
   with its time, rotated at `[serve] log_max` bytes (1 MiB) into `serve.log.1` up to `log_keep` (3). With
   `ratchet-ops` installed, a paused machine or fleet starts no work run, and the status says why; with `[ops.notify]`
   set, a notification pass runs every `every` seconds ([operator controls](#operator-controls)).
+
+### The board
+
+A page on this machine that shows the team's work, assembled from plugins: every process lives in one, so the board
+does too. Off by default; `[serve.board]` turns it on, and `ratchet board` opens it.
+
+```toml
+[serve.board]             # serve the board on 127.0.0.1 while `ratchet serve` runs
+port = 7418               # on 127.0.0.1 only, never another address; 0 for any free port; RATCHET_BOARD_PORT overrides
+refresh = 15              # it is composed at most this often, however many pages ask
+# actions = false         # read-only: no panel's action runs
+# order = ["ratchet.lines", "review", "work.claims"]   # panel ids, or a plugin's name for all of its panels, first
+# hide = ["ratchet.history", "linear.intake"]
+# people = ["dev/*"]      # the seats the filter offers; by default those that may approve and aren't a source's
+# queue = "review"        # whose `queue` answers lines of work; by default the first plugin that declares it
+# timeout = 20            # seconds a plugin has to answer `ui`
+# frame_ancestors = ["chrome-extension:"]   # what may frame the page; nothing by default
+```
+
+- **Panels.** The core's own: **lines of work**, a card for each in a column by what it waits on first (implement,
+  review, respond, evidence, decide, land), each wait named, blue when on agents or CI and amber when on a person,
+  with which person; **machines and peers**, from this daemon's status; **recent history**, the ledger's latest
+  events; **usage and cost**, what review rounds recorded. Then every `[plugins]` plugin's that answers the `ui`
+  query: `ratchet-review`'s findings and queue, `ratchet-work`'s claims, `ratchet-github`'s pull requests and their
+  statuses, `ratchet-linear`'s linked issues and intake, `ratchet-session`'s sessions, holds, questions and usage.
+  A panel is data in the schema of [plugins](../../docs/plugins.md) §13a, which the core checks; the page renders it
+  as text, with no code of the plugin's. `ratchet board data [--json] [--who me|<seat>]` prints the same, and a note
+  for each panel or row refused.
+- **Filters.** Everyone, mine, or one person: rows that name the person, and rows that name nobody.
+- **Actions.** A panel declares each as a Ratchet command and the shape of each argument (`docs/plugins.md` §13a):
+  `Approve` on a line waiting on a decision, `Land` on one that may land, `Give back` on a claim, `Release` on a held
+  session, `Answer` on a session's question. One runs only as a row of the board as composed now offers it, with its
+  bound values and typed values that fit, as `ratchet <command>` with the daemon's own key options, so every rule and
+  refusal of the core holds. Each is logged in `<git dir>/ratchet/serve/board.log`.
+- **Why a page on loopback can't be turned against its person.** It listens on `127.0.0.1` only. Every request's
+  `Host` must be the board's own, so a site that rebinds its own name to 127.0.0.1 gets nothing; an API request with
+  another site's `Sec-Fetch-Site` or `Origin` is refused. Reads need no token: they show what `ratchet board data`
+  shows anyone on the machine, and composing signs nothing (the core is read-only while plugins answer `ui`). An
+  action is a POST that must carry this run's token (random, written at mode 0600 to
+  `<git dir>/ratchet/serve/board.token` and put in the page), `X-Ratchet-Board: 1`, a JSON body and the board's own
+  `Origin`: a form on another site can send none of those headers, a script there can't read the page to learn the
+  token, and no preflight is ever answered. The page loads only its own embedded script and style, under a policy
+  of `default-src 'none'` and `frame-ancestors 'none'` unless the team names sources.
+- **Composition** runs as `ratchet board data` in a process of its own, as work slots do, so a slow plugin never
+  holds the daemon's peers.
 
 ## The signer: `ratchet signer`
 
@@ -759,6 +823,49 @@ What a domain needed that the kernel or the text doesn't give. None is fixed her
     proposes, and the kernel counts it. A grant suspended by an event until another lifts it (a share's, or every
     share under a seat) would make the kill switch bind the keys themselves; today only ending a share does, for
     good.
+40. **The author's decision binds nothing.** A `review.decision` (fix, defer, won't fix on a finding that doesn't
+    block) is an unknown kind the kernel admits from any key; that it counts only from the voice of the finding's
+    line, and only the first, is the reader's rule, as for every process kind (gap 15). It clears nothing, as it
+    must; but nothing in the formats lets a rule see that the author declined a finding with a reason, so a human
+    reviewer's approval is the only place that judgment lands. A ruling-like event an author may sign on their own
+    work, counted by no rule but checkable by its kind and its target, would let a constitution name it.
+41. **Where a finding is isn't checkable.** `where` (on the delta, on code an earlier round changed, a first-round
+    miss) comes from the reviewer's machine diffing the revisions by line; a change in the formats names files and
+    digests, not lines, so a reader can recheck it only by file, and a finding's lines don't follow the work (gap
+    29). Scoring first rounds by their misses rests on the reviewer's word for where each later finding was.
+42. **Verification and batching are the reviewer's report.** A finding's `verdict` and the reproduction behind it
+    are what the reviewer's verifier role said, rerun on the reviewer's machine; only CI's `repro` evidence is
+    checked by anyone else. And that a round left a pass due (`then`), which holds the author's work until it
+    answers, is a field of a `round` event anyone who isn't the author can sign: it only makes work, but it can
+    delay it. A pre-existing CI failure is read from the forge by the signals poller, and counts for nothing in the
+    kernel either way (gap 35).
+43. **A sandboxed agent can't reach its runner.** An agent that sandboxes itself (Codex's `workspace-write`) writes
+    the worktree and nothing else, so `ratchet session report` (which writes the session's directory under the git
+    common dir), a commit (the common dir's objects) and a push (the network) need the sandbox widened by config.
+    Widening it to the session's directory lets the agent touch the files the runner made read-only for it. A report
+    that reached the runner by something other than a file the agent writes, as a socket the runner listens on, would
+    let the sandbox stay narrow.
+44. **An agent's budget is counted per clone.** `agent-codex`'s daily cap of runs is the core's `kv`, which is one
+    clone's: two clones on one machine, or two machines on one account, each count their own, and the account's
+    real limits are only known after a session records them (or by asking the app server). A budget shared by a
+    team would need a count every machine reads, as `ratchet-gate`'s slots are for one machine.
+45. **A hosted agent's interface is assumed, not tested.** `agent-linear` is written from Linear's public GraphQL
+    schema as known (`delegate`, `agentSessions`, their `activities`) and tested only against a fake; which session
+    is the agent's for a hand-over is matched by agent, issue and time, and the branch it produced by an attachment's
+    metadata or the issue's branch name. Each document can be replaced from config, but a hosted agent's result
+    naming the commit it produced, which the runner could check after fetching, would make the match exact.
+46. **A board shows what plugins say.** The core checks a panel's shape (`docs/plugins.md` §13a), never its truth: a
+    row saying a claim holds or a pull request's checks pass is its plugin's word. An action still goes through the
+    core, so nothing is signed on a panel's say-so, but a panel that misleads can lead a person to approve. A panel
+    could cite the events its rows come from, for the page to check against `status`; none does yet.
+47. **Who a line waits on is inferred.** The kernel says what is missing (an obligation's evidence kinds, a count of
+    approvals apart from the author), not which person is asked. The board's "a decision by someone other than dev/a"
+    is the seats that may approve, less the author; a team's reviewer rota or an owner per path isn't on the record
+    (gap 30), so "which person" is only as narrow as the constitution makes it.
+48. **A page's yes isn't a signature's.** An action's confirmation is the page's own dialog, and any process of the
+    user that reads the 0600 token file can act as the page. The token keeps other sites out, not the user's own
+    processes, which could run `ratchet` themselves. With the signer (`--signer`), a ruling still asks the person in
+    the signer's own dialog; with a key file, the board's POST is the last question asked.
 
 ## Tests
 
@@ -790,8 +897,11 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/src/serve/ticket.rs` | Tickets read back as written (IPv4, IPv6, a relay, a node id alone) with only shell-safe characters; what isn't a ticket refused: TCP addresses, capitals, short ids, bad base32, unknown versions and records, a relay that isn't a URL |
 | `crates/cli/tests/scale.rs` | A state advanced by new events, a command's approval, an event waiting for one held back and then taken, the same as a load of each version; rounds of events claiming times before, between and after those held, two in one millisecond and later ones on a chain claiming earlier times, put where a load puts them; a version that drops a path loaded in full. Ignored: the timing of a load and of commands on 10,000 and 50,000 events |
 | `crates/cli/src/serve/recon.rs`, `crates/client/src/cache.rs` | Reconciliation to its end between sets of 50,000 differing by 2 to 200 paths, sets far apart, messages past their bounds refused; git's blob ids, and cache entries that don't match theirs or are cut short passed over |
+| `crates/cli/tests/board.rs`, `crates/cli/src/board/` | The board: the core's panels and a fake plugin's composed, a refused panel and row noted, a link that isn't one dropped, the plugin's signing refused while it answers, order, hiding and filters; the page and its reads from loopback, a rebound `Host` and another site's reads refused, the token at 0600; actions refused without the token, the header, the `Origin` or a JSON body, a preflight unanswered, undeclared actions and values no row offered refused, a declared one run and logged, a read-only board running nothing; an approval through the core; the shipped plugins' panels against fakes, a claim given back; the daemon serving it; the page naming only embedded assets, with no inline script or style |
 | `crates/cli/tests/work.rs` | The work runner: the agent taking only its own intent, a reviewer the review and never its own voice's work, the team's command run with the item's fields, a finished item not taken twice, two machines that claimed one item unseen agreeing on its holder, a run's environment only the identity's and `[work] env`, and an item waiting on its agent taken again with its handle, never failed |
 | `crates/cli/tests/mux.rs` | `ratchet mux run` through the binary, against fakes of tmux, Rex and Herdr that record their arguments: the exact commands each gets, the command's status passed on (0, 3, a signal), a person closing the session told apart (129), `work run` through it, refused labels, a foreign session never closed, kept sessions, worktrees made and removed, the backend chosen; and a real tmux on a server and socket directory of its own |
+| `crates/cli/tests/agents.rs` | Two agents on one role through the binaries: `agent-codex` against a stand-in Codex and `agent-command` against a stand-in script, both ready in `session doctor`, each run in turn in its own worktree in the fake tmux, both answers kept with each one's usage |
+| `plugins/agent-codex/tests/codex.rs`, `plugins/agent-command/tests/commands.rs`, `plugins/agent-linear/src/lib.rs` | Codex's unattended launch, a resume by the session it recorded in the worktree, login, limits from its session files and its app server, the threshold and the daily cap, tokens, and a read-only ask held to a schema; a command agent's templates and groups, its check three ways, a usage parser, an ask answered now and later, a hosted one's commands; a Linear agent delegated, polled (running, waiting with its question, done with a branch and text), prompted in its thread, stopped, and asked a text role's task answered later, through the HTTP fake |
 | `crates/cli/tests/session.rs` | The session runner through the binary, against a fake agent plugin (`fake_agent.py`, local or hosted) and the fake tmux: an author's private branch pushed and torn down, settings and charter rendered read-only, the prompt sent again, restarts then a hold that closes the item until released, the memory of earlier attempts, a question on the ledger answered and typed in, a deferral until a gate opens, a dirty worktree held, the self-check refusing `ready` until a frozen check passes, the cap on sessions, an agent not ready and one out of budget, a hosted agent from hand-over to a fetched branch, Linear as the ask channel (in-process, through the fake), a role with no agent, a drafter named like any role and asked through its agent plugin, answering later, and a pause that stops a running session until it is lifted |
 | `crates/cli/tests/attacks.rs` | Participants with plugins of their own: an agent's own intent dropping no checks, a reviewer's share binding checks first and not naming them, findings two reviewers made unseen kept apart across a revision, checks refused with the key in the environment |
 | `crates/cli/tests/signer.rs` | The signer in a thread on a temp directory's socket: an approval signed through it only once a stand-in dialog says yes, and pushed with compare-and-swap; CI's signer, through a key file naming it, signing evidence and refusing another kind; refusals of a kind not allowed, another ledger, bytes the kernel can't read, another purpose, a ruling unconfirmed or unanswered; one question for a decision signed again; the socket 0600 in a 0700 directory, and a directory others may open refused; a daemon proving itself to its peer with a handshake the signer signed, and handshakes for another key or ledger refused (Unix only) |
@@ -805,4 +915,6 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 | `crates/cli/tests/ops.rs` | Operator controls, against stand-ins for a notifier, tmux, Herdr and Rex's terminal: a machine's pause and the fleet's, refused from a share and CI's seat, which lacks `refine`, honored after a sync and lifted; `status` and `status --machine` saying why; a line taken by hand, refused to another, given back, renewed by a push; skip and its undo; review-only by its author alone, keeping the author's round; a recheck asked once; an item that failed too often listed by `holds` and released by a person's `now`, again harmlessly; notifications once per key, again after their cause cleared and came back, a dry run sending nothing, the last mile once reviewed and CI passed; the daemon starting no run while paused, its log stamped, notification passes, and runs once resumed; `adopt` from a checks file, again binding nothing new, a revision bound, a share refused, and from a stand-in drafter's draft frozen by a member. `crates/cli/src/serve/log.rs`: lines stamped and rotated |
 | `plugins/gate/tests/gates.rs`, `plugins/live/tests/store.rs` | Gates and leases through the library (`plugins/gate/README.md`); artifact stores: a directory, a local bare repository, a forge's API through the HTTP fake, a command |
 | `crates/cli/tests/templates.rs` | `plugins new` in Python, TypeScript and Rust; the Python and TypeScript handshakes, and a new Python plugin through the core |
+| `crates/cli/tests/pipeline.rs` | The brief and respond pipelines through the binaries, against `fake_agent.py` and the fake tmux: two reviewer roles at once merged into one list, a nit dropped and a shared finding kept once at its higher severity, the verifier's verdicts, a confirmed high blocking and the unverified mediums asked; the author's decision refused from a reviewer, on a blocking finding and without a reason; a respond round's items in the configured order, replies through a stand-in reply command, its decision recorded once, its head proposed, the watermark moved; the re-brief on the delta, the decided finding not raised or asked again, a first-round miss counted and not asked; the second opinion due and the author's work batched until it answers; a round that changed nothing held |
+| `crates/cli/tests/signals_base.rs` | A failed check against the base's current head through a fake GitHub: failing there too, pre-existing and no round; passing there, a round; no result there, a round by default and none with `base = "passed"`; the base turning green making the head's failure a round |
 | `plugins/*/tests/describe.rs`, `plugins/github/tests/workflow.rs` | Each plugin's handshake as a process; the rendered workflows, the plan and check jobs and the per-check signing step included |

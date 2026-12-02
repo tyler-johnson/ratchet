@@ -138,12 +138,15 @@ impl Config {
         out
     }
 
-    /// A role's table.
+    /// A role's table. A name with dots, as `reviewer.code`, is `[session.role."reviewer.code"]`, or
+    /// the table TOML makes of `[session.role.reviewer.code]`.
     pub fn role(&self, name: &str) -> Role {
+        let nested = format!("/role/{}", name.replace('.', "/"));
         Role::from(
             name,
             self.raw
                 .pointer(&format!("/role/{name}"))
+                .or_else(|| self.raw.pointer(&nested).filter(|_| name.contains('.')))
                 .cloned()
                 .unwrap_or(Json::Null),
         )
@@ -218,13 +221,15 @@ impl Role {
     }
 
     /// Its worktree: `worktree = "branch" | "detached" | "none"`; by default detached for those that
-    /// read (reviewer, plan-reviewer), a branch for the rest.
+    /// read (reviewer, plan-reviewer, `reviewer.<any>`, verifier, `verifier.<any>`), a branch for the
+    /// rest.
     pub fn tree(&self) -> Result<Tree> {
-        let default = if matches!(self.name.as_str(), "reviewer" | "plan-reviewer") {
-            "detached"
-        } else {
-            "branch"
-        };
+        let reads = matches!(
+            self.name.as_str(),
+            "reviewer" | "plan-reviewer" | "verifier"
+        ) || self.name.starts_with("reviewer.")
+            || self.name.starts_with("verifier.");
+        let default = if reads { "detached" } else { "branch" };
         match self
             .raw
             .get("worktree")

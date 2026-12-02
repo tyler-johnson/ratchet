@@ -13,6 +13,7 @@ pub mod intake;
 pub mod issues;
 pub mod key;
 pub mod render;
+mod ui;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -96,6 +97,7 @@ fn describe() -> Json {
             "ask.post".into(),
             "ask.poll".into(),
             "ask.answered".into(),
+            "ui".into(),
         ],
     })
 }
@@ -133,7 +135,9 @@ impl Linear<'_> {
     }
 }
 
-pub(crate) fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
+/// The client, with the key this machine gets for the plugin's section (`key::api_key`): what
+/// `ratchet-agent-linear` reuses.
+pub fn linear<'a>(p: &Plugin, http: &'a dyn Http) -> Result<Linear<'a>> {
     Ok(Linear {
         http,
         key: key::api_key(p)?,
@@ -162,6 +166,7 @@ fn handle(p: &mut Plugin, http: &dyn Http) -> Result<Json> {
                 }
                 Some("intake") => intake::query_intake(p, http),
                 Some("issue-text") => intake::query_issue_text(p, http),
+                Some("ui") => ui::panels(p, http),
                 _ => Ok(Json::Null),
             }
         }
