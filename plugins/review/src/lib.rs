@@ -16,7 +16,9 @@
     reason = "counts and offsets in I/O code; nothing here is judged, and the kernel judges"
 )]
 
+pub mod decide;
 pub mod queue;
+mod ui;
 
 use client::plugin::{self, Io, Plugin};
 use client::protocol::{CommandDef, Describe, KindDef, VERSION};
@@ -56,7 +58,8 @@ fn finding_schema() -> Json {
             "claim": { "type": "string", "maxLength": 100, "description": "a digest of the whole finding, kept where the review is" },
             "repro": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 400 }, "description": "a command that passes once it is fixed" },
             "reviewer": { "type": "string", "maxLength": 32, "description": "which reviewer found it: code, security, intent" },
-            "clears": { "type": "array", "maxItems": 2, "items": { "enum": ["answer", "repro"] }, "description": "the evidence kinds its obligation takes" }
+            "clears": { "type": "array", "maxItems": 2, "items": { "enum": ["answer", "repro"] }, "description": "the evidence kinds its obligation takes" },
+            "where": { "enum": WHERE, "description": "where it was found against the line's earlier rounds: the first round, the delta, code an earlier round changed, code unchanged since the first round (a first-round miss), or nowhere a diff places" }
         }
     })
 }
@@ -74,7 +77,47 @@ fn round_schema() -> Json {
             "findings": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "blocking": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "reviewers": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
-            "cost": { "type": "string", "maxLength": 64 }
+            "cost": { "type": "string", "maxLength": 64 },
+            "cause": { "type": "array", "maxItems": 6, "items": { "enum": CAUSES }, "description": "why the round happened" },
+            "pass": { "type": "string", "minLength": 1, "maxLength": 32, "description": "which review pass this was, as brief or second" },
+            "then": { "type": "string", "minLength": 1, "maxLength": 32, "description": "the pass due next on this proposal, as a second opinion once a brief passed" },
+            "asks": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 16 }, "description": "the findings this round puts to the author for a decision" },
+            "misses": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "findings on code unchanged since the line's first round" }
+        }
+    })
+}
+
+/// Where a finding was found against its line's earlier rounds: `first` (the first round), `delta` (what
+/// changed since the round before), `earlier` (code an earlier round changed, not this delta), `miss`
+/// (code unchanged since the first round: the first round missed it), `unplaced` (no diff places it).
+pub const WHERE: [&str; 5] = ["first", "delta", "earlier", "miss", "unplaced"];
+
+/// What a signals event asks of its proposal's author: a round, a sweep of the whole change, only a
+/// reply with no push, or a mechanical round that applies suggested edits as they are.
+pub const ACTIONS: [&str; 4] = ["respond", "recheck", "reply", "mechanical"];
+
+/// Why a round happens, on its signals event and its `round` record: a person's review, an agent's
+/// finding, a failed check, a conflict with the base, the author's own push, a request for a sweep.
+pub const CAUSES: [&str; 6] = ["review", "finding", "ci", "conflict", "push", "request"];
+
+/// What `review.signals` holds: outside events since a pull request's (or a forge's equivalent's) last
+/// round, which give its proposal's author work. Any service plugin may draft it; the queue reads it
+/// only to make work, and nothing judges by it. No text and no names: an item is a type and an opaque
+/// id, as `ci:<head>:<check>`, `conflict:<base>`, `comment:<id>`, `thread:<id>`.
+fn signals_schema() -> Json {
+    json!({
+        "type": "object",
+        "required": ["proposal", "source", "ref", "action", "items", "read_to"],
+        "additionalProperties": false,
+        "properties": {
+            "proposal": { "type": "string", "maxLength": 66 },
+            "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "the plugin that read them, as github" },
+            "ref": { "type": "string", "minLength": 1, "maxLength": 200, "description": "what they are about in the source, as owner/name#12" },
+            "action": { "enum": ACTIONS },
+            "causes": { "type": "array", "maxItems": 6, "items": { "enum": CAUSES }, "description": "why the round happens" },
+            "items": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 160 } },
+            "read_to": { "type": "integer", "minimum": 0, "maximum": 100_000_000_000_000_i64, "description": "the watermark: milliseconds since the epoch the source was read up to" },
+            "base": { "type": "string", "maxLength": 64, "description": "the base's revision when read" }
         }
     })
 }
@@ -92,11 +135,11 @@ fn describe() -> Json {
         commands: vec![
             c(
                 "finding",
-                "finding add <proposal> --severity S --summary T [--verdict V] [--blocking] [--repro CMD]; finding list|repro [<proposal>]",
+                "finding add <proposal> --severity S --summary T [--verdict V] [--blocking] [--repro CMD]; finding list|repro [<proposal>]; finding decide <F> fix|defer|wontfix [--reason T]",
             ),
             c(
                 "review",
-                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical; review queue [--json]",
+                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical [--cause C] [--pass P] [--then Q] [--asks F1,F2] [--misses N]; review queue [--json]",
             ),
         ],
         hooks: vec!["status-changed".into()],
@@ -111,6 +154,22 @@ fn describe() -> Json {
                     .into(),
             },
             KindDef {
+                name: "review.signals".into(),
+                schema: signals_schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "outside events since the last round that give a proposal's author work; none judges anything"
+                    .into(),
+            },
+            KindDef {
+                name: decide::KIND.into(),
+                schema: decide::schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "the author's decision on a non-blocking finding: fix, defer or won't fix; it clears nothing"
+                    .into(),
+            },
+            KindDef {
                 name: "round".into(),
                 schema: round_schema(),
                 trust: Some("member".into()),
@@ -121,11 +180,18 @@ fn describe() -> Json {
         emits: vec![
             "finding".into(),
             "round".into(),
+            "review.signals".into(),
+            decide::KIND.into(),
             "obligation".into(),
             "evidence".into(),
             "share".into(),
         ],
-        queries: vec!["queue".into()],
+        queries: vec![
+            "queue".into(),
+            "repros".into(),
+            "findings".into(),
+            "ui".into(),
+        ],
     })
 }
 
@@ -145,6 +211,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("finding", Some("add")) => add(p, pos.get(1), &opts),
                 ("finding", Some("list") | None) => list(p, pos.get(1), &opts),
                 ("finding", Some("repro")) => repro(p, pos.get(1)),
+                ("finding", Some("decide")) => decide::run(p, &pos, &opts),
                 ("review", Some("grant")) => grant(p, &opts),
                 ("review", Some("done")) => done(p, pos.get(1), &opts),
                 ("review", Some("queue") | None) => queue::run(p, opts.contains_key("json")),
@@ -153,6 +220,9 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         }
         "hook" if p.field("hook") == Some("status-changed") => status_changed(p),
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
+        "query" if p.field("method") == Some("repros") => query_repros(p),
+        "query" if p.field("method") == Some("findings") => query_findings(p),
+        "query" if p.field("method") == Some("ui") => ui::panels(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(
             "ratchet-review doesn't answer `{other}`"
@@ -294,7 +364,7 @@ pub(crate) fn state_by_id<'a>(summary: &'a Json, id: &str) -> Option<&'a str> {
         .map(|o| s(o, "/state"))
 }
 
-fn blocking(f: &Json) -> bool {
+pub(crate) fn blocking(f: &Json) -> bool {
     f.pointer("/body/blocking").and_then(Json::as_bool) == Some(true)
 }
 
@@ -400,6 +470,12 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
                 o.insert(k.into(), json!(v));
             }
         }
+        if let Some(w) = opts.get("where") {
+            if !WHERE.contains(&w.as_str()) {
+                return Err(Error::new(format!("--where is one of {WHERE:?}")));
+            }
+            o.insert("where".into(), json!(w));
+        }
         if let Some(argv) = &repro {
             o.insert("repro".into(), json!(argv));
         }
@@ -472,7 +548,7 @@ fn list(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
                 "severity": s(&f, "/body/severity"), "verdict": s(&f, "/body/verdict"),
                 "blocking": blocking(&f), "state": state, "summary": s(&f, "/body/summary"),
                 "path": s(&f, "/body/path"), "lines": s(&f, "/body/lines"), "by": s(&f, "/seat"),
-                "event": s(&f, "/id"),
+                "event": s(&f, "/id"), "where": s(&f, "/body/where"),
             }));
         }
     }
@@ -518,6 +594,157 @@ fn release_dir(p: &mut Plugin, dir: &str) {
     );
 }
 
+/// The reproductions a proposal's line of work has to run, if it is the line's latest: each open
+/// blocking finding a reproduction can clear, whose program `[review] repro_programs` allows with plain
+/// arguments, and whose found-on proposal's revision is known. Each is `{ finding, obligation, proposal,
+/// found_on, revision, command }`: what `finding repro` runs, and what `ratchet-github` runs as two jobs
+/// per finding on GitHub, the first on `found_on`, where it must fail, the second on the latest.
+fn repros_of(p: &mut Plugin, top: &Json) -> Result<Vec<Json>> {
+    let allowed: Vec<String> = p
+        .config()
+        .get("repro_programs")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let line = line_of(p, top)?;
+    let Some(latest) = line.last().cloned() else {
+        return Ok(Vec::new());
+    };
+    if s(&latest, "/id") != s(top, "/id") {
+        return Ok(Vec::new());
+    }
+    let Some(revision) = latest
+        .get("revision")
+        .and_then(Json::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for f in findings_of(p, &line)? {
+        if !blocking(&f) || !clears(&f).iter().any(|k| k == "repro") {
+            continue;
+        }
+        let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
+        if !matches!(
+            state_by_id(&latest, &ob),
+            Some("unmet" | "refuted" | "disputed")
+        ) {
+            continue;
+        }
+        let argv: Vec<String> = f
+            .pointer("/body/repro")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name = s(&f, "/body/name").to_string();
+        let Some(program) = argv.first() else {
+            continue;
+        };
+        if !allowed.iter().any(|a| a == program) || !argv.iter().all(|a| safe_arg(a)) {
+            p.say(format!(
+                "review: {name}'s reproduction runs `{program}`, which [review] repro_programs doesn't allow, or takes options: not run"
+            ))?;
+            continue;
+        }
+        let found_on = line
+            .iter()
+            .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
+            .and_then(|x| x.get("revision").and_then(Json::as_str))
+            .map(str::to_string);
+        let Some(found_on) = found_on else {
+            p.say(format!(
+                "review: {name}: the proposal it was found on isn't here"
+            ))?;
+            continue;
+        };
+        out.push(json!({
+            "finding": name, "obligation": ob, "proposal": s(&latest, "/id"),
+            "found_on": found_on, "revision": revision, "command": argv,
+        }));
+    }
+    Ok(out)
+}
+
+/// The query `repros`, for `{ "proposal": <id> }`: `repros_of` it, or none while reproductions are off.
+fn query_repros(p: &mut Plugin) -> Result<Json> {
+    if p.config().get("repro").and_then(Json::as_bool) != Some(true) {
+        return Ok(json!({ "repros": [] }));
+    }
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(json!({ "repros": [] }));
+    }
+    let top = proposal(p, &given)?;
+    Ok(json!({ "repros": repros_of(p, &top)? }))
+}
+
+/// The query `findings`, for `{ "proposal": <id> }`: every finding on its line of work, each with its
+/// state on the line's latest proposal, and the line's rounds, for a service to show, as
+/// `ratchet-github`'s brief does. Null for a proposal that isn't here.
+fn query_findings(p: &mut Plugin) -> Result<Json> {
+    let given = p
+        .request
+        .pointer("/params/proposal")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    if given.is_empty() {
+        return Ok(Json::Null);
+    }
+    let Ok(top) = proposal(p, &given) else {
+        return Ok(Json::Null);
+    };
+    let line = line_of(p, &top)?;
+    let latest = line.last().cloned().unwrap_or_else(|| top.clone());
+    let found = findings_of(p, &line)?;
+    let decided = decide::decisions_of(p, &line, &found)?;
+    let mut out = Vec::new();
+    for f in &found {
+        let state = finding_state(p, &latest, f)?;
+        let d = decided.get(s(f, "/id"));
+        out.push(json!({
+            "name": s(f, "/body/name"), "found_on": s(f, "/body/proposal"),
+            "severity": s(f, "/body/severity"), "verdict": s(f, "/body/verdict"),
+            "blocking": blocking(f), "state": state, "summary": s(f, "/body/summary"),
+            "path": s(f, "/body/path"), "lines": s(f, "/body/lines"),
+            "category": s(f, "/body/category"), "reviewer": s(f, "/body/reviewer"),
+            "clears": clears(f), "by": s(f, "/seat"), "event": s(f, "/id"),
+            "where": s(f, "/body/where"),
+            "decision": d.map(|d| s(d, "/body/decision")),
+            "reason": d.map(|d| s(d, "/body/reason")),
+            "decided_by": d.map(|d| s(d, "/seat")),
+        }));
+    }
+    let rounds: Vec<Json> = queue::rounds_of(p, &line)?
+        .iter()
+        .map(|r| {
+            let mut body = r.get("body").cloned().unwrap_or(Json::Null);
+            if let Some(o) = body.as_object_mut() {
+                o.insert("by".into(), json!(s(r, "/seat")));
+            }
+            body
+        })
+        .collect();
+    let asks = decide::pending_asks(p, &line, &found, &decided)?;
+    Ok(json!({ "latest": s(&latest, "/id"), "findings": out, "rounds": rounds, "asks": asks }))
+}
+
 /// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`
 /// evidence, runs each open blocking finding's reproduction, if `[review] repro_programs` allows its
 /// program. It must fail on the proposal it was found on, so a reproduction that never reproduced
@@ -535,17 +762,6 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
              run reproductions where no key is, not with --key-env",
         ));
     }
-    let allowed: Vec<String> = p
-        .config()
-        .get("repro_programs")
-        .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
     let tops: Vec<Json> = match given {
         Some(g) => vec![proposal(p, g)?],
         None => p
@@ -556,33 +772,9 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
     };
     let mut drafts = Vec::new();
     for top in &tops {
-        let line = line_of(p, top)?;
-        let Some(latest) = line.last().cloned() else {
-            continue;
-        };
-        if s(&latest, "/id") != s(top, "/id") {
-            continue;
-        }
-        let Some(revision) = latest
-            .get("revision")
-            .and_then(Json::as_str)
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        for f in findings_of(p, &line)? {
-            if !blocking(&f) || !clears(&f).iter().any(|k| k == "repro") {
-                continue;
-            }
-            let ob = obligation_id(p, s(&latest, "/commons"), &f)?;
-            if !matches!(
-                state_by_id(&latest, &ob),
-                Some("unmet" | "refuted" | "disputed")
-            ) {
-                continue;
-            }
-            let argv: Vec<String> = f
-                .pointer("/body/repro")
+        for r in repros_of(p, top)? {
+            let argv: Vec<String> = r
+                .get("command")
                 .and_then(Json::as_array)
                 .map(|a| {
                     a.iter()
@@ -591,28 +783,8 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let name = s(&f, "/body/name").to_string();
-            let Some(program) = argv.first() else {
-                continue;
-            };
-            if !allowed.iter().any(|a| a == program) || !argv.iter().all(|a| safe_arg(a)) {
-                p.say(format!(
-                    "review: {name}'s reproduction runs `{program}`, which [review] repro_programs doesn't allow, or takes options: not run"
-                ))?;
-                continue;
-            }
-            let found_on = line
-                .iter()
-                .find(|x| s(x, "/id") == s(&f, "/body/proposal"))
-                .and_then(|x| x.get("revision").and_then(Json::as_str))
-                .map(str::to_string);
-            let Some(found_on) = found_on else {
-                p.say(format!(
-                    "review: {name}: the proposal it was found on isn't here"
-                ))?;
-                continue;
-            };
-            let dir = checkout(p, &found_on)?;
+            let (name, revision) = (s(&r, "/finding"), s(&r, "/revision"));
+            let dir = checkout(p, s(&r, "/found_on"))?;
             let before = run_in(&dir, &argv);
             release_dir(p, &dir);
             if before != "fail" {
@@ -621,12 +793,12 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                 ))?;
                 continue;
             }
-            let dir = checkout(p, &revision)?;
+            let dir = checkout(p, revision)?;
             let result = run_in(&dir, &argv);
             release_dir(p, &dir);
             p.say(format!(
                 "review: {name} on {}: reproduction {}",
-                s(&latest, "/short"),
+                s(top, "/short"),
                 if result == "pass" {
                     "passes: fixed"
                 } else {
@@ -634,12 +806,13 @@ fn repro(p: &mut Plugin, given: Option<&String>) -> Result<Json> {
                 }
             ))?;
             let mut d = json!({
-                "kind": "evidence", "obligation": ob, "proposal": s(&latest, "/id"),
+                "kind": "evidence", "obligation": s(&r, "/obligation"), "proposal": s(&r, "/proposal"),
                 "result": result, "revision": revision, "note": argv.join(" "),
             });
             if result == "unable"
                 && let Some(o) = d.as_object_mut()
             {
+                let program = argv.first().map_or("", String::as_str);
                 o.insert("reason".into(), json!(format!("couldn't start {program}")));
             }
             drafts.push(d);
@@ -731,6 +904,38 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
         }
         if let Some(c) = opts.get("cost") {
             o.insert("cost".into(), json!(c));
+        }
+        for k in ["pass", "then"] {
+            if let Some(v) = opts.get(k).filter(|v| !v.is_empty()) {
+                o.insert(k.into(), json!(v));
+            }
+        }
+        if let Some(a) = opts.get("asks") {
+            let asks: Vec<&str> = a
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            o.insert("asks".into(), json!(asks));
+        }
+        if let Some(m) = opts.get("misses") {
+            let n: u64 = m
+                .parse()
+                .map_err(|_| Error::new("--misses takes a number"))?;
+            o.insert("misses".into(), json!(n));
+        }
+        if let Some(c) = opts.get("cause") {
+            let causes: Vec<&str> = c
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            if let Some(bad) = causes.iter().find(|x| !CAUSES.contains(x)) {
+                return Err(Error::new(format!(
+                    "--cause is some of {CAUSES:?}, not `{bad}`"
+                )));
+            }
+            o.insert("cause".into(), json!(causes));
         }
     }
     p.say(format!(

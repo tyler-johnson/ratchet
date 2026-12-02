@@ -23,8 +23,9 @@ pub const HOOKS: &[&str] = &[
 
 /// What a plugin may be: a domain (what a commons' versions are), a service (an outside system it
 /// mirrors to), a source (outside data it brings in as signals) and a process (kinds of the process
-/// layer, as signals and intents).
-pub const ROLES: &[&str] = &["domain", "service", "source", "process"];
+/// layer, as signals and intents), and an agent (something that does a role's work: a coding agent run
+/// in a session here, or one hosted elsewhere; `docs/plugins.md` §8a).
+pub const ROLES: &[&str] = &["domain", "service", "source", "process", "agent"];
 
 /// Kinds of the process layer (`docs/building-on.md`), which only a plugin with the `process` role may
 /// define.

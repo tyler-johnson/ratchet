@@ -14,6 +14,9 @@ use kernel::{
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod advance;
+pub use advance::Advanced;
+
 /// The core's own kind: a proposal's revision in its commons' domain, with what the domain found
 /// around it. The kernel keeps it and gives it no effect (formats §3).
 pub const REVISION: &str = "ratchet.revision";
@@ -95,6 +98,43 @@ fn refusal(r: &Refused) -> String {
     }
 }
 
+/// Offers stored events, sorted by claimed time and path, to the kernel, which keeps what waits for what it
+/// refers to and admits it once that is held (formats §3, Waiting); what is never admitted goes to
+/// `unadmitted` with its reason. Everything offered is in memory already, so nothing bounds what waits. What
+/// it admitted, with each one's claimed time, in the order the kernel took them.
+fn admit_all(
+    ledger: &mut Ledger,
+    pending: Vec<(String, Vec<u8>, i64)>,
+    unadmitted: &mut Vec<(String, String)>,
+) -> Vec<(Digest, i64)> {
+    ledger.set_bounds(Bounds::NONE);
+    let mut admitted: Vec<Digest> = Vec::new();
+    let mut times: BTreeMap<Digest, i64> = BTreeMap::new();
+    for (path, wire, time) in pending {
+        if let Some((body, _)) = Event::open(&wire) {
+            times.insert(Digest::of(kernel::id::EVENT, &body), time);
+        }
+        match ledger.offer(&wire, b"", 0) {
+            Offered::Admitted(id) => admitted.push(id),
+            Offered::Waiting(_) => {}
+            Offered::Unkept(..) => unadmitted.push((path, NEVER_HELD.into())),
+            Offered::Refused(r) => unadmitted.push((path, refusal(&r))),
+        }
+    }
+    let drained = ledger.drain();
+    admitted.extend(drained.admitted);
+    for (copy, r) in drained.refused {
+        unadmitted.push((store::event_path(&copy.id), refusal(&r)));
+    }
+    for copy in ledger.release(|_| false) {
+        unadmitted.push((store::event_path(&copy.id), LACKS.into()));
+    }
+    admitted
+        .into_iter()
+        .map(|id| (id, times.get(&id).copied().unwrap_or(0)))
+        .collect()
+}
+
 fn claimed_time(body: &[u8]) -> i64 {
     match cbor::decode(body) {
         Ok(Value::Map(mut m)) => match m.take(7) {
@@ -167,46 +207,22 @@ impl State {
             }
         }
         pending.sort_by_key(|(p, _, t)| (*t, p.clone()));
-        // The kernel keeps what waits for what it refers to, and admits it once that is held (formats §3,
-        // Waiting). Everything offered is in memory already, so nothing bounds what waits.
-        ledger.set_bounds(Bounds::NONE);
         let mut unadmitted = unadmitted_paths;
-        let mut admitted: Vec<Digest> = Vec::new();
-        let mut times: BTreeMap<Digest, i64> = BTreeMap::new();
-        for (path, wire, time) in pending {
-            if let Some((body, _)) = Event::open(&wire) {
-                times.insert(Digest::of(kernel::id::EVENT, &body), time);
-            }
-            match ledger.offer(&wire, b"", 0) {
-                Offered::Admitted(id) => admitted.push(id),
-                Offered::Waiting(_) => {}
-                Offered::Unkept(..) => unadmitted.push((path, NEVER_HELD.into())),
-                Offered::Refused(r) => unadmitted.push((path, refusal(&r))),
-            }
-        }
-        let drained = ledger.drain();
-        admitted.extend(drained.admitted);
-        for (copy, r) in drained.refused {
-            unadmitted.push((store::event_path(&copy.id), refusal(&r)));
-        }
-        for copy in ledger.release(|_| false) {
-            unadmitted.push((store::event_path(&copy.id), LACKS.into()));
-        }
-        let admitted: Vec<(Digest, i64)> = admitted
+        let admitted = admit_all(&mut ledger, pending, &mut unadmitted);
+        // In the order passes over them, sorted by claimed time and path, would admit them: each in the pass
+        // where the last of what it names is in, which readers that take the first of something see.
+        let admitted: Vec<Loaded> = admitted
             .into_iter()
-            .map(|id| (id, times.get(&id).copied().unwrap_or(0)))
+            .filter_map(|(id, time)| {
+                let event = ledger.event(&id)?.clone();
+                Some(Loaded { id, event, time })
+            })
             .collect();
         let mut events = Vec::new();
         let mut index = BTreeMap::new();
-        for (id, time) in admitted {
-            if let Some(event) = ledger.event(&id) {
-                index.insert(id, events.len());
-                events.push(Loaded {
-                    id,
-                    event: event.clone(),
-                    time,
-                });
-            }
+        for (_, l) in advance::order(&ledger, &[], &[], &BTreeMap::new(), admitted) {
+            index.insert(l.id, events.len());
+            events.push(l);
         }
         Ok(State {
             head,

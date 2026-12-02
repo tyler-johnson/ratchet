@@ -64,8 +64,15 @@ impl Slots {
     }
 
     /// Notes runs that ended, and starts one run of each action with a free slot that is due: at once
-    /// when the ledger changed, else once `every` has passed. Says what it did.
-    pub(crate) fn tick(&mut self, changed: bool, now_ms: u64, say: &mut dyn FnMut(String)) {
+    /// when the ledger changed, else once `every` has passed; none while `start` is false (a pause).
+    /// Says what it did.
+    pub(crate) fn tick(
+        &mut self,
+        changed: bool,
+        now_ms: u64,
+        say: &mut dyn FnMut(String),
+        start: bool,
+    ) {
         let mut still = Vec::new();
         for mut r in std::mem::take(&mut self.running) {
             match r.child.try_wait() {
@@ -90,6 +97,9 @@ impl Slots {
             }
         }
         self.running = still;
+        if !start {
+            return;
+        }
         let now = Instant::now();
         let limits = self.limits.clone();
         for (action, limit) in limits {

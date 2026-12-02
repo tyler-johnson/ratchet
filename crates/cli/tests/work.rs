@@ -145,3 +145,156 @@ fn machines_take_what_they_may_and_agree_on_who_holds_it() {
     };
     assert_eq!(holder(&seen_b), holder(&seen_c));
 }
+
+/// A run's command gets the core's environment, with every key taken out, and `[work] env`: never the
+/// environment of the process the work plugin runs in. Here that is the test runner's own, which
+/// holds what cargo sets and, on a person's machine, their multiplexer's variables.
+#[test]
+fn a_runs_environment_is_the_plugins_and_its_configuration_only() {
+    let Some(py) = python() else {
+        eprintln!("no Python 3 here: the work test needs it");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("dump.py");
+    write(
+        &script,
+        "import json, os, sys\njson.dump({'env': dict(os.environ), 'cwd': os.getcwd()}, open(sys.argv[1], 'w'))\n",
+    );
+    let out = dir.path().join("env.json");
+    let (script, out_s) = (
+        script.to_string_lossy().replace('\\', "/"),
+        out.to_string_lossy().replace('\\', "/"),
+    );
+    let t = Team::new(move |s| {
+        s.replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nflow = \"\"\nreview = \"\"\nwork = \"\"\n",
+        )
+        .replace(
+            "[work]\n",
+            "[work]\ncapacity = \"\"\nenv = { WORK_EXTRA = \"from-config\" }\n",
+        ) + &format!("\n[work.run]\nimplement = ['{py}', '{script}', '{out_s}']\n")
+    });
+    let (agent, agent_key) = t.extra["agent"].clone();
+    let agent = agent.with("RATCHET_MACHINE", "agent-box");
+    t.dev_a.ok(
+        &t.a,
+        &[
+            "--push",
+            "origin",
+            "intent",
+            "ready",
+            "ENG-9",
+            "--agent",
+            &agent_key,
+            "--names",
+            "src/*",
+            "--criteria",
+            "Logging in works",
+        ],
+    );
+    let ran = agent.ok(
+        &t.a,
+        &["--push", "origin", "work", "run", "--actions", "implement"],
+    );
+    assert!(ran.contains("done (exit 0)"), "{ran}");
+    let seen: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let env = seen["env"].as_object().unwrap();
+    assert_eq!(env["WORK_EXTRA"], "from-config");
+    assert!(env.contains_key("RATCHET_WORK_CLAIM"), "{env:?}");
+    // Nothing of the test runner's own environment that the identity lacks: cargo's variables are
+    // always there, and a person's multiplexer's are when the tests run inside one. (An interpreter's
+    // launcher may add variables of its own, so the check is of these, not of every name.)
+    assert!(
+        std::env::var("CARGO_MANIFEST_DIR").is_ok() || std::env::var("CARGO_PKG_NAME").is_ok(),
+        "cargo runs these tests and sets its variables"
+    );
+    for leak in [
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_NAME",
+        "REX_BLOCK",
+        "REX_SESSION",
+        "HERDR_ENV",
+        "TMUX",
+    ] {
+        if std::env::var(leak).is_ok() && !agent.env.contains_key(leak) {
+            assert!(
+                !env.contains_key(leak),
+                "the test runner's {leak} reached the run"
+            );
+        }
+    }
+    let cwd = std::path::PathBuf::from(seen["cwd"].as_str().unwrap());
+    assert_eq!(
+        cwd.canonicalize().unwrap(),
+        t.a.canonicalize().unwrap(),
+        "the run starts in the repository, as it would from a plugin process"
+    );
+}
+
+/// A command that exits 75 says its agent answers later: the claim ends `waiting`, never `failed`, and
+/// the same machine takes the item again with the handle the command printed.
+#[test]
+fn an_item_waiting_on_its_agent_is_taken_again_with_its_handle() {
+    let Some(py) = python() else {
+        eprintln!("no Python 3 here: the work test needs it");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("later.py");
+    write(
+        &script,
+        "import os, sys\nh = os.environ.get('RATCHET_RESUME')\nif not h:\n    print('working on it')\n    print('handle-7')\n    sys.exit(75)\nopen(sys.argv[1], 'w').write(h)\n",
+    );
+    let out = dir.path().join("resumed.txt");
+    let (script, out_s) = (
+        script.to_string_lossy().replace('\\', "/"),
+        out.to_string_lossy().replace('\\', "/"),
+    );
+    let t = Team::new(move |s| {
+        s.replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nflow = \"\"\nreview = \"\"\nwork = \"\"\n",
+        )
+        .replace(
+            "[work]\n",
+            "[work]\ncapacity = \"\"\nmax_failures = 1\nwait_retry = 0\n",
+        ) + &format!("\n[work.run]\nimplement = ['{py}', '{script}', '{out_s}']\n")
+    });
+    let (agent, agent_key) = t.extra["agent"].clone();
+    let agent = agent.with("RATCHET_MACHINE", "agent-box");
+    t.dev_a.ok(
+        &t.a,
+        &[
+            "--push",
+            "origin",
+            "intent",
+            "ready",
+            "ENG-9",
+            "--agent",
+            &agent_key,
+            "--names",
+            "src/*",
+            "--criteria",
+            "Logging in works",
+        ],
+    );
+    let ran = agent.ok(
+        &t.a,
+        &["--push", "origin", "work", "run", "--actions", "implement"],
+    );
+    assert!(
+        ran.contains("working on it") && ran.contains("waiting (exit 75)"),
+        "{ran}"
+    );
+    assert!(agent.ok(&t.a, &["work", "list"]).contains("waiting"));
+    // With one failure allowed, a waiting run is no failure: it is taken again, resumed.
+    let ran = agent.ok(
+        &t.a,
+        &["--push", "origin", "work", "run", "--actions", "implement"],
+    );
+    assert!(ran.contains("done (exit 0)"), "{ran}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "handle-7");
+}

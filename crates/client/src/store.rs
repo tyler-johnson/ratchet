@@ -72,10 +72,36 @@ pub trait Store {
     fn has_remote(&self, remote: &str) -> Result<bool>;
     /// A local directory for caches and plugins' own state, never synced.
     fn local_dir(&self) -> Result<PathBuf>;
+    /// What a version adds to another, if that is all it does: each path it holds that `from` doesn't,
+    /// with its content id. None when it changes or drops any path `from` holds.
+    fn added(&self, from: &str, to: &str) -> Result<Option<Listing>> {
+        let (a, b) = (self.listing(from)?, self.listing(to)?);
+        if a.iter().any(|(p, id)| b.get(p) != Some(id)) {
+            return Ok(None);
+        }
+        Ok(Some(
+            b.into_iter().filter(|(p, _)| !a.contains_key(p)).collect(),
+        ))
+    }
 }
 
-/// The union of two listings. One ledger only: two different geneses are refused.
+/// The union of two listings, the lower content id where they differ at a path. One ledger only: two
+/// different geneses are refused. A store that can read content joins with [`union_with`] and a
+/// [`crate::copies::Judge`] instead, so a copy that proves itself is kept over one that doesn't.
 pub fn union(a: &Listing, b: &Listing) -> Result<Listing> {
+    union_with(a, b, &mut |_, x, y| {
+        Ok(if x <= y { x.to_string() } else { y.to_string() })
+    })
+}
+
+/// The union of two listings, with `choose` picking between two different copies at a path (path, then
+/// the two content ids). For the union not to depend on order, `choose` must pick the same copy whichever
+/// side each came from.
+pub fn union_with(
+    a: &Listing,
+    b: &Listing,
+    choose: &mut dyn FnMut(&str, &str, &str) -> Result<String>,
+) -> Result<Listing> {
     if let (Some(x), Some(y)) = (a.get(GENESIS), b.get(GENESIS))
         && x != y
     {
@@ -86,11 +112,14 @@ pub fn union(a: &Listing, b: &Listing) -> Result<Listing> {
     let mut out = a.clone();
     for (path, id) in b {
         match out.get(path) {
-            // The same event can carry another valid signature (formats §2). Keep one, the same one
-            // whichever side joins which, so the union doesn't depend on order.
-            Some(have) if have <= id => {}
-            _ => {
+            None => {
                 out.insert(path.clone(), id.clone());
+            }
+            Some(have) if have == id => {}
+            Some(have) => {
+                // The same event can carry another signature (formats §2), a valid one or not.
+                let keep = choose(path, have, id)?;
+                out.insert(path.clone(), keep);
             }
         }
     }
@@ -189,6 +218,23 @@ impl GitRefs {
             .status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    }
+
+    /// Whether a later version changes or drops anything an earlier one held: a union, which only adds and
+    /// keeps the better copy, can't be taken on trust from it.
+    fn rewrites(&self, low: &str, high: &str) -> Result<bool> {
+        let out = self.checked(
+            &[
+                "diff-tree",
+                "-r",
+                "--name-only",
+                "--diff-filter=MDT",
+                low,
+                high,
+            ],
+            None,
+        )?;
+        Ok(out.iter().any(|b| !b.is_ascii_whitespace()))
     }
 
     fn is_ancestor(&self, low: &str, high: &str) -> Result<bool> {
@@ -346,14 +392,26 @@ impl Store for GitRefs {
             (None, x) | (x, None) => Ok(x.map(str::to_string)),
             (Some(a), Some(b)) if a == b => Ok(Some(a.into())),
             (Some(a), Some(b)) => {
-                if self.is_ancestor(b, a)? {
+                // A later version is taken as it is only if it holds everything the earlier one did as
+                // it was; one that changed or dropped anything is joined like any other.
+                let b_under_a = self.is_ancestor(b, a)?;
+                if b_under_a && !self.rewrites(b, a)? {
                     return Ok(Some(a.into()));
                 }
-                if self.is_ancestor(a, b)? {
+                let a_under_b = !b_under_a && self.is_ancestor(a, b)?;
+                if a_under_b && !self.rewrites(a, b)? {
                     return Ok(Some(b.into()));
                 }
-                let joined = union(&self.listing(a)?, &self.listing(b)?)?;
-                let parents = vec![a.to_string(), b.to_string()];
+                let (la, lb) = (self.listing(a)?, self.listing(b)?);
+                let mut judge = crate::copies::Judge::new(self, &la, &lb)?;
+                let joined = union_with(&la, &lb, &mut |p, x, y| judge.choose(p, x, y))?;
+                let parents: Vec<String> = if b_under_a {
+                    vec![a.to_string()]
+                } else if a_under_b {
+                    vec![b.to_string()]
+                } else {
+                    vec![a.to_string(), b.to_string()]
+                };
                 Ok(Some(self.commit(
                     &joined,
                     &parents,
@@ -391,7 +449,11 @@ impl Store for GitRefs {
             "stale info",
             "atomic push failed",
         ];
-        if !text.contains("[remote rejected]") && moved.iter().any(|m| text.contains(m)) {
+        // Two pushes at once: the remote checked both against the old value, and the second lost the
+        // race for the ref's lock. That is the remote moving too, though it says `[remote rejected]`.
+        let raced = text.contains("cannot lock ref") && text.contains("but expected");
+        if raced || (!text.contains("[remote rejected]") && moved.iter().any(|m| text.contains(m)))
+        {
             return Ok(Pushed::Rejected(text.trim().to_string()));
         }
         Err(Error::new(format!(
@@ -408,6 +470,10 @@ impl Store for GitRefs {
             || Path::new(remote).exists())
     }
 
+    fn added(&self, from: &str, to: &str) -> Result<Option<Listing>> {
+        self.added_paths(from, to)
+    }
+
     fn local_dir(&self) -> Result<PathBuf> {
         let dir = PathBuf::from(self.run(&["rev-parse", "--git-common-dir"])?);
         let dir = if dir.is_absolute() {
@@ -416,5 +482,44 @@ impl Store for GitRefs {
             self.dir.join(dir)
         };
         Ok(dir.join("ratchet"))
+    }
+}
+
+impl GitRefs {
+    /// [`Store::added`] from git's own comparison of the two trees, which skips what they share: on a
+    /// large store, much less than listing both.
+    fn added_paths(&self, from: &str, to: &str) -> Result<Option<Listing>> {
+        let raw = self.checked(
+            &["diff-tree", "-r", "-z", "--raw", "--no-renames", from, to],
+            None,
+        )?;
+        let mut out = Listing::new();
+        let mut fields = raw.split(|b| *b == 0);
+        while let Some(head) = fields.next() {
+            if head.is_empty() {
+                continue;
+            }
+            let path = fields
+                .next()
+                .ok_or_else(|| Error::new("git diff-tree gave a change without a path"))?;
+            // `:<old mode> <new mode> <old id> <new id> <status>`
+            let head = String::from_utf8_lossy(head);
+            let parts: Vec<&str> = head.trim_start_matches(':').split(' ').collect();
+            let [_, mode, _, oid, status] = parts.as_slice() else {
+                return Err(Error::new("git diff-tree gave a line it shouldn't"));
+            };
+            if *status != "A" {
+                return Ok(None);
+            }
+            // A listing holds blobs only, as `ls-tree` names them.
+            if *mode == "160000" {
+                continue;
+            }
+            out.insert(
+                String::from_utf8_lossy(path).into_owned(),
+                (*oid).to_string(),
+            );
+        }
+        Ok(Some(out))
     }
 }

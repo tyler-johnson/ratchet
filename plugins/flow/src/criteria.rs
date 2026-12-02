@@ -150,6 +150,19 @@ pub fn parse(text: &str) -> Result<Vec<Check>> {
     }
     for c in &mut out {
         c.command = command_in(&c.text);
+        if let Some((tool, _)) = c.command.as_deref().and_then(live_tool) {
+            let ok = !tool.is_empty()
+                && tool.len() <= 40
+                && tool
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+            if !ok {
+                return Err(Error::new(format!(
+                    "`{}` names a live tool as `live:<tool>`, the tool letters, digits, `-` and `_`",
+                    c.id
+                )));
+            }
+        }
     }
     if out.is_empty() {
         return Err(Error::new(
@@ -160,6 +173,34 @@ pub fn parse(text: &str) -> Result<Vec<Check>> {
         return Err(Error::new("at most 64 checks an intent"));
     }
     Ok(out)
+}
+
+/// The prefix of a command's first word that makes a check live: `` run: `live:browser e2e/login` ``.
+pub const LIVE: &str = "live:";
+
+/// A live check's tool and the command it runs, when its command starts with `live:<tool>`: one that
+/// needs this machine's resources (a running stack, a browser) rather than a clean checkout, so CI and
+/// `intent check` leave it to `ratchet live check` (`plugins/live`), which runs it under the tool's
+/// gates and lease.
+pub fn live_tool(command: &[String]) -> Option<(String, Vec<String>)> {
+    let (first, rest) = command.split_first()?;
+    let tool = first.strip_prefix(LIVE)?;
+    Some((tool.to_string(), rest.to_vec()))
+}
+
+/// Whether a criterion event's command makes it live.
+pub fn is_live(criterion: &Json) -> bool {
+    let argv: Vec<String> = criterion
+        .pointer("/body/command")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    live_tool(&argv).is_some()
 }
 
 /// `` run: `a b c` `` in a check's text, split at spaces.
@@ -200,18 +241,42 @@ pub fn obligation_for(config: &Json, method: &str) -> Json {
     }
 }
 
+/// The obligation a live check becomes: `[flow.live]` (`kinds`, `by`, `apart`, `at_least`, `names`)
+/// when it names kinds, as a live check is usually a member's machine's evidence rather than CI's; else
+/// its method's.
+pub fn live_obligation_for(config: &Json, method: &str) -> Json {
+    if let Some(t) = config.get("live").and_then(Json::as_object)
+        && t.contains_key("kinds")
+    {
+        let mut o = serde_json::Map::new();
+        for k in ["names", "kinds", "by", "apart", "at_least"] {
+            if let Some(v) = t.get(k) {
+                o.insert(k.into(), v.clone());
+            }
+        }
+        return Json::Object(o);
+    }
+    obligation_for(config, method)
+}
+
 /// Drafts of the criteria for an intent, in order.
 pub fn drafts(config: &Json, issue: &str, checks: &[Check]) -> Vec<Json> {
     let keep_text = config.get("check_text").and_then(Json::as_bool) != Some(false);
     checks
         .iter()
         .map(|c| {
+            let live = c.command.as_deref().and_then(live_tool).is_some();
+            let obligation = if live {
+                live_obligation_for(config, &c.method)
+            } else {
+                obligation_for(config, &c.method)
+            };
             let mut body = json!({
                 "issue": issue,
                 "id": c.id,
                 "method": c.method,
                 "statement": client::hmac::content_digest(c.text.as_bytes()),
-                "obligation": obligation_for(config, &c.method),
+                "obligation": obligation,
             });
             if let Some(o) = body.as_object_mut() {
                 if keep_text {
@@ -296,6 +361,28 @@ pub fn of_share(p: &mut Plugin, share: &str) -> Result<Option<(Json, Vec<Json>)>
     Ok(Some((intent, criteria)))
 }
 
+/// The criterion events an intent or an adoption names.
+pub fn named(e: &Json) -> Vec<String> {
+    e.pointer("/body/checks")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a proposal works under, and its criteria: the intent of its share, or, for a member's own
+/// proposal, the adoption of its line ([`crate::adopt`]).
+pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
+    match summary.get("share").and_then(Json::as_str) {
+        Some(share) => of_share(p, share),
+        None => crate::adopt::of_line(p, summary),
+    }
+}
+
 /// The id of the obligation a criterion becomes, from the core, which owns the encoding.
 pub fn obligation_id(p: &mut Plugin, commons: &str, criterion: &Json) -> Result<String> {
     let def = definition(criterion);
@@ -346,19 +433,16 @@ pub fn binding(proposal: &str, criteria: &[Json]) -> Vec<Json> {
         .collect()
 }
 
-/// Binds a proposal to its intent's criteria, if it works under an intent's share and the signer may.
-/// Returns how many were new.
+/// Binds a proposal to its intent's criteria, if it works under an intent's share (or its line was
+/// adopted) and the signer may. Returns how many were new.
 pub fn bind(p: &mut Plugin, summary: &Json, quiet: bool) -> Result<usize> {
-    let Some(share) = summary.get("share").and_then(Json::as_str) else {
+    let Some((intent, criteria)) = of_summary(p, summary)? else {
         if !quiet {
             p.say(format!(
-                "{} works under no intent's share: nothing to bind",
+                "{} works under no intent's share, and its line wasn't adopted: nothing to bind",
                 s(summary, "/short")
             ))?;
         }
-        return Ok(0);
-    };
-    let Some((intent, criteria)) = of_share(p, share)? else {
         return Ok(0);
     };
     if criteria.is_empty() {
@@ -432,5 +516,27 @@ mod tests {
         assert_eq!(obligation_for(&cfg, "test")["kinds"][0], "e2e");
         assert_eq!(method_of("docs check"), "analysis");
         assert_eq!(method_of("E2E spec"), "test");
+    }
+
+    #[test]
+    fn a_live_check_names_its_tool_and_takes_flow_live() {
+        let checks = parse(
+            "- **C1** (e2e) The chart shows, run: `live:browser e2e/chart.spec`\n\
+             - **C2** (unit test) It adds up, run: `cargo test sum`\n",
+        )
+        .unwrap();
+        let cmd = checks[0].command.clone().unwrap();
+        assert_eq!(
+            live_tool(&cmd),
+            Some(("browser".to_string(), vec!["e2e/chart.spec".to_string()]))
+        );
+        assert_eq!(live_tool(checks[1].command.as_deref().unwrap()), None);
+        let cfg = json!({ "live": { "kinds": ["live"], "by": "dev/*" } });
+        let d = drafts(&cfg, "ENG-1", &checks);
+        assert_eq!(d[0]["body"]["obligation"]["kinds"][0], "live");
+        assert_eq!(d[1]["body"]["obligation"]["kinds"][0], "ci");
+        assert!(is_live(&d[0]) && !is_live(&d[1]));
+        assert!(parse("- **C1** x, run: `live: e2e`").is_err());
+        assert!(parse("- **C1** x, run: `live:a/b e2e`").is_err());
     }
 }
