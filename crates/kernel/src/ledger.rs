@@ -13,6 +13,7 @@ use crate::key::PublicKey;
 use crate::manifest::Manifest;
 use crate::rule::{Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
+use crate::verified::{Record as Kept, Secret, Verified};
 use crate::view::{Chain, Final, Kind, Mode, View};
 use crate::waiting::{
     Bounds, COPY_CHARGE, Drained, Entry, Offered as Offer, Pool, REFERENCE_CHARGE, Unkept, Waiting,
@@ -696,7 +697,13 @@ impl Ledger {
 
     /// Checks 1 to 6 of §3 (Trying bytes): the event and its references, once nothing held refuses it and
     /// every reference is held.
-    fn early(&self, wire: &[u8]) -> Result<(Event, BTreeSet<Digest>), Refused> {
+    /// A check given ([`Verified`]) stands in for checking the signature where it is of these bytes and the
+    /// grant's key; it changes no answer.
+    fn early(
+        &self,
+        wire: &[u8],
+        verified: Option<&Verified>,
+    ) -> Result<(Event, BTreeSet<Digest>), Refused> {
         let never = |why| Err(Refused::NotAnEvent(why));
         let Some((bytes, signature)) = Event::open(wire) else {
             return never(Why::Bytes);
@@ -732,7 +739,11 @@ impl Ledger {
         if event.prev.as_ref().is_some_and(known) && !self.follows(&event, prev) {
             return never(Why::Chain);
         }
-        if grant.is_some_and(|grant| !grant.key.verify(EVENT, &bytes, &signature)) {
+        let signed = |grant: &Grant| {
+            verified.is_some_and(|v| v.holds(&grant.key, &event.id, &signature))
+                || grant.key.verify(EVENT, &bytes, &signature)
+        };
+        if grant.is_some_and(|grant| !signed(grant)) {
             return never(Why::Signature);
         }
         let missing: Vec<Digest> = names.iter().filter(|id| !known(id)).copied().collect();
@@ -747,7 +758,7 @@ impl Ledger {
     /// not an event, or missing, as trying would answer. For a caller that
     /// wants to know whether bytes are worth keeping before it keeps them.
     pub fn precheck(&self, wire: &[u8]) -> Result<Digest, Refused> {
-        self.early(wire).map(|(event, _)| event.id)
+        self.early(wire, None).map(|(event, _)| event.id)
     }
 
     /// Admits an event from the wire. Admitting one twice changes nothing.
@@ -757,8 +768,35 @@ impl Ledger {
     /// and their `prev` show is said before anything is called missing, and the answer depends only on the
     /// bytes and which of their references are held. It keeps nothing that is missing: see [`Ledger::offer`].
     pub fn admit(&mut self, wire: &[u8]) -> Result<Digest, Refused> {
+        self.admit_with(wire, None)
+    }
+
+    /// Admits as [`Ledger::admit`] does, taking a check of the signature made apart, or a keyed record of
+    /// one, in place of checking it, where it is of these bytes and their grant's key; otherwise the signature
+    /// is checked (§3, Kept checks). Every answer is the one `admit` gives, and so is the ledger after it.
+    pub fn admit_verified(&mut self, wire: &[u8], verified: &Verified) -> Result<Digest, Refused> {
+        self.admit_with(wire, Some(verified))
+    }
+
+    /// A check of the signature of an event admitted: its grant's key signed it, so the kernel found when
+    /// it admitted it. A caller keeps it as a record ([`Verified::record`]) to admit the event again in
+    /// another run without checking the signature.
+    pub fn verified(&self, id: &Digest) -> Option<Verified> {
+        let record = self.record(self.position(id)?)?;
+        let key = self.grants.get(&record.event.under)?.key;
+        let (_, signature) = Event::open(&record.wire)?;
+        Some(Verified::checked(key, *id, signature))
+    }
+
+    /// A keyed record of the check of an event admitted, under a caller's secret: [`Ledger::verified`]'s,
+    /// recorded.
+    pub fn record_of(&self, id: &Digest, secret: &Secret) -> Option<Kept> {
+        self.verified(id)?.record(secret)
+    }
+
+    fn admit_with(&mut self, wire: &[u8], verified: Option<&Verified>) -> Result<Digest, Refused> {
         let never = |why| Err(Refused::NotAnEvent(why));
-        let (event, names) = self.early(wire)?;
+        let (event, names) = self.early(wire, verified)?;
         let prev = event.prev.and_then(|id| self.position(&id));
         // `under` is a reference, so it is held: a grant, by check 3.
         let Some(grant) = self.grants.get(&event.under) else {
@@ -918,13 +956,36 @@ impl Ledger {
     /// Offers bytes (§3, Waiting): tries them, and keeps a copy that is missing something, for an account
     /// the caller names and with a stamp the kernel never reads. It doesn't drain.
     pub fn offer(&mut self, wire: &[u8], account: &[u8], stamp: u64) -> Offer {
+        self.offer_with(wire, account, stamp, None)
+    }
+
+    /// Offers as [`Ledger::offer`] does, with a check of the signature as [`Ledger::admit_verified`] takes
+    /// one. A copy that waits keeps it, so the drain that tries it takes it too; the same bytes waiting
+    /// already take it if they have none. Every answer, and what waits, is what `offer` gives.
+    pub fn offer_verified(
+        &mut self,
+        wire: &[u8],
+        account: &[u8],
+        stamp: u64,
+        verified: &Verified,
+    ) -> Offer {
+        self.offer_with(wire, account, stamp, Some(verified))
+    }
+
+    fn offer_with(
+        &mut self,
+        wire: &[u8],
+        account: &[u8],
+        stamp: u64,
+        verified: Option<&Verified>,
+    ) -> Offer {
         let opened = Event::open(wire);
         let event = opened.as_ref().and_then(|(body, _)| Event::read(body));
         let same = match (&opened, &event) {
             (Some((_, signature)), Some(event)) => self.pool.same(&event.id, signature),
             _ => None,
         };
-        let answer = self.admit(wire);
+        let answer = self.admit_with(wire, verified);
         let (Err(Refused::Missing(list)), Some((_, signature)), Some(event)) =
             (&answer, opened, event)
         else {
@@ -938,7 +999,10 @@ impl Ledger {
         };
         let list = list.clone();
         let signed = self.grants.contains_key(&event.under);
-        if let Some(entry) = same.and_then(|a| self.pool.take(a)) {
+        if let Some(mut entry) = same.and_then(|a| self.pool.take(a)) {
+            if entry.verified.is_none() {
+                entry.verified = verified.cloned().map(Box::new);
+            }
             self.pool.again(entry, list.clone(), signed);
             return Offer::Waiting(list);
         }
@@ -973,6 +1037,7 @@ impl Ledger {
             copy,
             signature,
             triggers,
+            verified: verified.cloned().map(Box::new),
         });
         Offer::Waiting(list)
     }
@@ -996,7 +1061,7 @@ impl Ledger {
                 continue;
             };
             let was = self.index.contains_key(&entry.copy.id);
-            match self.admit(&entry.copy.wire) {
+            match self.admit_with(&entry.copy.wire, entry.verified.as_deref()) {
                 Ok(id) => {
                     if !was {
                         out.admitted.push(id);
