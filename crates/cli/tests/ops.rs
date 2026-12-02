@@ -229,6 +229,11 @@ fn a_line_is_taken_by_hand_skipped_review_only_and_rechecked() {
             "--blocking",
         ],
     );
+    // The round recorded, so the author's work isn't batched behind a review still due.
+    reviewer.ok(
+        b,
+        &["--push", "origin", "review", "done", &p, "--scope", "full"],
+    );
     t.dev_a.ok(a, &["sync"]);
     let next = t.dev_a.ok(a, &["work", "next", "--actions", "respond"]);
     assert!(next.contains("waits: review only"), "{next}");
