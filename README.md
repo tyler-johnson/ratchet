@@ -1,5 +1,7 @@
 # Ratchet
 
+[![CI](https://github.com/tyler-johnson/ratchet/actions/workflows/ci.yml/badge.svg)](https://github.com/tyler-johnson/ratchet/actions/workflows/ci.yml)
+
 Ratchet turns the rules agents usually just read into policy enforced by a small kernel, the same way every time, so
 no agent can skip or override it.
 
@@ -149,6 +151,7 @@ reaches a real service.
 cargo test --release                         # the whole workspace, the kernel against the models' answers included
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 python3 vectors/check.py                     # an independent reader of what the kernel writes
+python3 scripts/models.py                    # most models below on a few worlds, as CI runs them
 ```
 
 Each part of the specification also has an executable model that is attacked and broken rule by rule:
@@ -170,6 +173,11 @@ python3 research/strength/mutants.py 20      # and broken rule by rule
 cargo run --release -p sim --bin cost 20000  # the kernel's cost on a busy world, and a proof's
 scripts/equiv.sh <old-tree> <new-tree> 100 2000  # two kernels, compared on seeded worlds and every order
 ```
+
+## Contributing
+
+Issues and small fixes are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) says how, and what to discuss first.
+Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 
