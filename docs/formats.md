@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 16. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 17. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
@@ -20,6 +20,10 @@ read only on a ledger whose genesis lists version 3 or more, and a kernel reads 
 Draft 16 changes no bytes: it restates why a 4 reads where genesis lists any version of 3 or more, 3 itself or not,
 since the rationale draft 15 gave, agreement on every ledger that can't name 3, is false for a list such as
 `[1, 2, 4]` (section 4, P354).
+Draft 17 changes no bytes. It says what section 1 already implied: true and false are simple values, never integers, so
+a field this document calls an integer or a uint, as `apart` or a floor's view, doesn't read where they stand. The
+Python checker read them as 1 and 0, as Python's booleans are; it now refuses them where the kernel does, and
+`vectors/v3/events.json` holds two share bodies that write one, which aren't events (section 10).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -30,7 +34,8 @@ O2). It is inside every signature, so changing it would be a new format.
 whether they were signed. A decoder rejects anything that isn't the one valid encoding of its value:
 unsorted or repeated map keys, long integers, indefinite lengths, trailing bytes. Also rejected:
 floating point, tags, simple values other than true, false and null, integers outside signed 64 bits,
-nesting past 32, and unknown keys in a kind the kernel knows. Maps use small integer keys,
+nesting past 32, and unknown keys in a kind the kernel knows. True and false are never integers: where an integer or a
+uint is read, either one doesn't read. Maps use small integer keys,
 except where they map digests or names. A key is an integer, a byte string or text, and nothing else.
 Text is UTF-8 and compared as bytes, never normalized. Names and actions are byte strings.
 
@@ -540,6 +545,7 @@ and the rules, obligations, commons and manifest of the first charter. Reading c
 | Kernel against judging draft 19's and verdicts draft 24's models: their vectors, the worlds the model builds for the kernel's tests, and the larger sets of [judging](judging.md) §11 and [verdicts](verdicts.md) §12 regenerated with these models, 19,526 worlds, each query's view first asked every proposal at other heights | 0 differences, in 527,561 events, 410,964 judgments, 1,171,704 levels, 16,170 verdicts, 15,947 of them counted, and 241,233 acts; 58,970 bare values unknown. A first report naming another commons' proposal is judged nowhere (verdicts §6, P158), where the draft 23 kernel differed on 9 values of A314's worlds. Against judging draft 18's and verdicts draft 23's models, 19,497 worlds, the draft 23 kernel gave 0 differences in 527,174 events, 410,724 judgments and 240,770 acts, and the same on round 13's nesting worlds, the attacker's 3,768 and draft 23's 600 |
 | Kernel version 2 (rules carried forward, P250 to P279) against judging draft 24's, verdicts draft 29's and proofs draft 20's models: `vectors/v2`, 446, 1,011 and 175 worlds, the last with 12,158 proofs; larger sets, judging `dump.py 1000 2` (2,226 worlds), verdicts `dump.py 300` with seeds 2 and 3 (4,530 worlds) and proofs `dump.py 30 7` (174 worlds, 11,923 proofs); the stale family, 250 worlds; and round 4's generator of worlds where the judgment with the blocks below as final closes, 400 worlds, 395 such judgments at pins, 145 of them closed. Version 1's vectors under version 1, as before | 0 differences, certificates included: a status answer's judgments at the pin each carry theirs, the report's maker apart, as proofs §3 says, once the proofs model gave them one (P280) |
 | Kernel version 3 (a share's obligations, P281 to P289 and P323) against judging draft 25's, verdicts draft 30's and proofs draft 20's models: `vectors/v3`, 455, 1,029 and 175 worlds (106, 71 and 8 with a share listing obligations), the last with 12,036 proofs; fresh sets, judging `dump.py 300 2` (835 worlds, 271 with such a share), verdicts `dump.py 150 3` (1,498, 147) and proofs `dump.py 20 7` (144 worlds, 8,037 proofs); `vectors/v3/events.json`, real share bytes listing obligations and three share bodies that aren't one; the case tests of A753, A750, A751, A756, A757 and A769; and the kernel's own world generator, which now lists 4, a version it holds. Versions 1's and 2's vectors under their versions, as before | 0 differences, and `vectors/check.py` reads the new bytes from this text alone |
+| Kernel version 3 after round 2 (P363): `vectors/v3` with verdicts regenerated by verdicts draft 32's model (1,035 worlds, 86 lacking a version), judging and proofs unchanged; fresh dumps of seed 517, 836, 1,509 and 147 worlds, the last with 8,589 cases; `vectors/v3/events.json` with six share bodies that aren't one, two of them writing an integer as CBOR true or false | 0 differences; `vectors/check.py` refuses true and false wherever it reads an integer, as the kernel does |
 | What the judging model can't express: regional `rule/waive` and the two who may waive each charter obligation, regional capabilities in citing, slices on real tries in both views and over prefixes, lowest id as bytes, and the bytes and refusals of every new kind | Each a case in `judging_cases.rs` |
 | What the verdicts model can't express: the bytes of a verdict, the `certified` term, the `kernel` entry and genesis's list of versions, `verdict` on each changed name, a charter `at` as a reference, rule digests of real content, and a kernel that holds what it can't judge | Each a case in `verdicts_cases.rs` |
 | Mutated kernel: `judge.rs`, `adopt.rs`, `flow.rs` and `rule.rs`, 389 mutants (`cargo mutants`) | 4 survive, each changing nothing we could find: an exclusive bound made inclusive where the loop then stops the same, a pre-filter whose test is made again, two bits that never overlap, and a flow mutant that agrees with the fewest cutting voices on 400 random graphs. Eight others survived the first run and now have cases |

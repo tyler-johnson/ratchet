@@ -1,6 +1,6 @@
 # Verdicts
 
-Status: draft 31. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
+Status: draft 32. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
 which judging §4 reads below every bare result; the bare charter line: the version, the rule, the block judged and the
 re-judgment at a pin, bare (sections 2, 4 and 6); an act's bare answer (section 6); a verdict judged by what a charter
 ruling changed is unknown bare, and so is what rests on it (section 4, judging §4), exactly: a verdict onto a block the
@@ -48,6 +48,11 @@ a kernel lacks re-judges what it can, as before, and finds the block unmatched w
 but held, never matched, where they would match it, since no text says what that version's pins judge (section 2, P350); and a
 version in force with rulings that a kernel lacks, beside one in force bare that it implements, leaves the bare side
 judged and none with rulings (section 2, P355).
+Draft 32 is draft 31 after a second round: a proposal carried out there with rulings, which such a kernel holds, keeps
+the bare states its bare landing was made with, as one not yet carried out has each bare state, since a side held for a
+version a kernel lacks judges nothing and leaves the other side as it is (section 2, P363); and the judgments a first pin
+under a version a kernel lacks makes are named: version 2's, the synced judgment of each first report and the judgment
+with the blocks below as final, each under its own set's version (section 2, P370).
 Verdicts, certificates, the `certified` term, acts and `uncertified`: how several judges stand between an orderer and a
 landing. It answers [blocks](blocks.md) §8, "what a charter block reaches is its maker's choice", and settles the first
 item of [judging](judging.md) §8. The model is `research/verdicts/model.py`, on top of the judging model, which it
@@ -168,7 +173,10 @@ commons, which no verdict binds (section 10).
   line is unknown (judging §4), so is the version in force bare, and no bare judgment is made there. Where the version
   in force with rulings is one a kernel lacks and the one in force bare isn't, as when a waiver puts a version it lacks
   in force, it judges the bare side under the version in force bare and makes no judgment with rulings: a decision
-  there is not open, has no state with rulings, and has each bare state (P355, A779).
+  there is not open, has no state with rulings, and has each bare state (P355, A779). So too where it was carried out:
+  a side whose landing is held for a version a kernel lacks judges nothing, and the other side is kept, so a proposal
+  carried out with rulings past a block held there, and bare by one it can judge, has its bare landing's states, and
+  where it stands is closed with them (P363, A800). Only where both sides are held does it judge none.
 - **A kernel that lacks the version in force holds,** as for an event with a missing reference, and brands nobody:
 
 | Under a version it lacks | It |
@@ -178,7 +186,7 @@ commons, which no verdict binds (section 10).
 | A report on another commons | Admits it, since validity needs no judgment, and gives the block the status **held** until it can judge. A held block carries nothing out |
 | A verdict | Admits it, with its truth unknown. It counts for nothing there, and is never shown false |
 | Any decision | Judges none |
-| A block's first pin, made under it (the version in force before the pin) | Makes each judgment of the block's first reports it can, each under the version of its own set as section 6 says, so the block is unmatched or unknown as they and its reports make it, a pin only closing. Where they would make it matched, it is **held** instead: no text says what that version's pins judge, and they may judge more (P350, A777) |
+| A block's first pin, made under it (the version in force before the pin) | Makes the judgments version 2's pin makes (section 6) that it can: of each first report, the synced judgment and the judgment with the blocks below as final, each under the version of its own set, so the block is unmatched or unknown as they and its reports make it, a pin only closing. Where they would make it matched, it is **held** instead: no text says what that version's pins judge, and they may judge more (P350, P370, A777). Each side reads its own version before the pin: bare, the version in force bare there, so a pin held with rulings can match bare (A777) |
 | A proposal landed by a block naming it | Gives it the judgment its landing was made with, in the landing's own reach and under the version in force there, since nothing is judged where it stands; unless the walk to the landing meets a held block whose first reports name the proposal, which may be where it landed: then it judges none (A240, P118) |
 
 ## 3. The cut rule

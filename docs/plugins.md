@@ -113,25 +113,31 @@ a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events
 `obligation`, a `name` and an `about`, which every proposal made under the share carries from admission, kernel
 version 3, each defined on the one commons the share's `caps` name, P356) and `obligation` (`proposal`, `name`, `about`, and `obligation`: `names`, `kinds`, `by`, `apart`,
 `at_least`, `question`, `keep_question`, as an `[obligation.*]` table has them). An `obligation` draft needs `oblige`
-over its whole region; the core skips one whose definition the proposal already has, and signs a `ratchet.name` event
-beside it so `status` and `evidence --obligation <name>` can call it by its name, as it does beside a share for each
-obligation it names. A name counts only from a grant that wrote that definition into what binds the proposal: the
-maker of a share on its grant's path whose list holds it, where that list binds (under version 3, touching the
-proposal's change), the one nearest the seat first, then the signer of an `obligation` event that added it (P359). A
+over its whole region; the core skips one whose definition an `obligation` event still binding the proposal already
+added (closing or full, as the kernel reads it: one a revocation dropped binds nothing, so a new one signs, P366), and
+signs a `ratchet.name` event beside it so `status` and `evidence --obligation <name>` can call it by its name, as it
+does beside a share for each obligation it names. A `ratchet.name` body is `obligation`, `name`, `about` and `for`, the
+share or `obligation` event it names the definition for. A name counts only for that event, from its signer, and of
+one event's names the first (P364). The events, in order: each share on the proposal's grant path whose list holds
+the definition, nearest the seat first, where that list binds (under version 3 or later where the states shown were
+made, at its landing for one carried out, else at the head, and touching the proposal's change: P359, P365); then
+every `obligation` event that added it and still binds, in admission order (P366). The first with a name gives it. A
 fourth, `ruling` (`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares
 `ruling/approve` or `ruling/veto` in `emits`, never with a source's key, and only where the signer holds
 `rule/<action>`: `ratchet-github` mirrors a member's own GitHub approval with it, and a signer that confirms rulings
 asks the person first.
 
-Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call:
+Before it signs, the core checks, in order, and refuses at the first that fails, signing nothing of the call. It
+checks a share at plan time and again at signing, in the same order (P368):
 
 1. The plugin declares that it emits the kind, and some installed plugin defines it.
 2. The body meets the kind's schema, opt-in fields included (section 10).
 3. The signer holds the capability action the kind `requires`, as `refine` for an intent.
 4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
-5. For a share, the signer's seat may share, and a share listing obligations is signed only where kernel version 3 or
-   more is in force, under which they bind, and that version is one this build implements (P360); none may be
-   standing, and its `caps` name one commons, on which its obligations are defined, never several or every one (P356).
+5. For a share, the signer's seat may share; then, for one listing obligations, kernel version 3 or more is in force,
+   under which they bind, that version is one this build implements (P360), and its `caps` name one commons, on which
+   its obligations are defined, never several or every one (P356): a capability with no commons names every one,
+   beside others too (formats §4, P368), and none may be standing; then it names some capability.
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
@@ -145,8 +151,8 @@ it is no sandbox. Install plugins you would run yourself.
 
 | Ask | Answers |
 | --- | --- |
-| `ledger` | The ledger's id, commons and their settings, seats, sources, obligations and their commands, the remote |
-| `status` | A proposal's summary, by `proposal` (id) or `revision` (the domain finds it): the kernel's decision, obligations, rulings, the share it works under, what is missing |
+| `ledger` | The ledger's id, commons and their settings, seats, sources, obligations and their commands, the remote, `kernel`, the version in force at the head, and `shares_bind`, whether a share's list binds there (P367) |
+| `status` | A proposal's summary, by `proposal` (id) or `revision` (the domain finds it): the kernel's decision, obligations, rulings, the share it works under and `shares_bind`, whether that share's list binds it where its states were made (P365, P367), what is missing |
 | `proposals` | Every proposal's summary on a commons; `all` includes landed ones |
 | `events` | Events of a `kind`, with bodies as JSON, each marked `trusted` (section 9); `trusted: true` returns only those |
 | `domain` | A method of the commons' domain plugin, forwarded |
@@ -387,7 +393,10 @@ landing. Each step names who signs.
    (kernel version 3), so the proposal, and every revision the agent proposes, carries them from admission, with
    nobody signing anything after it exists. An intent made ready before checks went into shares has a share listing
    none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says when an
-   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357). By
+   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357). CI
+   and `intent check` run only the checks among the proposal's judged obligations, those that bind it: a listed check
+   binds nothing where the version isn't 3 or later where it was judged (as after a charter block moved it down), or
+   where the change touches none of its names, and `intent show` and a member's sync say which and why (P367). By
    default a test is CI's `ci` evidence and an inspection a member's
    `inspection` evidence apart from the author: `ratchet intent check` (CI) runs each check that names its command in
    a checkout and signs the result (on GitHub, each is a job of the unprivileged workflow, and the guarded one signs
