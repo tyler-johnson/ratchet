@@ -16,5 +16,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
 
+# Only its constants, which differ by system: `O_NOFOLLOW`, `O_NONBLOCK` and `O_DIRECTORY` for the cache's files.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

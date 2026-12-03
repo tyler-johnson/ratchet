@@ -15,14 +15,18 @@
 
 mod common;
 
+use client::cache::{Cached, Checks};
 use client::state::State;
-use client::store::GitRefs;
+use client::store::{GitRefs, Listing, Pushed, Store, Update};
 use common::ledger::grow;
 use common::{Team, Who, binary};
 use kernel::Digest;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// A run of the binary: whether it exited well, and its output and errors, or none if it ran past `limit`
@@ -116,7 +120,7 @@ fn a_link_for_the_records_file_writes_nothing_outside_the_cache() {
         meta.file_type().is_file(),
         "the records file is the cache's own again"
     );
-    assert!(meta.len() > 32, "and holds the records");
+    assert!(meta.len() > HEAD as u64, "and holds the records");
 }
 
 /// A1: the checks directory replaced by a link to another directory (a junction on Windows, which needs no
@@ -196,7 +200,7 @@ fn a_long_records_file_is_read_no_further_and_written_anew() {
         .write(true)
         .open(&file)
         .unwrap()
-        .set_len(32 + 65 * 1_600_000)
+        .set_len(HEAD as u64 + 65 * 1_600_000)
         .unwrap();
     let (out, err) = status(&t.dev_a, a);
     assert!(err.contains("hold more than"), "{err}");
@@ -236,11 +240,14 @@ fn a_secret_that_doesnt_read_is_made_anew() {
     }
 }
 
-/// Every record of a records file, the later of two of one id standing, as a load reads them.
+/// Every record of a records file, the later of two of one id standing, and an entry cut short passed over,
+/// as a load reads them.
 fn records(file: &Path) -> BTreeMap<Vec<u8>, Vec<u8>> {
     let bytes = std::fs::read(file).unwrap();
-    bytes[32..]
-        .chunks(65)
+    bytes[HEAD..]
+        .as_chunks::<65>()
+        .0
+        .iter()
         .map(|e| (e[..33].to_vec(), e[33..].to_vec()))
         .collect()
 }
@@ -259,8 +266,8 @@ fn a_record_that_doesnt_stand_is_replaced() {
     let file = dir.join("checks");
     let secret = [8u8; 32];
     let load = || {
-        let checks = client::cache::Checks::at(&secret, file.clone());
-        let cached = client::cache::Cached::with_checks(&store, Some(&checks));
+        let checks = Checks::at(&secret, file.clone());
+        let cached = Cached::with_checks(&store, Some(&checks));
         State::load(&cached, None).unwrap()
     };
     let first = load();
@@ -268,7 +275,7 @@ fn a_record_that_doesnt_stand_is_replaced() {
     assert_eq!(good.len(), first.ledger.len());
     // Every record changed.
     let mut junk = std::fs::read(&file).unwrap();
-    for at in (32..junk.len()).step_by(65) {
+    for at in (HEAD..junk.len()).step_by(65) {
         junk[at + 40] ^= 0xff;
     }
     std::fs::write(&file, &junk).unwrap();
@@ -318,4 +325,388 @@ fn a_link_for_the_content_cache_writes_nothing_outside_it() {
             .file_type()
             .is_file()
     );
+}
+
+// ---- Round 2 of kept checks: what a directory swapped meanwhile, a hard link, a rename refused, locks on both
+// files and a small load could cost (decisions P340 to P344).
+
+/// A records file's header: the MAC of its bound under the secret, then the bound.
+const HEAD: usize = 40;
+
+/// A directory link: a junction on Windows (no privilege needed), a symbolic link on Unix.
+fn dir_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The git store, but whose first read moves the content cache's directory away and puts a link to another
+/// directory in its place: whoever writes `.git/ratchet/` doing so while a load reads objects from git,
+/// after the cache looked at its directory. Where the move is refused, as on Windows while a load holds the
+/// directory open, nothing is put there.
+struct Swapping<'a> {
+    inner: &'a GitRefs,
+    cache: PathBuf,
+    elsewhere: PathBuf,
+    armed: Cell<bool>,
+    swapped: Cell<bool>,
+}
+
+impl Store for Swapping<'_> {
+    fn local(&self) -> client::Result<Option<String>> {
+        self.inner.local()
+    }
+    fn listing(&self, version: &str) -> client::Result<Listing> {
+        self.inner.listing(version)
+    }
+    fn read(&self, ids: &[String]) -> client::Result<Vec<Vec<u8>>> {
+        if self.armed.replace(false)
+            && std::fs::rename(&self.cache, self.cache.with_extension("real")).is_ok()
+        {
+            dir_link(&self.cache, &self.elsewhere);
+            self.swapped.set(true);
+        }
+        self.inner.read(ids)
+    }
+    fn put(&self, bytes: &[u8]) -> client::Result<String> {
+        self.inner.put(bytes)
+    }
+    fn commit(&self, l: &Listing, p: &[String], m: &str) -> client::Result<String> {
+        self.inner.commit(l, p, m)
+    }
+    fn advance(&self, new: &str, old: Option<&str>) -> client::Result<()> {
+        self.inner.advance(new, old)
+    }
+    fn fetch(&self, remote: &str) -> client::Result<Option<String>> {
+        self.inner.fetch(remote)
+    }
+    fn join(&self, a: Option<&str>, b: Option<&str>) -> client::Result<Option<String>> {
+        self.inner.join(a, b)
+    }
+    fn push(&self, r: &str, v: &str, also: &[Update]) -> client::Result<Pushed> {
+        self.inner.push(r, v, also)
+    }
+    fn has_remote(&self, remote: &str) -> client::Result<bool> {
+        self.inner.has_remote(remote)
+    }
+    fn local_dir(&self) -> client::Result<PathBuf> {
+        self.inner.local_dir()
+    }
+}
+
+/// Round 2's A1: the content cache's directory swapped for a link to a directory of the user's while the load
+/// reads git, after the cache looked at it. Draft 16 wrote the cache anew by path, through the link, replacing
+/// the user's own file named `blobs`. Now the directory is opened again for the write: on Windows the move is
+/// refused while the load holds it; elsewhere the link is refused. Deterministic: the swap is made in the
+/// store's read, between the look and the write.
+#[test]
+fn a_content_cache_directory_swapped_during_the_git_read_writes_nothing_outside_it() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 300);
+    let store = GitRefs::open(a);
+    let cache = store.local_dir().unwrap().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let _ = std::fs::remove_file(cache.join("blobs"));
+    let elsewhere = t.root.path().join("users-own-dir");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let precious = "the user's own file called blobs, nothing to do with ratchet\n";
+    std::fs::write(elsewhere.join("blobs"), precious).unwrap();
+    let swapping = Swapping {
+        inner: &store,
+        cache: cache.clone(),
+        elsewhere: elsewhere.clone(),
+        armed: Cell::new(true),
+        swapped: Cell::new(false),
+    };
+    let state = State::load(&Cached::new(&swapping), None).unwrap();
+    assert!(state.events.len() >= 300);
+    assert!(
+        swapping.swapped.get(),
+        "the directory was swapped during the read"
+    );
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("blobs")).unwrap(),
+        precious,
+        "a file outside the cache was replaced through a link (swapped: {})",
+        swapping.swapped.get()
+    );
+    assert_eq!(files_in(&elsewhere), vec!["blobs".to_string()]);
+}
+
+/// Round 2's A2: the same race for the records, between `keep`'s look at the three directories and its write.
+/// A thread swaps `cache/checks` for a junction and back, as whoever writes the cache can, while loads keep
+/// records. Probabilistic: the race is run for 200 loads or 90 s; draft 16 landed records in the junction's
+/// directory within 1 to 32 loads in every run. Now the directory is held (Windows) or reached through its
+/// handle (Linux) for the write, so no run can land one.
+#[test]
+fn a_records_directory_swapped_between_the_look_and_the_write_writes_nothing_outside_it() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 12);
+    let store = GitRefs::open(a);
+    let local = store.local_dir().unwrap();
+    let checks = local.join("cache").join("checks");
+    let config = t.root.path().join("race-config");
+    std::fs::create_dir_all(&config).unwrap();
+    {
+        let c = Checks::open(&config, &store).unwrap();
+        State::load(&Cached::with_checks(&store, Some(&c)), None).unwrap();
+    }
+    let elsewhere = t.root.path().join("attackers-pick");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let real = local.join("cache").join("checks.real");
+    let jn = local.join("cache").join("checks.jn");
+    dir_link(&jn, &elsewhere);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flips = Arc::new(AtomicUsize::new(0));
+    let flipper = {
+        let (stop, flips) = (stop.clone(), flips.clone());
+        let (checks, real, jn) = (checks.clone(), real.clone(), jn.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if std::fs::rename(&checks, &real).is_err() {
+                    continue;
+                }
+                if std::fs::rename(&jn, &checks).is_ok() {
+                    flips.fetch_add(1, Ordering::Relaxed);
+                    std::thread::yield_now();
+                    while std::fs::rename(&checks, &jn).is_err() {
+                        std::thread::yield_now();
+                    }
+                }
+                // A load that found no `checks` while it was away made one, in the cache: it goes, so the
+                // real one can come back.
+                while std::fs::rename(&real, &checks).is_err() {
+                    if std::fs::symlink_metadata(&checks)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                    {
+                        let _ = std::fs::remove_dir_all(&checks);
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        })
+    };
+    let (mut loads, mut hits) = (0, 0);
+    let start = Instant::now();
+    while loads < 200 && start.elapsed() < Duration::from_secs(90) {
+        for f in files_in(&checks) {
+            let _ = std::fs::remove_file(checks.join(f));
+        }
+        let c = Checks::open(&config, &store).unwrap();
+        let _ = State::load(&Cached::with_checks(&store, Some(&c)), None);
+        loads += 1;
+        if !files_in(&elsewhere).is_empty() {
+            hits += 1;
+            break;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    flipper.join().unwrap();
+    eprintln!(
+        "{loads} loads, {} flips, written in the attacker's directory: {:?}",
+        flips.load(Ordering::Relaxed),
+        files_in(&elsewhere)
+    );
+    assert_eq!(hits, 0, "records written outside the cache through a link");
+}
+
+/// Round 2's A3: the store's local directory, `.git/ratchet`, a link. The records refuse it and say so, and
+/// the content cache, which draft 16 read and wrote through it, refuses it too.
+#[test]
+fn a_link_for_the_local_directory_is_refused_by_the_content_cache_too() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 300);
+    let local = a.join(".git").join("ratchet");
+    if local.exists() {
+        std::fs::remove_dir_all(&local).unwrap();
+    }
+    let elsewhere = t.root.path().join("users-own-dir");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    dir_link(&local, &elsewhere);
+    let (out, err) = status(&t.dev_a, a);
+    assert!(err.contains("is a link"), "the records refuse it: {err}");
+    assert_eq!(out, plainly(&t.dev_a, a));
+    assert!(
+        files_in(&elsewhere).is_empty(),
+        "written through a link at the local directory: {:?}",
+        files_in(&elsewhere.join("cache"))
+    );
+}
+
+/// Round 2's A4: whoever can open both cache files holds a lock on each. Draft 16 waited a second for each
+/// lock, three in a load (the records' read, the content cache's read and its append). Every lock a load
+/// waits for now shares one second.
+#[test]
+fn locks_held_on_both_cache_files_stall_a_load_a_second_in_all() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 300);
+    status(&t.dev_a, a);
+    let start = Instant::now();
+    status(&t.dev_a, a);
+    let plain = start.elapsed();
+    let cache = a.join(".git").join("ratchet").join("cache");
+    let hb = std::fs::OpenOptions::new()
+        .read(true)
+        .open(cache.join("blobs"))
+        .unwrap();
+    hb.lock().unwrap();
+    let hr = std::fs::OpenOptions::new()
+        .read(true)
+        .open(records_file(a))
+        .unwrap();
+    hr.lock().unwrap();
+    // A blob the cache lacks, so the load appends.
+    grow(a, &[&t.dev_a, &t.dev_b], 2);
+    let start = Instant::now();
+    let (out, err) = status(&t.dev_a, a);
+    let held = start.elapsed();
+    drop((hb, hr));
+    eprintln!("plain {plain:?}, held {held:?}; stderr: {err}");
+    assert!(err.contains("held by another process"), "{err}");
+    assert_eq!(out, plainly(&t.dev_a, a));
+    assert!(
+        held < plain + Duration::from_millis(1_500),
+        "a load waited {:?} more than a plain one, on locks held",
+        held.saturating_sub(plain)
+    );
+}
+
+/// Round 2's A6: with two clones used by one user (one secret, so one file name and one header), clone a's
+/// records file hard-linked to clone b's. Draft 16 appended a's records to b's file through the link; the
+/// records are now only ever written anew, by a file renamed into place, so b's is as it was.
+#[cfg(windows)]
+#[test]
+fn a_hard_link_for_the_records_file_is_not_written_through() {
+    let t = Team::new(|s| s);
+    let (a, b) = (&t.a, &t.b);
+    grow(a, &[&t.dev_a, &t.dev_b], 6);
+    status(&t.dev_a, a);
+    status(&t.dev_a, b);
+    let name = records_file(a).file_name().unwrap().to_owned();
+    let theirs = checks_dir(b).join(&name);
+    assert!(theirs.is_file());
+    let before = std::fs::read(&theirs).unwrap();
+    std::fs::remove_file(checks_dir(a).join(&name)).unwrap();
+    std::fs::hard_link(&theirs, checks_dir(a).join(&name)).unwrap();
+    grow(a, &[&t.dev_a, &t.dev_b], 4);
+    let (out, _) = status(&t.dev_a, a);
+    assert_eq!(out, plainly(&t.dev_a, a));
+    assert_eq!(
+        std::fs::read(&theirs).unwrap(),
+        before,
+        "a's load wrote into clone b's file through a hard link"
+    );
+    assert!(records(&checks_dir(a).join(&name)).len() > records(&theirs).len());
+}
+
+/// Round 2's A7: whoever can open the records file holds it open without sharing delete, after cutting its
+/// last entry short. Draft 16's rename then failed without a word, and left its new file beside the records.
+/// Now the load says so, and removes the new file.
+#[cfg(windows)]
+#[test]
+fn a_rename_refused_is_said_and_leaves_nothing_beside_the_records() {
+    use std::io::Write as _;
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 6);
+    status(&t.dev_a, a);
+    let file = records_file(a);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    // FILE_SHARE_READ | FILE_SHARE_WRITE: no FILE_SHARE_DELETE, so the file can't be renamed over.
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&file)
+        .unwrap();
+    grow(a, &[&t.dev_a, &t.dev_b], 4);
+    let (out, err) = status(&t.dev_a, a);
+    let left = files_in(&checks_dir(a));
+    drop(holder);
+    assert!(err.contains("can't be replaced"), "{err}");
+    assert_eq!(out, plainly(&t.dev_a, a));
+    assert_eq!(
+        left.len(),
+        1,
+        "a new file left beside the records: {left:?}"
+    );
+    // Once let go, the next load keeps the records.
+    let before = records(&file).len();
+    let (_, quiet) = status(&t.dev_a, a);
+    assert!(!quiet.contains("records"), "{quiet}");
+    assert!(records(&file).len() > before);
+}
+
+/// Round 2's A8: draft 16's bound counted the events of the version loaded, so a first load of a small version
+/// (`snapshot_at`, the daemon's `state_at(Some(h))`) passed over and dropped a large ledger's records, and the
+/// next load of the head checked every signature again. A file now carries the bound it was written with,
+/// under the secret, and a load reads up to it. Here a first load as of a ledger of 30,000 events writes the
+/// file, and 70,000 records in the file's own format stand in for that ledger's.
+#[test]
+fn a_small_load_keeps_a_large_ledgers_records() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 10);
+    let store = GitRefs::open(a);
+    let dir = t.root.path().join("records");
+    let file = dir.join("checks");
+    let secret = [8u8; 32];
+    {
+        let checks = Checks::at(&secret, file.clone());
+        checks.load(30_000);
+        State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
+    }
+    let mut bytes = std::fs::read(&file).unwrap();
+    let own = (bytes.len() - HEAD) / 65;
+    for k in 0u32..70_000 {
+        let mut id = [0u8; 33];
+        id[0] = 0x12;
+        id[1..5].copy_from_slice(&k.to_be_bytes());
+        bytes.extend_from_slice(&id);
+        bytes.extend_from_slice(&[0x5a; 32]);
+    }
+    std::fs::write(&file, &bytes).unwrap();
+    for _ in 0..2 {
+        let checks = Checks::at(&secret, file.clone());
+        let state = State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
+        let notes = checks.notes();
+        assert!(notes.is_empty(), "{notes:?}");
+        let ids: Vec<Digest> = state.events.iter().map(|l| l.id).collect();
+        assert!(
+            ids.iter().all(|id| state.ledger.verified(id).is_none()),
+            "every record stood"
+        );
+    }
+    let left = (std::fs::read(&file).unwrap().len() - HEAD) / 65;
+    assert_eq!(left, own + 70_000, "a load of {own} events dropped records");
 }
