@@ -498,7 +498,7 @@ def scenarios(M=Model):
         return b.status(j1),k.status(Rk,'main',k.valid[idx[j1]][0],k.line(Rk))
     ok('Q36 unmatched before held, where a report a kernel can judge is unmatched',order(False)==('unmatched','unmatched') and order(True)==('unmatched','unmatched'))
     # A777: a block matched in its reports, first pinned after a charter block that reached them and set a version a
-    # kernel lacks, is held there by that kernel, which can't know what the version's pins judge; a full one, matched (P331)
+    # kernel lacks, is held there by that kernel, which can't know what the version's pins judge; a full one, matched (P350)
     def lacking_pin():
         log=[]
         class Rec6(M):

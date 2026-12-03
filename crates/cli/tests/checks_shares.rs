@@ -1,7 +1,7 @@
 //! Frozen checks and the share they go into, at the edges round 1's attack found: a share made for a
-//! commons other than the command's default carries its checks on that commons (P337); an intent made
+//! commons other than the command's default carries its checks on that commons (P356); an intent made
 //! ready before checks went into shares says so, and the checks an `obligation` event bound earlier are
-//! still run (P338); and a share listing checks is refused under a version this build lacks (P341).
+//! still run (P357); and a share listing checks is refused under a version this build lacks (P360).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -50,7 +50,7 @@ fn agent_proposes(t: &Team, args: &[&str]) -> String {
 }
 
 /// A1 of K1's first round: `intent ready --commons web` freezes the checks into a share for `web`, so
-/// they're defined on `web` and bind the agent's proposals there, never on the default commons (P337).
+/// they're defined on `web` and bind the agent's proposals there, never on the default commons (P356).
 #[test]
 fn checks_frozen_for_another_commons_bind_its_proposals() {
     let t =
@@ -111,7 +111,7 @@ fn checks_frozen_for_another_commons_bind_its_proposals() {
 }
 
 /// A share listing checks whose capabilities span two commons is refused before anything is signed:
-/// which commons each check binds would be a guess (P337).
+/// which commons each check binds would be a guess (P356).
 #[test]
 fn a_share_listing_checks_over_two_commons_is_refused() {
     let t = Team::new(with_flow);
@@ -132,7 +132,7 @@ fn a_share_listing_checks_over_two_commons_is_refused() {
             })]),
         )
         .unwrap_err();
-    assert!(err.contains("one commons") && err.contains("P337"), "{err}");
+    assert!(err.contains("one commons") && err.contains("P356"), "{err}");
     assert!(!err.contains("signing share"), "nothing signed: {err}");
 }
 
@@ -245,7 +245,7 @@ fn old() -> Box<InProcess> {
 
 /// A2 of K1's first round: an intent made ready before checks went into shares. `intent show` lists its
 /// checks and says why they aren't on the share; a member's sync says aloud that the agent's proposal is
-/// bound to none of them; and once an `obligation` event binds them, CI's `intent check` runs them (P338).
+/// bound to none of them; and once an `obligation` event binds them, CI's `intent check` runs them (P357).
 #[test]
 fn an_old_intents_checks_are_shown_said_and_run_where_bound() {
     let t = Team::new(|s| with_flow(s).replace("[ledger]\n", "[ledger]\nkernel = [1]\n"));
@@ -296,7 +296,7 @@ fn an_old_intents_checks_are_shown_said_and_run_where_bound() {
 }
 
 /// A7 of K1's first round: under a version this build lacks, every judgment is held, so `intent ready`
-/// doesn't freeze checks it can't say bind: it refuses before signing, and says to update (P341).
+/// doesn't freeze checks it can't say bind: it refuses before signing, and says to update (P360).
 #[test]
 fn checks_arent_frozen_under_a_version_this_build_lacks() {
     let t = Team::new(|s| with_flow(s).replace("[ledger]\n", "[ledger]\nkernel = [4]\n"));
@@ -323,7 +323,7 @@ fn checks_arent_frozen_under_a_version_this_build_lacks() {
         ],
     );
     assert!(
-        err.contains("kernel version 4") && err.contains("P341"),
+        err.contains("kernel version 4") && err.contains("P360"),
         "{err}"
     );
     assert!(!err.contains("signing share"), "{err}");

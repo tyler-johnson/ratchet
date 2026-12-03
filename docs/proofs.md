@@ -60,7 +60,7 @@ its own made again at the pin with the blocks below as final, and every judgment
 closes (sections 3, 4 and 7, A670). Draft 20 follows blocks draft 10, judging draft 24 and verdicts draft 29 (P270,
 P271): no rule changes; section 4 names a first report of a block below added after a landing among the ways a
 provisional status changes, and A740 proves such a landing unmatched from its pin. Draft 21 follows judging draft 26
-and verdicts draft 31 (P331): a status that isn't unmatched or uncertified also needs the version in force before the
+and verdicts draft 31 (P350): a status that isn't unmatched or uncertified also needs the version in force before the
 block's first pin, since under a version a checker lacks that pin holds a block it would otherwise match (section 6).
 Section 14 lists what broke, and section 15 what the model checked.
 
@@ -357,7 +357,7 @@ rule in force at the report or at any block it left out", the gate P250 removed)
     each re-judgment at the pin, each judgment both halves, with rulings and bare; and bare, those of the bare line's
     first reports and re-judgments; and, where the status isn't `unmatched` or `uncertified`, the version in force
     before the block's first pin, since under one a checker lacks the pin holds a block that would be matched (verdicts
-    §2, P331);
+    §2, P350);
   - a decision needs, each way, the status of each block on that way's chain, from the first up to the one that carried
     it out that way, whose first reports name the proposal, then each side's landing's version, or where it stands the
     version in force, both halves;

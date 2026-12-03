@@ -261,7 +261,7 @@ impl Summary {
         let differs = judgment.as_ref().is_some_and(|j| j.differs());
         let mut obligations = Vec::new();
         let evidence = state.evidence_on(id);
-        // The path's list and the names, once: a summary costs about them, never their product (P339).
+        // The path's list and the names, once: a summary costs about them, never their product (P358).
         let names = state.names_on(id);
         let on = state.obligations_on(id);
         if let Some(j) = &judgment {

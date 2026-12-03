@@ -20,7 +20,7 @@ Roles: `process`. Not normative.
 | `intent ready <ISSUE> --agent <key> [--names P] [--events N] [--notes T] [--checks FILE]` | Signs a share for the agent's key with `propose` only on the names, ending after N events and listing each check's obligation (kernel version 3 in force), a criterion per check in the file, and the intent naming them |
 | `intent show <ISSUE>` | Its intents, who refined them, and their checks |
 | `intent check [<proposal>]` | Runs each check that names a command in a checkout of the proposal, and signs the result toward it |
-| Hook `status-changed` | Binds a new proposal of an adopted line to its checks, when the signer may; an agent's proposal carries its share's, and one under an intent made ready before checks went into shares, bound to none of them, is said aloud (decisions P338) |
+| Hook `status-changed` | Binds a new proposal of an adopted line to its checks, when the signer may; an agent's proposal carries its share's, and one under an intent made ready before checks went into shares, bound to none of them, is said aloud (decisions P357) |
 | Query `checks` | For `{ proposal }`: the checks of its intent that name a command, live ones aside, each with its id, its obligation's id and the command; what `intent check` runs, and `ratchet-github` runs a job for each |
 | Query `criteria` | For `{ proposal }`: every check of its intent, with its method, obligation id and kinds, its command, and for a live one its tool and the command after it; what `ratchet live` reads |
 | Hook `after-land` | Asks the source of each signal linked to the landed proposal, or to its intent's issue, to report it addressed |

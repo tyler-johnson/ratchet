@@ -1921,7 +1921,7 @@ fn this_kernel_holds_under_a_version_past_3() {
 /// set 4 and reached its report. The pin is made under 4, which this kernel lacks: it makes the judgments
 /// it can, each under its own set's version, and they all open, so the block is held at that pin, not
 /// matched as version 2's pins would have it, and the proposal, landed by a held block, is judged nowhere
-/// (verdicts §2, P323, P331). Without the version set, matched.
+/// (verdicts §2, P323, P350). Without the version set, matched.
 #[test]
 fn a_first_pin_under_a_version_this_kernel_lacks_holds_its_blocks() {
     for lacking in [true, false] {
@@ -1961,7 +1961,7 @@ fn a_first_pin_under_a_version_this_kernel_lacks_holds_its_blocks() {
 /// A778, A5 of K1's first round: a charter block moving `kernel` from 3 down to 2 frees a proposal in flight
 /// of its share's obligations. The version is read where each judgment is made and never carried (P276,
 /// P288), so under 2 the share's list binds nothing; the block that moves down is itself judged under 3
-/// (P332).
+/// (P351).
 #[test]
 fn moving_the_version_down_from_3_frees_a_shares_obligations_in_flight() {
     let mut g = obliging(&[2, 3], Some(3));
@@ -1988,7 +1988,7 @@ fn moving_the_version_down_from_3_frees_a_shares_obligations_in_flight() {
 
 /// A780, D1 of K1's first round: a proposal its block carried out is closed where it stands, since it has
 /// been carried out, and keeps the states its landing was made with, its share's obligation among them
-/// (judging §7, P267, P333).
+/// (judging §7, P267, P352).
 #[test]
 fn a_landed_proposal_where_it_stands_is_closed_with_its_landings_states() {
     let mut g = obliging(&[1, 2, 3], Some(3));
@@ -2016,7 +2016,7 @@ fn a_landed_proposal_where_it_stands_is_closed_with_its_landings_states() {
 /// A781, B3 of K1's first round: an `obligation` event binds at level closing or full (judging §2). Its
 /// grant's revocation that doesn't honor it, where no charter block reached it and nothing in the reach
 /// cites it, drops it to none, so it binds nothing; one that honors it keeps it. A share's list, on the proposal from
-/// admission, is never dropped so (promise 3 as P334 restates it).
+/// admission, is never dropped so (promise 3 as P353 restates it).
 #[test]
 fn a_revocation_drops_an_obligation_event_nothing_anchored() {
     for honor in [false, true] {
@@ -2104,7 +2104,7 @@ fn a_shares_definition_with_a_question_of_an_unknown_hash_doesnt_read() {
 /// A779, D3 of K1's first round: a version this kernel lacks, in force only through a waiver, so with rulings
 /// and not bare. With rulings the kernel judges nothing; bare it judges under the version in force bare, 3, so
 /// the share's T binds there and is unmet: the decision is closed both ways, and only the bare side has been
-/// judged (verdicts §2, A206, P336).
+/// judged (verdicts §2, A206, P355).
 #[test]
 fn a_version_lacking_with_rulings_only_leaves_the_bare_side_judged() {
     let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
@@ -2219,7 +2219,7 @@ fn naming(ob: &Digest, name: &str) -> Value {
 }
 
 /// D11 of K1's first round: a name counts only from a grant whose definition binds the proposal (P324,
-/// P340). Under version 2 a share's list binds nothing, so its maker's name doesn't count, and the one
+/// P359). Under version 2 a share's list binds nothing, so its maker's name doesn't count, and the one
 /// from the grant whose `obligation` event bound it does; under 3 the share's maker counts first.
 #[test]
 fn a_name_counts_from_the_share_maker_only_where_the_shares_list_binds() {
@@ -2243,7 +2243,7 @@ fn a_name_counts_from_the_share_maker_only_where_the_shares_list_binds() {
 
 /// A3 of K1's first round: one proposal's summary, which every hook snapshot makes for every proposal,
 /// reads its path's list once, not once per obligation judged. Four shares of 500 definitions each took
-/// 3.2 s in one summary, the square of the list; now it costs about the list (P339).
+/// 3.2 s in one summary, the square of the list; now it costs about the list (P358).
 #[test]
 fn a_summary_reads_its_paths_list_once() {
     let (depth, per) = (4, 500);
