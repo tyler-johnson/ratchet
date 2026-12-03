@@ -10,7 +10,9 @@ proposal says so, and whether it is the charter's; a verdict names its proposal 
 Kept checks (formats section 3, Kept checks): a check that a key signed a copy is ('checked', key, id, signer), made
 only where the signer is the key; a record of one under a secret is its MAC, modeled as the tuple it covers, which a
 caller without the secret can't make; a record given is ('recorded', secret, mac). Trying takes either in place of
-the signature check only where it is of the grant's key, the copy's id and its signer."""
+the signature check only where it is of the grant's key, the copy's id and its signer. A ledger gives a check of an
+event it admitted only where it checked the signature or took a check: none where a record stood for it, since that
+admission trusted the record's secret and a check trusts nothing."""
 LEDGER = 'ledger-id'
 # Checks 8 to 13, in their order; 'held' stands for held for a version.
 DEEP = ('lines', 'seat', 'honor', 'target', 'version', 'charter', 'held')
@@ -73,11 +75,15 @@ class Ledger:
         s.events = {}; s.grants = dict(seats); s.order = []
         s.given = None        # a check or record given with the copy being tried
         s.checked = []        # the copies whose signature trying checked, in order
+        s.stood = False       # whether a record stood for the signature of the copy being tried
+        s.on_record = set()   # the events admitted on a record, their signature unchecked
 
     def signed(s, c):
         """Check 5 with the grant held: a check given that holds, or else the signature itself."""
         key = s.grants[c.body.under]
-        if holds(s.given, key, c.body.id, c.signer): return True
+        if holds(s.given, key, c.body.id, c.signer):
+            s.stood = s.given[0] == 'recorded'
+            return True
         s.checked.append(c.wire)
         return key == c.signer
 
@@ -88,9 +94,11 @@ class Ledger:
         finally: s.given = None
 
     def verified(s, x):
-        """A check of an admitted event's signature: its grant's key signed the copy admitted."""
+        """A check of an admitted event's signature: its grant's key signed the copy admitted. None for one admitted
+        on a record, whose signature was never checked."""
         c = s.events.get(x)
-        return ('checked', s.grants[c.body.under], x, c.signer) if c is not None else None
+        if c is None or x in s.on_record: return None
+        return ('checked', s.grants[c.body.under], x, c.signer)
 
     def record_of(s, x, secret): return record(s.verified(x), secret)
 
@@ -137,6 +145,7 @@ class Ledger:
 
     def try_(s, c):
         """Trying bytes (formats section 3): ('admitted', id) / ('missing', list) / ('never', reason) / ('held',)."""
+        s.stood = False
         why = s.early(c)
         if why: return ('never', why)
         missing = sorted(x for x in s.references(c.body) if not s.held(x))
@@ -146,6 +155,7 @@ class Ledger:
         if deep == 'held': return ('held',)
         if deep: return ('never', deep)
         s.keep(c)
+        if s.stood: s.on_record.add(c.body.id)
         return ('admitted', c.body.id)
 
 

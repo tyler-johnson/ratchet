@@ -3,7 +3,7 @@ references to the ledger id, charter verdicts, shares, charter blocks that make 
 them in random orders and in arranged batches under random bounds, drains, releases, prechecks and moves, and checks
 formats section 3's promises; then the scenarios A700 to A736 the model can express. Then kept checks (formats
 section 3, Kept checks): the same calls given checks and records, right and wrong, against the same calls given none
-(P27 to P29), and scenarios A760 to A768.
+(P27 to P29), and scenarios A760 to A768 and A771 to A774.
 
     PYTHONHASHSEED=0 python research/admission/sim.py [worlds] [seed]
 """
@@ -42,7 +42,8 @@ PROMISES = {
            'what giving none gives',
     'P28': 'a copy given a check or record that holds is not checked by that call, by a drain while it waits with it, '
            'moved or not, or when a ledger is rebuilt with it',
-    'P29': 'a record is made only of an event admitted, and of the copy admitted',
+    'P29': 'a ledger gives a check, and so a record, only of an event it admitted, of the copy admitted, and only '
+           'where it checked the signature or took a check: none where a record stood for it',
 }
 
 
@@ -522,6 +523,21 @@ def kept(rng, check, n, bounded):
         order.insert(rng.randrange(len(order) + 1), rng.choice(copies))
     byw = {c.wire: c for c in copies}
     holding = lambda c, v: holds(v, keys.get(c.body.under), c.body.id, c.signer)
+    # The events each ledger admitted on a record that stood, so whose signature it never checked.
+    on_record = {'A': set(), 'B': set()}
+
+    def stood(k, c, v, was):
+        x = c.body.id
+        if not was and x in K[k].L.events and v is not None and v[0] == 'recorded' and holding(c, v):
+            on_record[k].add(x)
+
+    def vouches(what):
+        for k in ('A', 'B'):
+            L = K[k].L
+            for x, c in L.events.items():
+                v = L.verified(x)
+                want = None if x in on_record[k] else ('checked', keys[c.body.under], x, c.signer)
+                check('P29', v == want and (v is None or c.signer == keys[c.body.under]), (what, k, x, v, want))
     # What each copy that waits was given, as the rules have it: the check given with the offer that kept it, or,
     # where that was none, the first given with the same bytes since.
     tokens = {}
@@ -540,17 +556,24 @@ def kept(rng, check, n, bounded):
 
     def drain():
         trusted = [w for w, v in tokens.items() if holding(byw[w], v)]
+        given = dict(tokens)
         since = len(K['B'].L.checked)
         drained = lambda d: (d[0], [(w.copy.wire, r) for w, r in d[1]])
-        watch('drain', drained(K['A'].drain()), drained(K['B'].drain()))
+        db = K['B'].drain()
+        watch('drain', drained(K['A'].drain()), drained(db))
+        for x in db[0]:
+            c = K['B'].L.events[x]
+            stood('B', c, given.get(c.wire), False)
         no_checks(since, trusted, 'drain')
         settle_tokens()
+        vouches('drain')
 
     for step, c in enumerate(order):
         A, B = K['A'], K['B']
         v = give(rng, c, keys, records, copies)
         acct = rng.choice(('a', 'b'))
         since = len(B.L.checked)
+        was = c.body.id in B.L.events
         if rng.random() < 0.15:
             # Trying alone.
             watch('admit', A.admit(c), B.admit_verified(c, v))
@@ -559,6 +582,7 @@ def kept(rng, check, n, bounded):
             rb = B.offer_verified(c, acct, step, v) if v is not None else B.offer(c, acct, step)
             watch('offer', ra, rb)
             if B.same(c) is not None and tokens.get(c.wire) is None: tokens[c.wire] = v
+        stood('B', c, v, was)
         if holding(c, v): no_checks(since, [c.wire], 'the call')
         settle_tokens()
         if rng.random() < 0.3: drain()
@@ -567,6 +591,9 @@ def kept(rng, check, n, bounded):
             K['A'] = rebuilt(A, records, bounds, False)
             K['B'] = rebuilt(B, records, bounds, True)
             given = [B.L.events[x] for x in B.L.order]
+            on_record['A'] = set()
+            on_record['B'] = {c.body.id for c in given if holding(c, M.recorded(SECRET, records.get(c.body.id)))}
+            vouches('rebuild')
             no_checks(0, [c.wire for c in given if holding(c, M.recorded(SECRET, records.get(c.body.id)))], 'rebuild')
             watch('rebuild', None, None)
         if bounded and rng.random() < 0.08:
@@ -581,6 +608,7 @@ def kept(rng, check, n, bounded):
         for c in copies: K[k].offer(c, 'again')
     drain()
     check('P27', set(K['B'].L.events) == set(E), sorted(set(K['B'].L.events) ^ set(E)))
+    vouches('end')
 
 
 # ---- scenarios
@@ -819,6 +847,29 @@ def kept_scenarios():
     for c in reversed(copies): every.offer_verified(c, 'p', 0, M.recorded(SECRET, records[c.body.id]))
     every.drain()
     out['A768'] = every.L.order == plain.L.order and not every.L.checked
+    # A771: a precheck runs checks 1 to 6 only: bytes whose every reference is held and that fail a later check are
+    # complete to it, and not an event to trying.
+    bad = M.Copy(M.Body('bad', 's0', 0, None, deep='honor'), 'k0')
+    K = k()
+    out['A771'] = K.precheck(bad) == ('complete', 'bad') and K.admit(bad) == ('never', 'honor')
+    # A772: whoever holds the secret admits a forged copy with a record of it; the ledger then gives no check or
+    # record of that event, nor of one admitted on an honest record; one checked, or given a check or a record
+    # that doesn't hold, has the kernel's check.
+    K = k(); r = K.admit_verified(evil, M.recorded(SECRET, M.mac(SECRET, 'k0', 'x', 'evil')))
+    a772 = r == ('admitted', 'x') and K.L.verified('x') is None and K.L.record_of('x', SECRET) is None
+    first = k(); first.admit(honest); rec = first.L.record_of('x', SECRET)
+    K = k(); K.admit_verified(honest, M.recorded(SECRET, rec)); a772 = a772 and K.L.verified('x') is None
+    for v in (M.check(honest, 'k0'), M.recorded(SECRET, M.mac('other', 'k0', 'x', 'k0')), None):
+        K = k(); K.admit_verified(honest, v)
+        a772 = a772 and K.L.verified('x') == ('checked', 'k0', 'x', 'k0') and K.L.record_of('x', SECRET) == rec
+    out['A772'] = a772
+    # A774: a move onto bytes that wait already keeps the copy here, which has no check, and the moved one's check
+    # goes with the moved copy: the drain checks the signature.
+    old = k(); old.offer_verified(good_ev, 'p', 0, M.recorded(SECRET, rev))
+    new = k(); new.offer(good_ev, 'q', 0)
+    moved = new.move(old)
+    new.offer(M.Copy(sh, 'k0'), 'q', 1); ad, _ = new.drain()
+    out['A774'] = moved and ad == ['ev'] and good_ev.wire in new.L.checked
     return out
 
 
