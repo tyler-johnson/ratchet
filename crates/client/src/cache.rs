@@ -278,9 +278,10 @@ pub const SECRET_FILE: &str = "checks.secret";
 /// header, which a file of this secret written then still starts with.
 const NAME: &[u8] = b"ratchet kept checks file v1";
 
-/// What a file of records starts with: the MAC of this and its bound under the secret, then the bound, so a
-/// file made under another secret is read as none, and nobody without the secret can raise the bound.
-const HEADER: &[u8] = b"ratchet kept checks file v2\0";
+/// What a file of records starts with: the MAC under the secret of this, the ledger's id, the file's place and its
+/// bound, then the bound; so a file of another secret, another ledger or another place is read as none, and nobody
+/// without the secret can raise the bound (decisions P344, P381).
+const HEADER: &[u8] = b"ratchet kept checks file v3\0";
 
 /// The header's length: the MAC, then the bound as eight bytes, big-endian.
 const HEAD: usize = 32 + 8;
@@ -307,18 +308,23 @@ const WAIT: Duration = Duration::from_secs(1);
 /// refusing a checks directory, or one above it, that is one; it is written anew, never appended to, so no
 /// other name for it is written through; a load waits at most a second for locks in all, and reads at most
 /// the bound the file's header carries, four records for each event of the largest load that wrote it, and
-/// at least 65,536, so whoever holds the file or makes it long costs a load at most those, then every
-/// signature checked, and says so.
+/// at least 65,536. A load signs only a bound its own ledger justifies, and past it drops the records of events
+/// its ledger doesn't hold, so whoever writes junk can't raise the bound, and whoever holds the file or makes it
+/// long costs a load at most those, then every signature checked, and says so.
 pub struct Checks {
     secret: Secret,
     /// The secret's bytes, which the file's header is the MAC under.
     key: [u8; 32],
-    /// The MAC of [`NAME`]: the file's name, and a draft 16 file's header.
+    /// The MAC of [`NAME`]: the file's name.
     tag: [u8; 32],
     /// The directory the file is in: the top, then each directory below it, in the one before.
     top: PathBuf,
     below: Vec<&'static str>,
     name: String,
+    /// Where the file is, as its header's MAC names it ([`place`]).
+    place: Vec<u8>,
+    /// Whether its directory may be confined ([`Dir`]): false, for tests, to write as where none can be.
+    confined: bool,
     kept: RefCell<Kept>,
     /// What a user should be told: why records were passed over, or a secret made anew.
     notes: RefCell<Vec<String>>,
@@ -330,11 +336,13 @@ pub struct Checks {
 #[derive(Default)]
 struct Kept {
     read: bool,
-    /// Records are neither read nor kept: a directory the file is in is a link.
+    /// Records are neither read nor kept: a directory the file is in is a link, or no directory.
     off: bool,
+    /// The ledger read for, whose id the header's MAC names.
+    ledger: Option<Digest>,
     have: BTreeMap<Digest, Record>,
-    /// The bound the file is written with: the larger of the one its header carried and this process's first
-    /// load's, and at least every record held.
+    /// The bound the file is written with: the largest of the one its header carried, this process's first
+    /// load's and four for each event its ledger holds; never raised by the records held (decisions P380).
     most: usize,
 }
 
@@ -349,6 +357,7 @@ impl Checks {
         let local = store.local_dir().map_err(|e| e.to_string())?;
         let mut checks = Checks::at(&secret, local.join("cache").join("checks").join("-"));
         checks.name = hex::encode(checks.tag.get(..8).unwrap_or_default());
+        checks.place = place(&local, &["cache", "checks"], &checks.name);
         checks.top = local;
         checks.below = vec!["cache", "checks"];
         checks.notes.borrow_mut().extend(notes);
@@ -367,9 +376,11 @@ impl Checks {
             secret: Secret::new(secret),
             key: *secret,
             tag: hmac::sha256(secret, NAME),
+            place: place(&top, &[], &name),
             top,
             below: Vec::new(),
             name,
+            confined: true,
             kept: RefCell::new(Kept::default()),
             notes: RefCell::new(Vec::new()),
             wait: Wait::default(),
@@ -383,10 +394,22 @@ impl Checks {
         file.join(&self.name)
     }
 
-    /// The header of a file written with this bound.
-    fn header(&self, most: u64) -> [u8; HEAD] {
+    /// For tests: the file written as where no directory is reached by its handle (decisions O120), in place.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_place(mut self) -> Checks {
+        self.confined = false;
+        self
+    }
+
+    /// The header of this file, for this ledger, written with this bound.
+    fn header(&self, ledger: &Digest, most: u64) -> [u8; HEAD] {
         let most = most.to_be_bytes();
-        let mac = hmac::sha256(&self.key, &[HEADER, &most].concat());
+        let place = u64::try_from(self.place.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes();
+        let signed = [HEADER, ledger.as_bytes(), &place, &self.place, &most].concat();
+        let mac = hmac::sha256(&self.key, &signed);
         let mut out = [0u8; HEAD];
         for (o, b) in out.iter_mut().zip(mac.iter().chain(&most)) {
             *o = *b;
@@ -394,35 +417,31 @@ impl Checks {
         out
     }
 
-    /// The bound a header carries, where it is this secret's.
-    fn bound_of(&self, head: &[u8]) -> Option<usize> {
+    /// The bound a header carries, where it is this secret's, for this ledger and this file.
+    fn bound_of(&self, ledger: &Digest, head: &[u8]) -> Option<usize> {
         let most: [u8; 8] = head.get(32..HEAD)?.try_into().ok()?;
         let most = u64::from_be_bytes(most);
-        let want = self.header(most);
+        let want = self.header(ledger, most);
         hmac::equal(head.get(..HEAD)?, &want).then(|| usize::try_from(most).unwrap_or(usize::MAX))
     }
 
-    /// Whether a file starts as one of this secret's, of this draft or draft 16's: only those are rewritten in
-    /// place where a file can't be renamed into its directory's place ([`Dir::write_new`]).
-    fn own(&self, head: &[u8]) -> bool {
-        self.bound_of(head).is_some() || head.get(..32).is_some_and(|h| hmac::equal(h, &self.tag))
-    }
-
-    /// Reads the file, once, for a load of this many events: at most the bound its header carries, four
-    /// records for each of these, and 65,536, whichever is most. A file longer than that, or not of this
-    /// secret, is read as none and written anew with the records this load keeps.
-    pub fn load(&self, events: usize) {
+    /// Reads the file, once, for a load of this ledger of this many events: at most the bound its header
+    /// carries, four records for each of these, and 65,536, whichever is most. A file longer than that, or
+    /// whose header isn't this secret's for this ledger and this file, is read as none and written anew with the
+    /// records this load keeps.
+    pub fn load(&self, ledger: &Digest, events: usize) {
         if self.kept.borrow().read {
             return;
         }
         let bound = events.saturating_mul(4).max(LEAST);
-        let kept = self.read(bound);
+        let kept = self.read(ledger, bound);
         *self.kept.borrow_mut() = kept;
     }
 
-    fn read(&self, bound: usize) -> Kept {
+    fn read(&self, ledger: &Digest, bound: usize) -> Kept {
         let mut kept = Kept {
             read: true,
+            ledger: Some(*ledger),
             most: bound,
             ..Kept::default()
         };
@@ -430,11 +449,7 @@ impl Checks {
             Ok(Some(dir)) => dir,
             Ok(None) => return kept,
             Err(why) => {
-                self.note(format!(
-                    "{why}, so no records of signature checks are read or kept through it, and every \
-                     signature is checked; remove it to keep them again"
-                ));
-                kept.off = true;
+                kept.off = self.blocked(&why);
                 return kept;
             }
         };
@@ -443,8 +458,8 @@ impl Checks {
             Ok(None) => return kept,
             Err(why) => {
                 self.note(format!(
-                    "the records of signature checks in {} {why}: every signature is checked, and the file \
-                     written anew",
+                    "the records of signature checks in {} {why}: this load checks every signature, and writes \
+                     the file anew where it can",
                     self.file().display()
                 ));
                 return kept;
@@ -452,8 +467,8 @@ impl Checks {
         };
         if !hold(&f, false, &self.wait) {
             self.note(format!(
-                "the records of signature checks in {} are held by another process: every signature is checked, \
-                 and the file written anew",
+                "the records of signature checks in {} are held by another process: this load checks every \
+                 signature, and writes the file anew where it can",
                 self.file().display()
             ));
             return kept;
@@ -462,8 +477,8 @@ impl Checks {
         if (&mut f).take(HEAD as u64).read_to_end(&mut head).is_err() {
             return kept;
         }
-        let Some(theirs) = self.bound_of(&head) else {
-            // Another secret's, draft 16's, cut short or junk: read as none.
+        let Some(theirs) = self.bound_of(ledger, &head) else {
+            // Another secret's, ledger's or file's, an earlier draft's, cut short or junk: read as none.
             return kept;
         };
         let bound = bound.max(theirs);
@@ -495,8 +510,31 @@ impl Checks {
         kept
     }
 
+    /// Says why a directory of the file can't be worked in, once; whether records are off for good.
+    fn blocked(&self, why: &Blocked) -> bool {
+        match why {
+            Blocked::Lasting(why) => {
+                self.note(format!(
+                    "{why}, so no records of signature checks are read or kept through it, and every \
+                     signature is checked; remove it to keep them again"
+                ));
+                true
+            }
+            Blocked::Now(why) => {
+                self.note(format!(
+                    "{why}, so this load reads and keeps no records of signature checks through it, and checks \
+                     every signature; a load that can open it reads and keeps them"
+                ));
+                false
+            }
+        }
+    }
+
     fn note(&self, note: String) {
-        self.notes.borrow_mut().push(note);
+        let mut notes = self.notes.borrow_mut();
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
     }
 
     /// What the user should be told since this was last asked: records passed over, and why.
@@ -504,16 +542,14 @@ impl Checks {
         std::mem::take(&mut *self.notes.borrow_mut())
     }
 
-    /// The record of an event's check, to give the kernel, if one is kept.
+    /// The record of an event's check, to give the kernel, if one is held: none before a load reads the file.
     pub fn given(&self, id: &Digest) -> Option<Verified> {
-        self.load(0);
         let record = *self.kept.borrow().have.get(id)?;
         Some(Verified::recorded(&self.secret, record))
     }
 
-    /// How many records are kept.
+    /// How many records are held: none before a load reads the file.
     pub fn len(&self) -> usize {
-        self.load(0);
         self.kept.borrow().have.len()
     }
 
@@ -526,13 +562,25 @@ impl Checks {
     /// gives a check of no other (`Ledger::verified`). So an event with no record gets one, and one whose
     /// record didn't stand, as a record of another copy of its id or junk, gets its own in its place. The
     /// file is written anew with every record held, under a header that keeps its bound, so a later load of
-    /// a smaller version reads them all. Best effort: records that can't be written are made again by a
-    /// later load, and the user is told why.
+    /// a smaller version reads them all. The bound is raised only by the ledger: to four for each event it
+    /// holds. Past it, records of events the ledger doesn't hold are dropped until they fit, so neither the
+    /// file nor its bound grows with what the file held (decisions P380). Best effort: records that can't be
+    /// written are made again by a later load that can write them, and the user is told why.
     pub fn keep(&self, ledger: &Ledger, ids: &[Digest]) {
-        self.load(ids.len());
+        let of = ledger.genesis().id;
+        self.load(&of, ledger.len());
         let mut kept = self.kept.borrow_mut();
         if kept.off {
             return;
+        }
+        if kept.ledger != Some(of) {
+            // Read for another ledger: its records and its bound are that one's.
+            *kept = Kept {
+                read: true,
+                ledger: Some(of),
+                most: LEAST,
+                ..Kept::default()
+            };
         }
         let mut new = false;
         for id in ids {
@@ -547,33 +595,74 @@ impl Checks {
         if !new {
             return;
         }
-        kept.most = kept.most.max(kept.have.len());
+        let most = kept.most.max(ledger.len().saturating_mul(4));
+        kept.most = most;
+        if kept.have.len() > most {
+            let held = kept
+                .have
+                .keys()
+                .filter(|id| ledger.event(id).is_some())
+                .count();
+            let mut room = most.saturating_sub(held);
+            kept.have.retain(|id, _| {
+                if ledger.event(id).is_some() {
+                    return true;
+                }
+                let keep = room > 0;
+                room = room.saturating_sub(1);
+                keep
+            });
+        }
         let mut all = self
-            .header(u64::try_from(kept.most).unwrap_or(u64::MAX))
+            .header(&of, u64::try_from(most).unwrap_or(u64::MAX))
             .to_vec();
         for (id, record) in &kept.have {
             all.extend_from_slice(id.as_bytes());
             all.extend_from_slice(&record.to_bytes());
         }
-        let dir = match Dir::open(&self.top, &self.below, true) {
+        let mut dir = match Dir::open(&self.top, &self.below, true) {
             Ok(Some(dir)) => dir,
             Ok(None) => return,
             Err(why) => {
-                self.note(format!(
-                    "{why}, so no records of signature checks are read or kept through it, and every \
-                     signature is checked; remove it to keep them again"
-                ));
-                kept.off = true;
+                kept.off = self.blocked(&why);
                 return;
             }
         };
-        if let Err(why) = dir.write_new(&self.name, &all, &|head| self.own(head), &self.wait) {
+        dir.confined &= self.confined;
+        // Written in place, where it must be, whatever it starts with: its name is the MAC of a label under the
+        // secret, so no file of that name is anyone's but a records file's or whoever read the name and made it
+        // (decisions P382).
+        if let Err(why) = dir.write_new(&self.name, &all, &|_| true, &self.wait) {
             self.note(format!(
-                "the records of signature checks in {} {why}: they are kept by a later load",
+                "the records of signature checks in {} {why}: this load's aren't kept, and a load that can \
+                 write the file keeps them",
                 self.file().display()
             ));
         }
     }
+}
+
+/// Where a file is, as its header's MAC names it: the canonical path of the nearest of its directories that is
+/// there, then the rest of its path. So the same file is named alike by every path that reaches it, and a file
+/// moved, or another clone's, otherwise (decisions P381).
+fn place(top: &Path, below: &[&str], name: &str) -> Vec<u8> {
+    let mut rest: Vec<std::ffi::OsString> = below.iter().map(Into::into).collect();
+    rest.push(name.into());
+    let mut at = top.to_path_buf();
+    let mut base = loop {
+        if let Ok(found) = std::fs::canonicalize(&at) {
+            break found;
+        }
+        match (at.file_name().map(ToOwned::to_owned), at.parent()) {
+            (Some(last), Some(up)) => {
+                rest.insert(0, last);
+                at = up.to_path_buf();
+            }
+            _ => break at,
+        }
+    };
+    base.extend(rest);
+    base.into_os_string().into_encoded_bytes()
 }
 
 /// What a load has waited for locks, so all it waits for together is at most [`WAIT`]: a load begins with
@@ -620,10 +709,13 @@ fn hold(f: &File, alone: bool, wait: &Wait) -> bool {
 /// - On Linux each is held open and reached through its handle, `/proc/self/fd/<n>`, as `openat` would,
 ///   whatever is renamed meanwhile.
 /// - Elsewhere, and on Linux without `/proc`, std offers no way to work in a directory by its handle, so a
-///   file is never renamed into place: one is written anew in place only where it is the cache's own, and
-///   made only where there is none. A directory swapped between the look and the open can then make a load
-///   make a file of the cache's name where there was none, never write into, empty or replace one that
-///   isn't the cache's (decisions O120).
+///   file is never renamed into place: it is written anew in place, a plain file with one name and no link, and
+///   made where there is none. The content cache, whose name is common, is written in place only where it
+///   starts as the cache's own; the records file whatever it starts with, since its name is the MAC of a label
+///   under the secret. A directory swapped between the look and the open can then make a load make a file of
+///   the cache's name where there was none, or write the records into a file of their name, which only another
+///   records file of the secret, or a file whoever swapped it made, has; never write into, empty or replace a
+///   file of the user's named `blobs` that isn't a content cache (decisions O120, P382).
 struct Dir {
     /// Where its files are reached: on Linux its handle's path; elsewhere its own.
     base: PathBuf,
@@ -636,10 +728,28 @@ struct Dir {
     confined: bool,
 }
 
+/// Why a directory of the cache can't be worked in, with its path.
+#[derive(Debug)]
+enum Blocked {
+    /// It is a link, or no directory: so until the user removes it.
+    Lasting(String),
+    /// It can't be opened or made now, as one another process holds.
+    Now(String),
+}
+
+impl Blocked {
+    fn at(self, path: &Path) -> Blocked {
+        match self {
+            Blocked::Lasting(why) => Blocked::Lasting(format!("{} {why}", path.display())),
+            Blocked::Now(why) => Blocked::Now(format!("{} {why}", path.display())),
+        }
+    }
+}
+
 impl Dir {
     /// `top`, then each of `below`, made where `make` and there is none. None where one isn't there; why,
-    /// with its path, where one is a link or no directory.
-    fn open(top: &Path, below: &[&str], make: bool) -> std::result::Result<Option<Dir>, String> {
+    /// with its path, where one is a link or no directory, or can't be opened.
+    fn open(top: &Path, below: &[&str], make: bool) -> std::result::Result<Option<Dir>, Blocked> {
         if make {
             let _ = std::fs::create_dir_all(top);
         }
@@ -649,7 +759,7 @@ impl Dir {
             held: Vec::new(),
             confined: cfg!(any(windows, target_os = "linux")),
         };
-        let Some(f) = open_dir(top).map_err(|why| format!("{} {why}", top.display()))? else {
+        let Some(f) = open_dir(top).map_err(|why| why.at(top))? else {
             return Ok(None);
         };
         dir.step(top.to_path_buf(), f);
@@ -660,10 +770,15 @@ impl Dir {
                 match std::fs::create_dir(&at) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(format!("{} can't be made ({e})", shown.display())),
+                    Err(e) => {
+                        return Err(Blocked::Now(format!(
+                            "{} can't be made ({e})",
+                            shown.display()
+                        )));
+                    }
                 }
             }
-            let Some(f) = open_dir(&at).map_err(|why| format!("{} {why}", shown.display()))? else {
+            let Some(f) = open_dir(&at).map_err(|why| why.at(&shown))? else {
                 return Ok(None);
             };
             dir.step(shown, f);
@@ -729,7 +844,7 @@ impl Dir {
 }
 
 /// Where std works in a directory by no handle: the file opened through no link, with one name, written over
-/// under its lock where it starts as the cache's own; made where there is none; left otherwise.
+/// under its lock where `own` says what it starts with may be; made where there is none; left otherwise.
 fn write_in_place(
     file: &Path,
     bytes: &[u8],
@@ -760,10 +875,7 @@ fn write_in_place(
     }
     let mut head = Vec::new();
     if (&mut f).take(64).read_to_end(&mut head).is_err() || !own(&head) {
-        return Err(
-            "aren't the cache's own, so they are left as they are: remove them to keep records"
-                .into(),
-        );
+        return Err("aren't the cache's own, so they are left as they are".into());
     }
     f.set_len(0)
         .and_then(|()| f.seek(SeekFrom::Start(0)))
@@ -785,7 +897,7 @@ fn through(f: &File) -> Option<PathBuf> {
 /// Opens a directory as itself, never what a link names: none where there is none; why it isn't one to
 /// work in otherwise.
 #[cfg(windows)]
-fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
+fn open_dir(path: &Path) -> std::result::Result<Option<File>, Blocked> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let opened = std::fs::OpenOptions::new()
         .read(true)
@@ -797,14 +909,16 @@ fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
     let f = match opened {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("can't be opened ({e})")),
+        Err(e) => return Err(Blocked::Now(format!("can't be opened ({e})"))),
     };
-    let meta = f.metadata().map_err(|e| format!("can't be read ({e})"))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| Blocked::Now(format!("can't be read ({e})")))?;
     if meta.file_attributes() & REPARSE_POINT != 0 {
-        return Err("is a link".into());
+        return Err(Blocked::Lasting("is a link".into()));
     }
     if !meta.is_dir() {
-        return Err("isn't a directory".into());
+        return Err(Blocked::Lasting("isn't a directory".into()));
     }
     Ok(Some(f))
 }
@@ -812,14 +926,14 @@ fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
 /// Opens a directory as itself, never what a link names: the one looked at, opened without following a
 /// link or waiting. None where there is none; why it isn't one to work in otherwise.
 #[cfg(unix)]
-fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
+fn open_dir(path: &Path) -> std::result::Result<Option<File>, Blocked> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let before = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => return Err("is a link".into()),
+        Ok(m) if m.file_type().is_symlink() => return Err(Blocked::Lasting("is a link".into())),
         Ok(m) if m.is_dir() => m,
-        Ok(_) => return Err("isn't a directory".into()),
+        Ok(_) => return Err(Blocked::Lasting("isn't a directory".into())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("can't be read ({e})")),
+        Err(e) => return Err(Blocked::Now(format!("can't be read ({e})"))),
     };
     let f = match std::fs::OpenOptions::new()
         .read(true)
@@ -828,11 +942,13 @@ fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
     {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("can't be opened ({e})")),
+        Err(e) => return Err(Blocked::Now(format!("can't be opened ({e})"))),
     };
-    let meta = f.metadata().map_err(|e| format!("can't be read ({e})"))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| Blocked::Now(format!("can't be read ({e})")))?;
     if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
-        return Err("is a link".into());
+        return Err(Blocked::Lasting("is a link".into()));
     }
     Ok(Some(f))
 }

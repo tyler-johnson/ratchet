@@ -230,15 +230,18 @@ fn kept_checks_give_the_state_a_load_gives() {
     let (j, _) = load();
     same(&j, &plain);
     // Another secret's file reads as none, and is written anew under this one.
+    let ledger = plain.ledger.genesis().id;
+    let held = |secret: &[u8; 32]| {
+        let checks = client::cache::Checks::at(secret, file.clone());
+        checks.load(&ledger, 0);
+        checks.len()
+    };
+    assert_eq!(held(&[6; 32]), 0);
     let other = client::cache::Checks::at(&[6; 32], file.clone());
-    assert!(other.is_empty());
     let cached = client::cache::Cached::with_checks(&store, Some(&other));
     same(&State::load(&cached, Some(&head)).unwrap(), &plain);
-    assert_eq!(
-        client::cache::Checks::at(&[6; 32], file.clone()).len(),
-        kept
-    );
-    assert!(client::cache::Checks::at(&secret, file.clone()).is_empty());
+    assert_eq!(held(&[6; 32]), kept);
+    assert_eq!(held(&secret), 0);
     // An advance through the records is the load of the newer version.
     let checks = client::cache::Checks::at(&secret, file.clone());
     let cached = client::cache::Cached::with_checks(&store, Some(&checks));
@@ -253,7 +256,7 @@ fn kept_checks_give_the_state_a_load_gives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A records file's header: the MAC of its bound under the secret, then the bound.
+/// A records file's header: the MAC under the secret of its ledger, place and bound, then the bound.
 const HEAD: usize = 40;
 
 // ---- timing
