@@ -138,6 +138,9 @@ def rule(r,depth=1):
     elif op==7: need(len(a)==3); rng(a[0],a[1]); rule(a[2],depth+1)
     elif op==8: need(len(a)==4); seats(a[0]); need(isinstance(a[1],int) and a[1]>=1); rule(a[2],depth+1); apart(a[3])   # certified (verdicts.md)
     else: raise No()
+def known_digest(x):
+    """A digest of the one hash formats section 2 names, SHA-256, number 1: anything else names a hash no kernel knows."""
+    return isinstance(x,bytes) and len(x)==33 and x[0]==1
 def definition(d):
     """An obligation's definition, with no default written. Returns its id."""
     need(isinstance(d,dict) and set(d)<=set(range(11)) and {0,1,2,3}<=set(d))
@@ -151,7 +154,7 @@ def definition(d):
         need(isinstance(d[8],list) and d[8])
         for f in d[8]: need(isinstance(f,list) and len(f)==4 and (f[0] is None or f[0] in reads) and f[3] in (0,1)); rng(f[1],f[2])
     if 9 in d: need(d[9] is True)
-    if 10 in d: need(isinstance(d[10],bytes) and len(d[10])==33)
+    if 10 in d: need(known_digest(d[10]))
     return digest(T%'obligation',enc(d))
 # ---- the file
 v=json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'events.json'))); h=bytes.fromhex
@@ -181,7 +184,7 @@ for row in v['events']:
     if e[1]=='share': keys[eid]=e[6][1][0]
     b_=e[6][1] if e[6][0]==0 else None; kinds.add(e[1])
     if e[1]=='proposal':
-        assert set(b_)<={0,1,2,3,4} and b_[0]==b'main' and len(b_[1])==33
+        assert set(b_)<={0,1,2,3,4} and b_[0]==b'main' and known_digest(b_[1])
         rising([r[0] for r in b_[2]])
         for d in b_.get(4,[]): defs[definition(d)]=d
     if e[1]=='obligation':
@@ -199,7 +202,7 @@ for row in v['events']:
     if e[1]=='verdict':
         assert set(b_)=={0,1,2,3,4} and known[b_[0]][1]=='proposal' and b_[4] in (0,1) and isinstance(b_[3],int) and b_[3]>=0
         commons=known[b_[0]][6][1][0]; assert b_[2] is None or b_[2]==entry(b'rule/'+commons),'a rule digest is of its entry'
-        assert len(b_[1])==33 and (b_[1]==gid or commons!=b'charter' or b_[1] in known)
+        assert known_digest(b_[1]) and (b_[1]==gid or commons!=b'charter' or b_[1] in known)
     if e[1]=='ruling':
         form=b_[1][0]; action=b_[0]
         assert form==(2 if action==b'waive' else 3 if action==b'set-aside' else min(form,1)),'a ruling pairs its action and target'

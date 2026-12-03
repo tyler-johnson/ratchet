@@ -115,6 +115,15 @@ class Model(J.Model):
         if v and v[2] and not s.cross(n) and s.impl is not None and s.kv(s.line(r)) not in s.impl: s.unknown.add(n)   # held: its status can't be judged here; one naming another commons' proposal needs no judgment
         return v
     def rjudge(s,p,r,ch,h,j,kind='full'): return s.jd(p,r,ch,h,False,(s.vo(s.seat_of(j)),False),kind)
+    def pin_lacks(s,X,b,ch):
+        """Whether a block's first pin is made under a version this kernel lacks, the one in force before it (P277)."""
+        pin=s.first_pin(X,b,ch)
+        return s.impl is not None and pin is not None and pin.up is not None and not s.can_judge(pin.up)
+    def _status(s,R,X,b,ch,h):
+        """Judging's, from every judgment this kernel makes; and at a first pin under a version it lacks, which may judge
+        more than it can, a block found matched is held. One found closed stays unmatched: a pin only closes (P331)."""
+        out=super()._status(R,X,b,ch,h)
+        return 'held' if out=='matched' and s.pin_lacks(X,b,ch) else out
     def held_own(s,j):
         """A report this kernel can't judge in its own reach (judging's status: unmatched first, from what can be judged,
         then held)."""

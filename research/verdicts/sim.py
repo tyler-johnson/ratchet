@@ -497,6 +497,17 @@ def scenarios(M=Model):
         k=M(b.m.gen,[],{1,2}); idx=[k.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
         return b.status(j1),k.status(Rk,'main',k.valid[idx[j1]][0],k.line(Rk))
     ok('Q36 unmatched before held, where a report a kernel can judge is unmatched',order(False)==('unmatched','unmatched') and order(True)==('unmatched','unmatched'))
+    # A777: a block matched in its reports, first pinned after a charter block that reached them and set a version a
+    # kernel lacks, is held there by that kernel, which can't know what the version's pins judge; a full one, matched (P331)
+    def lacking_pin():
+        log=[]
+        class Rec6(M):
+            def admit(s_,e): log.append(e); return super().admit(e)
+        b=Book(genesis(J4,{'charter':C1,'main':C1}),Rec6); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p)
+        c=charter_blind(b,s3,[('kernel',None,('kernel',3))],[],True); pin=b.land(s2,None,change=[],X='charter')   # c reaches l, pins nothing new
+        k=M(b.m.gen,[],{1,2}); idx=[k.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
+        return None not in (l,c,pin) and None not in idx and (b.m.reach[c]>>l)&1==1 and b.status(l)=='matched' and k.status(Rk,'main',k.valid[idx[l]][0],k.line(Rk))=='held'
+    ok('A777 a block first pinned under a version a kernel lacks is held there, not matched',lacking_pin())
     # A138: another proposal's report of the same block, past its veto, is judged again for itself: no report shields another
     GATE=ob('main','',None,('test',),scope=('s0','s0\0'),standing=True,q='gate'); MET=('all',('met',),VET)
     def other(with_r1):

@@ -295,6 +295,8 @@ def side_versions(m,X,bid,h,R,ch):
     for j in evs:
         if on_commons(m,j,X): out|=both(m.line(m.reach[j]&~(1<<j)))
     for j,Jp in m.pin_judgments([j for j in evs if on_commons(m,j,X)],X,h,ch): out|=both(pin_line(m,j,X,ch))
+    pin=m.first_pin(X,bid,ch)                                                      # the pin, under the version before it (P277);
+    if pin is not None and pin.up is not None and m.status(R,X,bid,ch) not in ('unmatched','uncertified'): out.add(m.kv(pin.up))   # it only closes (P331)
     return out
 def hold(m,vs):
     """Hold, naming the lowest version wanted that this model lacks."""
