@@ -345,6 +345,11 @@ def offer_verified_with(first_only=False, replace=False):
     return offer_verified
 
 
+def check_of_events_only(c, key):
+    """A check made only of bytes whose body is an event, as draft 16's model had it (round 2's D1)."""
+    return ('checked', key, c.body.id, c.signer) if c.body.bytes_ok and c.signer == key else None
+
+
 def verified_any(s, x):
     """A ledger that gives a check of every event it admitted, on a record or not."""
     c = s.events.get(x)
@@ -439,6 +444,7 @@ MUTANTS = [
     ("kept: a move drops what waits' checks", Kernel, 'move', move_dropping_checks),
     ('kept: a ledger gives a check of an event admitted on a record', Ledger, 'verified', verified_any),
     ("kept: a move gives bytes that wait already the moved copy's check", Kernel, 'move', move_giving_checks),
+    ('kept: no check of bytes whose body is no event', None, 'check', check_of_events_only),
     ('genesis: parent after the nonce', None, 'genesis_reason', genesis_parent_late),
     ('genesis: sealed runs adoption anyway', None, 'genesis_reason', genesis_unsealed),
     ('genesis: the last bad entry named', None, 'genesis_reason', genesis_entry_last),

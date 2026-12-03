@@ -26,8 +26,10 @@ def mac(secret, key, id, signer): return ('mac', secret, key, id, signer)
 
 
 def check(c, key):
-    """A check that `key` signed the copy, or None: the kernel's own, apart from trying."""
-    return ('checked', key, c.body.id, c.signer) if c.body.bytes_ok and c.signer == key else None
+    """A check that `key` signed the copy, or None: the kernel's own, apart from trying. Made of any bytes that read
+    as `[1, body, signature]` (`envelope`), a body that is no event included: check 1 refuses those before check 5,
+    so such a check stands for nothing (formats section 3, Kept checks; P326, A766)."""
+    return ('checked', key, c.body.id, c.signer) if c.body.envelope and c.signer == key else None
 
 
 def recorded(secret, record): return ('recorded', secret, record)
@@ -48,12 +50,14 @@ def holds(v, key, id, signer):
 
 class Body:
     def __init__(s, id, under, seq, prev, refs=(), deep=None, share=None, verdict=None, bytes_ok=True, ledger_ok=True,
-                 proposal=None, makes=None):
+                 proposal=None, makes=None, envelope=None):
         s.id = id; s.under = under; s.seq = seq; s.prev = prev; s.refs = tuple(refs); s.deep = deep
         s.share = share            # a share: the key its grant has
         s.verdict = verdict        # a verdict: (proposal, at)
         s.proposal = proposal      # a proposal: 'charter', or the commons it is of; None for anything else
         s.bytes_ok = bytes_ok; s.ledger_ok = ledger_ok
+        # Whether the bytes read as `[1, body, signature]`: all that do check 1, and some whose body is no event.
+        s.envelope = bytes_ok if envelope is None else (bytes_ok or envelope)
         s.makes = dict(makes or {})  # a charter block: the seats its `seat/` rows make, each with its key
 
     def __repr__(s): return 'Body(%s)' % s.id
