@@ -17,45 +17,37 @@ use crate::id::{Digest, EVENT};
 use crate::key::{PublicKey, Signature};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
-use std::sync::Arc;
 
 /// What a record's MAC covers first, so it stands for nothing else made under the same secret.
 const LABEL: &[u8] = b"ratchet kept check v1\0";
 
 /// A caller's secret, under which records of checks are made and read back. The kernel makes none: it has
-/// no randomness, and a secret anyone can read lets anyone make a record (§3, Kept checks). Cloning it
-/// shares it: a record given keeps the secret it is read under, not a copy, so a copy that waits with one
-/// holds no more than a check (§3, Bounds).
+/// no randomness, and a secret anyone can read lets anyone make a record (§3, Kept checks). It is its 32
+/// bytes and nothing else, so a record given holds them inline: a copy that waits with one holds no more than
+/// a check, whatever secret it is under and whoever else holds it (§3, Bounds; P341).
 #[derive(Clone)]
-pub struct Secret(Arc<Keyed>);
-
-/// HMAC-SHA256's inner and outer hashes, keyed.
-struct Keyed {
-    inner: Sha256,
-    outer: Sha256,
-}
+pub struct Secret([u8; 32]);
 
 impl Secret {
     /// A secret from 32 bytes the caller keeps: random, and readable only by whoever may make records.
     pub fn new(bytes: &[u8; 32]) -> Secret {
+        Secret(*bytes)
+    }
+
+    /// HMAC-SHA256 of a message under the secret: the key padded to the block, its inner and outer hashes
+    /// made for each MAC, two compressions more than keeping them, and far less than a signature check.
+    fn mac(&self, message: &[&[u8]]) -> [u8; 32] {
         let mut key = [0u8; 64];
-        for (k, b) in key.iter_mut().zip(bytes) {
+        for (k, b) in key.iter_mut().zip(&self.0) {
             *k = *b;
         }
         let mut inner = Sha256::new();
         inner.update(key.map(|b| b ^ 0x36));
-        let mut outer = Sha256::new();
-        outer.update(key.map(|b| b ^ 0x5c));
-        Secret(Arc::new(Keyed { inner, outer }))
-    }
-
-    /// HMAC-SHA256 of a message under the secret.
-    fn mac(&self, message: &[&[u8]]) -> [u8; 32] {
-        let mut inner = self.0.inner.clone();
         for part in message {
             inner.update(part);
         }
-        let mut outer = self.0.outer.clone();
+        let mut outer = Sha256::new();
+        outer.update(key.map(|b| b ^ 0x5c));
         outer.update(inner.finalize());
         outer.finalize().into()
     }
@@ -123,8 +115,7 @@ enum Kind {
         id: Digest,
         signature: Signature,
     },
-    /// A record of such a finding, under a secret, shared with its caller: what it is of is known only once
-    /// the key is.
+    /// A record of such a finding, under a secret, held inline: what it is of is known only once the key is.
     Recorded { secret: Secret, record: Record },
 }
 

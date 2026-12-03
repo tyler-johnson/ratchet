@@ -183,8 +183,8 @@ fn long_accounts_stay_under_the_charge() {
 }
 
 /// Round 1 of kept checks (A4): a copy that waits keeps the check or record given with it (formats §3, Kept
-/// checks), and a check changes no charge, so what it keeps must fit under the charge too: a record shares
-/// its caller's secret rather than holding a copy of it. The smallest copies, a note under a grant nobody
+/// checks), and a check changes no charge, so what it keeps must fit under the charge too: a record holds
+/// its secret's 32 bytes, nothing more. The smallest copies, a note under a grant nobody
 /// holds with an empty account, leave the least room.
 #[test]
 fn copies_with_kept_checks_stay_under_the_charge() {
@@ -228,4 +228,54 @@ fn copies_with_kept_checks_stay_under_the_charge() {
             assert!(grew <= charge, "{given:?}: heap {grew}, charge {charge}");
         }
     }
+}
+
+/// Round 2 of kept checks (A5, P341): each copy offered with a record under a secret of its own, as a caller
+/// with a secret for each peer or session, or one made anew, would give, the caller dropping both once
+/// offered. Draft 16's record shared its caller's keyed hashes, so what waits held a secret's two hashes for
+/// each copy alone: 1.05 of the charge. A record now holds the secret's 32 bytes inline, so a copy holds no
+/// more than with a check.
+#[test]
+fn copies_each_with_a_secret_of_their_own_stay_under_the_charge() {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let all = vec![cap(("", ""), ("", ""))];
+    let a = share(&Signer::new(100).public(), all, true, None);
+    let genesis = Genesis::read(&sim::genesis(&[("a", a)])).unwrap();
+    let mut l = Ledger::new(genesis);
+    l.set_bounds(Bounds::NONE);
+    let lid = l.genesis().id;
+    let wires: Vec<Vec<u8>> = (0..10_000u64)
+        .map(|k| {
+            Draft {
+                ledger: lid,
+                kind: "n",
+                under: ghost(k),
+                seq: 0,
+                prev: None,
+                seen: vec![],
+                body: kernel::cbor::Value::Int(0),
+                time: 0,
+            }
+            .wire(&Signer::new(999))
+        })
+        .collect();
+    let before = LIVE.load(Ordering::Relaxed);
+    for (k, w) in (0u64..).zip(&wires) {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&k.to_be_bytes());
+        let v = Verified::recorded(&Secret::new(&bytes), Record::from_bytes([7; 32]));
+        assert!(matches!(
+            l.offer_verified(w, b"", 0, &v),
+            Offered::Waiting(_)
+        ));
+    }
+    let grew = (LIVE.load(Ordering::Relaxed) - before) as f64;
+    let charge = l.waiting_bytes() as f64;
+    eprintln!(
+        "a secret for each copy: heap {grew}, charge {charge}, {:.3} of it",
+        grew / charge
+    );
+    assert!(grew <= charge, "heap {grew}, charge {charge}");
 }
