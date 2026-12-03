@@ -1423,7 +1423,7 @@ def scenarios(M=Model):
            None not in (w,c,j1,P1,p2,j2,P2) and (m.status(R,'main',b1_,ch),m.bstatus(R,'main',b1_,ch))==('matched','unmatched') and w in m.block_marks(R,'main',b1_,ch)
            and fin==([(True,True,set())] if met else [(False,True,{w})]) and (w in m.block_marks(R,'main',b2_,ch))==(not met) and inert_ok(b))
     # A750 to A759, kernel version 3 (P281 to P289): a share lists obligations, and every proposal under it, or under a
-    # share below it, carries those that touch its change from admission. A756, A757 and A760 are about versions, which
+    # share below it, carries those that touch its change from admission. A756, A757 and A769 are about versions, which
     # the model doesn't tell apart: the kernel's case tests hold them.
     Tz=ob('main','a','z',('test',),q='T3'); Ub=ob('main','b','b\0',('review',),q='U3'); Tc=ob('charter','commons/','commons0',('review',),q='Tc')
     def shared(*lists,may=True):
@@ -1886,7 +1886,7 @@ class World(BS.World):
                     for y in seats: s.put(voice(y),'ruling',dict(target=q,say='approve'),K0|m.reach[q],True)
                     o=voice(r.choice(seats)); s.put(o,'block',dict(b,proposal=q),K0|m.reach[q]|functools.reduce(lambda x,y: x|y,[m.reach[j] for j in bits(m.on(c)) if m.E[j].kind=='ruling' and m.E[j].body['target']==q],0),True)
     def agent(s):
-        """An intent's agent (A761): a live seat shares `propose` listing obligations, perhaps on to a share below adding
+        """An intent's agent (A770): a live seat shares `propose` listing obligations, perhaps on to a share below adding
         its own; the agent proposes on main, others give evidence toward what binds it and approve, and someone lands it.
         Drawn from its own stream, so the worlds' other draws are as before."""
         r,m=s.r,s.m; c=s.main(); A=m.on(c); gs,_=s.live(c)
@@ -2096,7 +2096,7 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
             if same(ch) and {i:v[:2] for i,v in J['states'].items()}!=st: bad('states differ from the text',w)
             if same(ch) and (J['open'],J['bare'])!=(o,ob_): bad('decision differs from the text',w)
             if not same(ch) and ({i:v[0] for i,v in J['states'].items() if v[0] is not None}!={i:v[0] for i,v in st.items() if v[0] is not None} or J['open']!=o): bad('decision differs from the text',w)
-            # 1b a proposal under a share is bound by every obligation the share chain names, from admission (P281, A761)
+            # 1b a proposal under a share is bound by every obligation the share chain names, from admission (P281, A770)
             names={n for n,_,_ in m.E[p].body['change']}
             chain={oid(d) for d in chain_list(m,p) if D(d)['commons']==m.E[p].body['commons'] and any(inr(n,D(d)['lo'],D(d)['hi']) for n in names)}
             if chain and J['V'] is not None:                                   # no version, no states (section 7)

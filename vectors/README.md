@@ -33,7 +33,10 @@ version 2's (rules carried forward, [decisions](../docs/decisions.md) P250 to P2
 design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json`,
 `python3 research/verdicts/dump.py 60 1 vectors/v2/verdicts.json vectors/v2/verdicts-answers.json` and
 `python3 research/proofs/dump.py 30 1 vectors/v2/proofs.json vectors/v2/proofs-answers.json`; each world says
-the rules it was judged under (`judging`), and the same tests read them under that version.
+the rules it was judged under (`judging`), and the same tests read them under that version. `vectors/v3` holds
+version 3's (a share's obligations, P281 to P289 and P323), from the same three commands with `v3` for `v2`, and
+`vectors/v3/events.json`, real share bytes listing obligations and share bodies that aren't one, from
+`cargo run -p sim --bin vectors3`.
 
 `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
 `WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.

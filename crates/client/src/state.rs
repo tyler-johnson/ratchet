@@ -610,7 +610,7 @@ impl State {
         out
     }
 
-    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P291). A name
+    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P324). A name
     /// counts only from a grant that wrote the definition into what binds the proposal: the maker of a
     /// share on its grant's path whose list holds it, first; else the signer of an `obligation` event
     /// that added it to the proposal. Of each, the first.
