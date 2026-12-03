@@ -91,8 +91,11 @@ def world(rng, n):
             # A charter block that makes a seat; what is under the seat names the block.
             makes = {'seat-%s' % id: 'k-seat-%s' % id}
         if under in made_by: refs.add(made_by[under])
+        # Half the bodies that are no event still read as `[1, body, signature]`, so a check is made of them (A766);
+        # which half is fixed by the id, so the worlds a seed makes are draft 16's.
         b = M.Body(id, under, seq, prev, sorted(refs), deep, share, verdict,
-                   bytes_ok=odds() > 0.015, ledger_ok=odds() > 0.015, proposal=proposal, makes=makes)
+                   bytes_ok=odds() > 0.015, ledger_ok=odds() > 0.015, proposal=proposal, makes=makes,
+                   envelope=sum(map(ord, id)) % 2 == 0)
         bodies.append(b)
         chains.setdefault(under, []).append(b)
         if share: grants.append(id); shares[id] = share
@@ -830,7 +833,15 @@ def kept_scenarios():
     K = k(); K.admit(evil)
     out['A765'] = K.L.record_of('x', SECRET) is None and K.L.verified('x') is None
     # A766: a check only where the key signed the copy.
-    out['A766'] = M.check(honest, 'k0') is not None and M.check(honest, 'k1') is None and M.check(evil, 'k0') is None
+    # Bytes that read as `[1, body, signature]` whose body is no event: a check where the key signed them, which
+    # stands for nothing, since check 1 refuses them first; none of bytes that don't read so.
+    no_event = M.Copy(M.Body('nb', 's0', 0, None, bytes_ok=False, envelope=True), 'k0')
+    no_envelope = M.Copy(M.Body('nv', 's0', 0, None, bytes_ok=False, envelope=False), 'k0')
+    K = k()
+    out['A766'] = (M.check(honest, 'k0') is not None and M.check(honest, 'k1') is None and M.check(evil, 'k0') is None
+                   and M.check(no_event, 'k0') is not None and M.check(no_event, 'k1') is None
+                   and M.check(no_envelope, 'k0') is None
+                   and K.admit_verified(no_event, M.check(no_event, 'k0')) == ('never', 'bytes'))
     # A767: records cut short cost only checks; A768: records of a first run hold in any order.
     z = M.Body('z', 's0', 1, 'x')
     copies = [honest, M.Copy(y, 'k1'), M.Copy(z, 'k0')]
