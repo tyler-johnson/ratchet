@@ -194,6 +194,43 @@ pub(crate) fn reply(
         ),
         (None, None) => None,
     };
+    // No mention of the pull request's own author (`[github] mention_self = false`): the session
+    // speaking runs as them.
+    let text = &if p.config().get("mention_self").and_then(Json::as_bool) == Some(false) {
+        unmention(text, &crate::surface::Pr::author_of(w.gh, n)?)
+    } else {
+        text.clone()
+    };
+    // A top-level reply folded into the brief (`[github.reply] top = "brief"`), where there is one.
+    if to.is_none() && crate::surface::text(section(p, "reply"), "top", "post") == "brief" {
+        let comments = pages(w.gh, &format!("/issues/{n}/comments"))?;
+        if let Some(c) = comments.iter().find(|c| {
+            c.get("body")
+                .and_then(Json::as_str)
+                .is_some_and(|b| Marks::starts(b, &marks.brief))
+        }) {
+            let id = c
+                .get("id")
+                .and_then(Json::as_u64)
+                .ok_or_else(|| Error::new("a comment without an id"))?;
+            let old = c.get("body").and_then(Json::as_str).unwrap_or("");
+            let said = cap(text, max.max(1));
+            let new = crate::brief::with_author(old, &marks, &said);
+            if new == old {
+                p.say(format!("#{n}: the author's note in the brief is unchanged"))?;
+                return Ok(json!({ "reply": "unchanged", "folded": true }));
+            }
+            w.rest(
+                p,
+                "PATCH",
+                &format!("/issues/comments/{id}"),
+                Some(json!({ "body": new })),
+                &format!("fold the reply into the brief on #{n}"),
+            )?;
+            p.say(format!("#{n}: reply folded into the brief"))?;
+            return Ok(json!({ "reply": "folded", "folded": true }));
+        }
+    }
     let where_ = to.map_or_else(|| "top".to_string(), |id| id.to_string());
     let key = match opts.get("key") {
         Some(k) => crate::surface::url_part(k),
@@ -253,4 +290,27 @@ pub(crate) fn reply(
     };
     p.say(format!("#{n}: reply {key} {did}"))?;
     Ok(json!({ "reply": did, "key": key }))
+}
+
+/// `@login` written as plain `login`, so GitHub notifies nobody: the pull request's author doesn't
+/// need telling what a session running as them said.
+pub(crate) fn unmention(text: &str, login: &str) -> String {
+    if login.is_empty() {
+        return text.to_string();
+    }
+    let at = format!("@{login}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(&at) {
+        let after = rest.get(i + at.len()..).unwrap_or("");
+        let whole = !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-');
+        out.push_str(rest.get(..i).unwrap_or(""));
+        out.push_str(if whole { login } else { &at });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }

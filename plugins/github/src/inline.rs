@@ -82,15 +82,25 @@ pub(crate) fn right_lines(patch: &str) -> Vec<(usize, u64)> {
     out
 }
 
-/// Where a finding's comment can go on this diff, if anywhere: its whole span when that is in one
-/// hunk, else its last line, its first, or the first of its lines the diff shows.
+/// Where a finding's comment can go on this diff, if anywhere: at its own path and lines, else at the
+/// first of its `sites` the diff shows; there, its whole span when that is in one hunk, else its last
+/// line, its first, or the first of its lines the diff shows. The comment names its other sites.
 pub(crate) fn place(f: &Finding, files: &[File]) -> Option<Place> {
-    let file = files.iter().find(|x| x.path == f.path)?;
+    // Its own path and lines, else the first of its other sites the diff shows.
+    std::iter::once((f.path.as_str(), f.lines.as_str()))
+        .chain(f.sites.iter().map(|(p, l)| (p.as_str(), l.as_str())))
+        .filter(|(path, _)| !path.is_empty())
+        .find_map(|(path, lines)| place_at(path, lines, files))
+}
+
+/// Where a comment on `path` at `lines` can go on this diff, if anywhere.
+fn place_at(path: &str, lines: &str, files: &[File]) -> Option<Place> {
+    let file = files.iter().find(|x| x.path == path)?;
     let right = right_lines(file.patch.as_deref()?);
-    let (a, b) = span(&f.lines)?;
+    let (a, b) = span(lines)?;
     let hunk = |n: u64| right.iter().find(|(_, l)| *l == n).map(|(h, _)| *h);
     let at = |line: u64, start: Option<u64>| Place {
-        path: f.path.clone(),
+        path: path.to_string(),
         line,
         start,
     };
@@ -145,11 +155,12 @@ fn comment_body(p: &Plugin, marks: &Marks, f: &Finding) -> String {
         format!(" [{}]", tags.join(", "))
     };
     let visible = format!(
-        "**{}**: {}, {}, blocking{tags}\n\n{}\n\n{footer}",
+        "**{}**: {}, {}, blocking{tags}\n\n{}{}\n\n{footer}",
         markdown_text(&f.name),
         markdown_text(&f.severity),
         markdown_text(&f.verdict),
-        markdown_text(&f.summary)
+        markdown_text(&f.summary),
+        crate::brief::also_at(f)
     );
     format!(
         "{}\n{}",

@@ -6,7 +6,7 @@
 //! Everything posted carries a hidden marker, so a rerun finds what it posted before and edits it,
 //! and Ratchet's output is told apart from people's. Nothing read here changes a ruling.
 
-use crate::{Gh, brief, contexts, inline, labels, reviewers, threads};
+use crate::{Gh, brief, contexts, draft, inline, labels, reviewers, threads};
 use client::plugin::{self, Plugin};
 use client::protocol::CommandDef;
 use client::{Error, Result};
@@ -15,8 +15,9 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
 /// The commands this module answers, under `ratchet github`.
-pub(crate) const COMMANDS: [&str; 8] = [
+pub(crate) const COMMANDS: [&str; 9] = [
     "brief",
+    "draft",
     "inline",
     "threads",
     "reply",
@@ -27,12 +28,13 @@ pub(crate) const COMMANDS: [&str; 8] = [
 ];
 
 /// The parts `surface` runs, in this order, unless `[github.surface] parts` names others.
-const PARTS: [&str; 6] = [
+const PARTS: [&str; 7] = [
     "inline",
     "brief",
     "threads",
     "labels",
     "contexts",
+    "draft",
     "reviewers",
 ];
 
@@ -45,6 +47,10 @@ pub(crate) fn commands() -> Vec<CommandDef> {
         c(
             "brief",
             "post or edit the brief on --pr N, rendered from the ledger, with an update note [--dry-run]",
+        ),
+        c(
+            "draft",
+            "keep --pr N a draft until its line's person says ready, then mark it ready for review [--dry-run]",
         ),
         c(
             "inline",
@@ -170,6 +176,7 @@ fn one(p: &mut Plugin, w: &mut Writer<'_>, n: u64, parts: &[String]) -> Result<J
             "threads" => threads::resolve(p, w, &pr, &rec, &marks)?,
             "labels" => labels::apply(p, w, &pr, &rec)?,
             "contexts" => contexts::run(p, w, &pr, &rec)?,
+            "draft" => draft::run(p, w, &pr, &rec, &marks)?,
             "reviewers" => reviewers::run(p, w, &pr, &rec)?,
             other => return Err(Error::new(format!("no part `{other}`"))),
         };
@@ -396,6 +403,9 @@ pub(crate) struct Pr {
     pub(crate) title: String,
     pub(crate) author: String,
     pub(crate) files: Vec<File>,
+    /// Whether it is a draft, and its GraphQL node id, for the `draft` part.
+    pub(crate) draft: bool,
+    pub(crate) node_id: String,
 }
 
 impl Pr {
@@ -433,7 +443,22 @@ impl Pr {
                 .unwrap_or("")
                 .to_string(),
             files,
+            draft: v.get("draft").and_then(Json::as_bool) == Some(true),
+            node_id: v
+                .get("node_id")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
         })
+    }
+
+    /// The login of a pull request's author.
+    pub(crate) fn author_of(gh: &Gh<'_>, n: u64) -> Result<String> {
+        let v = gh.call("GET", &format!("/pulls/{n}"), None)?;
+        Ok(v.pointer("/user/login")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string())
     }
 
     /// The head GitHub has now, read again right before a write that must not go to a stale head.
