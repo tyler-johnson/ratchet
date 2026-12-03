@@ -134,21 +134,44 @@ pub fn run(p: &mut Plugin, cfg: &Settings, work: &Json) -> Result<Outcome> {
         }
         _ => (Changes::whole(&changed), Changes::whole(&changed)),
     };
-    let delta_names: Vec<String> = delta.files.keys().cloned().collect();
+    let mut delta_names: Vec<String> = delta.files.keys().cloned().collect();
+    // A round for decided rules looks at the delta and everything the rules reach.
+    let decisions: Vec<Json> = detail
+        .get("decisions")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let by_rule = s(&detail, "/size") == "rule";
+    if by_rule {
+        for n in strs(detail.get("rule_names")) {
+            if !delta_names.contains(&n) {
+                delta_names.push(n);
+            }
+        }
+    }
     let scope = if first_round || s(&detail, "/size") == "full" {
         "full"
+    } else if by_rule {
+        "rule"
     } else {
         "delta"
     };
     let known: BTreeSet<String> = changed.iter().chain(&delta_names).cloned().collect();
-    let input = findings::input_doc(
+    let mut input = findings::input_doc(
         &summary,
         &pass,
         scope,
-        if scope == "delta" { &delta_names } else { &[] },
+        if scope == "full" { &[] } else { &delta_names },
         &existing,
         &criteria(p, &id),
     );
+    if !decisions.is_empty()
+        && let Ok(mut doc) = serde_json::from_str::<Json>(&input)
+        && let Some(o) = doc.as_object_mut()
+    {
+        o.insert("decisions".into(), json!(decisions));
+        input = serde_json::to_string_pretty(&doc).unwrap_or(input);
+    }
     let dir = state_dir(p)?.join(format!("review-{short}-{pass}-{}", now_ms()));
     let mut steps = Vec::new();
     for role in &reviewers {
@@ -238,7 +261,7 @@ pub fn run(p: &mut Plugin, cfg: &Settings, work: &Json) -> Result<Outcome> {
         .then_some("second");
     let reviewer_names: Vec<String> = reviewers.iter().map(|r| findings::reviewer_of(r)).collect();
     let round_scope = match s(&detail, "/size") {
-        x @ ("full" | "scoped" | "mechanical") => x.to_string(),
+        x @ ("full" | "scoped" | "mechanical" | "rule") => x.to_string(),
         _ if first_round => "full".to_string(),
         _ => "scoped".to_string(),
     };
@@ -260,6 +283,15 @@ pub fn run(p: &mut Plugin, cfg: &Settings, work: &Json) -> Result<Outcome> {
     ];
     if !asks.is_empty() {
         args.extend(["--asks", &joined_asks]);
+    }
+    let checked = decisions
+        .iter()
+        .map(|d| s(d, "/finding").to_string())
+        .filter(|n| !n.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    if !checked.is_empty() {
+        args.extend(["--decisions", &checked]);
     }
     if let Some(t) = then {
         args.extend(["--then", t]);

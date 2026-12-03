@@ -54,7 +54,9 @@ backend = "none"          # "mux", "command" or "none"
 # mux = "tmux"            # else the one ratchet runs inside: HERDR_ENV, REX_*, TMUX
 # tty = "/dev/tty"        # Rex: where its OSC 777 is written (RATCHET_NOTIFY_TTY wins)
 # tmux_socket = "name"    # tmux -L
-events = ["hold", "question", "round", "approve", "no-reviewer", "pause", "budget", "blocked"]
+events = ["hold", "question", "round", "approve", "no-reviewer", "pause", "budget", "blocked", "answer", "ready"]
+# open = ["answer", "ready"]   # also open `ratchet answer --open <proposal>` when one is first sent; or "round"
+# ratchet = ["ratchet"]        # how it runs that
 questions = "mine"        # a question this seat's agents asked; "all" for every one
 no_reviewer_after = 30    # minutes
 every = 60                # seconds between passes in `ratchet serve`
@@ -85,6 +87,8 @@ plugin state.
 | `pause` | This machine or the fleet is paused |
 | `budget` | An agent's limits are spent, and its sessions wait |
 | `blocked` | An item failed too often, and no machine takes it until `ratchet now` |
+| `answer` | This seat's line waits on it to answer a question only it may (`ratchet-review`'s `person_answers`) |
+| `ready` | This seat's line waits on its ready (`ratchet-review`'s `[review] ready`) |
 
 | Backend | Sends |
 | --- | --- |

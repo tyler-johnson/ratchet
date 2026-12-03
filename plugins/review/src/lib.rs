@@ -18,6 +18,7 @@
 
 pub mod decide;
 pub mod queue;
+pub mod ready;
 mod ui;
 
 use client::plugin::{self, Io, Plugin};
@@ -38,7 +39,7 @@ pub const SEVERITIES: [&str; 4] = ["low", "medium", "high", "critical"];
 pub const VERDICTS: [&str; 3] = ["confirmed", "unverified", "refuted"];
 
 /// How much a round covered.
-pub const SCOPES: [&str; 3] = ["full", "scoped", "mechanical"];
+pub const SCOPES: [&str; 4] = ["full", "scoped", "mechanical", "rule"];
 
 fn finding_schema() -> Json {
     json!({
@@ -54,12 +55,17 @@ fn finding_schema() -> Json {
             "category": { "type": "string", "maxLength": 32 },
             "path": { "type": "string", "maxLength": 300 },
             "lines": { "type": "string", "maxLength": 32 },
+            "sites": { "type": "array", "maxItems": 64, "description": "every place the finding is about, its path and lines first where given",
+                       "items": { "type": "object", "required": ["path"], "additionalProperties": false,
+                                  "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 300 },
+                                                  "lines": { "type": "string", "maxLength": 32 } } } },
             "summary": { "type": "string", "minLength": 1, "maxLength": 140 },
             "claim": { "type": "string", "maxLength": 100, "description": "a digest of the whole finding, kept where the review is" },
             "repro": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 400 }, "description": "a command that passes once it is fixed" },
             "reviewer": { "type": "string", "maxLength": 32, "description": "which reviewer found it: code, security, intent" },
             "clears": { "type": "array", "maxItems": 2, "items": { "enum": ["answer", "repro"] }, "description": "the evidence kinds its obligation takes" },
-            "where": { "enum": WHERE, "description": "where it was found against the line's earlier rounds: the first round, the delta, code an earlier round changed, code unchanged since the first round (a first-round miss), or nowhere a diff places" }
+            "where": { "enum": WHERE, "description": "where it was found against the line's earlier rounds: the first round, the delta, code an earlier round changed, code unchanged since the first round (a first-round miss), or nowhere a diff places" },
+            "decision": { "type": "string", "maxLength": 16, "description": "the finding whose decided rule this one says is broken" }
         }
     })
 }
@@ -82,7 +88,8 @@ fn round_schema() -> Json {
             "pass": { "type": "string", "minLength": 1, "maxLength": 32, "description": "which review pass this was, as brief or second" },
             "then": { "type": "string", "minLength": 1, "maxLength": 32, "description": "the pass due next on this proposal, as a second opinion once a brief passed" },
             "asks": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 16 }, "description": "the findings this round puts to the author for a decision" },
-            "misses": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "findings on code unchanged since the line's first round" }
+            "misses": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "findings on code unchanged since the line's first round" },
+            "decisions": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 16 }, "description": "the findings whose decided rules this round checked where they reach" }
         }
     })
 }
@@ -97,8 +104,11 @@ pub const WHERE: [&str; 5] = ["first", "delta", "earlier", "miss", "unplaced"];
 pub const ACTIONS: [&str; 4] = ["respond", "recheck", "reply", "mechanical"];
 
 /// Why a round happens, on its signals event and its `round` record: a person's review, an agent's
-/// finding, a failed check, a conflict with the base, the author's own push, a request for a sweep.
-pub const CAUSES: [&str; 6] = ["review", "finding", "ci", "conflict", "push", "request"];
+/// finding, a failed check, a conflict with the base, the author's own push, a request for a sweep, a
+/// decision whose rule reaches past the delta.
+pub const CAUSES: [&str; 7] = [
+    "review", "finding", "ci", "conflict", "push", "request", "decision",
+];
 
 /// What `review.signals` holds: outside events since a pull request's (or a forge's equivalent's) last
 /// round, which give its proposal's author work. Any service plugin may draft it; the queue reads it
@@ -135,11 +145,15 @@ fn describe() -> Json {
         commands: vec![
             c(
                 "finding",
-                "finding add <proposal> --severity S --summary T [--verdict V] [--blocking] [--repro CMD]; finding list|repro [<proposal>]; finding decide <F> fix|defer|wontfix [--reason T]",
+                "finding add <proposal> --severity S --summary T [--verdict V] [--blocking] [--repro CMD] [--site P:L ...]; finding list|repro [<proposal>]; finding decide <F> fix|defer|wontfix [--reason T] [--rule T --applies-to P,Q]",
             ),
             c(
                 "review",
-                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical [--cause C] [--pass P] [--then Q] [--asks F1,F2] [--misses N]; review queue [--json]",
+                "review grant --agent <key>; review done <proposal> --scope full|scoped|mechanical|rule [--cause C] [--pass P] [--then Q] [--asks F1,F2] [--misses N] [--decisions F1,F2]; review queue [--json]",
+            ),
+            c(
+                "ready",
+                "ready <proposal> [--note T] [--undo]: the line's person says it is ready for review; ready --list [--json]",
             ),
         ],
         hooks: vec!["status-changed".into()],
@@ -170,6 +184,14 @@ fn describe() -> Json {
                     .into(),
             },
             KindDef {
+                name: ready::KIND.into(),
+                schema: ready::schema(),
+                trust: Some("member".into()),
+                requires: None,
+                about: "the line's person says it is ready for review, or takes that back; from their seat's own key"
+                    .into(),
+            },
+            KindDef {
                 name: "round".into(),
                 schema: round_schema(),
                 trust: Some("member".into()),
@@ -182,6 +204,7 @@ fn describe() -> Json {
             "round".into(),
             "review.signals".into(),
             decide::KIND.into(),
+            ready::KIND.into(),
             "obligation".into(),
             "evidence".into(),
             "share".into(),
@@ -199,8 +222,10 @@ fn handle(p: &mut Plugin) -> Result<Json> {
     match p.op() {
         "describe" => Ok(describe()),
         "command" => {
-            let (mut pos, opts) =
-                plugin::flags(&p.args(), &["blocking", "no-block", "json", "own"]);
+            let (mut pos, opts) = plugin::flags(
+                &p.args(),
+                &["blocking", "no-block", "json", "own", "undo", "list"],
+            );
             // `ratchet review <sub>` comes as the command `<sub>`, the plugin being named `review`.
             let mut command = p.field("command").unwrap_or("").to_string();
             if matches!(command.as_str(), "grant" | "done" | "queue") {
@@ -215,6 +240,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("review", Some("grant")) => grant(p, &opts),
                 ("review", Some("done")) => done(p, pos.get(1), &opts),
                 ("review", Some("queue") | None) => queue::run(p, opts.contains_key("json")),
+                ("ready", _) => ready::run(p, &pos, &opts),
                 (c, s) => Err(Error::new(format!("no `{c} {}`", s.unwrap_or("")))),
             }
         }
@@ -437,6 +463,7 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
     } else {
         vec!["answer".into()]
     };
+    let sites = sites_of(&p.args(), opts)?;
     let claim_text = opts.get("claim").cloned().unwrap_or_else(|| text.clone());
     let claim = client::hmac::content_digest(claim_text.as_bytes());
     // A name from the finding itself, so two reviewers who didn't see each other don't both make F1.
@@ -465,7 +492,7 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
         "clears": kinds,
     });
     if let Some(o) = body.as_object_mut() {
-        for k in ["category", "path", "lines", "reviewer"] {
+        for k in ["category", "path", "lines", "reviewer", "decision"] {
             if let Some(v) = opts.get(k) {
                 o.insert(k.into(), json!(v));
             }
@@ -478,6 +505,9 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
         }
         if let Some(argv) = &repro {
             o.insert("repro".into(), json!(argv));
+        }
+        if !sites.is_empty() {
+            o.insert("sites".into(), json!(sites));
         }
     }
     let mut drafts = vec![json!({ "kind": "finding", "body": body, "refs": [s(&summary, "/id")] })];
@@ -496,6 +526,62 @@ fn add(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>) 
         if is_blocking { ", blocking" } else { "" }
     ))?;
     Ok(json!({ "drafts": drafts }))
+}
+
+/// A finding's `sites`: its `--path` and `--lines` first where given, then each `--site P[:L]` in the
+/// order given, each once, at most 64.
+fn sites_of(args: &[String], opts: &BTreeMap<String, String>) -> Result<Vec<Json>> {
+    let mut given: Vec<(String, String)> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let v = match a.strip_prefix("--site") {
+            Some("") => it.next().cloned().unwrap_or_default(),
+            Some(rest) if rest.starts_with('=') => rest.get(1..).unwrap_or("").to_string(),
+            _ => continue,
+        };
+        let (path, lines) = match v.rsplit_once(':') {
+            Some((path, lines))
+                if !lines.is_empty()
+                    && lines
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '-' | 'L')) =>
+            {
+                (path.to_string(), lines.to_string())
+            }
+            _ => (v.clone(), String::new()),
+        };
+        if path.is_empty() || path.len() > 300 || lines.len() > 32 {
+            return Err(Error::new(
+                "--site is a path, and optionally `:` and its lines, as src/a.rs:12-18",
+            ));
+        }
+        given.push((path, lines));
+    }
+    if given.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut all: Vec<(String, String)> = Vec::new();
+    if let Some(path) = opts.get("path") {
+        all.push((path.clone(), opts.get("lines").cloned().unwrap_or_default()));
+    }
+    for g in given {
+        if !all.contains(&g) {
+            all.push(g);
+        }
+    }
+    if all.len() > 64 {
+        return Err(Error::new("a finding names at most 64 sites"));
+    }
+    Ok(all
+        .into_iter()
+        .map(|(path, lines)| {
+            if lines.is_empty() {
+                json!({ "path": path })
+            } else {
+                json!({ "path": path, "lines": lines })
+            }
+        })
+        .collect())
 }
 
 /// A finding's state on a proposal: its obligation's, by id, when it blocks.
@@ -549,6 +635,7 @@ fn list(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
                 "blocking": blocking(&f), "state": state, "summary": s(&f, "/body/summary"),
                 "path": s(&f, "/body/path"), "lines": s(&f, "/body/lines"), "by": s(&f, "/seat"),
                 "event": s(&f, "/id"), "where": s(&f, "/body/where"),
+                "sites": f.pointer("/body/sites").cloned().unwrap_or(json!([])),
             }));
         }
     }
@@ -714,6 +801,7 @@ fn query_findings(p: &mut Plugin) -> Result<Json> {
     let latest = line.last().cloned().unwrap_or_else(|| top.clone());
     let found = findings_of(p, &line)?;
     let decided = decide::decisions_of(p, &line, &found)?;
+    let person = ready::person_categories(p.config());
     let mut out = Vec::new();
     for f in &found {
         let state = finding_state(p, &latest, f)?;
@@ -729,6 +817,11 @@ fn query_findings(p: &mut Plugin) -> Result<Json> {
             "decision": d.map(|d| s(d, "/body/decision")),
             "reason": d.map(|d| s(d, "/body/reason")),
             "decided_by": d.map(|d| s(d, "/seat")),
+            "rule": d.map(|d| s(d, "/body/rule")),
+            "breaks": s(f, "/body/decision"),
+            "applies_to": d.map(|d| d.pointer("/body/applies_to").cloned().unwrap_or(json!([]))),
+            "sites": f.pointer("/body/sites").cloned().unwrap_or(json!([])),
+            "person": ready::for_person(f, &person),
         }));
     }
     let rounds: Vec<Json> = queue::rounds_of(p, &line)?
@@ -742,7 +835,20 @@ fn query_findings(p: &mut Plugin) -> Result<Json> {
         })
         .collect();
     let asks = decide::pending_asks(p, &line, &found, &decided)?;
-    Ok(json!({ "latest": s(&latest, "/id"), "findings": out, "rounds": rounds, "asks": asks }))
+    let ready = if ready::on(p.config()) {
+        let signals = events(p, "review.signals")?;
+        let requires = ready::requires(p.config())?;
+        json!({
+            "on": true,
+            "ready": ready::is_ready(p, &line, &latest, &signals)?,
+            "open": ready::open(p, &line, &latest, &signals, &requires)?,
+        })
+    } else {
+        json!({ "on": false })
+    };
+    Ok(json!({
+        "latest": s(&latest, "/id"), "findings": out, "rounds": rounds, "asks": asks, "ready": ready,
+    }))
 }
 
 /// `finding repro [<proposal>]`: with `[review] repro = true`, on a seat that may give `repro`
@@ -918,6 +1024,14 @@ fn done(p: &mut Plugin, given: Option<&String>, opts: &BTreeMap<String, String>)
                 .collect();
             o.insert("asks".into(), json!(asks));
         }
+        if let Some(d) = opts.get("decisions") {
+            let names: Vec<&str> = d
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            o.insert("decisions".into(), json!(names));
+        }
         if let Some(m) = opts.get("misses") {
             let n: u64 = m
                 .parse()
@@ -993,12 +1107,30 @@ pub fn rebind(p: &mut Plugin, summary: &Json) -> Result<usize> {
         }
     }
     let n = drafts.len();
-    if n > 0 {
+    // The author's ready, as an obligation, where `[review] ready_obligation` says so.
+    let mut bound_ready = false;
+    if ready::obligation_on(p.config()) {
+        let seat = s(summary, "/author").to_string();
+        let ob = ready::obligation_id(p, &commons, &seat)?;
+        if !seat.is_empty() && state_by_id(summary, &ob).is_none() {
+            drafts.push(ready::obligation(&id, &seat));
+            bound_ready = true;
+        }
+    }
+    if !drafts.is_empty() {
         p.sign(drafts)?;
+    }
+    if n > 0 {
         p.say(format!(
             "review: {} bound to {n} open blocking finding(s)",
             s(summary, "/short")
         ))?;
     }
-    Ok(n)
+    if bound_ready {
+        p.say(format!(
+            "review: {} bound to its author's ready",
+            s(summary, "/short")
+        ))?;
+    }
+    Ok(n + usize::from(bound_ready))
 }
