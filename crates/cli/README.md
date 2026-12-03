@@ -766,7 +766,7 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
 17. **A share can't carry obligations.** An intent's frozen checks reach the agent's proposals only by `obligation`
     events someone with `oblige` signs after each proposal exists, so a proposal is briefly bound to less than its
     intent froze. Obligations a share's proposals must carry, checked by the kernel, would close it.
-    **Closed by kernel version 3** (decisions P281 to P291): a share lists obligations, and every proposal made
+    **Closed by kernel version 3** (decisions P281 to P289, P323 and P324): a share lists obligations, and every proposal made
     under it, or under a share below it, carries them from admission. `intent ready` freezes the checks into the
     share it makes, and its maker names them; `intent bind`, the flow's binding hook for agents' proposals, CI's
     bind step and the defenses around who names a check first are gone, and a check's name counts only from a

@@ -42,7 +42,7 @@ below read as final, the synced judgment reads them so too, and every judgment m
 29, from round 4, changes no rule: it states the test for a block below reading otherwise as blocks §5 does, bounded to
 the blocks below the report's own line hasn't pinned (section 6, P271), and names the limit of P270. Draft 30 adds
 kernel version 3, a share's obligations ([judging](judging.md) §2), and says what this kernel implements: versions 1, 2
-and 3, holding every other (section 2, P281, P290).
+and 3, holding every other (section 2, P281, P323).
 Verdicts, certificates, the `certified` term, acts and `uncertified`: how several judges stand between an orderer and a
 landing. It answers [blocks](blocks.md) §8, "what a charter block reaches is its maker's choice", and settles the first
 item of [judging](judging.md) §8. The model is `research/verdicts/model.py`, on top of the judging model, which it
@@ -139,7 +139,7 @@ commons, which no verdict binds (section 10).
   charter block is judged under the version in force before it, and the block that names a new version is judged under
   the old one (A119). To follow a ledger across an upgrade, a kernel implements both. `crates/kernel` implements 1, 2
   and 3, and lacks every other: genesis may list a version no text yet defines, and where a charter block puts one in
-  force, the kernel holds as the table below says (P290, A760). A model, which knows one set of rules, judges every
+  force, the kernel holds as the table below says (P323, A769). A model, which knows one set of rules, judges every
   version under it.
 - **Version 2 carries rules forward:** P250 to P274, this draft's sections 2, 4 to 6 and blocks §5, judging §7 and
   proofs §3 as they now read, are how version 2 judges. Version 1 judges as the drafts before them did, and a ledger in

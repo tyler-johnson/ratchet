@@ -23,7 +23,7 @@ use std::sync::Arc;
 /// A path from a seat may hold this many shares.
 pub const MAX_PATH: usize = 16;
 
-/// The kernel versions this kernel implements (verdicts §2, P290): 1; 2, which carries rules forward; and
+/// The kernel versions this kernel implements (verdicts §2, P323): 1; 2, which carries rules forward; and
 /// 3, which adds a share's obligations. It holds under any other.
 pub const IMPLEMENTED: [u64; 3] = [1, 2, 3];
 
@@ -396,7 +396,7 @@ impl Ledger {
     /// An empty ledger, for this kernel, which implements versions 1, 2 and 3: version 1's rules, version
     /// 2's, which carry rules forward (decisions P250 to P274), and version 3's, which add a share's
     /// obligations (P281 to P289). Under any other version genesis lists it holds, as a kernel that lacks
-    /// it does (verdicts §2, P290).
+    /// it does (verdicts §2, P323).
     pub fn new(genesis: Genesis) -> Self {
         Self::make(genesis, None)
     }

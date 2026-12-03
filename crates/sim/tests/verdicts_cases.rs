@@ -1665,7 +1665,7 @@ fn a_pin_judges_under_the_version_in_force_before_it() {
     }
 }
 
-// ---- a share's obligations: kernel version 3 (judging §2, formats §4, P281 to P290)
+// ---- a share's obligations: kernel version 3 (judging §2, formats §4, P281 to P289 and P323)
 
 /// T: a test over main's names `a` to `z`; standing, if asked, which a share can't list.
 fn test_az(standing: bool) -> Value {
@@ -1889,7 +1889,7 @@ fn version_3_set_through_a_waiver_binds_a_shares_obligations_with_rulings_alone(
     assert!(judged.mark.contains(&waiver));
 }
 
-/// A760, P290: genesis lists 4, which no text defines; this kernel judges under 1 to 3 and holds what
+/// A769, P323: genesis lists 4, which no text defines; this kernel judges under 1 to 3 and holds what
 /// needs a judgment under 4, never refusing it for good.
 #[test]
 fn this_kernel_holds_under_a_version_past_3() {
