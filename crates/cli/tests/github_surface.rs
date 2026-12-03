@@ -88,6 +88,7 @@ struct Scene {
     threads: Value,
     minimized: Value,
     repo_labels: Value,
+    draft: bool,
 }
 
 fn scene(head: &str) -> Scene {
@@ -103,6 +104,7 @@ fn scene(head: &str) -> Scene {
         threads: json!([]),
         minimized: json!([]),
         repo_labels: json!([]),
+        draft: false,
     }
 }
 
@@ -142,7 +144,8 @@ fn fake(s: Scene) -> (Arc<dyn Http>, Log) {
                     _ => s.head.clone(),
                 };
                 json!({ "number": 7, "title": "Tighten the auth check", "user": { "login": "author-login" },
-                        "head": { "sha": head, "ref": "feat" }, "base": { "ref": "main" } })
+                        "head": { "sha": head, "ref": "feat" }, "base": { "ref": "main" },
+                        "draft": s.draft, "node_id": "PR_seven" })
             }
             "/pulls" => {
                 json!([{ "number": 7, "head": { "sha": s.head }, "base": { "ref": "main" } }])
@@ -244,6 +247,10 @@ fn a_brief_review_and_threads_from_the_ledger_and_reruns_send_nothing() {
             "should a revoked token log the user out everywhere?",
             "--category",
             "question",
+            "--site",
+            "src/auth.txt:2",
+            "--site",
+            "src/session.txt",
         ],
     );
     let dropped = finding(
@@ -371,6 +378,10 @@ fn a_brief_review_and_threads_from_the_ledger_and_reruns_send_nothing() {
     );
     assert!(
         brief.contains("#### Questions for the human (1)") && brief.contains(&question),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Also at `src/auth.txt:2`, `src/session.txt`."),
         "{brief}"
     );
     assert!(
@@ -634,5 +645,283 @@ fn reviewers_by_area_labels_checked_and_created() {
     assert_eq!(
         w[0].json().unwrap(),
         json!({ "name": "agent wrote this", "color": "5319e7", "description": "" })
+    );
+}
+
+/// The mutation queries a log holds, by their first field.
+fn mutations(log: &Log) -> Vec<String> {
+    writes(log)
+        .iter()
+        .filter(|r| r.url == GRAPHQL)
+        .map(|r| r.json().unwrap()["query"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_pull_request_stays_a_draft_until_its_author_says_ready() {
+    let t = Team::new(|s| {
+        s.replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nreview = \"\"\n",
+        )
+        .replace("\n[review]\n", "\n[review]\nready = true\n")
+        .replacen("\n[flow]\n", &format!("{CONFIG}\n[flow]\n"), 1)
+    });
+    let (p, sha) = t.propose_branch("feat", "src/auth.txt");
+    t.dev_b.ok(&t.b, &["sync"]);
+    t.dev_b.ok(
+        &t.b,
+        &["--push", "origin", "review", "done", &p, "--scope", "full"],
+    );
+    t.dev_a.ok(&t.a, &["sync"]);
+    let mut a = t.dev_a.with("GITHUB_TOKEN", "placeholder-not-a-token");
+    a.env
+        .insert("GITHUB_REPOSITORY".into(), "team/project".into());
+    let run = |s: &Scene, args: &[&str]| {
+        let (http, log) = fake(s.clone());
+        let out = a
+            .run_with(
+                &t.a,
+                args,
+                Box::new(common::plugins(http, common::refusing())),
+            )
+            .unwrap();
+        (out, log)
+    };
+
+    // Marked ready by hand while the line waits: back to draft, with one reply for this head.
+    let s = scene(&sha);
+    let (_, log) = run(&s, &["github", "draft", "--pr", "7"]);
+    let m = mutations(&log);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(m[0].contains("convertPullRequestToDraft"), "{m:?}");
+    let posted: Vec<String> = writes(&log)
+        .iter()
+        .filter(|r| r.url.ends_with("/issues/7/comments"))
+        .map(body)
+        .collect();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    let mark = format!("<!-- ratchet:draft {} -->", &sha[..10]);
+    assert!(
+        posted[0].starts_with(&mark) && posted[0].contains("Back to draft"),
+        "{posted:?}"
+    );
+    // Again on the same head: put back, and no second reply.
+    let mut s2 = scene(&sha);
+    s2.issue_comments =
+        json!([{ "id": 5, "body": format!("{mark}\nBack to draft"), "user": { "login": "bot" } }]);
+    let (_, log) = run(&s2, &["github", "draft", "--pr", "7"]);
+    assert_eq!(mutations(&log).len(), 1);
+    assert!(
+        !writes(&log)
+            .iter()
+            .any(|r| r.url.ends_with("/issues/7/comments")),
+        "{:?}",
+        writes(&log)
+    );
+    // A draft that waits stays one; nobody is asked to review; the brief says what it waits on.
+    let mut d = scene(&sha);
+    d.draft = true;
+    let (_, log) = run(&d, &["github", "draft", "--pr", "7"]);
+    assert!(writes(&log).is_empty(), "{:?}", writes(&log));
+    let (out, log) = run(&d, &["github", "reviewers", "7"]);
+    assert!(out.contains("waits on its author's ready"), "{out}");
+    assert!(writes(&log).is_empty());
+    let (out, _) = run(&d, &["github", "brief", "--pr", "7", "--dry-run"]);
+    assert!(
+        out.contains("Waiting on `dev/a` to say it's ready."),
+        "{out}"
+    );
+
+    // The author says ready: marked ready for review, and the brief says so.
+    t.dev_a.ok(&t.a, &["--push", "origin", "ready", &p]);
+    let (_, log) = run(&d, &["github", "draft", "--pr", "7"]);
+    let m = mutations(&log);
+    assert!(
+        m.len() == 1 && m[0].contains("markPullRequestReadyForReview"),
+        "{m:?}"
+    );
+    let (out, _) = run(&s, &["github", "brief", "--pr", "7", "--dry-run"]);
+    assert!(
+        out.contains("Ready: `dev/a` says it's ready for review."),
+        "{out}"
+    );
+    let (_, log) = run(&s, &["github", "draft", "--pr", "7"]);
+    assert!(writes(&log).is_empty(), "{:?}", writes(&log));
+}
+
+#[test]
+fn a_quieter_pull_request_folds_replies_mentions_nobody_and_notes_once_per_head() {
+    let quiet = "\n[github.reply]\ntop = \"brief\"\n\n[github.notes]\nper = \"head\"\n";
+    let t = Team::new(|s| {
+        s.replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nreview = \"\"\n",
+        )
+        .replace("\n[github]\n", "\n[github]\nmention_self = false\n")
+        .replacen(
+            "\n[flow]\n",
+            &format!(
+                "{}{quiet}\n[flow]\n",
+                CONFIG.replace(
+                    "title = \"Review brief\"\n",
+                    "title = \"Review brief\"\nlink = \"https://board.example/line/{short}\"\n",
+                )
+            ),
+            1,
+        )
+    });
+    let (p, sha) = t.propose_branch("feat", "src/auth.txt");
+    let mut a = t.dev_a.with("GITHUB_TOKEN", "placeholder-not-a-token");
+    a.env
+        .insert("GITHUB_REPOSITORY".into(), "team/project".into());
+    let run = |s: &Scene, args: &[&str]| {
+        let (http, log) = fake(s.clone());
+        let out = a
+            .run_with(
+                &t.a,
+                args,
+                Box::new(common::plugins(http, common::refusing())),
+            )
+            .unwrap();
+        (out, log)
+    };
+    // The brief, with its link to the board.
+    let s0 = scene(&sha);
+    let (_, log) = run(&s0, &["github", "brief", "--pr", "7"]);
+    let brief = body(&writes(&log)[0]);
+    assert!(
+        brief.contains(&format!(
+            "[This line on the board](https://board.example/line/{p})"
+        )),
+        "{brief}"
+    );
+    // A top-level reply is folded into the brief, not posted; and mentions nobody.
+    let mut s1 = scene(&sha);
+    s1.issue_comments =
+        json!([{ "id": 11, "node_id": "IC_brief", "body": brief, "user": { "login": "bot" } }]);
+    let (out, log) = run(
+        &s1,
+        &[
+            "github",
+            "reply",
+            "--pr",
+            "7",
+            "--body",
+            "@author-login, both answered. cc @author-login-two",
+        ],
+    );
+    assert!(out.contains("folded into the brief"), "{out}");
+    let w = writes(&log);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(line(&w[0]), format!("PATCH {API}/issues/comments/11"));
+    let folded = body(&w[0]);
+    assert!(
+        folded.contains("From the author")
+            && folded.contains("author-login, both answered. cc @author-login-two")
+            && !folded.contains("@author-login,"),
+        "{folded}"
+    );
+    // The next render keeps what the author said.
+    t.dev_b.ok(&t.b, &["sync"]);
+    t.dev_b.ok(
+        &t.b,
+        &[
+            "--push",
+            "origin",
+            "finding",
+            "add",
+            &p,
+            "--severity",
+            "high",
+            "--verdict",
+            "confirmed",
+            "--summary",
+            "a blocker",
+        ],
+    );
+    t.dev_a.ok(&t.a, &["sync"]);
+    let mut s2 = scene(&sha);
+    s2.issue_comments =
+        json!([{ "id": 11, "node_id": "IC_brief", "body": folded, "user": { "login": "bot" } }]);
+    let (_, log) = run(&s2, &["github", "brief", "--pr", "7"]);
+    let w = writes(&log);
+    let edited = body(&w[0]);
+    assert!(
+        edited.contains("From the author") && edited.contains("both answered"),
+        "{edited}"
+    );
+    // Its note is posted once for this head, and a later change on the same head edits it.
+    assert!(
+        w.iter()
+            .any(|r| r.method == "POST" && body(r).contains("updated** for")),
+        "{w:?}"
+    );
+    let note = w
+        .iter()
+        .find(|r| r.method == "POST" && body(r).contains("updated** for"))
+        .map(body)
+        .unwrap();
+    let mut s3 = scene(&sha);
+    s3.issue_comments = json!([
+        { "id": 11, "node_id": "IC_brief", "body": brief, "user": { "login": "bot" } },
+        { "id": 12, "node_id": "IC_note", "body": note, "user": { "login": "bot" } },
+    ]);
+    let (_, log) = run(&s3, &["github", "brief", "--pr", "7"]);
+    let w = writes(&log);
+    assert!(
+        w.iter()
+            .any(|r| line(r) == format!("PATCH {API}/issues/comments/12")),
+        "{w:?}"
+    );
+    assert!(
+        !w.iter()
+            .any(|r| r.method == "POST" && body(r).contains("updated** for")),
+        "{w:?}"
+    );
+}
+
+#[test]
+fn the_brief_can_be_a_check_run_instead_of_a_comment() {
+    let t = Team::new(|s| {
+        s.replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nreview = \"\"\n",
+        )
+        .replacen(
+            "\n[flow]\n",
+            &format!(
+                "{}\n[flow]\n",
+                CONFIG.replace(
+                    "title = \"Review brief\"\n",
+                    "title = \"Review brief\"\nwhere = \"check\"\n",
+                )
+            ),
+            1,
+        )
+    });
+    let (_, sha) = t.propose_branch("feat", "src/auth.txt");
+    let mut a = t.dev_a.with("GITHUB_TOKEN", "placeholder-not-a-token");
+    a.env
+        .insert("GITHUB_REPOSITORY".into(), "team/project".into());
+    let (http, log) = fake(scene(&sha));
+    a.run_with(
+        &t.a,
+        &["github", "brief", "--pr", "7"],
+        Box::new(common::plugins(http, common::refusing())),
+    )
+    .unwrap();
+    let w = writes(&log);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(line(&w[0]), format!("POST {API}/check-runs"));
+    let v = w[0].json().unwrap();
+    assert_eq!(v["head_sha"], sha.as_str());
+    assert_eq!(v["conclusion"], "neutral");
+    assert!(
+        v["output"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Review brief"),
+        "{v}"
     );
 }

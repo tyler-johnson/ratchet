@@ -43,6 +43,13 @@ pub(crate) struct Finding {
     /// The author's decision on it (`fix`, `defer`, `wontfix`), and why; empty when undecided.
     pub(crate) decision: String,
     pub(crate) reason: String,
+    /// Every place it is about, `(path, lines)`, its own path first where it has one.
+    pub(crate) sites: Vec<(String, String)>,
+    /// The rule its decision made true, and the name patterns it reaches.
+    pub(crate) rule: String,
+    pub(crate) applies_to: Vec<String>,
+    /// The finding whose decided rule this one says is broken.
+    pub(crate) breaks: String,
 }
 
 impl Finding {
@@ -63,7 +70,31 @@ impl Finding {
             found_where: s("where"),
             decision: s("decision"),
             reason: s("reason"),
+            sites: v
+                .get("sites")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|x| {
+                            let g = |k: &str| x.get(k).and_then(Json::as_str).unwrap_or("");
+                            (g("path").to_string(), g("lines").to_string())
+                        })
+                        .filter(|(path, _)| !path.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            rule: s("rule"),
+            applies_to: list(v, "applies_to").unwrap_or_default(),
+            breaks: s("breaks"),
         }
+    }
+
+    /// Its sites other than its own path and lines.
+    pub(crate) fn other_sites(&self) -> Vec<&(String, String)> {
+        self.sites
+            .iter()
+            .filter(|(path, lines)| !(path == &self.path && lines == &self.lines))
+            .collect()
     }
 
     /// Whether the author decided it.
@@ -103,6 +134,9 @@ pub(crate) struct Record {
     /// Checks that fail on the base's current head too, as the signals pass found them for this head:
     /// shown, and no round started for them.
     pub(crate) pre_existing: Vec<String>,
+    /// The author's ready, as `ratchet-review`'s `findings` query gives it: `{ on }`, and where it is on,
+    /// `ready` and what is still `open`.
+    pub(crate) ready: Json,
 }
 
 impl Record {
@@ -162,6 +196,71 @@ impl Record {
             latest,
             intent,
             pre_existing: Vec::new(),
+            ready: q.get("ready").cloned().unwrap_or(Json::Null),
+        })
+    }
+
+    /// Whether the author's ready is on for this line.
+    pub(crate) fn ready_on(&self) -> bool {
+        self.ready.get("on").and_then(Json::as_bool) == Some(true)
+    }
+
+    /// Whether the line's person said the head's proposal is ready, where ready is on. The head's
+    /// proposal must be the line's latest.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready_on()
+            && self.ready.get("ready").and_then(Json::as_bool) == Some(true)
+            && self.summary.get("id").and_then(Json::as_str) == Some(self.latest.as_str())
+    }
+
+    /// What the author's ready still waits on, as `asks:F3a9c`.
+    pub(crate) fn ready_open(&self) -> Vec<String> {
+        self.ready
+            .get("open")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The brief's line on the author's ready, where it is on.
+    pub(crate) fn waiting_line(&self) -> Option<String> {
+        if !self.ready_on() {
+            return None;
+        }
+        let author = self
+            .summary
+            .get("author")
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        if self.is_ready() {
+            return Some(format!(
+                "Ready: `{}` says it's ready for review.",
+                code(author)
+            ));
+        }
+        let open = self.ready_open();
+        let asks = open.iter().filter(|x| x.starts_with("asks:")).count();
+        let rest = open.len().saturating_sub(asks);
+        let mut what = Vec::new();
+        if asks > 0 {
+            what.push(format!("{asks} question(s) open"));
+        }
+        if rest > 0 {
+            what.push(format!("{rest} other item(s) open"));
+        }
+        Some(if what.is_empty() {
+            format!("Waiting on `{}` to say it's ready.", code(author))
+        } else {
+            format!(
+                "Waiting on `{}`: {}, then their ready.",
+                code(author),
+                what.join(", ")
+            )
         })
     }
 
@@ -504,6 +603,31 @@ fn location(f: &Finding) -> String {
     }
 }
 
+/// A site as code: `path` or `path:lines`.
+pub(crate) fn site_text(path: &str, lines: &str) -> String {
+    if lines.is_empty() {
+        format!("`{}`", code(path))
+    } else {
+        format!("`{}:{}`", code(path), code(lines))
+    }
+}
+
+/// A finding's other sites, as a sentence, or nothing.
+pub(crate) fn also_at(f: &Finding) -> String {
+    let others = f.other_sites();
+    if others.is_empty() {
+        return String::new();
+    }
+    format!(
+        " Also at {}.",
+        others
+            .iter()
+            .map(|(p, l)| site_text(p, l))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
 fn item(f: &Finding, placed: &Placements) -> String {
     let mut head = format!(
         "**{}** {}, {}",
@@ -524,15 +648,19 @@ fn item(f: &Finding, placed: &Placements) -> String {
     if f.found_where == "miss" {
         tags.push("missed by the first round".into());
     }
+    if !f.breaks.is_empty() {
+        tags.push(format!("breaks the rule decided in {}", code(&f.breaks)));
+    }
     let tags = if tags.is_empty() {
         String::new()
     } else {
         format!(" [{}]", tags.join(", "))
     };
     let mut s = format!(
-        "- {head}{tags}{}: {}",
+        "- {head}{tags}{}: {}{}",
         location(f),
-        markdown_text(&f.summary)
+        markdown_text(&f.summary),
+        also_at(f)
     );
     if f.decided() {
         let word = match f.decision.as_str() {
@@ -544,6 +672,19 @@ fn item(f: &Finding, placed: &Placements) -> String {
         s.push_str(&format!(" **Author: {}**", markdown_text(word)));
         if !f.reason.is_empty() {
             s.push_str(&format!(": {}", markdown_text(&f.reason)));
+        }
+        if !f.rule.is_empty() {
+            s.push_str(&format!(" Rule: {}", markdown_text(&f.rule)));
+            if !f.applies_to.is_empty() {
+                s.push_str(&format!(
+                    " (applies to {})",
+                    f.applies_to
+                        .iter()
+                        .map(|a| format!("`{}`", code(a)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
         }
     }
     if f.open_blocking() && !placed.has(&f.name) {
@@ -913,6 +1054,24 @@ pub(crate) fn render(
         rec.findings.len(),
         obligations.len()
     ));
+    if let Some(line) = rec.waiting_line() {
+        out.push(String::new());
+        out.push(line);
+    }
+    let link = text(cfg, "link", "");
+    if !link.is_empty() {
+        let url = link
+            .replace("{proposal}", g("id"))
+            .replace("{short}", g("short"))
+            .replace("{pr}", &pr.number.to_string());
+        if url.starts_with("https://") || url.starts_with("http://") {
+            out.push(String::new());
+            out.push(format!(
+                "[This line on the board]({})",
+                url.replace(')', "%29")
+            ));
+        }
+    }
     if !rec.pre_existing.is_empty() {
         out.push(String::new());
         out.push(format!(
@@ -1018,10 +1177,18 @@ pub(crate) fn run(
 ) -> Result<Json> {
     let (body, shown) = render(p, marks, pr, rec, placed)?;
     let n = pr.number;
+    if text(section(p, "brief"), "where", "comment") == "check" {
+        return as_check(p, w, pr, rec, &body);
+    }
     let comments = pages(w.gh, &format!("/issues/{n}/comments"))?;
     let mine = comments
         .iter()
         .find(|c| Marks::starts(body_of(c), &marks.brief));
+    // What the author said, folded into the brief (`[github.reply] top = "brief"`), is kept.
+    let body = match mine.and_then(|c| author_block(body_of(c), marks)) {
+        Some(block) => format!("{body}\n{block}"),
+        None => body,
+    };
     let (did, id, before) = match mine {
         Some(c) if body_of(c) == body => ("unchanged", c.get("id").and_then(Json::as_u64), None),
         Some(c) => {
@@ -1078,8 +1245,61 @@ const MINIMIZED: &str =
     "query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id isMinimized } } }";
 const MINIMIZE: &str = "mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) { minimizedComment { isMinimized } } }";
 
+/// The author's block in a brief: their top-level replies, folded in.
+pub(crate) fn author_block(body: &str, marks: &Marks) -> Option<String> {
+    let (open, close) = author_marks(marks);
+    let at = body.find(&open)?;
+    let end = body.get(at..)?.find(&close)? + at + close.len();
+    body.get(at..end).map(str::to_string)
+}
+
+/// The markers around the author's block.
+pub(crate) fn author_marks(marks: &Marks) -> (String, String) {
+    (
+        Marks::tag(&format!("{}:author", marks.brief)),
+        Marks::tag(&format!("/{}:author", marks.brief)),
+    )
+}
+
+/// A brief with the author's block set to `said`, replacing the one before.
+pub(crate) fn with_author(body: &str, marks: &Marks, said: &str) -> String {
+    let (open, close) = author_marks(marks);
+    let block = format!(
+        "{open}\n<details open><summary><b>From the author</b></summary>\n\n{said}\n\n</details>\n{close}"
+    );
+    match author_block(body, marks) {
+        Some(old) => body.replacen(&old, &block, 1),
+        None => format!("{body}\n{block}"),
+    }
+}
+
+/// `[github.brief] where = "check"`: the brief as the summary of a check run on the head, and no
+/// comment. Its conclusion is `neutral`: what decides is the ledger, which `ratchet/brief`'s status says.
+fn as_check(p: &mut Plugin, w: &mut Writer<'_>, pr: &Pr, rec: &Record, body: &str) -> Result<Json> {
+    let name = text(section(p, "brief"), "check_name", "Ratchet brief");
+    let title = if rec.open_blocking().is_empty() {
+        "No blocking finding open".to_string()
+    } else {
+        format!("{} blocking finding(s) open", rec.open_blocking().len())
+    };
+    let summary: String = body.chars().take(60_000).collect();
+    w.rest(
+        p,
+        "POST",
+        "/check-runs",
+        Some(json!({
+            "name": name, "head_sha": pr.head, "status": "completed", "conclusion": "neutral",
+            "output": { "title": title, "summary": summary },
+        })),
+        &format!("post the brief as the check run `{name}` on #{}", pr.number),
+    )?;
+    p.say(format!("#{}: brief posted as a check run", pr.number))?;
+    Ok(json!({ "comment": "check" }))
+}
+
 /// A short note that the brief changed, since GitHub notifies nobody of an edit; then every earlier
-/// note minimized as outdated, unless `[github.notes] minimize = false`.
+/// note minimized as outdated, unless `[github.notes] minimize = false`. With `[github.notes] per =
+/// "head"`, a head gets one note at most: a later change on the same head edits it.
 fn post_note(
     p: &mut Plugin,
     w: &mut Writer<'_>,
@@ -1101,6 +1321,24 @@ fn post_note(
         what.join("; ")
     );
     let n = pr.number;
+    if text(section(p, "notes"), "per", "edit") == "head" {
+        let head_tag = format!("for `{}`", crate::short(&pr.head));
+        if let Some(id) = comments
+            .iter()
+            .find(|c| Marks::starts(body_of(c), &marks.note) && body_of(c).contains(&head_tag))
+            .and_then(|c| c.get("id").and_then(Json::as_u64))
+        {
+            w.rest(
+                p,
+                "PATCH",
+                &format!("/issues/comments/{id}"),
+                Some(json!({ "body": body })),
+                &format!("edit this head's update note on #{n}"),
+            )?;
+            p.say(format!("#{n}: update note edited: {}", what.join("; ")))?;
+            return Ok(json!({ "body": body, "minimized": [], "edited": true }));
+        }
+    }
     w.rest(
         p,
         "POST",
