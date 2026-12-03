@@ -508,6 +508,22 @@ def scenarios(M=Model):
         k=M(b.m.gen,[],{1,2}); idx=[k.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
         return None not in (l,c,pin) and None not in idx and (b.m.reach[c]>>l)&1==1 and b.status(l)=='matched' and k.status(Rk,'main',k.valid[idx[l]][0],k.line(Rk))=='held'
     ok('A777 a block first pinned under a version a kernel lacks is held there, not matched',lacking_pin())
+    # A800, A1 of K1's second round: a version a kernel lacks, in force with rulings only through a waiver, the bare one
+    # implemented. A proposal landed after it is held with rulings and matched bare: where it stands that kernel judges
+    # no state with rulings and keeps each bare state, the landing's, closed both ways (P355, P363)
+    def kept_bare():
+        log=[]
+        class Rec7(M):
+            def admit(s_,e): log.append(e); return super().admit(e)
+        TT=ob('main','',None,kinds=('test',)); RW=ob('charter','',None,kinds=('review',))
+        b=Book(genesis(J4,{'charter':('all',C1,('met',)),'main':('all',C1,('met',))},[RW,TT]),Rec7)
+        q=b.propose(s0,[('kernel',None,('kernel',3))],X='charter'); b.say(s1,q,'approve'); b.say(s2,q,'waive',ob=oid(RW)); c=b.land(s0,q,X='charter')
+        p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); b.evidence(s2,TT,'pass',p); l=b.land(s0,p)
+        k=M(b.m.gen,[],{1,2}); idx=[k.admit(e) for e in log]; Rk=sum(1<<i for i in idx if i is not None)
+        if None in (c,l) or None in idx: return False
+        bid=k.valid[idx[l]][0]; J=k.judge(idx[p],Rk); st=J['states'].get(oid(TT))
+        return (k.status(Rk,'main',bid,k.line(Rk)),k.bstatus(Rk,'main',bid,k.line(Rk)))==('held','matched') and st is not None and st[:2]==(None,'met') and not J['open'] and J['bare'] is False
+    ok('A800 a landing held with rulings only keeps its bare states where it stands, a kernel lacking the version with rulings',kept_bare())
     # A138: another proposal's report of the same block, past its veto, is judged again for itself: no report shields another
     GATE=ob('main','',None,('test',),scope=('s0','s0\0'),standing=True,q='gate'); MET=('all',('met',),VET)
     def other(with_r1):

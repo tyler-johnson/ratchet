@@ -984,8 +984,8 @@ class Model(B.Model):
         if key in s.memo: return s.memo[key]
         Lr=Lb=None
         if below is None and not here: Lr=s.landed_at(p,R,ch); Lb=s.bare_landed(p,R,ch) if kind=='full' else s.half_call(s.landed_at,p,R,ch)   # Lb UNK: whether it landed bare is unknown
-        if 'held' in (Lr,Lb): out=dict(states={},own={},on=set(),ownall=set(),open=False,bare=False,mark=set(),done=False,V=None,below=below,x=x)   # judges none
-        else: out=s.combine(p,R,ch,below,here,x,kind) if Lr is None and Lb is None else s.landed_judgment(p,R,ch,Lr,Lb,x,kind)
+        if Lr==Lb=='held': out=s.held_judgment(below,x)                              # judges none
+        else: out=s.combine(p,R,ch,below,here,x,kind) if Lr is None and Lb is None else s.landed_judgment(p,R,ch,Lr,Lb,x,kind)   # a side held judges none, the other kept (P363)
         if kind=='full' and not same: out=s.overlay(out,s.jd(p,R,ch,below,here,x,'half'))
         out['ctx']=(p,R,ch,below,here,x,kind)                                     # where it was judged: its closure is found there
         s.memo[key]=out; return out
@@ -1055,14 +1055,19 @@ class Model(B.Model):
             out['mark']=set().union(set(),*(m for _,_,m,_ in out['states'].values()))|Jr['on']|out['ownall']|lm|s.read_marks(p,R,ch,below,kind)|(s.line_cl(ch) if kind=='full' else set())
             if Jr['done']!=Jb['done']: out['mark']|=s.differing(R,s.E[p].body['commons'],ch,below,lambda h,bid: s.body[bid]['change']==s.E[p].body['change'],kind)
         return out
+    @staticmethod
+    def held_judgment(below,x):
+        """What a kernel lacking a version judges there: nothing, closed both ways (A240)."""
+        return dict(states={},own={},on=set(),ownall=set(),open=False,bare=False,mark=set(),done=False,V=None,below=below,x=x)
     def landed_judgment(s,p,R,ch,Lr,Lb,x,kind='full'):
         """Carried out by a block naming it, with rulings or bare: each side keeps the judgment of its own landing, the bare
-        one found by bare statuses, and a side that didn't land is judged where it stands. Where they differ, the mark
-        names every own ruling of every state of both sides' judgments (P145)."""
+        one found by bare statuses, and a side that didn't land is judged where it stands. A side whose landing is held for a
+        version this kernel lacks judges none: no state that way, closed (P355, P363). Where they differ, the mark names
+        every own ruling of every state of both sides' judgments (P145)."""
         if Lr==Lb: return dict(s.judge_at(s.ctx_of(p,Lr),x,kind),open=False,bare=False,mark=set(),landed=(Lr,Lb))
         here=lambda: s.jd(p,R,ch,None,True,x,kind)
-        Jr=s.judge_at(s.ctx_of(p,Lr),x,kind) if Lr is not None else here()
-        Jb=dict(states={i:(UNK,UNK,set(),v[3]) for i,v in Jr['states'].items()},bare=UNK,mark=set()) if Lb is UNK else s.judge_at(s.ctx_of(p,Lb),x,kind) if Lb is not None else here()
+        Jr=s.held_judgment(None,x) if Lr=='held' else s.judge_at(s.ctx_of(p,Lr),x,kind) if Lr is not None else here()
+        Jb=dict(states={i:(UNK,UNK,set(),v[3]) for i,v in Jr['states'].items()},bare=UNK,mark=set()) if Lb is UNK else s.held_judgment(None,x) if Lb=='held' else s.judge_at(s.ctx_of(p,Lb),x,kind) if Lb is not None else here()
         D=s.landing_marks(p,R,ch,kind)
         out=dict(Jr,states={},open=Jr['open'] if Lr is None else False,bare=Jb['bare'] if Lb is None or Lb is UNK else False,mark=set(),landed=(Lr,Lb),ownall=set(Jr.get('ownall',()))|set(Jb.get('ownall',())))
         for i in sorted(set(Jr['states'])|set(Jb['states'])):
