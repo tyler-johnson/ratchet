@@ -17,7 +17,10 @@ sim moved only into an empty ledger with the same bounds; A719 now also moves in
 holds a copy, and catches both.
 Draft 6 (kept checks, formats section 3) adds a check or record taken with its key, secret or signature unread, in
 place of the early checks, dropped by a drain or a move, not taken by bytes that wait already, or replacing one. 64
-of 64 caught at 150 worlds.
+of 64 caught at 150 worlds with seed 1; with seed 4242, 63, the precheck that runs the deep checks alive, since no
+precheck there met bytes that fail a later check. Draft 7 (round 1 of kept checks) adds A771, which catches it on
+every seed, and a ledger that gives a check of an event admitted on a record (B13), and a move that gives bytes
+waiting already the moved copy's check.
 """
 import sys
 import model as M
@@ -342,6 +345,21 @@ def offer_verified_with(first_only=False, replace=False):
     return offer_verified
 
 
+def verified_any(s, x):
+    """A ledger that gives a check of every event it admitted, on a record or not."""
+    c = s.events.get(x)
+    return ('checked', s.grants[c.body.under], x, c.signer) if c is not None else None
+
+
+def move_giving_checks(s, other):
+    """A move whose copies not moved, since the same bytes wait here, give theirs their check where they have none."""
+    here = {w.copy.wire: w for w in s.waiting}
+    for w in other.waiting:
+        h = here.get(w.copy.wire)
+        if h is not None and getattr(h, 'verified', None) is None: h.verified = getattr(w, 'verified', None)
+    return orig[('Kernel', 'move')](s, other)
+
+
 def move_dropping_checks(s, other):
     moved = list(other.waiting)
     ok = orig[('Kernel', 'move')](s, other)
@@ -419,6 +437,8 @@ MUTANTS = [
      offer_verified_with(first_only=True)),
     ("kept: a later check replaces a waiting copy's", Kernel, 'offer_verified', offer_verified_with(replace=True)),
     ("kept: a move drops what waits' checks", Kernel, 'move', move_dropping_checks),
+    ('kept: a ledger gives a check of an event admitted on a record', Ledger, 'verified', verified_any),
+    ("kept: a move gives bytes that wait already the moved copy's check", Kernel, 'move', move_giving_checks),
     ('genesis: parent after the nonce', None, 'genesis_reason', genesis_parent_late),
     ('genesis: sealed runs adoption anyway', None, 'genesis_reason', genesis_unsealed),
     ('genesis: the last bad entry named', None, 'genesis_reason', genesis_entry_last),
