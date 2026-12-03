@@ -1,6 +1,6 @@
 # Judging
 
-Status: draft 26. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
+Status: draft 27. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
 are read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every
 event is read as it was made, and what read what a charter ruling changed is unknown (section 4, P116); and unknown is
 exact, so every checker gives one answer: evidence known bare is read on the bare line, unknown evidence makes a state
@@ -59,6 +59,13 @@ nothing, as before (P353); a share's list binds only while 3 is in force, so mov
 proposals in flight, and P287's "nothing removes them" is about revocation and the span, never the version (section 2,
 P351); a share's list defines an obligation's region for citing, as the kernel always read it (section 5, P362); and a
 landed proposal where it stands is closed, its landing's states kept (section 7, P352).
+Draft 27 is draft 26 after a second round. Promise 3 is qualified by the version: what binds is read under the version
+in force where each judgment is made, so a later charter block that moves the version down frees a proposal of its
+share's list, and promise 3 says what no revocation, ending or span removes under one version (P369). An event in a
+reach that only reaches an `obligation` event cites it, as blocks §4 says of every act, where its grant could have made
+it (P371, A803). A share's list binds under 3 and every later version, each being 3 with more (section 2, P372). And
+a landed decision keeps its bare landing's states where its landing with rulings is held for a version a kernel lacks
+(section 7, P363, A800).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -81,10 +88,15 @@ Section 8 says how.
    closing stays.
 3. Nothing removes an obligation from a proposal: no revocation, ending or later charter block removes one its own
    list, its share's list or the charter's `oblige/` entries put on it, or one an `obligation` event puts on it at
-   closing or full ([blocks](blocks.md) §4). Only a waiver, which is marked, gets past one. An `obligation` event is an
-   act of its grant: a revocation that doesn't honor it drops it, and where it was never closing in a charter block's
-   reach and nothing cites it, it is at none wherever the revocation is seen and binds nothing there, as the grant's
-   evidence counts for nothing there (P353, A781).
+   closing or full ([blocks](blocks.md) §4), under the version a judgment is made under. Only a waiver, which is
+   marked, gets past one. What binds is read under the version in force where each judgment is made (section 2): a
+   share's list binds only under 3 or later, so a later charter block that moves the version down from 3 frees a
+   proposal of its share's list there, removing nothing the version it is judged under reads (P351, P369, A778). An
+   `obligation` event is an act of its grant: a revocation that doesn't honor it drops it, and where it was never
+   closing in a charter block's reach and nothing cites it, it is at none wherever the revocation is seen and binds
+   nothing there, as the grant's evidence counts for nothing there (P353, A781). An event cites it as blocks §4 says
+   of any act: one in the reach that reaches it, hasn't seen the cut, and is under a grant that could have made it
+   (holding `oblige` over its region) keeps it closing, whatever the citing event says (P371, A803).
 4. A ruling that changes a state or a decision, or leaves the record unable to say what it would have been, leaves a
    mark that names it, on every version where it makes the difference, and only there. Rulings change a result where it differs with them and bare, every one of them out at
    once.
@@ -169,8 +181,9 @@ its agent proposes under, bind each proposal from the moment it exists, and nobo
 - **Judged like any other.** Evidence toward one, a waiver of it on a proposal and a set-aside of either are counted and
   marked as for any obligation, under `evidence/<kind>` and `rule/waive` on its region. One definition is one id:
   a share's, an `obligation` event's and an `oblige/` entry's of the same bytes are one obligation, met once.
-- **Only under version 3.** A judgment made under version 1 or 2 reads no share's list; bare, under the version in
-  force bare. The version is read where each judgment is made (P276), so a proposal made while 2 was in force carries
+- **Only under version 3 or later.** A judgment made under version 1 or 2 reads no share's list; bare, under the
+  version in force bare. Every version past 3 is to be 3 with more (P354), so one reads it too; a kernel lacking it
+  judges nothing there ([verdicts](verdicts.md) §2, P372). The version is read where each judgment is made (P276), so a proposal made while 2 was in force carries
   its share's obligations wherever it is judged under 3 ([verdicts](verdicts.md) §2), and one judged after a charter
   block moves the version down from 3 carries none: the version decides, and "from admission, everywhere" says what
   no revocation or span can take away, never what an older version reads (P351, A778).
@@ -710,7 +723,9 @@ Blocks with one root have one manifest, so which doesn't matter. At landing, the
   the landing is found the same way by bare statuses and on the bare line, and its judgment's bare side is kept
   (section 4). Where it stands, its decision is closed, as the definition above says of anything carried out: the
   states shown are the landing's, and whether the landing opened is the landing's judgment's, not the decision's
-  (P352, A780).
+  (P352, A780). Where one side's landing is held for a version a kernel lacks, that side judges nothing and the other
+  is kept: a proposal carried out with rulings past a held block, and bare by a block it can judge, is closed with its
+  bare landing's states and none with rulings (P363, A800).
 
 **Levels.** What opens needs full. What closes needs closing. So losing authority takes away opening and never closing.
 
@@ -1414,6 +1429,7 @@ details. The kernel implements draft 19, and the figures below are draft 17's, e
 | Mutated kernel, judging draft 19 and verdicts draft 24: 9 mutants of the change that judges a first report naming another commons' proposal nowhere (verdicts §6, P158), applied by hand as for draft 18; each run against the vectors and the case tests, and each survivor against the larger sets | 6 caught by the vectors: the change undone (9 values, all in A314's six worlds); such a report judged again at its pin (A314's re-judgment); its landing judged, so its judgment marks its block (six values); it held under a version this kernel lacks (A314's world on a lacking kernel: status, bare status and report); it read as naming no proposal, so its block `uncertified` (judging's A314 world, status and bare status); and the test for another commons inverted (2,266 differences in the vectors alone). 3 survive the vectors and the larger sets. One is equivalent: its judgment still stored in its own reach, which only its landing reads, and that is none. Two no world reaches, none argued equivalent: it held bare under a version this kernel lacks, which needs its line to differ bare and the version in force bare to be one the kernel lacks; and its landing judged with the line as it is, which needs its line to differ bare and a later judgment to read its block's marks with the line as it is |
 | Draft 25, kernel version 3 (a share's obligations): scenarios A750 to A755, A758 and A759; `python research/judging/sim.py 1000`, its worlds now with shares that list obligations and an agent step that shares, proposes and lands, and the promise that a proposal under a share is bound by every obligation its chain names in every judgment (A770); seven mutants of the new rules | 228 of 228 scenarios hold; 0 failures, 2,925 judgments bound by a share chain, 3,978 such obligations judged; the oracle `1200 1 verdicts`, 0 mismatches; the seven mutants are each caught by a scenario. Worlds whose shares list none draw as before |
 | Draft 26, round 1 of kernel version 3: scenarios A777 to A781 and A786 in the models, A777 and a status that closes in its own reach in the proofs model; `python research/judging/sim.py 400 331`, `research/verdicts/sim.py 300 331` and `research/proofs/sim.py 60 331`; each model's mutants, with one new in verdicts (a pin under a version a kernel lacks matching as 2's) and one in proofs (a status needing nothing of the version before its first pin); the kernel against the v3 vectors and against fresh dumps of seed 331 | 229 of 229 judging scenarios, 238 of 238 verdicts scenarios and 112 of 112 proofs scenarios hold, with no failing world; mutants caught: judging 227 of 227 (A786 now catches a share's list defining nothing for a citer), verdicts 135 of 135, proofs 93 of 94 (a grant never a reference, unnoticed before this draft too); the kernel agrees on every vector and fresh world |
+| Draft 27, round 2 of kernel version 3: scenario A800 in the verdicts model (a landing held with rulings only keeping its bare states) and a mutant holding both sides once one is; `research/judging/sim.py 400 517`, `research/verdicts/sim.py 300 517` and `research/proofs/sim.py 60 517`; each model's mutants; the v3 vectors regenerated by their dump scripts; the kernel against them and against fresh dumps of seed 517 (judging `dump.py 300`, 836 worlds; verdicts `dump.py 150`, 1,509 worlds, 200 on a kernel lacking a version; proofs `dump.py 20`, 147 worlds, 8,589 cases); the case tests of A800 to A803; and round 2's nine kernel and client mutants, each against the kernel, sim and client tests | 229 of 229 judging scenarios, 239 of 239 verdicts scenarios and 112 of 112 proofs scenarios hold, with no failing world; mutants caught: judging 227 of 227, verdicts 136 of 136, proofs 93 of 94 (a grant never a reference, as before); the kernel agrees on every vector and fresh world, at the pins 66 judgments in a synced set and 33 with the blocks below as final, 12 of them closed; each of round 2's mutants is caught by a case test (bare_ignored, unknown_held, pin_at, proof_uncert, proof_bare, proof_always, names_far_first, names_no_touch, and P363 undone) |
 | Cost: 20,000 events, Ed25519, one core | 3.5 seconds to admit, 0.02 to judge, 255 MB at most. Both grow about in proportion to the events: 80,000 took 15.7 and 0.09. Draft 17's closures leave both where they were: on a shared machine, 20,000 events took 6.7 to 7.0 seconds to admit before and 6.6 to 7.1 after, and 40,000 took 15.3 and 18.1 before, 14.9 and 18.8 after; a chain of N blocks below, each binding the next, with two set-asides that cancel at the bottom, a verdict on every third proposal and a charter block every fourth, ran the verdicts test in 0.15 seconds at N 64 and 0.37 at 128, before and after, where the draft 16 kernel differed on up to 4 values a world and the port on none |
 
 **What the model simplifies,** so the kernel's own tests must cover it:

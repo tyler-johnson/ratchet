@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 21. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
+Status: draft 22. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
 gives the model's outcome on every proof of the vectors (section 15). The model is `research/proofs/model.py`, on top
 of the verdicts model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
@@ -62,6 +62,10 @@ P271): no rule changes; section 4 names a first report of a block below added af
 provisional status changes, and A740 proves such a landing unmatched from its pin. Draft 21 follows judging draft 26
 and verdicts draft 31 (P350): a status that isn't unmatched or uncertified also needs the version in force before the
 block's first pin, since under a version a checker lacks that pin holds a block it would otherwise match (section 6).
+Draft 22 follows judging draft 27 and verdicts draft 32 (P363, P373, P374): section 6 says a checker reads the version
+before a pin from the line, which needs no implementation, so it knows whether the pin judged and what before it needs
+any version's rules; and that P355's side with rulings has no form in a decision answer: a decision needs that side's
+version, so a prover lacking it makes no proof and a checker lacking it holds.
 Section 14 lists what broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
@@ -357,7 +361,7 @@ rule in force at the report or at any block it left out", the gate P250 removed)
     each re-judgment at the pin, each judgment both halves, with rulings and bare; and bare, those of the bare line's
     first reports and re-judgments; and, where the status isn't `unmatched` or `uncertified`, the version in force
     before the block's first pin, since under one a checker lacks the pin holds a block that would be matched (verdicts
-    §2, P350);
+    §2, P350). Each way reads its own version before the pin: bare, the version in force bare there (A802);
   - a decision needs, each way, the status of each block on that way's chain, from the first up to the one that carried
     it out that way, whose first reports name the proposal, then each side's landing's version, or where it stands the
     version in force, both halves;
@@ -365,6 +369,14 @@ rule in force at the report or at any block it left out", the gate P250 removed)
   - an act needs the version in force either way, whatever the answer, `[false, null, false]` on the charter included
     (A195);
   - a level, a grant's standing and whether an event is in the reach need none.
+- **Reading a version needs none.** The version in force anywhere on the line is an entry of the charter, read as
+  data ([verdicts](verdicts.md) §2), so a checker reads the version before a block's first pin, either way, to know
+  whether the pin judged again and how (under 1 only under a `certified` rule, under 2 or later always) without
+  implementing it. It needs to implement only the versions it judges under, those listed above (P373).
+- **A decision with a side it can't judge.** Where the version in force with rulings is one a kernel lacks and the
+  bare one isn't (verdicts §2, P355, P363), the decision has no form in an answer that leaves its side with rulings
+  out: a decision answer names both sides, so it needs that side's version, a prover lacking it makes no proof, and a
+  checker lacking it holds (P374).
 - **A checker that lacks one holds**, naming the lowest version it lacks. The outcome is `held`: neither accepted nor
   refused, and it brands nothing (A158).
 - **Held is all or nothing.** Verdicts §6 lets a kernel that lacks one report's version still call a block `unmatched`
