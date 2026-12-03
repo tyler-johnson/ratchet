@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 15. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 16. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
@@ -17,7 +17,10 @@ waits on each id of a batch once, so arranging costs about the batch, and drains
 copy waits for. It also says when a drain is due, and leaves how the daemon batches what peers send to its own
 README (`crates/cli/README.md`, Daemon sync). Draft 15 changes no bytes and nothing about what is an event: a kernel
 takes a check of a signature made apart from trying, or a keyed record of one kept from an earlier run, in place of
-checking it (section 3, Kept checks).
+checking it (section 3, Kept checks). Draft 16, after a first round on kept checks, says what a check and a record
+vouch for, and that a ledger gives no check of an event a record admitted; names what whoever writes or reads the
+records can cost a caller beyond time, a stall and memory, and bounds both; and makes check 8 read a charter block's
+own place, since an event reaches itself (decisions P325 to P330).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -145,6 +148,11 @@ The checks run in this order, and the first that fails gives the answer:
 | 12 | Evidence's version can be made, and each slice's root is that version's (section 8) | All | `version` |
 | 13 | A charter block is valid (rule 7, [blocks](blocks.md) §3): otherwise `charter`, or **held for a version** where it fails only for want of a judgment under a version the kernel doesn't implement | All | `charter` |
 
+An event reaches itself, so check 8 reads a charter block's own place: a block whose `prev` isn't the last block of
+the line in the rest of its reach is on two lines with that block, `lines`. So check 13 fails a block's place
+([blocks](blocks.md) §3, Place) only where its `prev` is neither genesis nor a charter block and its reach holds no
+other block (P325).
+
 Then it is **admitted**. So:
 
 - **The answer depends only on the bytes and on which of their references are held**, and what those are: never on the
@@ -258,13 +266,19 @@ command-line client does, checks every signature again. A kernel takes a check m
 check 5, so no run checks again what an earlier one checked, and no answer changes ([decisions](decisions.md) P290 to
 P298):
 
-- **A check** is the kernel's finding that a key signed bytes, naming the key, the event's id and the signature. Only
-  a kernel makes one: by checking the signature apart from trying (`Verified::check`, on another thread, or before
-  the grant is held), or for an event it admitted, whose grant's key signed it (`Ledger::verified`).
-- **A record** is a check kept: HMAC-SHA256 under a **secret** of `"ratchet kept check v1\0"`, the key as `[alg,
-  public]` in its one encoding, the id's 33 bytes and the signature's 64. A kernel makes a record only of a check,
-  and never makes the secret: it has no randomness. The caller gives the secret and keeps the records. A record is
-  local, between one caller's runs: nothing in the ledger holds one, and no other kernel reads it.
+- **A check** is the kernel's finding that a key signed bytes, naming the key, the event's id and the signature. It
+  vouches for that alone: not that the bytes are an event, of which ledger, or admitted anywhere, so trying takes it
+  only at check 5. Only a kernel makes one: by checking the signature apart from trying (`Verified::check`, on
+  another thread, or before the grant is held), of any bytes that read as `[1, body, signature]`, whose body may be
+  no event, and then check 1 refuses them before check 5; or of an event a ledger admitted whose signature it checked
+  or took a check of (`Ledger::verified`). Of an event a record admitted a ledger gives no check: that admission
+  trusted the record's secret, and a check trusts nothing. So a caller learns which records stood (P326).
+- **A record** is a check kept: the 32 bytes of HMAC-SHA256 under a **secret** of `"ratchet kept check v1\0"`, the
+  key as `[alg, public]` in its one encoding, the id's 33 bytes and the signature's 64. It names nothing: what it is
+  of is found by making the MAC again of the bytes tried and their grant's key. A kernel makes a record only of a
+  check, never of a record, and never makes the secret: it has no randomness. The caller gives the secret and keeps
+  the records. A record is local, between one caller's runs: nothing in the ledger holds one, and no other kernel
+  reads it.
 - **Trying with a check** (`admit_verified`, `offer_verified`) runs every check in order, as trying without one does,
   except that at check 5 a check or record that is of the grant's key, the bytes' id and their signature stands
   for the signature (a record: its MAC under the secret given is the record's). Anything else given is passed over,
@@ -272,14 +286,21 @@ P298):
   gives without it, whatever is given: a check under another key, of another copy of the id, or of other bytes; a
   record under another secret, or junk.
 - **What waits keeps its check.** A copy offered with one keeps it while it waits, and the drain that tries it takes
-  it; the same bytes waiting already take a check offered with them where they have none; a move carries it. A
-  check changes no charge, no arrival and no list.
-- **What it trusts.** A check, nothing: it is the signature's own answer. A record, the secret alone. A caller that
-  keeps records where others can write them and the secret where they can't is safe from whoever writes the records:
+  it; the same bytes waiting already take a check offered with them where they have none, and keep the first; a move
+  carries it, except that a copy not moved, since its bytes wait here already, takes nothing of the moved copy, its
+  check neither. A check changes no charge, no arrival and no list, and a copy that waits with one stays within its
+  charge: a record shares the caller's secret rather than holding a copy of it (P327).
+- **What it trusts.** A check, nothing: it is the signature's own answer. A record, the secret alone. Whoever can read
+  the secret can make a record of a bad signature, and a kernel takes it: bytes with a bad signature that then reach
+  the caller, from a peer or a fetch, are admitted, and the ledger gives no check of them, so the record's trust
+  goes no further than its secret. A caller keeps the secret as it keeps a key. A caller that keeps records where
+  others can write them and the secret where they can't is safe, for every answer, from whoever writes the records:
   they can drop, reorder, cut short, copy or replace records, each of which costs a check and changes no answer,
-  since a record that isn't of the bytes and their grant's key under the secret is passed over. Whoever can read the
-  secret can make a record of a bad signature, and a kernel takes it: bytes with a bad signature that then reach the
-  caller, from a peer or a fetch, are admitted. A caller keeps the secret as it keeps a key.
+  since a record that isn't of the bytes and their grant's key under the secret is passed over. What else they can
+  cost is the caller's to bound, since the kernel reads no file: whoever can write, or only read, the records can
+  hold them locked, make them long, or put a link in their place. A caller that reads them waits for a lock only so
+  long, reads only so many, follows no link and empties no file, so the most they cost is checking every signature
+  (P328, P329).
 - **A kernel keeps no ledger.** A ledger written to bytes and read back would trust those bytes for every answer, not
   only check 5, so a kernel has none: a caller rebuilds its ledger from the events, giving their records, and what
   waits is offered again or moved (Move) from a ledger it held in the same run.
@@ -576,8 +597,9 @@ and the rules, obligations, commons and manifest of the first charter. Reading c
 | Deliberately broken admission models caught | 56 of 56 at 150 worlds, among them draft 11's order, the signature before the chain, draft 1's wake rule (caught by A717 alone), a drain missing a trigger, held references left in lists, an account bound by the totals, a charge of bytes alone or without the account, a move that checks bounds, numbers anew, keeps the same bytes twice, moves into a ledger that holds less, takes the other's next arrival or starts the other's again, a precheck that runs the deep checks, a batch arranged by chain alone, ignoring the seats a block in it makes, or with unreadable bytes last, and the genesis entry in the map's order. Draft 1's run caught 23 of 27 first, draft 2's 43 of 45, draft 3's 50 of 52; draft 5 adds a drain due whenever something waits, or only when a list empties, both caught by P26; each survivor now has a scenario or promise that catches it |
 | Kernel against admission in order: `crates/sim/tests/waiting.rs`, 64 generated worlds of about 240 bytes each, offered shuffled with a drain every 7, then with tight bounds and offered again with none; `waiting_attacks.rs`, `waiting_round3.rs`, `waiting_round4.rs` and `waiting_memory.rs`, rounds 1 to 4's points on the kernel. What the daemon does is checked in `crates/cli/tests/serve.rs` and `serve_batches.rs` (its README, Daemon sync) | The same events as admitting each after what it refers to, each admitted once; nothing refused that is an event there; after every drain each copy waits for exactly what trying it finds missing; the same calls, the same admissions and copies; a charter block held for a version never waits. 200 copies under unheld grants naming 800 events drain in 0.12 s (draft 1: 90 s); one account stops at its share; a batch of two chains of 1,500 under the daemon's bounds is admitted in at most two comparisons, nothing waiting; `arrange` costs about the batch, and puts a block before what is under the seat it makes; a move keeps the oldest, the same bytes once and arrivals unique, refuses a ledger that holds less, and brings no wake-ups; 100 random worlds, in arranged batches and with moves, end with the events admitted in order; the kernel's memory for what waits is 0.74 to 0.94 of the charge; a drain is due only while a list names what is held. Scenarios A700 to A736 as cases, but A727 (accounts by seat) and A731 (held blocks per maker's seat), which only the daemon's code shows |
 | Kernel against the admission model and a build from the docs alone: round 2's comparison, 1,800 random worlds with real signatures, 1,596 moves and 1,971 prechecks, about 21,000 model worlds, and 8,000 bad geneses; round 3, round 2's ten hand cases on draft 13 | Round 2: everything outside move agreed three ways; four move disagreements, now P317. Round 3: kernel and model agree on all ten cases |
-| Kept checks in the admission model: `sim.py 2000` with seed 1, the same calls to two kernels, one given checks and records, right and wrong, a quarter of them lost, with rebuilds and releases | 0 failures: every answer, what waits and what is admitted are what giving none gives (P27); a copy given a check that holds is checked neither by that call nor by a drain or rebuild (P28); records only of events admitted (P29); A760 to A768 hold. Broken models caught: 64 of 64 at 150 worlds, the eight of kept checks among them (a check taken under any key, a record under any secret or for any signature of its id, a check in place of the chain checks, one dropped by a drain or a move, not taken by bytes that wait already, or replacing one) |
-| Kernel kept checks against plain admission: `crates/sim/tests/kept.rs`, six generated worlds of about 260 bytes, each in three orders with a forged copy of every fourth event beside it, offered and drained, and admitted and retried | The same answers, in order, and the same ledger, compared whole but for what waits, which is compared copy by copy, and the same dump, given records a first ledger made, checks made apart with each grant's key, or a wrong check or record of six kinds; and A760 to A766. A kernel that takes a check under any key, or any record, fails it |
+| Kept checks in the admission model: `sim.py 2000` with seeds 1 and 60613, the same calls to two kernels, one given checks and records, right and wrong, a quarter of them lost, with rebuilds and releases | 0 failures: every answer, what waits and what is admitted are what giving none gives (P27); a copy given a check that holds is checked neither by that call nor by a drain or rebuild (P28); a ledger gives a check only of an event it admitted, of the copy admitted, and none where a record stood for it (P29); A760 to A768 and A771 to A774 hold. Broken models caught: 66 of 66 at 150 worlds with seeds 1 and 4242, the ten of kept checks among them (a check taken under any key, a record under any secret or for any signature of its id, a check in place of the chain checks, one dropped by a drain or a move, not taken by bytes that wait already, or replacing one, a ledger that gives a check of an event a record admitted, and a move that gives bytes waiting already the moved copy's check). Draft 15 counted 64 of 64 with seed 1 alone: with seed 4242 no precheck met bytes that fail a later check, and a precheck that runs the deep checks lived; A771 catches it on every seed |
+| Kernel kept checks against plain admission: `crates/sim/tests/kept.rs`, six generated worlds of about 260 bytes, each in three orders with a forged copy of every fourth event beside it, offered and drained, and admitted and retried | The same answers, in order, and the same ledger, compared whole but for what waits, which is compared copy by copy, and the same dump, given records a first ledger made, checks made apart with each grant's key, or a wrong check or record of six kinds; and A760 to A766, A772 and A775. A kernel that takes a check under any key, or any record, or gives a check of an event a record admitted, fails it. `waiting_memory.rs`: a copy that waits with a check or record is 0.74 to 0.91 of the charge (draft 15: 1.04 for the smallest copies, each holding a copy of the secret) |
+| The client's records file as whoever writes the cache uses it: `crates/cli/tests/kept.rs`, a link in its place or the checks directory's, a lock held on it, a file made long, a secret that doesn't read, records that don't stand, and a link in the content cache's place | Nothing is written outside the cache, no load waits past a second, a long file is read no further and written anew, a secret is made anew, and a record that doesn't stand is replaced, each said on standard error where it costs a check of every signature; every `status` is the one checking every signature gives |
 
 The first round of this, on draft 3 of this document, found that a gap in a chain hid a second branch, that
 counting `seq` backwards escaped a cap, and that a P-256 key was accepted in two encodings. The rounds on
