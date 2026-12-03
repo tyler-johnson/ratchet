@@ -1,7 +1,7 @@
 //! Kept checks (formats §3, Kept checks; decisions P290 to P298): admitting with a check of the signature
 //! made apart, or with a keyed record of one, gives exactly the ledger admitting each event gives, over
 //! generated worlds, in several orders, with what waits, and whatever checks and records are given, forged
-//! ones among them. Scenarios A760 to A768, A772 and A775.
+//! ones among them. Scenarios A760 to A768, A772, A775 and A798.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -627,4 +627,67 @@ fn a_p256_twin_has_its_own_record() {
         again.verified(&d.id()).is_none(),
         "the twin's record stands"
     );
+}
+
+/// A798 (round 2 of kept checks, B28, P345): the one thing given that can change an answer is a record the
+/// secret's holder made of a bad signature, and with it two tries of the same bytes can differ. A forged
+/// copy waits with the forger's own check, its grant not held. The grant is admitted; the secret's holder
+/// offers the same bytes with its record of them: that offer tries with the record, which stands, and answers
+/// waiting for what the copy has seen; the copy keeps its first check (P294, P330). When what it has seen is
+/// held, the drain tries it with that check, and refuses it `signature`. With no such record, the second
+/// offer is refused `signature` at once.
+#[test]
+fn a_holders_record_can_answer_waiting_where_the_drain_then_refuses() {
+    let secret = Secret::new(&SECRET);
+    let (base, a, b) = bench();
+    let share_key = Signer::new(300);
+    let all = vec![cap(("", ""), ("", ""))];
+    let s = Draft {
+        ledger: base.genesis().id,
+        kind: "share",
+        under: a,
+        seq: 0,
+        prev: None,
+        seen: vec![],
+        body: share(&share_key.public(), all, false, None),
+        time: 0,
+    };
+    let seen = note(&base, b, 0, None, "seen");
+    let under = Draft {
+        seen: vec![seen.id()],
+        ..note(&base, s.id(), 0, None, "y")
+    };
+    let evil = under.wire(&Signer::new(EVIL));
+    let evil_check = Verified::check(&evil, &Signer::new(EVIL).public()).unwrap();
+    let forged_record = forge(&SECRET, &share_key.public(), &evil);
+    let mut both = vec![s.id(), seen.id()];
+    both.sort();
+    for holder in [true, false] {
+        let mut l = base.clone();
+        assert_eq!(
+            l.offer_verified(&evil, b"p", 0, &evil_check),
+            Offered::Waiting(both.clone())
+        );
+        l.admit(&s.wire(&Signer::new(SEAT))).unwrap();
+        let again = if holder {
+            l.offer_verified(&evil, b"q", 1, &Verified::recorded(&secret, forged_record))
+        } else {
+            l.offer(&evil, b"q", 1)
+        };
+        if !holder {
+            assert_eq!(again, Offered::Refused(Refused::NotAnEvent(Why::Signature)));
+            assert_eq!(l.waiting().count(), 0);
+            continue;
+        }
+        assert_eq!(again, Offered::Waiting(vec![seen.id()]));
+        assert_eq!(
+            l.offer(&seen.wire(&Signer::new(OTHER)), b"p", 2),
+            Offered::Admitted(seen.id())
+        );
+        let drained = l.drain();
+        assert!(drained.admitted.is_empty());
+        assert_eq!(drained.refused.len(), 1);
+        assert_eq!(drained.refused[0].0.wire, evil);
+        assert_eq!(drained.refused[0].1, Refused::NotAnEvent(Why::Signature));
+    }
 }
