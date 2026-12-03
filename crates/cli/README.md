@@ -269,10 +269,14 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
   `<git dir>/ratchet/cache/blobs`, each entry checked against its git id, so it reads one file rather than asking
   git for every object. It also gives the kernel a record of each signature check an earlier run made, kept in
   `<git dir>/ratchet/cache/checks/`, a file for each user, under a secret in the user's config directory
-  (`checks.secret`), and keeps a record of each event it admits that had none (formats §3, Kept checks). A record
-  the kernel finds isn't of the bytes and their grant's key under that secret is passed over and the signature
-  checked, so whoever writes the cache can cost a run time and can't admit anything; whoever reads the secret can.
-  `RATCHET_CHECK_ALL` checks every signature.
+  (`checks.secret`), and keeps a record of each event whose signature the kernel checked: one that had none, or
+  whose record didn't stand (formats §3, Kept checks). A record the kernel finds isn't of the bytes and their
+  grant's key under that secret is passed over and the signature checked, so whoever writes the cache can't admit
+  anything; whoever reads the secret can. Nor can they cost a run more than checking every signature: a load
+  follows no link in the cache and empties no file, refuses a checks directory that is a link, waits at most a
+  second for a lock on the records, reads at most four for each event (and at least 65,536), and makes a secret
+  that doesn't read anew; each such case is said on standard error (decisions P329). The content cache follows no
+  link and waits as long. `RATCHET_CHECK_ALL` checks every signature.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
   No server beyond the git remote.
 - **Two copies at one path.** An event's path is the digest of its signed body, so two copies can differ only in
