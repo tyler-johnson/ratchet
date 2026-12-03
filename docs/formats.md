@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 15. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 16. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
@@ -17,6 +17,9 @@ waits on each id of a batch once, so arranging costs about the batch, and drains
 copy waits for. It also says when a drain is due, and leaves how the daemon batches what peers send to its own
 README (`crates/cli/README.md`, Daemon sync). Draft 15 is kernel version 3: a share may list obligations (section 4),
 read only on a ledger whose genesis lists version 3 or more, and a kernel reads them for any grant it holds (section 9).
+Draft 16 changes no bytes: it restates why a 4 reads where genesis lists any version of 3 or more, 3 itself or not,
+since the rationale draft 15 gave, agreement on every ledger that can't name 3, is false for a list such as
+`[1, 2, 4]` (section 4, P335).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -303,8 +306,12 @@ one if 4 is present. A share whose list breaks this doesn't read. Every proposal
 below it, carries each that touches its change ([judging](judging.md) §2): naming them needs no capability, and a share
 below can't shed them, since its proposals carry the list of every share on their path. A 4 reads only on a ledger
 whose genesis lists a version of 3 or more (section 9): elsewhere the share isn't one encoding of an event, `bytes`, so
-a kernel that implements only versions 1 and 2 and one that implements 3 agree on every ledger that can't name 3. The
-version in force decides only whether they bind, where each judgment is made ([verdicts](verdicts.md) §2).
+a kernel that implements only versions 1 and 2 and one that implements 3 agree on every ledger whose genesis lists
+nothing past 2. A genesis listing a version past 3 without 3, such as `[1, 2, 4]`, reads a 4 too: every version past 3
+is to be 3 with more, as 3 is 2 with more, so a ledger that may name one may carry a share's list. On such a ledger, as
+on one listing 3, a kernel of only 1 and 2 refuses the share where this one admits it, even while 2 is in force: a
+genesis listing a version past 2 is made for a kernel that implements one (P335). The version in force decides
+only whether they bind, where each judgment is made ([verdicts](verdicts.md) §2).
 
 | Action | Lets a key | On names |
 | --- | --- | --- |
