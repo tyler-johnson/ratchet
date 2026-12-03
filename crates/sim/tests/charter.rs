@@ -534,3 +534,30 @@ fn a_pin_never_goes_below_the_last() {
     );
     g.land(a, None, &[("main", blocks[1])], &[]).unwrap();
 }
+
+/// A773 (round 1 of kept checks, D3): an event reaches itself, so a charter block whose `prev` isn't the
+/// last block of the line in the rest of its reach is on two lines with that block, and check 8 refuses it
+/// `lines` before check 13 reads its place (formats §3). A fork whose reach holds no other block is an event.
+#[test]
+fn a_block_whose_prev_isnt_its_reachs_last_is_on_two_lines() {
+    let mut g = Group::new();
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let pins = [("main", genesis)];
+    let b1 = g.land(a, None, &pins, &[]).unwrap();
+    // From genesis again, with b1 in reach by a's own chain.
+    g.charter = genesis;
+    assert_eq!(
+        g.land(a, None, &pins, &[]),
+        Err(Refused::NotAnEvent(kernel::ledger::Why::Lines))
+    );
+    // From genesis again, with b1 in reach by `seen`.
+    g.charter = genesis;
+    assert_eq!(
+        g.land(bb, None, &pins, &[b1]),
+        Err(Refused::NotAnEvent(kernel::ledger::Why::Lines))
+    );
+    // From genesis, reaching no other block: a fork, and an event.
+    g.charter = genesis;
+    assert!(g.land(bb, None, &pins, &[]).is_ok());
+}

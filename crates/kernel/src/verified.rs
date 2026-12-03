@@ -6,6 +6,10 @@
 //! grant's key in place of the signature. Either is taken only for the bytes and the key it is of; any other
 //! is passed over and the signature checked. So no answer of trying changes: a check is the signature's
 //! own answer, and a record says what one check said, under a secret only its caller holds.
+//!
+//! A check vouches only that a key signed bytes with an id and a signature: not that they are an event, or of
+//! which ledger, or admitted anywhere. A ledger gives a check of an event it admitted only where it checked
+//! the signature or took a check of it, never where a record stood for it (`Ledger::verified`).
 
 use crate::cbor;
 use crate::event::Event;
@@ -13,15 +17,20 @@ use crate::id::{Digest, EVENT};
 use crate::key::{PublicKey, Signature};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
+use std::sync::Arc;
 
 /// What a record's MAC covers first, so it stands for nothing else made under the same secret.
 const LABEL: &[u8] = b"ratchet kept check v1\0";
 
 /// A caller's secret, under which records of checks are made and read back. The kernel makes none: it has
-/// no randomness, and a secret anyone can read lets anyone make a record (§3, Kept checks).
+/// no randomness, and a secret anyone can read lets anyone make a record (§3, Kept checks). Cloning it
+/// shares it: a record given keeps the secret it is read under, not a copy, so a copy that waits with one
+/// holds no more than a check (§3, Bounds).
 #[derive(Clone)]
-pub struct Secret {
-    /// HMAC-SHA256's inner and outer hashes, keyed.
+pub struct Secret(Arc<Keyed>);
+
+/// HMAC-SHA256's inner and outer hashes, keyed.
+struct Keyed {
     inner: Sha256,
     outer: Sha256,
 }
@@ -37,16 +46,16 @@ impl Secret {
         inner.update(key.map(|b| b ^ 0x36));
         let mut outer = Sha256::new();
         outer.update(key.map(|b| b ^ 0x5c));
-        Secret { inner, outer }
+        Secret(Arc::new(Keyed { inner, outer }))
     }
 
     /// HMAC-SHA256 of a message under the secret.
     fn mac(&self, message: &[&[u8]]) -> [u8; 32] {
-        let mut inner = self.inner.clone();
+        let mut inner = self.0.inner.clone();
         for part in message {
             inner.update(part);
         }
-        let mut outer = self.outer.clone();
+        let mut outer = self.0.outer.clone();
         outer.update(inner.finalize());
         outer.finalize().into()
     }
@@ -64,8 +73,10 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// A keyed record that a key signed an event's bytes: HMAC-SHA256, under a [`Secret`], of a label, the
-/// key's encoding, the event's id and the signature (§3, Kept checks). The caller keeps it where it likes.
+/// A keyed record that a key signed an event's bytes: the 32 bytes of HMAC-SHA256, under a [`Secret`], of a
+/// label, the key's encoding, the event's id and the signature (§3, Kept checks). It names nothing: what it
+/// is of is found only by making the MAC again from the bytes tried and their grant's key. The caller keeps
+/// it where it likes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Record([u8; 32]);
 
@@ -97,10 +108,10 @@ impl fmt::Debug for Record {
 }
 
 /// What may stand in for checking an event's signature when it is tried (§3, Kept checks). Only the
-/// kernel makes one: by checking the signature ([`Verified::check`]), from an event it admitted
-/// ([`Ledger::verified`](crate::Ledger::verified)), or from a record under a secret
-/// ([`Verified::recorded`]), which trying checks against the grant's key. Trying takes it only where it is
-/// of the bytes tried and their grant's key, and checks the signature otherwise.
+/// kernel makes one: by checking the signature ([`Verified::check`]), from an event whose signature it
+/// checked or took a check of ([`Ledger::verified`](crate::Ledger::verified)), or from a record under a
+/// secret ([`Verified::recorded`]), which trying checks against the grant's key. Trying takes it only where
+/// it is of the bytes tried and their grant's key, and checks the signature otherwise.
 #[derive(Clone)]
 pub struct Verified(Kind);
 
@@ -112,14 +123,17 @@ enum Kind {
         id: Digest,
         signature: Signature,
     },
-    /// A record of such a finding, under a secret: what it is of is known only once the key is.
-    Recorded { secret: Box<Secret>, record: Record },
+    /// A record of such a finding, under a secret, shared with its caller: what it is of is known only once
+    /// the key is.
+    Recorded { secret: Secret, record: Record },
 }
 
 impl Verified {
     /// Checks that a key signed an event's bytes, as trying does at check 5, apart from trying: on another
     /// thread, or before the grant is held. None where the bytes aren't `[1, body, signature]` or the key
-    /// didn't sign them. Taken by trying only where the key is the grant's.
+    /// didn't sign them. The body isn't read: a check of bytes whose body is no event says only that the key
+    /// signed them, and stands for nothing, since check 1 refuses those bytes before check 5. Taken by trying
+    /// only where the key is the grant's.
     pub fn check(wire: &[u8], key: &PublicKey) -> Option<Verified> {
         let (body, signature) = Event::open(wire)?;
         key.verify(EVENT, &body, &signature).then(|| {
@@ -136,7 +150,7 @@ impl Verified {
     /// under this secret, and checks the signature otherwise.
     pub fn recorded(secret: &Secret, record: Record) -> Verified {
         Verified(Kind::Recorded {
-            secret: Box::new(secret.clone()),
+            secret: secret.clone(),
             record,
         })
     }
@@ -153,7 +167,8 @@ impl Verified {
         }
     }
 
-    /// A record of this check under a secret, to keep; none for a record.
+    /// A record of this check under a secret, to keep; none for a record, since a kernel makes a record only
+    /// of a check.
     pub fn record(&self, secret: &Secret) -> Option<Record> {
         match &self.0 {
             Kind::Checked { key, id, signature } => Some(secret.record(key, id, signature)),
@@ -171,6 +186,11 @@ impl Verified {
             } => k == key && i == id && s == signature,
             Kind::Recorded { secret, record } => secret.record(key, id, signature).same(record),
         }
+    }
+
+    /// Whether it is a record, which trusts its secret, rather than a check, which trusts nothing.
+    pub(crate) fn is_record(&self) -> bool {
+        matches!(self.0, Kind::Recorded { .. })
     }
 }
 

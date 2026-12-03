@@ -1,7 +1,7 @@
 //! Kept checks (formats §3, Kept checks; decisions P290 to P298): admitting with a check of the signature
 //! made apart, or with a keyed record of one, gives exactly the ledger admitting each event gives, over
 //! generated worlds, in several orders, with what waits, and whatever checks and records are given, forged
-//! ones among them. Scenarios A760 to A768.
+//! ones among them. Scenarios A760 to A768, A772 and A775.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -488,4 +488,143 @@ fn a_check_is_only_of_a_signature_that_holds() {
     let wire = d.wire(&p);
     assert!(Verified::check(&wire, &p.public()).is_some());
     assert!(Verified::check(&wire, &Signer::new(SEAT).public()).is_none());
+}
+
+/// HMAC-SHA256, written apart from the kernel's, as whoever holds the secret makes it.
+fn hmac(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    let pad = |x: u8| {
+        let mut block = [x; 64];
+        for (b, k) in block.iter_mut().zip(key) {
+            *b ^= k;
+        }
+        block
+    };
+    let mut inner = Sha256::new();
+    inner.update(pad(0x36));
+    for part in parts {
+        inner.update(part);
+    }
+    let mut outer = Sha256::new();
+    outer.update(pad(0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+/// The record whoever holds the secret makes of any copy, under the key it names: what a record of a check
+/// would be, had the key signed it.
+fn forge(secret: &[u8; 32], key: &kernel::PublicKey, wire: &[u8]) -> Record {
+    let (body, signature) = Event::open(wire).unwrap();
+    let id = Digest::of(EVENT, &body);
+    let key = kernel::cbor::encode(&key.value());
+    Record::from_bytes(hmac(
+        secret,
+        &[b"ratchet kept check v1\0", &key, id.as_bytes(), &signature],
+    ))
+}
+
+/// A772 (round 1 of kept checks, B13): a record trusts its secret, so whoever holds it admits a copy its key
+/// never signed; and then the ledger gives no check or record of that event, since a check trusts nothing.
+/// So the forged record's trust stays with its secret: no other ledger, and no other secret, is given it. A
+/// ledger gives a check only of an event whose signature it checked or took a check of.
+#[test]
+fn a_ledger_vouches_only_for_signatures_it_checked() {
+    let secret = Secret::new(&SECRET);
+    let (base, a, _) = bench();
+    let d = note(&base, a, 0, None, "x");
+    let honest = d.wire(&Signer::new(SEAT));
+    let evil = d.wire(&Signer::new(EVIL));
+    let seat_key = Signer::new(SEAT).public();
+    // The record is the kernel's own, for the honest copy.
+    let mut plain = base.clone();
+    plain.admit(&honest).unwrap();
+    assert_eq!(
+        plain.record_of(&d.id(), &secret),
+        Some(forge(&SECRET, &seat_key, &honest))
+    );
+    // The secret holder's record of the forged copy admits it.
+    let mut l = base.clone();
+    let forged = Verified::recorded(&secret, forge(&SECRET, &seat_key, &evil));
+    assert_eq!(l.admit_verified(&evil, &forged), Ok(d.id()));
+    assert!(l.verified(&d.id()).is_none(), "a check of a bad signature");
+    assert!(l.record_of(&d.id(), &secret).is_none());
+    // An honest copy admitted on its record has no check either: the kernel never checked it.
+    let mut on_record = base.clone();
+    let honest_record = plain.record_of(&d.id(), &secret).unwrap();
+    assert_eq!(
+        on_record.admit_verified(&honest, &Verified::recorded(&secret, honest_record)),
+        Ok(d.id())
+    );
+    assert!(on_record.verified(&d.id()).is_none());
+    // Admitted on a check, or with a record that doesn't hold, the kernel's check is given.
+    let mut on_check = base.clone();
+    let check = Verified::check(&honest, &seat_key).unwrap();
+    assert_eq!(on_check.admit_verified(&honest, &check), Ok(d.id()));
+    assert_eq!(on_check.record_of(&d.id(), &secret), Some(honest_record));
+    let mut on_junk = base.clone();
+    let junk = Verified::recorded(&secret, Record::from_bytes([9; 32]));
+    assert_eq!(on_junk.admit_verified(&honest, &junk), Ok(d.id()));
+    assert_eq!(on_junk.record_of(&d.id(), &secret), Some(honest_record));
+    // Admitting it again changes nothing, its check included.
+    assert_eq!(l.admit(&honest), Ok(d.id()));
+    assert!(l.verified(&d.id()).is_none());
+}
+
+/// A775's kernel half (round 1 of kept checks, A5): a P-256 copy and its twin, `s` replaced by `n - s`, are
+/// two copies of one id, each signed. A record of one doesn't hold for the other, so a ledger given the
+/// twin with the first's record checks its signature, and gives the twin's own check, whose record the
+/// caller keeps in place of the first's.
+#[test]
+fn a_p256_twin_has_its_own_record() {
+    /// n - s for P-256's order n, big-endian.
+    fn negate_s(sig: &[u8; 64]) -> [u8; 64] {
+        const N: [u8; 32] = [
+            0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84, 0xF3, 0xB9, 0xCA, 0xC2,
+            0xFC, 0x63, 0x25, 0x51,
+        ];
+        let mut out = *sig;
+        let mut borrow = 0u16;
+        for i in (0..32).rev() {
+            let take = u16::from(sig[32 + i]) + borrow;
+            let have = u16::from(N[i]);
+            borrow = u16::from(have < take);
+            out[32 + i] = (have + (borrow << 8) - take) as u8;
+        }
+        out
+    }
+    let secret = Secret::new(&SECRET);
+    let all = vec![cap(("", ""), ("", ""))];
+    let p256 = Signer::new(301);
+    let genesis = Genesis::read(&sim::genesis(&[(
+        "a",
+        share(&p256.public(), all, true, None),
+    )]))
+    .unwrap();
+    let a = genesis.seats()[0].1;
+    let base = Ledger::new(genesis);
+    let d = note(&base, a, 0, None, "x");
+    let honest = d.wire(&p256);
+    let (body, sig) = Event::open(&honest).unwrap();
+    let twin = Event::seal(&body, &negate_s(&sig));
+    assert_ne!(honest, twin);
+    let mut first = base.clone();
+    first.admit(&honest).unwrap();
+    let kept = first.record_of(&d.id(), &secret).unwrap();
+    let mut l = base.clone();
+    assert_eq!(
+        l.admit_verified(&twin, &Verified::recorded(&secret, kept)),
+        Ok(d.id())
+    );
+    let replaced = l.record_of(&d.id(), &secret).unwrap();
+    assert_ne!(replaced, kept);
+    let mut again = base.clone();
+    assert_eq!(
+        again.admit_verified(&twin, &Verified::recorded(&secret, replaced)),
+        Ok(d.id())
+    );
+    assert!(
+        again.verified(&d.id()).is_none(),
+        "the twin's record stands"
+    );
 }
