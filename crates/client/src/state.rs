@@ -102,9 +102,10 @@ fn refusal(r: &Refused) -> String {
 /// Offers stored events, sorted by claimed time and path, to the kernel, which keeps what waits for what it
 /// refers to and admits it once that is held (formats §3, Waiting); what is never admitted goes to
 /// `unadmitted` with its reason. Everything offered is in memory already, so nothing bounds what waits. With
-/// `checks`, each event offered with a record of its signature's check (formats §3, Kept checks), which gives
-/// the answers and the order offering it alone gives, and a record kept of each admitted that had none. What
-/// it admitted, with each one's claimed time, in the order the kernel took them.
+/// `checks`, read for this many events, each event offered with a record of its signature's check (formats
+/// §3, Kept checks), which gives the answers and the order offering it alone gives, and a record kept of each
+/// admitted whose signature the kernel checked: one that had none, or whose record didn't stand. What it
+/// admitted, with each one's claimed time, in the order the kernel took them.
 fn admit_all(
     ledger: &mut Ledger,
     pending: Vec<(String, Vec<u8>, i64)>,
@@ -112,6 +113,9 @@ fn admit_all(
     checks: Option<&Checks>,
 ) -> Vec<(Digest, i64)> {
     ledger.set_bounds(Bounds::NONE);
+    if let Some(c) = checks {
+        c.load(pending.len());
+    }
     let mut admitted: Vec<Digest> = Vec::new();
     let mut times: BTreeMap<Digest, i64> = BTreeMap::new();
     for (path, wire, time) in pending {
