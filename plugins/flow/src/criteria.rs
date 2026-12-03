@@ -305,7 +305,7 @@ fn events(p: &mut Plugin, kind: &str) -> Result<Vec<Json>> {
 
 /// An intent and its checks, read off its share: those the share lists, which bind every proposal made
 /// under it from admission (kernel version 3), and those it doesn't, frozen by an intent made ready before
-/// checks went into shares, which bind a proposal only where an `obligation` event bound it (P338).
+/// checks went into shares, which bind a proposal only where an `obligation` event bound it (P357).
 pub struct ShareChecks {
     /// The intent.
     pub intent: Json,
@@ -397,7 +397,7 @@ pub fn named(e: &Json) -> Vec<String> {
 /// proposal, the adoption of its line ([`crate::adopt`]).
 ///
 /// Under a share, the checks it lists, and of those it doesn't, the ones an `obligation` event bound to
-/// this proposal before checks went into shares, so CI and `intent check` still run them (P338).
+/// this proposal before checks went into shares, so CI and `intent check` still run them (P357).
 pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
     let Some(share) = summary.get("share").and_then(Json::as_str) else {
         return crate::adopt::of_line(p, summary);
@@ -421,7 +421,7 @@ pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Js
 }
 
 /// Of an intent's checks its share doesn't list, those that bind this proposal nothing: no `obligation`
-/// event bound it to them (P338). What the flow says aloud, so nobody reads the intent as checked.
+/// event bound it to them (P357). What the flow says aloud, so nobody reads the intent as checked.
 pub fn unbound(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
     let Some(share) = summary.get("share").and_then(Json::as_str) else {
         return Ok(None);

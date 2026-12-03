@@ -184,7 +184,7 @@ jm("[s.holds(s.rule_of(r[1],x),p,R,ch,out,True) for r in rules]","[s.holds(s.rul
 ("        cert=lambda c,f=s.rules: c is UNKLINE or any(has_cert(r[1]) for r in f(p,c) or ())","        cert=lambda c,f=s.rules: c is UNKLINE or any(has_cert(r[1]) for r in (f(p,c) or ())[-1:])","verdict marks gated by the rule in force alone"),
 # draft 26, from round 1: unmatched first, from whatever is known (P257)
 jm("        if a is False or lo is True: return 'unmatched'","        if a is False or lo is True and a is not UNK: return 'unmatched'","bare, a report unknown in its own reach never sunk at its pin (round 1's D1)"),
-# K1 draft 2: a first pin under a version a kernel lacks (A777, P331)
+# K1 draft 2: a first pin under a version a kernel lacks (A777, P350)
 ("        return 'held' if out=='matched' and s.pin_lacks(X,b,ch) else out","        return out","a pin under a version a kernel lacks matches by version 2's pin rules"),
 ]
 # Deleted for draft 18 as equivalent: every verdict counted either way adding its own reach's mark. Draft 20 makes every

@@ -650,7 +650,7 @@ fn details_named(wire: &[u8]) -> Vec<Digest> {
         Body::Evidence(e) => e.detail.into_iter().collect(),
         Body::Obligation { obligation, .. } => obligation.question.into_iter().collect(),
         Body::Proposal(p) => p.obligations.iter().filter_map(|o| o.question).collect(),
-        // A share's list, which `intent ready` fills with each check's kept question (P342).
+        // A share's list, which `intent ready` fills with each check's kept question (P361).
         Body::Share(s) => s.obligations.iter().filter_map(|o| o.question).collect(),
         Body::UnknownDigest(d) => vec![d],
         _ => Vec::new(),
@@ -2644,7 +2644,7 @@ mod tests {
     }
 
     /// A share's list names its definitions' questions, as a proposal's own list does, so a kept question
-    /// `intent ready` froze into a share survives the daemon's merge (P321, P342; A4 of K1's first round).
+    /// `intent ready` froze into a share survives the daemon's merge (P321, P361; A4 of K1's first round).
     #[test]
     fn a_shares_list_names_its_kept_questions() {
         let q = Digest::of(

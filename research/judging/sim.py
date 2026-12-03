@@ -1465,7 +1465,7 @@ def scenarios(M=Model):
     ok('A758 and A759 evidence cites a share\'s obligation it alone defines, as A752\'s waiver does; an obligation event with its definition adds nothing',
        None not in (p,a,e,o) and list(J['states']).count(oid(Tz))==1 and J['states'].get(oid(Tz),(None,))[0]=='met' and J['open'] and J['bare'])
     # A786, B2 of K1's first round: a citer whose reach defines T only through a share's list cites a revoked grant's
-    # fail toward T, as D9's citer that never saw the obligation can't (P343)
+    # fail toward T, as D9's citer that never saw the obligation can't (P362)
     b,(k,)=shared((Tz,)); m=b.m
     p=b.propose(k,[('b',None,1)]); fk=b.put(s0,'share',dict(acts=('evidence/test',),may=True,max=None,at=None)); f=b.evidence(fk,Tz,'fail',p,seen=[p,fk])
     c=b.put(s1,'ruling',dict(target=p,say='approve'),seen=[f]); u=b.put(s0,'unshare',dict(of=fk,honor={}),seen=[p])

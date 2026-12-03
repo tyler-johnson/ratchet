@@ -45,9 +45,9 @@ kernel version 3, a share's obligations ([judging](judging.md) §2), and says wh
 and 3, holding every other (section 2, P281, P323).
 Draft 31 is draft 30 after a round of attack, a blind build and a comparison: a block's first pin made under a version
 a kernel lacks re-judges what it can, as before, and finds the block unmatched where one of those judgments is closed,
-but held, never matched, where they would match it, since no text says what that version's pins judge (section 2, P331); and a
+but held, never matched, where they would match it, since no text says what that version's pins judge (section 2, P350); and a
 version in force with rulings that a kernel lacks, beside one in force bare that it implements, leaves the bare side
-judged and none with rulings (section 2, P336).
+judged and none with rulings (section 2, P355).
 Verdicts, certificates, the `certified` term, acts and `uncertified`: how several judges stand between an orderer and a
 landing. It answers [blocks](blocks.md) §8, "what a charter block reaches is its maker's choice", and settles the first
 item of [judging](judging.md) §8. The model is `research/verdicts/model.py`, on top of the judging model, which it
@@ -168,7 +168,7 @@ commons, which no verdict binds (section 10).
   line is unknown (judging §4), so is the version in force bare, and no bare judgment is made there. Where the version
   in force with rulings is one a kernel lacks and the one in force bare isn't, as when a waiver puts a version it lacks
   in force, it judges the bare side under the version in force bare and makes no judgment with rulings: a decision
-  there is not open, has no state with rulings, and has each bare state (P336, A779).
+  there is not open, has no state with rulings, and has each bare state (P355, A779).
 - **A kernel that lacks the version in force holds,** as for an event with a missing reference, and brands nobody:
 
 | Under a version it lacks | It |
@@ -178,7 +178,7 @@ commons, which no verdict binds (section 10).
 | A report on another commons | Admits it, since validity needs no judgment, and gives the block the status **held** until it can judge. A held block carries nothing out |
 | A verdict | Admits it, with its truth unknown. It counts for nothing there, and is never shown false |
 | Any decision | Judges none |
-| A block's first pin, made under it (the version in force before the pin) | Makes each judgment of the block's first reports it can, each under the version of its own set as section 6 says, so the block is unmatched or unknown as they and its reports make it, a pin only closing. Where they would make it matched, it is **held** instead: no text says what that version's pins judge, and they may judge more (P331, A777) |
+| A block's first pin, made under it (the version in force before the pin) | Makes each judgment of the block's first reports it can, each under the version of its own set as section 6 says, so the block is unmatched or unknown as they and its reports make it, a pin only closing. Where they would make it matched, it is **held** instead: no text says what that version's pins judge, and they may judge more (P350, A777) |
 | A proposal landed by a block naming it | Gives it the judgment its landing was made with, in the landing's own reach and under the version in force there, since nothing is judged where it stands; unless the walk to the landing meets a held block whose first reports name the proposal, which may be where it landed: then it judges none (A240, P118) |
 
 ## 3. The cut rule

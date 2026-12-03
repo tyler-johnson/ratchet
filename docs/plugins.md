@@ -111,13 +111,13 @@ kinds the kernel knows, and the core builds their bodies: `evidence` (`obligatio
 `reason`, `reads` for a signer holding `narrow/<kind>`, and `extra`, an object of at most 8 KiB kept in the detail, as
 a live check's attempts and artifact links), `share` (`key`, `caps`, `max_events`, and `obligations`, each with an
 `obligation`, a `name` and an `about`, which every proposal made under the share carries from admission, kernel
-version 3, each defined on the one commons the share's `caps` name, P337) and `obligation` (`proposal`, `name`, `about`, and `obligation`: `names`, `kinds`, `by`, `apart`,
+version 3, each defined on the one commons the share's `caps` name, P356) and `obligation` (`proposal`, `name`, `about`, and `obligation`: `names`, `kinds`, `by`, `apart`,
 `at_least`, `question`, `keep_question`, as an `[obligation.*]` table has them). An `obligation` draft needs `oblige`
 over its whole region; the core skips one whose definition the proposal already has, and signs a `ratchet.name` event
 beside it so `status` and `evidence --obligation <name>` can call it by its name, as it does beside a share for each
 obligation it names. A name counts only from a grant that wrote that definition into what binds the proposal: the
 maker of a share on its grant's path whose list holds it, where that list binds (under version 3, touching the
-proposal's change), the one nearest the seat first, then the signer of an `obligation` event that added it (P340). A
+proposal's change), the one nearest the seat first, then the signer of an `obligation` event that added it (P359). A
 fourth, `ruling` (`action`, `proposal`, `reason`), is only `approve` or `veto`, only from a plugin that declares
 `ruling/approve` or `ruling/veto` in `emits`, never with a source's key, and only where the signer holds
 `rule/<action>`: `ratchet-github` mirrors a member's own GitHub approval with it, and a signer that confirms rulings
@@ -130,8 +130,8 @@ Before it signs, the core checks, in order, and refuses at the first that fails,
 3. The signer holds the capability action the kind `requires`, as `refine` for an intent.
 4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
 5. For a share, the signer's seat may share, and a share listing obligations is signed only where kernel version 3 or
-   more is in force, under which they bind, and that version is one this build implements (P341); none may be
-   standing, and its `caps` name one commons, on which its obligations are defined, never several or every one (P337).
+   more is in force, under which they bind, and that version is one this build implements (P360); none may be
+   standing, and its `caps` name one commons, on which its obligations are defined, never several or every one (P356).
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
@@ -387,7 +387,7 @@ landing. Each step names who signs.
    (kernel version 3), so the proposal, and every revision the agent proposes, carries them from admission, with
    nobody signing anything after it exists. An intent made ready before checks went into shares has a share listing
    none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says when an
-   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P338). By
+   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357). By
    default a test is CI's `ci` evidence and an inspection a member's
    `inspection` evidence apart from the author: `ratchet intent check` (CI) runs each check that names its command in
    a checkout and signs the result (on GitHub, each is a job of the unprivileged workflow, and the guarded one signs

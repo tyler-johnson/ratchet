@@ -55,10 +55,10 @@ under a share below it carries them from admission, wherever it is judged, as it
 to P289). Versions 1 and 2 judge as before, and give a share's obligations no force ([verdicts](verdicts.md) §2).
 Draft 26 is draft 25 after a round of attack, a blind build and a comparison, and changes no rule the kernel had:
 promise 3 now names what it covers, since an `obligation` event a revocation drops, where nothing anchors it, binds
-nothing, as before (P334); a share's list binds only while 3 is in force, so moving the version down from 3 frees
+nothing, as before (P353); a share's list binds only while 3 is in force, so moving the version down from 3 frees
 proposals in flight, and P287's "nothing removes them" is about revocation and the span, never the version (section 2,
-P332); a share's list defines an obligation's region for citing, as the kernel always read it (section 5, P343); and a
-landed proposal where it stands is closed, its landing's states kept (section 7, P333).
+P351); a share's list defines an obligation's region for citing, as the kernel always read it (section 5, P362); and a
+landed proposal where it stands is closed, its landing's states kept (section 7, P352).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -84,7 +84,7 @@ Section 8 says how.
    closing or full ([blocks](blocks.md) §4). Only a waiver, which is marked, gets past one. An `obligation` event is an
    act of its grant: a revocation that doesn't honor it drops it, and where it was never closing in a charter block's
    reach and nothing cites it, it is at none wherever the revocation is seen and binds nothing there, as the grant's
-   evidence counts for nothing there (P334, A781).
+   evidence counts for nothing there (P353, A781).
 4. A ruling that changes a state or a decision, or leaves the record unable to say what it would have been, leaves a
    mark that names it, on every version where it makes the difference, and only there. Rulings change a result where it differs with them and bare, every one of them out at
    once.
@@ -173,7 +173,7 @@ its agent proposes under, bind each proposal from the moment it exists, and nobo
   force bare. The version is read where each judgment is made (P276), so a proposal made while 2 was in force carries
   its share's obligations wherever it is judged under 3 ([verdicts](verdicts.md) §2), and one judged after a charter
   block moves the version down from 3 carries none: the version decides, and "from admission, everywhere" says what
-  no revocation or span can take away, never what an older version reads (P332, A778).
+  no revocation or span can take away, never what an older version reads (P351, A778).
 
 ## 3. Evidence
 
@@ -608,7 +608,7 @@ says the same.
 it: one holding the action on the obligation's region, as defined by any definition with that id in the citer's reach:
 a charter `oblige/` entry on its line, a proposal's own list, a share's list, or an `obligation` event. A share's list
 defines a region under every version, as an `obligation` event of a revoked grant still does: it says where the
-obligation is, never whether it binds (P343). A citer whose reach holds none
+obligation is, never whether it binds (P362). A citer whose reach holds none
 can't cite evidence or a waiver, and cites a set-aside of evidence only with `rule/set-aside` on every name of every
 commons, inside a single capability.
 
@@ -710,7 +710,7 @@ Blocks with one root have one manifest, so which doesn't matter. At landing, the
   the landing is found the same way by bare statuses and on the bare line, and its judgment's bare side is kept
   (section 4). Where it stands, its decision is closed, as the definition above says of anything carried out: the
   states shown are the landing's, and whether the landing opened is the landing's judgment's, not the decision's
-  (P333, A780).
+  (P352, A780).
 
 **Levels.** What opens needs full. What closes needs closing. So losing authority takes away opening and never closing.
 

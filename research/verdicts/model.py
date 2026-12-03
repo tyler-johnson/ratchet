@@ -121,7 +121,7 @@ class Model(J.Model):
         return s.impl is not None and pin is not None and pin.up is not None and not s.can_judge(pin.up)
     def _status(s,R,X,b,ch,h):
         """Judging's, from every judgment this kernel makes; and at a first pin under a version it lacks, which may judge
-        more than it can, a block found matched is held. One found closed stays unmatched: a pin only closes (P331)."""
+        more than it can, a block found matched is held. One found closed stays unmatched: a pin only closes (P350)."""
         out=super()._status(R,X,b,ch,h)
         return 'held' if out=='matched' and s.pin_lacks(X,b,ch) else out
     def held_own(s,j):

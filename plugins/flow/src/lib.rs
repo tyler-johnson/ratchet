@@ -885,17 +885,17 @@ fn query_checks(p: &mut Plugin) -> Result<Json> {
 
 /// Why an intent's checks aren't on its share, and what to do: they were frozen before checks went into
 /// shares, so they bind an agent's proposal only where an `obligation` event bound it, and nothing binds
-/// the agent's new proposals to them (P338).
+/// the agent's new proposals to them (P357).
 fn unlisted_note(issue: &str, n: usize) -> String {
     format!(
-        "  {n} check(s) of {issue} aren't on its share: the intent was made ready before checks went into          shares (kernel version 3), so they bind a proposal only where an `obligation` event bound it, and          nothing binds the agent's new proposals to them. Under version 3, `ratchet intent ready {issue}`          again freezes them into a new share (decisions P338)"
+        "  {n} check(s) of {issue} aren't on its share: the intent was made ready before checks went into          shares (kernel version 3), so they bind a proposal only where an `obligation` event bound it, and          nothing binds the agent's new proposals to them. Under version 3, `ratchet intent ready {issue}`          again freezes them into a new share (decisions P357)"
     )
 }
 
 /// A proposal appeared or moved: if it is on a member's adopted line of work, bind it to the adoption's
 /// checks if the signer may, quietly. Only adopted lines: an agent's proposal carries its intent's
 /// checks from its share, and nobody binds it ([`adopt::bind`]). An agent's proposal under an intent
-/// whose checks aren't on its share, and that no `obligation` event bound to them, is said aloud (P338).
+/// whose checks aren't on its share, and that no `obligation` event bound to them, is said aloud (P357).
 fn status_changed(p: &mut Plugin) -> Result<Json> {
     let summary = p
         .request
@@ -909,7 +909,7 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
     if let Some((intent, unbound)) = criteria::unbound(p, &summary)? {
         let ids: Vec<&str> = unbound.iter().map(|c| s(c, "/body/id")).collect();
         p.say(format!(
-            "flow: {} is bound to none of {}'s check(s) {}: they aren't on its share, which was made before              checks went into shares (`ratchet intent show {}`, decisions P338)",
+            "flow: {} is bound to none of {}'s check(s) {}: they aren't on its share, which was made before              checks went into shares (`ratchet intent show {}`, decisions P357)",
             s(&summary, "/short"),
             s(&intent, "/body/issue"),
             ids.join(", "),

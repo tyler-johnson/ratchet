@@ -772,7 +772,7 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     bind step and the defenses around who names a check first are gone, and a check's name counts only from a
     grant that wrote it into what binds the proposal. A ledger needs version 3 in force: new ledgers list `[3]` by
     default, the client refuses to freeze checks into a share under 1 or 2, and a ledger whose genesis lists no 3
-    needs a new ledger that does (O102). After round 1's attack (P337 to P342): a share's checks are defined on the
+    needs a new ledger that does (O102). After round 1's attack (P356 to P361): a share's checks are defined on the
     one commons its capabilities name, and one naming several is refused; the client refuses under a version it
     doesn't implement; an intent made ready before this keeps its checks, shown as not on the share and run by CI
     where an `obligation` event bound them; a name from a share's maker counts only where its list binds; a summary

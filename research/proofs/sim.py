@@ -155,7 +155,7 @@ def scenarios(P=model):
     b.charter(s3,[('kernel',None,('kernel',2))],s3); l=b.land(s0,p,seen=keep); cp=b.land(s2,None,change=[],X='charter'); pr=b.st(l,[cp])
     ok('A158 held where the report closes in its own reach and the re-judgment at the pin needs the version lacking',acc(b.check(pr)) and result(pr)[0]==1 and b.check(pr,impl={1})==('held',2))
     # A777: a block first pinned after a charter block that reached its report, pinned nothing new and set 3: a status
-    # proof needs 3, the version before the pin, so a checker lacking it holds where a full one shows the block matched (P331)
+    # proof needs 3, the version before the pin, so a checker lacking it holds where a full one shows the block matched (P350)
     b=Bk(genesis(J4,{'charter':C1,'main':C1})); p=b.propose(s1,[('a',None,1)]); b.say(s1,p,'approve'); l=b.land(s0,p)
     q=b.propose(s3,[('kernel',None,('kernel',3))],X='charter'); a=b.say(s3,q,'approve'); ch=b.ch(); chg=b.m.E[q].body['change']
     c=b.put(s3,'block',dict(commons='charter',prev=ch.at,change=chg,root=model.root_of(model.V.apply(ch.state,chg)),proposal=q,pins=dict(ch.pins)))

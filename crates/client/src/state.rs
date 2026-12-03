@@ -618,7 +618,7 @@ impl State {
         out
     }
 
-    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P324, P340): see
+    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P324, P359): see
     /// [`State::names_on`].
     pub fn name_of(&self, p: &Digest, ob: &Digest) -> Option<(String, String)> {
         self.names_on(p).remove(ob)
@@ -626,8 +626,8 @@ impl State {
 
     /// The name and about line of every obligation a grant named on a proposal, read in one pass over the
     /// proposal's path and the name events, so a summary costs about the path's definitions and the names,
-    /// never their product (P339). A name counts only from a grant that wrote the definition into what
-    /// binds the proposal (P324, P340): first the maker of each share on its grant's path whose list holds
+    /// never their product (P358). A name counts only from a grant that wrote the definition into what
+    /// binds the proposal (P324, P359): first the maker of each share on its grant's path whose list holds
     /// it, nearest the seat first, and only where that list binds it (under version 3, touching its
     /// change); then the signer of an `obligation` event that added it. Of each grant's names, the first.
     pub fn names_on(&self, p: &Digest) -> BTreeMap<Digest, (String, String)> {

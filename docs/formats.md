@@ -19,7 +19,7 @@ README (`crates/cli/README.md`, Daemon sync). Draft 15 is kernel version 3: a sh
 read only on a ledger whose genesis lists version 3 or more, and a kernel reads them for any grant it holds (section 9).
 Draft 16 changes no bytes: it restates why a 4 reads where genesis lists any version of 3 or more, 3 itself or not,
 since the rationale draft 15 gave, agreement on every ledger that can't name 3, is false for a list such as
-`[1, 2, 4]` (section 4, P335).
+`[1, 2, 4]` (section 4, P354).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -310,7 +310,7 @@ a kernel that implements only versions 1 and 2 and one that implements 3 agree o
 nothing past 2. A genesis listing a version past 3 without 3, such as `[1, 2, 4]`, reads a 4 too: every version past 3
 is to be 3 with more, as 3 is 2 with more, so a ledger that may name one may carry a share's list. On such a ledger, as
 on one listing 3, a kernel of only 1 and 2 refuses the share where this one admits it, even while 2 is in force: a
-genesis listing a version past 2 is made for a kernel that implements one (P335). The version in force decides
+genesis listing a version past 2 is made for a kernel that implements one (P354). The version in force decides
 only whether they bind, where each judgment is made ([verdicts](verdicts.md) §2).
 
 | Action | Lets a key | On names |

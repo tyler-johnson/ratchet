@@ -118,8 +118,8 @@ M=[
 ("        if kind!='full': return super().rjudge(p,r,ch,h,j,kind)\n        return s.judge(p,r,ch,h,s.vo(s.seat_of(j)))","        return super().rjudge(p,r,ch,h,j,kind)","the pin's re-judgments with no certificate, as the port had it"),
 ("        return s.judge(p,r,ch,h,s.vo(s.seat_of(j)))","        return s.judge(p,r,ch,h,None)","the pin's re-judgments with nobody apart"),
 ("    if not is_digest(led) or kind not in NEEDS","    if not isinstance(led,str) or kind not in NEEDS","a ledger field need only be text"),
-# K1 draft 2: a status needs the version before its block's first pin (A777, P331)
-("    if pin is not None and pin.up is not None and m.status(R,X,bid,ch) not in ('unmatched','uncertified'): out.add(m.kv(pin.up))   # it only closes (P331)\n","","a status needs nothing of the version before its first pin"),
+# K1 draft 2: a status needs the version before its block's first pin (A777, P350)
+("    if pin is not None and pin.up is not None and m.status(R,X,bid,ch) not in ('unmatched','uncertified'): out.add(m.kv(pin.up))   # it only closes (P350)\n","","a status needs nothing of the version before its first pin"),
 ]
 # Deleted for draft 5, argued: a judgment's bare half needing no version of its own (a version in force bare is one the
 # line was under with rulings until a change of version not in force bare, judged under it, so wherever the bare half's

@@ -541,7 +541,7 @@ impl<'a> View<'a> {
     fn find_status(&self, block: &Digest) -> &'static str {
         let found = self.find_status_judged(block);
         // At a first pin under a version this kernel lacks, what it judged closed stays closed, a pin only
-        // closing; what it found matched is held, since that version's pins may judge more (P331).
+        // closing; what it found matched is held, since that version's pins may judge more (P350).
         let lacks = || {
             self.first_pin_at(block)
                 .is_some_and(|pin| self.ledger.pin_lacks(pin, self.mode == Mode::Bare))
