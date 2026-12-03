@@ -147,8 +147,16 @@ impl<'a> Core<'a> {
             }
             let config = keys::config_dir(&self.ctx.env).ok()?;
             client::cache::Checks::open(&config, &self.store)
+                .map_err(|why| note(&why))
+                .ok()
         });
         let store = client::cache::Cached::with_checks(&self.store, checks.as_ref());
+        // What the records' file made of this load, said once: records passed over, a secret made anew.
+        let told = || {
+            for why in checks.iter().flat_map(client::cache::Checks::notes) {
+                note(&why);
+            }
+        };
         let state = match memo.take() {
             Some(kept) => {
                 // Still held by a caller: that one keeps its version, and this advances a copy.
@@ -167,6 +175,7 @@ impl<'a> Core<'a> {
             }
             None => State::load(&store, Some(&head))?,
         };
+        told();
         let state = Rc::new(state);
         *memo = Some(state.clone());
         Ok(state)
@@ -1653,4 +1662,10 @@ pub(crate) fn evidence_body(
         (6, dd.value()),
     ]);
     Ok((body, vec![(dd, bytes)]))
+}
+
+/// Tells the user something about a load that changes no answer, as why it checked every signature: on
+/// standard error, so no output a caller reads changes.
+fn note(why: &str) {
+    eprintln!("ratchet: note: {why}");
 }
