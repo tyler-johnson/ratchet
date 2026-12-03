@@ -114,7 +114,7 @@ fn admit_all(
 ) -> Vec<(Digest, i64)> {
     ledger.set_bounds(Bounds::NONE);
     if let Some(c) = checks {
-        c.load(pending.len());
+        c.load(&ledger.genesis().id, pending.len());
     }
     let mut admitted: Vec<Digest> = Vec::new();
     let mut times: BTreeMap<Digest, i64> = BTreeMap::new();

@@ -330,8 +330,11 @@ fn a_link_for_the_content_cache_writes_nothing_outside_it() {
 // ---- Round 2 of kept checks: what a directory swapped meanwhile, a hard link, a rename refused, locks on both
 // files and a small load could cost (decisions P340 to P344).
 
-/// A records file's header: the MAC of its bound under the secret, then the bound.
+/// A records file's header: the MAC under the secret of its ledger, place and bound, then the bound.
 const HEAD: usize = 40;
+
+/// One entry of a records file: the id, then the record.
+const ENTRY: usize = 65;
 
 /// A directory link: a junction on Windows (no privilege needed), a symbolic link on Unix.
 fn dir_link(link: &Path, target: &Path) {
@@ -671,42 +674,347 @@ fn a_rename_refused_is_said_and_leaves_nothing_beside_the_records() {
 /// (`snapshot_at`, the daemon's `state_at(Some(h))`) passed over and dropped a large ledger's records, and the
 /// next load of the head checked every signature again. A file now carries the bound it was written with,
 /// under the secret, and a load reads up to it. Here a first load as of a ledger of 30,000 events writes the
-/// file, and 70,000 records in the file's own format stand in for that ledger's.
+/// file, and 70,000 records in the file's own format, each of an id that reads as one, stand in for that
+/// ledger's. Each load after has an event more, so it writes the file anew, and keeps them all.
 #[test]
 fn a_small_load_keeps_a_large_ledgers_records() {
     let t = Team::new(|s| s);
     let a = &t.a;
     grow(a, &[&t.dev_a, &t.dev_b], 10);
     let store = GitRefs::open(a);
+    let ledger = State::load(&store, None).unwrap().ledger.genesis().id;
     let dir = t.root.path().join("records");
     let file = dir.join("checks");
     let secret = [8u8; 32];
     {
         let checks = Checks::at(&secret, file.clone());
-        checks.load(30_000);
+        checks.load(&ledger, 30_000);
         State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
     }
     let mut bytes = std::fs::read(&file).unwrap();
-    let own = (bytes.len() - HEAD) / 65;
+    let own = (bytes.len() - HEAD) / ENTRY;
     for k in 0u32..70_000 {
+        // SHA-256's number, then the hash: an id that reads as one, of no event held.
         let mut id = [0u8; 33];
-        id[0] = 0x12;
+        id[0] = 1;
         id[1..5].copy_from_slice(&k.to_be_bytes());
+        id[5] = 0xa8;
         bytes.extend_from_slice(&id);
         bytes.extend_from_slice(&[0x5a; 32]);
     }
+    assert!(
+        bytes[HEAD..]
+            .chunks(ENTRY)
+            .all(|e| Digest::from_bytes(&e[..33]).is_some()),
+        "every entry's id reads as one"
+    );
     std::fs::write(&file, &bytes).unwrap();
+    let mut events = own;
     for _ in 0..2 {
+        grow(a, &[&t.dev_a, &t.dev_b], 1);
         let checks = Checks::at(&secret, file.clone());
         let state = State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
         let notes = checks.notes();
         assert!(notes.is_empty(), "{notes:?}");
-        let ids: Vec<Digest> = state.events.iter().map(|l| l.id).collect();
+        let checked = state
+            .events
+            .iter()
+            .filter(|l| state.ledger.verified(&l.id).is_some())
+            .count();
+        assert_eq!(
+            checked,
+            state.events.len() - events,
+            "every earlier record stood"
+        );
+        assert_eq!(
+            checks.len(),
+            70_000 + state.events.len(),
+            "the load holds every record"
+        );
+        events = state.events.len();
+    }
+    let left = (std::fs::read(&file).unwrap().len() - HEAD) / ENTRY;
+    assert_eq!(
+        left,
+        events + 70_000,
+        "a load of {events} events dropped records"
+    );
+}
+
+// ---- Round 3 of kept checks: what whoever writes the cache could do to the header's bound, a header of another
+// file or ledger, junk where a file is written only in place, and what a held directory says (P380 to P383).
+
+/// The bound a records file's header carries.
+fn bound(bytes: &[u8]) -> u64 {
+    u64::from_be_bytes(bytes[32..HEAD].try_into().unwrap())
+}
+
+/// `n` entries of ids no ledger holds, numbered from `from`: what whoever writes the cache can put in the
+/// file, without the secret.
+fn junk(from: u64, n: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(usize::try_from(n).unwrap() * ENTRY);
+    for k in from..from + n {
+        let mut id = [0u8; 33];
+        id[0] = 1;
+        id[1..9].copy_from_slice(&k.to_be_bytes());
+        id[9] = 0xa7;
+        out.extend_from_slice(&id);
+        out.extend_from_slice(&[0x5a; 32]);
+    }
+    out
+}
+
+/// The ledger a clone holds.
+fn ledger_of(clone: &Path) -> Digest {
+    State::load(&GitRefs::open(clone), None)
+        .unwrap()
+        .ledger
+        .genesis()
+        .id
+}
+
+/// Round 3's B1. P344: "Only the secret's holder can raise the bound, so whoever writes the cache can make a load
+/// read no more than the user's own largest load would". But draft 17's header carried at least every record a
+/// load held, and a load held every entry it read, junk included. So whoever writes the cache keeps the user's
+/// own header, fills the file to its bound with junk ids (dropping the real records), and each load signed a
+/// bound larger by the events it checked: the bound, the file and a load's memory grew without end, one
+/// ledger's worth per load. Now a load signs only a bound its ledger justifies, and past it drops the records
+/// of events its ledger doesn't hold (P380).
+#[test]
+fn r3_b1_junk_records_raise_the_signed_bound_every_load() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 40);
+    let store = GitRefs::open(a);
+    let file = t.root.path().join("records").join("checks");
+    let secret = [8u8; 32];
+    let load = || {
+        let checks = Checks::at(&secret, file.clone());
+        let state = State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
+        (state.events.len(), checks.notes())
+    };
+    let (events, _) = load();
+    let first = bound(&std::fs::read(&file).unwrap());
+    let promised = u64::try_from((events * 4).max(1 << 16)).unwrap();
+    let mut next = 0u64;
+    let rounds = 6;
+    for _ in 0..rounds {
+        let bytes = std::fs::read(&file).unwrap();
+        let b = bound(&bytes);
+        let mut out = bytes[..HEAD].to_vec();
+        out.extend_from_slice(&junk(next, b));
+        next += b;
+        std::fs::write(&file, &out).unwrap();
+        let (_, notes) = load();
         assert!(
-            ids.iter().all(|id| state.ledger.verified(id).is_none()),
-            "every record stood"
+            notes.is_empty(),
+            "the junk was read, not passed over: {notes:?}"
         );
     }
-    let left = (std::fs::read(&file).unwrap().len() - HEAD) / 65;
-    assert_eq!(left, own + 70_000, "a load of {own} events dropped records");
+    let bytes = std::fs::read(&file).unwrap();
+    let last = bound(&bytes);
+    let held = (bytes.len() - HEAD) / ENTRY;
+    eprintln!(
+        "{events} events; largest load allows {promised}; header's bound {first} after the user's load, {last} \
+         after {rounds} loads of junk; the file holds {held} entries ({} bytes)",
+        bytes.len(),
+    );
+    assert!(
+        last <= promised,
+        "whoever writes the cache raised the signed bound from {first} to {last}, past {promised}, the most the \
+         user's own largest load allows"
+    );
+    assert!(
+        u64::try_from(held).unwrap() <= last,
+        "the file holds more than its bound"
+    );
+}
+
+/// Round 3's B2. P344: the bound is "four records for each event of the largest load that wrote it". Draft 17's
+/// header was the MAC of a label and the bound alone, so one user's header was good in every file of theirs:
+/// whoever writes one clone's cache and can read another's (a large one's) copies its header, and a load of the
+/// small clone read that clone's bound in junk. Now the MAC names the file's place, and the ledger (P381).
+#[test]
+fn r3_b2_a_header_from_another_file_of_the_users_is_taken() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 10);
+    let store = GitRefs::open(a);
+    let ledger = ledger_of(a);
+    let secret = [9u8; 32];
+    let big = t.root.path().join("big").join("checks");
+    let small = t.root.path().join("small").join("checks");
+    // The user's large ledger elsewhere: a load of 100,000 events writes its file.
+    {
+        let checks = Checks::at(&secret, big.clone());
+        checks.load(&ledger, 100_000);
+        State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
+    }
+    let events = {
+        let checks = Checks::at(&secret, small.clone());
+        State::load(&Cached::with_checks(&store, Some(&checks)), None)
+            .unwrap()
+            .events
+            .len()
+    };
+    let theirs = std::fs::read(&big).unwrap();
+    let own = std::fs::read(&small).unwrap();
+    let b = bound(&theirs);
+    let mut out = theirs[..HEAD].to_vec();
+    out.extend_from_slice(&own[HEAD..]);
+    out.extend_from_slice(&junk(
+        0,
+        b - u64::try_from((own.len() - HEAD) / ENTRY).unwrap(),
+    ));
+    std::fs::write(&small, &out).unwrap();
+    let checks = Checks::at(&secret, small.clone());
+    checks.load(&ledger, events);
+    let read = checks.len();
+    let promised = (events * 4).max(1 << 16).max((own.len() - HEAD) / ENTRY);
+    eprintln!(
+        "small clone: {events} events, its own header's bound {}, the big file's {b}; one load read {read}",
+        bound(&own)
+    );
+    assert!(
+        read <= promised,
+        "a load of a {events}-event ledger, whose file only loads of it wrote, read {read} records, past {promised}"
+    );
+}
+
+/// Round 3's B2, by ledger: one file written by a load of a large ledger, then read for another ledger. The
+/// header names the ledger it was written for, so for another it reads as none.
+#[test]
+fn a_header_of_another_ledger_is_read_as_none() {
+    let t = Team::new(|s| s);
+    let other = Team::new(|s| s);
+    grow(&t.a, &[&t.dev_a, &t.dev_b], 6);
+    grow(&other.a, &[&other.dev_a, &other.dev_b], 6);
+    let (mine, theirs) = (ledger_of(&t.a), ledger_of(&other.a));
+    assert_ne!(mine, theirs);
+    let file = t.root.path().join("records").join("checks");
+    let secret = [10u8; 32];
+    {
+        let checks = Checks::at(&secret, file.clone());
+        checks.load(&theirs, 100_000);
+        State::load(
+            &Cached::with_checks(&GitRefs::open(&other.a), Some(&checks)),
+            None,
+        )
+        .unwrap();
+        assert!(!checks.is_empty());
+    }
+    let same = Checks::at(&secret, file.clone());
+    same.load(&theirs, 0);
+    assert!(!same.is_empty(), "the ledger it was written for reads it");
+    let checks = Checks::at(&secret, file.clone());
+    checks.load(&mine, 0);
+    assert!(
+        checks.is_empty(),
+        "another ledger's header was taken: {} records read",
+        checks.len()
+    );
+}
+
+/// Round 3's B7. P344: "Only the secret's holder can raise the bound." A header whose bound is a writer's own,
+/// 1,000,000, under a MAC they made without the secret, over 100,000 junk entries: the load reads none of them.
+/// (Draft 17's tests passed with the header's MAC unchecked, mutant `bound_unsigned`.)
+#[test]
+fn r3_b7_a_bound_raised_without_the_secret_is_not_taken() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 10);
+    let store = GitRefs::open(a);
+    let file = t.root.path().join("records").join("checks");
+    let secret = [6u8; 32];
+    let (events, ledger) = {
+        let checks = Checks::at(&secret, file.clone());
+        let state = State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
+        (state.events.len(), state.ledger.genesis().id)
+    };
+    let mut out = client::hmac::sha256(&[0x77; 32], b"not the user's secret").to_vec();
+    out.extend_from_slice(&1_000_000u64.to_be_bytes());
+    out.extend_from_slice(&junk(0, 100_000));
+    std::fs::write(&file, &out).unwrap();
+    let checks = Checks::at(&secret, file.clone());
+    checks.load(&ledger, events);
+    let read = checks.len();
+    eprintln!("a forged bound of 1,000,000 over 100,000 junk entries: the load read {read}");
+    assert!(
+        read <= (events * 4).max(1 << 16),
+        "read {read} records under a bound the secret never made"
+    );
+}
+
+/// Round 3's B9: where no directory is reached by its handle (other Unixes, Linux without `/proc`), draft 17
+/// wrote the records file only in place, and only where it started as this secret's: junk there was never
+/// written anew, so every load checked every signature until the user removed it, against P295. Now it is
+/// written over in place whatever it starts with, a plain file with one name and no link, so the junk costs one
+/// check of each signature, once (P382).
+#[test]
+fn junk_in_the_records_file_is_written_over_where_files_are_written_in_place() {
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 10);
+    let store = GitRefs::open(a);
+    let file = t.root.path().join("records").join("checks");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"junk, as whoever writes the cache can leave").unwrap();
+    let secret = [4u8; 32];
+    let load = || {
+        let checks = Checks::at(&secret, file.clone()).in_place();
+        let state = State::load(&Cached::with_checks(&store, Some(&checks)), None).unwrap();
+        let checked = state
+            .events
+            .iter()
+            .filter(|l| state.ledger.verified(&l.id).is_some())
+            .count();
+        (checked, state.events.len(), checks.notes())
+    };
+    let (checked, events, notes) = load();
+    assert_eq!(checked, events);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (again, _, notes) = load();
+    assert_eq!(
+        again, 0,
+        "the junk made the next load check every signature again: {notes:?}"
+    );
+    assert_eq!(
+        files_in(file.parent().unwrap()),
+        vec!["checks".to_string()],
+        "written in place, nothing beside it"
+    );
+}
+
+/// Round 3's note: a directory of the cache that another process holds, sharing nothing, can't be opened, and
+/// draft 17 told the user to remove it to keep records again, though it was only held. Now the load says it
+/// checks every signature while it can't open it, and once it is let go the next load keeps records, saying
+/// nothing (P383).
+#[cfg(windows)]
+#[test]
+fn a_directory_held_is_said_as_held_not_to_be_removed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Team::new(|s| s);
+    let a = &t.a;
+    grow(a, &[&t.dev_a, &t.dev_b], 6);
+    status(&t.dev_a, a);
+    grow(a, &[&t.dev_a, &t.dev_b], 2);
+    // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, sharing nothing.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(checks_dir(a))
+        .unwrap();
+    let (out, err) = status(&t.dev_a, a);
+    drop(held);
+    assert_eq!(out, plainly(&t.dev_a, a));
+    assert!(err.contains("can't be opened"), "{err}");
+    assert!(
+        !err.contains("remove it"),
+        "a directory only held was said to need removing: {err}"
+    );
+    let before = records(&records_file(a)).len();
+    let (_, quiet) = status(&t.dev_a, a);
+    assert!(!quiet.contains("records"), "{quiet}");
+    assert!(records(&records_file(a)).len() > before);
 }
