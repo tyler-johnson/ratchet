@@ -1,8 +1,8 @@
 //! Writes `vectors/v3/events.json`: kernel version 3's share bytes, with real signatures. A genesis listing
 //! versions 1 to 3, version 3 in force; a share listing an obligation, a share below it listing another; a
 //! proposal under the second; evidence toward each, defined only by the shares; and a waiver. Then share
-//! bodies that aren't one: a standing definition, an empty list, and a list on a ledger that lists only 1
-//! and 2 (formats §4, P284, P289).
+//! bodies that aren't one: a standing definition, an empty list, a list on a ledger that lists only 1 and 2,
+//! and a definition whose question names a hash no kernel knows (formats §2, §4, §8, P284, P289).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -150,7 +150,13 @@ fn main() {
     // Share bodies that aren't one: each refused as `bytes` (check 1).
     let mut refused = Vec::new();
     let (old_bytes, old_genesis) = ledger_of(&[1, 2]);
-    let cases: [(&str, Value, &Genesis); 3] = [
+    let mut unknown_hash = vec![2u8];
+    unknown_hash.extend([0u8; 32]);
+    let Value::Map(mut asked) = definition("a", "z", "test", false) else {
+        unreachable!("a definition is a map")
+    };
+    asked.insert(Value::Int(10), Value::Bytes(unknown_hash));
+    let cases: [(&str, Value, &Genesis); 4] = [
         (
             "standing",
             share_obliging(
@@ -177,6 +183,17 @@ fn main() {
                 vec![definition("a", "z", "test", false)],
             ),
             &old_genesis,
+        ),
+        (
+            "question",
+            share_obliging(
+                &Signer::new(6).public(),
+                all(),
+                false,
+                None,
+                vec![Value::Map(asked)],
+            ),
+            &genesis,
         ),
     ];
     for (why, body, on) in cases {

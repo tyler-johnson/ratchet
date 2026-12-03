@@ -1916,3 +1916,232 @@ fn this_kernel_holds_under_a_version_past_3() {
     assert_eq!(view.status(&block), "held");
     assert!(view.judge(&p).unwrap().states.is_empty());
 }
+
+/// A777, D2 of K1's first round: a block landed under 3, whose first pin comes after a charter block that
+/// set 4 and reached its report. The pin is made under 4, which this kernel lacks: it makes the judgments
+/// it can, each under its own set's version, and they all open, so the block is held at that pin, not
+/// matched as version 2's pins would have it, and the proposal, landed by a held block, is judged nowhere
+/// (verdicts §2, P323, P331). Without the version set, matched.
+#[test]
+fn a_first_pin_under_a_version_this_kernel_lacks_holds_its_blocks() {
+    for lacking in [true, false] {
+        let mut g = obliging(&[1, 2, 3, 4], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let agent = g
+            .share_listing(a, 1100, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let yes = g.approve(b_, p, &[p]);
+        let e = g.pass_toward(b_, &test_az(false), p, &[yes]);
+        let r = g.land(b_, p, &[("c", 1)], &[e]);
+        let (block, matched, held) = g.ledger.report_of(&r).unwrap();
+        assert!(matched && !held, "landed under 3, T met");
+        let text = g.text();
+        let set: &[(&str, Option<Vec<u8>>)] = if lacking {
+            &[("kernel", Some(encode(&int(4))))]
+        } else {
+            &[("note", Some(encode(&int(1))))]
+        };
+        let q = g.change(a, &text, set, &[]);
+        let ok = g.approve(a, q, &[q]);
+        let (c1, after) = g.carry(a, genesis, &text, q, set, &[ok, r]);
+        let (pin, _) = g.pinning(a, c1, &after, None, block, &[c1]);
+        let view = g.ledger.reach(&[pin]).unwrap();
+        if lacking {
+            assert_eq!(view.status(&block), "held", "the pin judges under 4");
+            assert!(view.judge(&p).unwrap().states.is_empty(), "judged nowhere");
+        } else {
+            assert_eq!(view.status(&block), "matched");
+            assert!(!view.judge(&p).unwrap().states.is_empty());
+        }
+    }
+}
+
+/// A778, A5 of K1's first round: a charter block moving `kernel` from 3 down to 2 frees a proposal in flight
+/// of its share's obligations. The version is read where each judgment is made and never carried (P276,
+/// P288), so under 2 the share's list binds nothing; the block that moves down is itself judged under 3
+/// (P332).
+#[test]
+fn moving_the_version_down_from_3_frees_a_shares_obligations_in_flight() {
+    let mut g = obliging(&[2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let agent = g
+        .share_listing(a, 1110, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let before = g.ledger.reach(&[yes]).unwrap().judge(&p).unwrap();
+    assert!(!before.open, "under 3: bound by T");
+    let text = g.text();
+    let set: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(2))))];
+    let down = g.change(a, &text, set, &[]);
+    let ok = g.approve(a, down, &[down]);
+    let (block, _) = g.carry(a, genesis, &text, down, set, &[ok, yes]);
+    let after = g.ledger.reach(&[block]).unwrap().judge(&p).unwrap();
+    assert!(
+        after.open && after.states.is_empty(),
+        "under 2: T binds nothing"
+    );
+}
+
+/// A780, D1 of K1's first round: a proposal its block carried out is closed where it stands, since it has
+/// been carried out, and keeps the states its landing was made with, its share's obligation among them
+/// (judging §7, P267, P333).
+#[test]
+fn a_landed_proposal_where_it_stands_is_closed_with_its_landings_states() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let agent = g
+        .share_listing(a, 1120, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let e = g.pass_toward(b_, &test_az(false), p, &[yes]);
+    let landing = g.ledger.reach(&[e]).unwrap().judge(&p).unwrap();
+    assert!(landing.open);
+    let r = g.land(b_, p, &[("c", 1)], &[e]);
+    let stands = g.ledger.reach(&[r]).unwrap().judge(&p).unwrap();
+    assert!(
+        !stands.open && stands.bare == Tri::known(false),
+        "carried out"
+    );
+    assert_eq!(
+        stands.states, landing.states,
+        "the landing's states, as made"
+    );
+}
+
+/// A781, B3 of K1's first round: an `obligation` event binds at level closing or full (judging §2). Its
+/// grant's revocation that doesn't honor it, where no charter block reached it and nothing in the reach
+/// cites it, drops it to none, so it binds nothing; one that honors it keeps it. A share's list, on the proposal from
+/// admission, is never dropped so (promise 3 as P334 restates it).
+#[test]
+fn a_revocation_drops_an_obligation_event_nothing_anchored() {
+    for honor in [false, true] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let obliger = g.share_listing(a, 1130, false, None).unwrap();
+        let p = g.propose(b_, &[("c", 1)], &[]);
+        let yes = g.approve(a, p, &[p]);
+        let body = fields([(0, p.value()), (1, test_az(false))]);
+        let o = g.add(obliger, "obligation", body, &[p]);
+        let bound = g.ledger.reach(&[o, yes]).unwrap().judge(&p).unwrap();
+        assert!(!bound.open, "bound by T");
+        // Honoring it needs the revocation to reach it; one that doesn't, from a reach without it, can't.
+        let (honored, seen) = if honor {
+            (vec![(obliger, o)], vec![o, yes])
+        } else {
+            (vec![], vec![yes])
+        };
+        let revoke = g.add(a, "unshare", sim::unshare(&obliger, &honored), &seen);
+        let judged = g.ledger.reach(&[revoke, o]).unwrap().judge(&p).unwrap();
+        assert_eq!(judged.open, !honor, "honor {honor}");
+        assert_eq!(judged.states.contains_key(&id_of(&test_az(false))), honor);
+    }
+}
+
+/// A755, with `met` in `rule/charter` as its row says: the agent's charter proposal in T's region, where its
+/// share lists T on the charter, is bound by T, so a charter block carrying it out while T is unmet isn't
+/// admitted (P285).
+#[test]
+fn a_charter_block_carrying_a_proposal_bound_by_its_shares_obligation_waits_for_it() {
+    let charter_review = fields([
+        (0, b("charter")),
+        (1, b("a")),
+        (2, b("z")),
+        (3, list(vec![b("review")])),
+    ]);
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("rule/main", encode(&met_and_one)),
+        ("kernel", encode(&int(3))),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1), int(2), int(3)], None);
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let agent = g
+        .share_listing(a, 1140, false, Some(vec![charter_review.clone()]))
+        .unwrap();
+    let q = g.amend(agent, "note", encode(&int(1)), &[agent]);
+    let yes = g.approve(bb, q, &[q]);
+    let judged = g.ledger.reach(&[yes]).unwrap().judge(&q).unwrap();
+    assert!(judged.states.contains_key(&id_of(&charter_review)) && !judged.open);
+    let block = g.charter(a, genesis, Some((q, "note", encode(&int(1)))), &[yes]);
+    assert!(
+        block.is_err(),
+        "a charter proposal closed by T can't be carried out"
+    );
+}
+
+/// A share's definition whose question isn't a digest of a hash this kernel knows doesn't read (formats §2,
+/// §8): the share is `bytes`, as `vectors/check.py` reads it too (A6 of K1's first round).
+#[test]
+fn a_shares_definition_with_a_question_of_an_unknown_hash_doesnt_read() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    for (first, reads) in [(2u8, false), (1u8, true)] {
+        let mut q = vec![first];
+        q.extend([0u8; 32]);
+        let d = fields([
+            (0, b("main")),
+            (1, b("a")),
+            (2, b("z")),
+            (3, list(vec![b("test")])),
+            (10, Value::Bytes(q)),
+        ]);
+        let r = g.share_listing(a, 1150 + u64::from(first), false, Some(vec![d]));
+        assert_eq!(r.is_ok(), reads, "first byte {first}");
+        if !reads {
+            assert_eq!(r, Err(Refused::NotAnEvent(Why::Bytes)));
+        }
+    }
+}
+
+/// A779, D3 of K1's first round: a version this kernel lacks, in force only through a waiver, so with rulings
+/// and not bare. With rulings the kernel judges nothing; bare it judges under the version in force bare, 3, so
+/// the share's T binds there and is unmet: the decision is closed both ways, and only the bare side has been
+/// judged (verdicts §2, A206, P336).
+#[test]
+fn a_version_lacking_with_rulings_only_leaves_the_bare_side_judged() {
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review())),
+        ("rule/main", encode(&met_and_one)),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(3), int(4)], None);
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let up = g.amend(a, "kernel", encode(&int(4)), &[]);
+    let yes = g.approve(a, up, &[up]);
+    let waive = fields([
+        (0, b("waive")),
+        (1, list(vec![int(2), up.value(), id_of(&review()).value()])),
+        (2, Digest::of("why", b"").value()),
+    ]);
+    let waiver = g.add(bb, "ruling", waive, &[up]);
+    let block = g
+        .charter(
+            a,
+            genesis,
+            Some((up, "kernel", encode(&int(4)))),
+            &[yes, waiver],
+        )
+        .unwrap();
+    let agent = g
+        .share_listing(a, 1160, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[block]);
+    let ok = g.approve(bb, p, &[p]);
+    let judged = g.ledger.reach(&[ok]).unwrap().judge(&p).unwrap();
+    assert_eq!((judged.open, judged.bare), (false, Tri::known(false)));
+    let t = &judged.states[&id_of(&test_az(false))];
+    assert_eq!(t.state, None, "with rulings, under 4: no judgment");
+    assert_eq!(t.bare, Some(kernel::State::Unmet), "bare, under 3: T binds");
+    assert!(t.mark.contains(&waiver));
+}

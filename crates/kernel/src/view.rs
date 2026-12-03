@@ -539,6 +539,21 @@ impl<'a> View<'a> {
     /// one may be, held where one is under a version this kernel lacks. With a report held for such a
     /// version, unmatched first, from what can be judged, then unknown, then held.
     fn find_status(&self, block: &Digest) -> &'static str {
+        let found = self.find_status_judged(block);
+        // At a first pin under a version this kernel lacks, what it judged closed stays closed, a pin only
+        // closing; what it found matched is held, since that version's pins may judge more (P331).
+        let lacks = || {
+            self.first_pin_at(block)
+                .is_some_and(|pin| self.ledger.pin_lacks(pin, self.mode == Mode::Bare))
+        };
+        if found == "matched" && lacks() {
+            return "held";
+        }
+        found
+    }
+
+    /// The status from every judgment this kernel makes of the block: see `find_status`.
+    fn find_status_judged(&self, block: &Digest) -> &'static str {
         let carried = self
             .first_pin_at(block)
             .is_some_and(|pin| self.ledger.pins_carrying(pin, self.mode == Mode::Bare));

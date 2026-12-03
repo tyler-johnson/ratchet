@@ -164,6 +164,12 @@ fn side_versions(view: &View, commons: &[u8], block: &Digest) -> Versions {
         }
     }
     if let Some(pin) = view.first_pin_at(block) {
+        // The pin is judged under the version in force before it (P277). A pin only closes, so where the
+        // first reports alone leave the block unmatched or uncertified, that version can't change it (P331).
+        if !matches!(view.status(block), "unmatched" | "uncertified") {
+            let before = l.charter(pin).and_then(|c| c.up).unwrap_or(0);
+            out.insert(l.version_as(before, bare));
+        }
         let height = l.blocks.get(block).map_or(0, |b| b.height);
         l.rejudge_in(
             pin,
