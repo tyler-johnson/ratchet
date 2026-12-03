@@ -526,10 +526,10 @@ fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
     }
     if let Some(e) = mine.last() {
         let share = s(e, "/body/share").to_string();
-        if let Some((_, checks)) = criteria::share_checks(p, &share)? {
-            for c in &checks {
-                p.say(format!(
-                    "  {} ({}) {}{}",
+        if let Some(found) = criteria::share_checks(p, &share)? {
+            let line = |c: &Json, tag: &str| {
+                format!(
+                    "  {} ({}) {}{}{tag}",
                     s(c, "/body/id"),
                     s(c, "/body/method"),
                     s(c, "/body/about"),
@@ -543,7 +543,17 @@ fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
                                 .join(" ")
                         ))
                         .unwrap_or_default()
-                ))?;
+                )
+            };
+            for c in &found.listed {
+                p.say(line(c, ""))?;
+            }
+            // An intent made ready before checks went into shares: say so, never show it as unchecked.
+            if !found.unlisted.is_empty() {
+                p.say(unlisted_note(&issue, found.unlisted.len()))?;
+                for c in &found.unlisted {
+                    p.say(line(c, "  [not on the share]"))?;
+                }
             }
         }
     }
@@ -873,9 +883,19 @@ fn query_checks(p: &mut Plugin) -> Result<Json> {
     Ok(json!({ "intent": s(&intent, "/body/issue"), "checks": list }))
 }
 
+/// Why an intent's checks aren't on its share, and what to do: they were frozen before checks went into
+/// shares, so they bind an agent's proposal only where an `obligation` event bound it, and nothing binds
+/// the agent's new proposals to them (P338).
+fn unlisted_note(issue: &str, n: usize) -> String {
+    format!(
+        "  {n} check(s) of {issue} aren't on its share: the intent was made ready before checks went into          shares (kernel version 3), so they bind a proposal only where an `obligation` event bound it, and          nothing binds the agent's new proposals to them. Under version 3, `ratchet intent ready {issue}`          again freezes them into a new share (decisions P338)"
+    )
+}
+
 /// A proposal appeared or moved: if it is on a member's adopted line of work, bind it to the adoption's
 /// checks if the signer may, quietly. Only adopted lines: an agent's proposal carries its intent's
-/// checks from its share, and nobody binds it ([`adopt::bind`]).
+/// checks from its share, and nobody binds it ([`adopt::bind`]). An agent's proposal under an intent
+/// whose checks aren't on its share, and that no `obligation` event bound to them, is said aloud (P338).
 fn status_changed(p: &mut Plugin) -> Result<Json> {
     let summary = p
         .request
@@ -885,6 +905,16 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
     let landed = summary.get("landed").is_some_and(|l| !l.is_null());
     if landed || summary.is_null() {
         return Ok(json!({}));
+    }
+    if let Some((intent, unbound)) = criteria::unbound(p, &summary)? {
+        let ids: Vec<&str> = unbound.iter().map(|c| s(c, "/body/id")).collect();
+        p.say(format!(
+            "flow: {} is bound to none of {}'s check(s) {}: they aren't on its share, which was made before              checks went into shares (`ratchet intent show {}`, decisions P338)",
+            s(&summary, "/short"),
+            s(&intent, "/body/issue"),
+            ids.join(", "),
+            s(&intent, "/body/issue")
+        ))?;
     }
     let bound = adopt::bind(p, &summary, true)?;
     Ok(json!({ "bound": bound }))
