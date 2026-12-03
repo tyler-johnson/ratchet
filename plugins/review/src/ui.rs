@@ -51,6 +51,18 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
             }));
         }
     }
+    // An Answer button opens a session for the person a line waits on, where a session plugin has an
+    // agent for the person's role (`docs/ready.md` §6).
+    let roles = p
+        .ask(
+            "query",
+            json!({ "plugin": "session", "method": "roles", "params": { "role": "person" } }),
+        )
+        .unwrap_or(Json::Null);
+    let can_answer = roles
+        .get("agents")
+        .and_then(Json::as_array)
+        .is_some_and(|a| !a.is_empty());
     let mut queue_rows = Vec::new();
     for i in queue::items(p)? {
         let waits: Vec<String> = i
@@ -84,15 +96,27 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
         }
         let personal = waits
             .iter()
-            .any(|w| matches!(w.as_str(), "decide" | "land"));
-        queue_rows.push(json!({
+            .any(|w| matches!(w.as_str(), "decide" | "land" | "answer" | "ready"));
+        let mut row = json!({
             "title": format!("{} by {}", s(&i, "/short"), s(&i, "/author")),
             "tone": if personal { "person" } else { "agent" },
             "people": [s(&i, "/author")],
             "badges": waits.iter().map(|w| json!({ "text": w,
-                "tone": if matches!(w.as_str(), "decide" | "land") { "person" } else { "agent" } })).collect::<Vec<_>>(),
+                "tone": if matches!(w.as_str(), "decide" | "land" | "answer" | "ready") { "person" } else { "agent" } })).collect::<Vec<_>>(),
             "fields": fields,
-        }));
+        });
+        if can_answer
+            && waits
+                .iter()
+                .any(|w| matches!(w.as_str(), "answer" | "ready" | "decide"))
+            && let Some(o) = row.as_object_mut()
+        {
+            o.insert(
+                "actions".into(),
+                json!([{ "action": "answer", "values": { "proposal": s(&i, "/short") } }]),
+            );
+        }
+        queue_rows.push(row);
     }
     Ok(json!({ "panels": [
         {
@@ -110,6 +134,10 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
             "id": "queue", "type": "list", "title": "Review queue", "order": 25,
             "about": "each open line of work, what it waits on, and how large its next round is",
             "empty": "nothing waits", "items": queue_rows,
+            "actions": if can_answer { json!([{
+                "id": "answer", "label": "Answer", "command": ["answer", "--open", "{proposal}"],
+                "args": { "proposal": { "type": "id", "maxLength": 66 } }, "tone": "person",
+            }]) } else { json!([]) },
         },
     ] }))
 }

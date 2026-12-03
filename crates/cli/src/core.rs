@@ -1362,6 +1362,7 @@ pub(crate) fn event_json(
         "kind": l.event.kind,
         "seat": state.who(&l.event.under),
         "grant": hex::digest(&l.event.under),
+        "share": state.is_share(&l.event.under),
         "time": l.time,
         "seen": l.event.seen.iter().map(hex::digest).collect::<Vec<_>>(),
         "body": body,
