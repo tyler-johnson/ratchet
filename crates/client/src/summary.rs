@@ -6,7 +6,7 @@ use crate::state::{BlockInfo, State, short_rev};
 use crate::{Result, hex, rules};
 use kernel::rule::Seats;
 use kernel::{Body, Digest, Level, Outcome, Root, Rule, State as St, View};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Evidence, as a summary shows it.
 pub struct Ev {
@@ -167,14 +167,17 @@ pub fn overlap(
         .collect()
 }
 
-/// An obligation's name on a proposal: in the charter, else the one the grant that bound it gave
-/// ([`State::name_of`]), else its short id.
-fn obligation_name(state: &State, p: &Digest, ob: &Digest) -> String {
+/// The names grants gave a proposal's obligations, read once per summary ([`State::names_on`]).
+type Names = BTreeMap<Digest, (String, String)>;
+
+/// An obligation's name on a proposal: in the charter, else the one the grant that bound it gave, else its
+/// short id.
+fn obligation_name(state: &State, names: &Names, ob: &Digest) -> String {
     state.charter.obligation_name(ob).map_or_else(
         || {
-            state
-                .name_of(p, ob)
-                .map(|(n, _)| n)
+            names
+                .get(ob)
+                .map(|(n, _)| n.clone())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| hex::short(ob))
         },
@@ -185,6 +188,7 @@ fn obligation_name(state: &State, p: &Digest, ob: &Digest) -> String {
 /// Where a proposal not on the head stands there.
 fn onto_head(
     state: &State,
+    named: &Names,
     view: &View,
     id: &Digest,
     proposal: &kernel::Proposal,
@@ -205,7 +209,7 @@ fn onto_head(
                     (!matches!(st, St::Met | St::Waived)).then(|| {
                         format!(
                             "obligation `{}` is {}",
-                            obligation_name(state, id, ob),
+                            obligation_name(state, named, ob),
                             st.name()
                         )
                     })
@@ -257,10 +261,13 @@ impl Summary {
         let differs = judgment.as_ref().is_some_and(|j| j.differs());
         let mut obligations = Vec::new();
         let evidence = state.evidence_on(id);
+        // The path's list and the names, once: a summary costs about them, never their product (P339).
+        let names = state.names_on(id);
+        let on = state.obligations_on(id);
         if let Some(j) = &judgment {
             for (ob_id, judged) in &j.states {
-                let name = obligation_name(state, id, ob_id);
-                let about = state.name_of(id, ob_id).map(|(_, a)| a).unwrap_or_default();
+                let name = obligation_name(state, &names, ob_id);
+                let about = names.get(ob_id).map(|(_, a)| a.clone()).unwrap_or_default();
                 let kinds: Vec<String> = state
                     .charter
                     .obligations
@@ -268,12 +275,7 @@ impl Summary {
                     .map(|(_, o)| o)
                     .find(|o| o.id == *ob_id)
                     .cloned()
-                    .or_else(|| {
-                        state
-                            .obligations_on(id)
-                            .into_iter()
-                            .find(|o| o.id == *ob_id)
-                    })
+                    .or_else(|| on.iter().find(|o| o.id == *ob_id).cloned())
                     .map(|o| {
                         o.kinds
                             .iter()
@@ -338,7 +340,7 @@ impl Summary {
             .collect();
         let onto = match (&proposed, head) {
             (Some((base, _)), Some(h)) if !on_head && landed.is_none() => {
-                Some(onto_head(state, view, id, proposal, base, h))
+                Some(onto_head(state, &names, view, id, proposal, base, h))
             }
             _ => None,
         };

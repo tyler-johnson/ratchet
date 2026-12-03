@@ -2145,3 +2145,139 @@ fn a_version_lacking_with_rulings_only_leaves_the_bare_side_judged() {
     assert_eq!(t.bare, Some(kernel::State::Unmet), "bare, under 3: T binds");
     assert!(t.mark.contains(&waiver));
 }
+
+/// A store in memory, for the client's `State::load` alone.
+struct Mem {
+    blobs: BTreeMap<String, Vec<u8>>,
+    listing: BTreeMap<String, String>,
+}
+
+impl client::store::Store for Mem {
+    fn local(&self) -> client::Result<Option<String>> {
+        Ok(Some("v".into()))
+    }
+    fn listing(&self, _: &str) -> client::Result<client::store::Listing> {
+        Ok(self.listing.clone())
+    }
+    fn read(&self, ids: &[String]) -> client::Result<Vec<Vec<u8>>> {
+        Ok(ids.iter().map(|i| self.blobs[i].clone()).collect())
+    }
+    fn put(&self, _: &[u8]) -> client::Result<String> {
+        unimplemented!()
+    }
+    fn commit(&self, _: &client::store::Listing, _: &[String], _: &str) -> client::Result<String> {
+        unimplemented!()
+    }
+    fn advance(&self, _: &str, _: Option<&str>) -> client::Result<()> {
+        unimplemented!()
+    }
+    fn fetch(&self, _: &str) -> client::Result<Option<String>> {
+        unimplemented!()
+    }
+    fn join(&self, _: Option<&str>, _: Option<&str>) -> client::Result<Option<String>> {
+        unimplemented!()
+    }
+    fn push(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[client::store::Update],
+    ) -> client::Result<client::store::Pushed> {
+        unimplemented!()
+    }
+    fn has_remote(&self, _: &str) -> client::Result<bool> {
+        Ok(false)
+    }
+    fn local_dir(&self) -> client::Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir())
+    }
+}
+
+/// The client's state of a group's ledger, loaded from these events.
+fn client_state(g: &Group, versions: &[i64], made: &[Digest]) -> client::state::State {
+    let mut blobs = BTreeMap::new();
+    let mut listing = BTreeMap::new();
+    let versions = versions.iter().map(|v| int(*v)).collect();
+    blobs.insert("g".to_string(), sim::genesis_listing(&g.entries, versions));
+    listing.insert(client::store::GENESIS.to_string(), "g".to_string());
+    for id in made {
+        let k = client::hex::digest(id);
+        blobs.insert(k.clone(), g.ledger.wire(id).unwrap().to_vec());
+        listing.insert(client::store::event_path(id), k);
+    }
+    client::state::State::load(&Mem { blobs, listing }, None).unwrap()
+}
+
+/// A `ratchet.name` event's body: a name and about line for an obligation (P324).
+fn naming(ob: &Digest, name: &str) -> Value {
+    let mut m = kernel::cbor::Map::new();
+    let text = |s: &str| Value::Text(s.into());
+    m.insert(text("obligation"), text(&client::hex::digest(ob)));
+    m.insert(text("name"), text(name));
+    m.insert(text("about"), text(&format!("{name}'s line")));
+    Value::Map(m)
+}
+
+/// D11 of K1's first round: a name counts only from a grant whose definition binds the proposal (P324,
+/// P340). Under version 2 a share's list binds nothing, so its maker's name doesn't count, and the one
+/// from the grant whose `obligation` event bound it does; under 3 the share's maker counts first.
+#[test]
+fn a_name_counts_from_the_share_maker_only_where_the_shares_list_binds() {
+    for (version, wanted) in [(2, "beta"), (3, "alpha")] {
+        let mut g = obliging(&[1, 2, 3], Some(version));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        let t = id_of(&test_az(false));
+        let agent = g
+            .share_listing(a, 1170, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha"), &[]);
+        let bind = fields([(0, p.value()), (1, test_az(false))]);
+        let o = g.add(other, "obligation", bind, &[p]);
+        let beta = g.add(other, "ratchet.name", naming(&t, "beta"), &[]);
+        let state = client_state(&g, &[1, 2, 3], &[agent, p, alpha, o, beta]);
+        let named = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(named.as_deref(), Some(wanted), "under {version}");
+    }
+}
+
+/// A3 of K1's first round: one proposal's summary, which every hook snapshot makes for every proposal,
+/// reads its path's list once, not once per obligation judged. Four shares of 500 definitions each took
+/// 3.2 s in one summary, the square of the list; now it costs about the list (P339).
+#[test]
+fn a_summary_reads_its_paths_list_once() {
+    let (depth, per) = (4, 500);
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, other) = (g.seat("a"), g.seat("b"));
+    let mut under = a;
+    let mut made = vec![];
+    let mut n = 0u64;
+    for level in 0..depth {
+        let defs: Vec<Value> = (0..per)
+            .map(|_| {
+                n += 1;
+                let kinds = list(vec![b(&format!("k{n:05}"))]);
+                fields([(0, b("main")), (1, b("a")), (2, b("z")), (3, kinds)])
+            })
+            .collect();
+        under = g
+            .share_listing(under, 3000 + level as u64, level + 1 < depth, Some(defs))
+            .unwrap();
+        made.push(under);
+    }
+    let p = g.propose(under, &[("c", 1)], &[]);
+    let yes = g.approve(other, p, &[p]);
+    made.extend([p, yes]);
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let t = std::time::Instant::now();
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    let took = t.elapsed();
+    assert_eq!(s.obligations.len(), depth * per);
+    // Generous against a slow machine: the square took seconds, the list takes milliseconds.
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "one summary in {took:?}"
+    );
+}

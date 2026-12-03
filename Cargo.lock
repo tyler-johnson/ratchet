@@ -3111,6 +3111,7 @@ dependencies = [
 name = "sim"
 version = "0.0.0"
 dependencies = [
+ "client",
  "curve25519-dalek",
  "ed25519-zebra",
  "kernel",

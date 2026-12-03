@@ -393,6 +393,14 @@ impl State {
         Ok(named.or(versions.first().copied()).unwrap_or(0))
     }
 
+    /// Whether a share's list binds on the line read: the version in force is one this kernel implements
+    /// that reads it, 3 (P281, P288). Under a version it lacks nothing is judged at all (P323).
+    pub fn shares_bind(&self) -> bool {
+        self.kernel_version().is_ok_and(|v| {
+            v >= kernel::ledger::SHARE_OBLIGATIONS && kernel::ledger::IMPLEMENTED.contains(&v)
+        })
+    }
+
     /// Proposals on a commons: `(id, proposal, grant)`.
     pub fn proposals(&self, commons: &str) -> Vec<(Digest, &Proposal, Digest)> {
         self.events
@@ -610,39 +618,78 @@ impl State {
         out
     }
 
-    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P324). A name
-    /// counts only from a grant that wrote the definition into what binds the proposal: the maker of a
-    /// share on its grant's path whose list holds it, first; else the signer of an `obligation` event
-    /// that added it to the proposal. Of each, the first.
+    /// The name and about line a `ratchet.name` event gives an obligation on a proposal (P324, P340): see
+    /// [`State::names_on`].
     pub fn name_of(&self, p: &Digest, ob: &Digest) -> Option<(String, String)> {
-        let path = self
-            .proposal(p)
-            .and_then(|(_, grant)| self.ledger.grant(&grant))
-            .map(|g| g.path)
-            .unwrap_or_default();
-        let makers: BTreeSet<Digest> = path
-            .iter()
-            .filter_map(|share| self.event(share))
-            .filter(|l| matches!(&l.event.body, Body::Share(s) if s.obligations.iter().any(|o| o.id == *ob)))
-            .map(|l| l.event.under)
-            .collect();
-        let adders: BTreeSet<Digest> = self
-            .added_on(p)
+        self.names_on(p).remove(ob)
+    }
+
+    /// The name and about line of every obligation a grant named on a proposal, read in one pass over the
+    /// proposal's path and the name events, so a summary costs about the path's definitions and the names,
+    /// never their product (P339). A name counts only from a grant that wrote the definition into what
+    /// binds the proposal (P324, P340): first the maker of each share on its grant's path whose list holds
+    /// it, nearest the seat first, and only where that list binds it (under version 3, touching its
+    /// change); then the signer of an `obligation` event that added it. Of each grant's names, the first.
+    pub fn names_on(&self, p: &Digest) -> BTreeMap<Digest, (String, String)> {
+        let Some((proposal, grant)) = self.proposal(p) else {
+            return BTreeMap::new();
+        };
+        let mut namers: BTreeMap<Digest, Vec<Digest>> = BTreeMap::new();
+        let mut add = |ob: Digest, by: Digest| {
+            let list = namers.entry(ob).or_default();
+            if !list.contains(&by) {
+                list.push(by);
+            }
+        };
+        if self.shares_bind() {
+            let touches = |d: &kernel::Obligation| {
+                d.region.commons == proposal.commons
+                    && proposal
+                        .change
+                        .iter()
+                        .any(|(n, ..)| d.region.names.contains(n))
+            };
+            let path = self
+                .ledger
+                .grant(&grant)
+                .map(|g| g.path)
+                .unwrap_or_default();
+            for share in &path {
+                if let Some(l) = self.event(share)
+                    && let Body::Share(s) = &l.event.body
+                {
+                    for d in s.obligations.iter().filter(|d| touches(d)) {
+                        add(d.id, l.event.under);
+                    }
+                }
+            }
+        }
+        for a in self.added_on(p) {
+            add(a.obligation.id, a.grant);
+        }
+        let wanted: BTreeMap<String, Digest> =
+            namers.keys().map(|ob| (hex::digest(ob), *ob)).collect();
+        let mut given: BTreeMap<(Digest, Digest), (String, String)> = BTreeMap::new();
+        for (l, b) in self.domain(NAME) {
+            let Some(ob) = b
+                .get("obligation")
+                .and_then(Json::as_str)
+                .and_then(|o| wanted.get(o))
+            else {
+                continue;
+            };
+            let field = |k: &str| b.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+            given
+                .entry((*ob, l.event.under))
+                .or_insert_with(|| (field("name"), field("about")));
+        }
+        namers
             .into_iter()
-            .filter(|a| a.obligation.id == *ob)
-            .map(|a| a.grant)
-            .collect();
-        let want = hex::digest(ob);
-        let named: Vec<(&Loaded, Json)> = self
-            .domain(NAME)
-            .into_iter()
-            .filter(|(_, b)| b.get("obligation").and_then(Json::as_str) == Some(want.as_str()))
-            .collect();
-        let (_, b) = [makers, adders]
-            .iter()
-            .find_map(|by| named.iter().find(|(l, _)| by.contains(&l.event.under)))?;
-        let field = |k: &str| b.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-        Some((field("name"), field("about")))
+            .filter_map(|(ob, by)| {
+                let named = by.iter().find_map(|g| given.get(&(ob, *g)))?;
+                Some((ob, named.clone()))
+            })
+            .collect()
     }
 
     /// An obligation on a proposal by name: the charter's first, then one its share path lists or an
@@ -657,9 +704,10 @@ impl State {
         };
         if let Some(p) = p {
             let on = self.obligations_on(p);
+            let names = self.names_on(p);
             let named: Vec<&kernel::Obligation> = on
                 .iter()
-                .filter(|o| self.name_of(p, &o.id).is_some_and(|(n, _)| n == name))
+                .filter(|o| names.get(&o.id).is_some_and(|(n, _)| n == name))
                 .collect();
             // A name two obligations share names neither: address them by id.
             if let [one] = named.as_slice() {

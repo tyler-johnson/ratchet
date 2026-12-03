@@ -639,8 +639,8 @@ impl Pending {
 }
 
 /// The details an event names by its body: a ruling's reason, evidence's detail, an obligation's question,
-/// its own or each of a proposal's, and the digest an unknown kind's body is given by. Read from the body as
-/// the kernel reads it, never from a pattern in its bytes.
+/// its own or each of a proposal's or a share's list, and the digest an unknown kind's body is given by.
+/// Read from the body as the kernel reads it, never from a pattern in its bytes.
 fn details_named(wire: &[u8]) -> Vec<Digest> {
     let Some(event) = kernel::Event::open(wire).and_then(|(b, _)| kernel::Event::read(&b)) else {
         return Vec::new();
@@ -650,6 +650,8 @@ fn details_named(wire: &[u8]) -> Vec<Digest> {
         Body::Evidence(e) => e.detail.into_iter().collect(),
         Body::Obligation { obligation, .. } => obligation.question.into_iter().collect(),
         Body::Proposal(p) => p.obligations.iter().filter_map(|o| o.question).collect(),
+        // A share's list, which `intent ready` fills with each check's kept question (P342).
+        Body::Share(s) => s.obligations.iter().filter_map(|o| o.question).collect(),
         Body::UnknownDigest(d) => vec![d],
         _ => Vec::new(),
     }
@@ -2604,4 +2606,83 @@ fn write_peers(path: &Path, lines: &[String]) -> Result<()> {
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
+    use super::details_named;
+    use kernel::cbor::{Map, Value, encode};
+    use kernel::{Digest, Manifest, Root};
+
+    fn fields(parts: Vec<(i64, Value)>) -> Value {
+        let mut m = Map::new();
+        for (k, v) in parts {
+            m.insert(Value::Int(k), v);
+        }
+        Value::Map(m)
+    }
+
+    fn b(s: &str) -> Value {
+        Value::Bytes(s.as_bytes().to_vec())
+    }
+
+    /// An event's bytes around a body, with a signature nobody checks here.
+    fn wire(kind: &str, body: Value) -> Vec<u8> {
+        let d = Digest::of("x", b"ledger").value();
+        let event = fields(vec![
+            (0, d.clone()),
+            (1, Value::Text(kind.into())),
+            (2, d),
+            (3, Value::Int(0)),
+            (4, Value::Null),
+            (5, Value::Array(vec![])),
+            (6, Value::Array(vec![Value::Int(0), body])),
+            (7, Value::Int(1)),
+        ]);
+        kernel::Event::seal(&encode(&event), &[0u8; 64])
+    }
+
+    /// A share's list names its definitions' questions, as a proposal's own list does, so a kept question
+    /// `intent ready` froze into a share survives the daemon's merge (P321, P342; A4 of K1's first round).
+    #[test]
+    fn a_shares_list_names_its_kept_questions() {
+        let q = Digest::of(
+            client::constitution::QUESTION,
+            b"criterion ENG-9 C1: the tests pass",
+        );
+        let def = fields(vec![
+            (0, b("main")),
+            (1, b("a")),
+            (2, b("z")),
+            (3, Value::Array(vec![b("ci")])),
+            (10, q.value()),
+        ]);
+        let key = client::keys::parse_public(
+            "ed25519:5f27a885f0babd22e00fe046c4bc38d00b8d974e3b0db4c69532dbebf25caa68",
+        )
+        .unwrap();
+        let cap = Value::Array(vec![
+            b("propose"),
+            b("propose\0"),
+            Value::Null,
+            b(""),
+            Value::Null,
+        ]);
+        let share = fields(vec![
+            (0, key.value()),
+            (1, Value::Array(vec![cap])),
+            (2, Value::Bool(false)),
+            (4, Value::Array(vec![def.clone()])),
+        ]);
+        let row = Value::Array(vec![b("c"), Value::Null, Digest::of("x", b"c").value()]);
+        let proposal = fields(vec![
+            (0, b("main")),
+            (1, Manifest::new().root(Root::Full).value()),
+            (2, Value::Array(vec![row])),
+            (4, Value::Array(vec![def])),
+        ]);
+        assert!(details_named(&wire("proposal", proposal)).contains(&q));
+        assert!(details_named(&wire("share", share)).contains(&q));
+    }
 }
