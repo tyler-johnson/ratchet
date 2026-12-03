@@ -545,8 +545,24 @@ fn intent_show(p: &mut Plugin, issue: Option<&String>) -> Result<Json> {
                         .unwrap_or_default()
                 )
             };
-            for c in &found.listed {
-                p.say(line(c, ""))?;
+            // Under a version other than 3 a share's list binds nothing: say so, never show its checks as
+            // binding (P367).
+            let ledger = p.ask("ledger", json!({}))?;
+            if ledger.get("shares_bind").and_then(Json::as_bool) == Some(false)
+                && !found.listed.is_empty()
+            {
+                p.say(version_note(
+                    &issue,
+                    found.listed.len(),
+                    ledger.get("kernel").and_then(Json::as_u64).unwrap_or(0),
+                ))?;
+                for c in &found.listed {
+                    p.say(line(c, "  [binds nothing under this version]"))?;
+                }
+            } else {
+                for c in &found.listed {
+                    p.say(line(c, ""))?;
+                }
             }
             // An intent made ready before checks went into shares: say so, never show it as unchecked.
             if !found.unlisted.is_empty() {
@@ -888,7 +904,20 @@ fn query_checks(p: &mut Plugin) -> Result<Json> {
 /// the agent's new proposals to them (P357).
 fn unlisted_note(issue: &str, n: usize) -> String {
     format!(
-        "  {n} check(s) of {issue} aren't on its share: the intent was made ready before checks went into          shares (kernel version 3), so they bind a proposal only where an `obligation` event bound it, and          nothing binds the agent's new proposals to them. Under version 3, `ratchet intent ready {issue}`          again freezes them into a new share (decisions P357)"
+        "  {n} check(s) of {issue} aren't on its share: the intent was made ready before checks went into \
+         shares (kernel version 3), so they bind a proposal only where an `obligation` event bound it, and \
+         nothing binds the agent's new proposals to them. Under version 3, `ratchet intent ready {issue}` \
+         again freezes them into a new share (decisions P357)"
+    )
+}
+
+/// Why the checks an intent's share lists bind nothing: the version in force isn't 3, as after a charter
+/// block moved it down (P352, P367).
+fn version_note(issue: &str, n: usize, version: u64) -> String {
+    format!(
+        "  {n} check(s) of {issue} on its share bind nothing: kernel version {version} is in force, and a \
+         share's list binds only under version 3. A member can bind them to a proposal with `obligation` \
+         events, or put 3 back in force with the charter's `kernel` entry (decisions P352, P367)"
     )
 }
 
@@ -907,14 +936,30 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
         return Ok(json!({}));
     }
     if let Some((intent, unbound)) = criteria::unbound(p, &summary)? {
-        let ids: Vec<&str> = unbound.iter().map(|c| s(c, "/body/id")).collect();
-        p.say(format!(
-            "flow: {} is bound to none of {}'s check(s) {}: they aren't on its share, which was made before              checks went into shares (`ratchet intent show {}`, decisions P357)",
-            s(&summary, "/short"),
-            s(&intent, "/body/issue"),
-            ids.join(", "),
-            s(&intent, "/body/issue")
-        ))?;
+        let issue = s(&intent, "/body/issue");
+        for why in &unbound {
+            let (checks, reason) = match why {
+                criteria::Unbound::Unlisted(c) => (
+                    c,
+                    "they aren't on its share, which was made before checks went into shares (decisions P357)",
+                ),
+                criteria::Unbound::Version(c) => (
+                    c,
+                    "its share lists them, but a share's list binds only under kernel version 3, and \
+                     another is in force where it was judged (decisions P352, P367)",
+                ),
+                criteria::Unbound::Region(c) => (
+                    c,
+                    "its share lists them, but its change touches none of their names (decisions P285, P367)",
+                ),
+            };
+            let ids: Vec<&str> = checks.iter().map(|c| s(c, "/body/id")).collect();
+            p.say(format!(
+                "flow: {} is bound to none of {issue}'s check(s) {}: {reason}. See `ratchet intent show {issue}`",
+                s(&summary, "/short"),
+                ids.join(", "),
+            ))?;
+        }
     }
     let bound = adopt::bind(p, &summary, true)?;
     Ok(json!({ "bound": bound }))

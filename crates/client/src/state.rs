@@ -21,9 +21,9 @@ pub use advance::Advanced;
 /// around it. The kernel keeps it and gives it no effect (formats §3).
 pub const REVISION: &str = "ratchet.revision";
 
-/// The core's own kind that names an obligation, for people: `obligation` (its id), `name` and `about`.
-/// It counts only from a grant that wrote the definition into what binds the proposal, a share's maker
-/// or an `obligation` event's signer ([`State::name_of`]), so nobody else can rename a check.
+/// The core's own kind that names an obligation, for people: `obligation` (its id), `name`, `about`, and
+/// `for`, the share or `obligation` event that wrote the definition, whose signer it is. It counts only
+/// from that grant, for that event ([`State::name_of`], P364), so nobody else can rename a check.
 pub const NAME: &str = "ratchet.name";
 
 /// An obligation an `obligation` event added to a proposal.
@@ -368,7 +368,11 @@ impl State {
     /// The kernel version in force on the line read: the charter's `kernel` entry, else the first
     /// version genesis lists (verdicts §2). A share's obligations bind only under 3 or more (P288).
     pub fn kernel_version(&self) -> Result<u64> {
-        let view = self.view()?;
+        self.kernel_version_in(&self.view()?)
+    }
+
+    /// The kernel version in force on a view's line, as [`State::kernel_version`] reads the head's.
+    pub fn kernel_version_in(&self, view: &View) -> Result<u64> {
         let mut charter = self.genesis.manifest().clone();
         let mut last = self.lid();
         for id in view.charter() {
@@ -396,8 +400,51 @@ impl State {
     /// Whether a share's list binds on the line read: the version in force is one this kernel implements
     /// that reads it, 3 (P281, P288). Under a version it lacks nothing is judged at all (P323).
     pub fn shares_bind(&self) -> bool {
-        self.kernel_version().is_ok_and(|v| {
+        self.view().is_ok_and(|v| self.shares_bind_in(&v))
+    }
+
+    /// Whether a share's list binds on a view's line, as [`State::shares_bind`] reads the head's.
+    pub fn shares_bind_in(&self, view: &View) -> bool {
+        self.kernel_version_in(view).is_ok_and(|v| {
             v >= kernel::ledger::SHARE_OBLIGATIONS && kernel::ledger::IMPLEMENTED.contains(&v)
+        })
+    }
+
+    /// Whether a share's list binds a proposal where the states a summary shows were made (P365): where
+    /// it landed with rulings, the version in its report's reach; else the head's. A version moving down
+    /// after it landed changes neither its states (P352) nor the names they are shown with.
+    pub fn shares_bind_on(&self, view: &View, p: &Digest) -> bool {
+        match self.landed_report(view, p) {
+            Some(at) => self
+                .ledger
+                .reach(&[at])
+                .is_some_and(|v| self.shares_bind_in(&v)),
+            None => self.shares_bind_in(view),
+        }
+    }
+
+    /// The report that carried a proposal out with rulings on a view's line, as [`State::landing`] finds
+    /// it: the lowest valid report of the first matched block on its commons' chain whose that report
+    /// names it.
+    fn landed_report(&self, view: &View, p: &Digest) -> Option<Digest> {
+        let (proposal, _) = self.proposal(p)?;
+        let (ids, _) = view.chain(&proposal.commons)?;
+        let on: BTreeSet<Digest> = ids.iter().copied().collect();
+        let mut lowest: BTreeMap<Digest, (Digest, Option<Digest>)> = BTreeMap::new();
+        for l in &self.events {
+            if let Body::Block(r) = &l.event.body
+                && let Some((block, _, _)) = self.ledger.report_of(&l.id)
+                && on.contains(&block)
+            {
+                let entry = lowest.entry(block).or_insert((l.id, r.proposal));
+                if l.id < entry.0 {
+                    *entry = (l.id, r.proposal);
+                }
+            }
+        }
+        ids.iter().find_map(|b| {
+            let (at, named) = lowest.get(b)?;
+            (*named == Some(*p) && view.status(b) == "matched").then_some(*at)
         })
     }
 
@@ -566,25 +613,42 @@ impl State {
             .collect()
     }
 
-    /// Obligations `obligation` events added to a proposal, in admission order, one per definition.
+    /// Obligations `obligation` events added to a proposal and still bind it, in admission order, one per
+    /// definition: see [`State::adding`].
     pub fn added_on(&self, p: &Digest) -> Vec<Added> {
         let mut out: Vec<Added> = Vec::new();
-        for l in &self.events {
-            if let Body::Obligation {
-                proposal: Some(on),
-                obligation,
-            } = &l.event.body
-                && on == p
-                && !out.iter().any(|a| a.obligation.id == obligation.id)
-            {
-                out.push(Added {
-                    event: l.id,
-                    grant: l.event.under,
-                    obligation: obligation.clone(),
-                });
+        for a in self.adding(p) {
+            if !out.iter().any(|o| o.obligation.id == a.obligation.id) {
+                out.push(a);
             }
         }
         out
+    }
+
+    /// Every `obligation` event naming a proposal that can still bind it, in admission order: closing or
+    /// full on the line read, as the kernel reads one (judging §2). One a revocation dropped binds nothing
+    /// (A781), so it isn't "bound already" and a new binding signs (P366). Where the line can't be read,
+    /// every one.
+    fn adding(&self, p: &Digest) -> Vec<Added> {
+        let view = self.view().ok();
+        let binds = |id: &Digest| {
+            view.as_ref()
+                .is_none_or(|v| v.level(id).is_some_and(|l| l >= kernel::Level::Closing))
+        };
+        self.events
+            .iter()
+            .filter_map(|l| match &l.event.body {
+                Body::Obligation {
+                    proposal: Some(on),
+                    obligation,
+                } if on == p && binds(&l.id) => Some(Added {
+                    event: l.id,
+                    grant: l.event.under,
+                    obligation: obligation.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The capabilities a grant holds: a seat's from genesis, or a share's from its event.
@@ -626,22 +690,22 @@ impl State {
 
     /// The name and about line of every obligation a grant named on a proposal, read in one pass over the
     /// proposal's path and the name events, so a summary costs about the path's definitions and the names,
-    /// never their product (P358). A name counts only from a grant that wrote the definition into what
-    /// binds the proposal (P324, P359): first the maker of each share on its grant's path whose list holds
-    /// it, nearest the seat first, and only where that list binds it (under version 3, touching its
-    /// change); then the signer of an `obligation` event that added it. Of each grant's names, the first.
+    /// never their product (P358). A name counts only for the event that wrote the definition into what
+    /// binds the proposal, from that event's signer (P324, P359, P364): a `ratchet.name` whose `for` names
+    /// the event. The events, in order: each share on the grant's path whose list holds the definition,
+    /// nearest the seat first, where that list binds it (under version 3 where the states shown were made,
+    /// touching its change: P365); then every `obligation` event that added it and still binds, in
+    /// admission order (P366). The first event with a name gives it; of one event's names, the first.
     pub fn names_on(&self, p: &Digest) -> BTreeMap<Digest, (String, String)> {
         let Some((proposal, grant)) = self.proposal(p) else {
             return BTreeMap::new();
         };
-        let mut namers: BTreeMap<Digest, Vec<Digest>> = BTreeMap::new();
-        let mut add = |ob: Digest, by: Digest| {
-            let list = namers.entry(ob).or_default();
-            if !list.contains(&by) {
-                list.push(by);
-            }
+        // Each definition's events, in order, each with the grant whose names count for it.
+        let mut wrote: BTreeMap<Digest, Vec<(Digest, Digest)>> = BTreeMap::new();
+        let mut add = |ob: Digest, event: Digest, by: Digest| {
+            wrote.entry(ob).or_default().push((event, by));
         };
-        if self.shares_bind() {
+        if self.view().is_ok_and(|v| self.shares_bind_on(&v, p)) {
             let touches = |d: &kernel::Obligation| {
                 d.region.commons == proposal.commons
                     && proposal
@@ -659,34 +723,38 @@ impl State {
                     && let Body::Share(s) = &l.event.body
                 {
                     for d in s.obligations.iter().filter(|d| touches(d)) {
-                        add(d.id, l.event.under);
+                        add(d.id, *share, l.event.under);
                     }
                 }
             }
         }
-        for a in self.added_on(p) {
-            add(a.obligation.id, a.grant);
+        for a in self.adding(p) {
+            add(a.obligation.id, a.event, a.grant);
         }
-        let wanted: BTreeMap<String, Digest> =
-            namers.keys().map(|ob| (hex::digest(ob), *ob)).collect();
+        // Each name event read against the definitions, never the definitions against the names.
         let mut given: BTreeMap<(Digest, Digest), (String, String)> = BTreeMap::new();
         for (l, b) in self.domain(NAME) {
-            let Some(ob) = b
-                .get("obligation")
-                .and_then(Json::as_str)
-                .and_then(|o| wanted.get(o))
-            else {
+            let field = |k: &str| b.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+            let (Some(ob), Some(on)) = (
+                hex::parse_digest(&field("obligation")),
+                hex::parse_digest(&field("for")),
+            ) else {
                 continue;
             };
-            let field = |k: &str| b.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-            given
-                .entry((*ob, l.event.under))
-                .or_insert_with(|| (field("name"), field("about")));
+            let by = l.event.under;
+            if wrote
+                .get(&ob)
+                .is_some_and(|w| w.iter().any(|(e, g)| *e == on && *g == by))
+            {
+                given
+                    .entry((ob, on))
+                    .or_insert_with(|| (field("name"), field("about")));
+            }
         }
-        namers
+        wrote
             .into_iter()
-            .filter_map(|(ob, by)| {
-                let named = by.iter().find_map(|g| given.get(&(ob, *g)))?;
+            .filter_map(|(ob, events)| {
+                let named = events.iter().find_map(|(e, _)| given.get(&(ob, *e)))?;
                 Some((ob, named.clone()))
             })
             .collect()

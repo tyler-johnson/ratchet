@@ -2209,10 +2209,11 @@ fn client_state(g: &Group, versions: &[i64], made: &[Digest]) -> client::state::
 }
 
 /// A `ratchet.name` event's body: a name and about line for an obligation (P324).
-fn naming(ob: &Digest, name: &str) -> Value {
+fn naming(ob: &Digest, name: &str, wrote: &Digest) -> Value {
     let mut m = kernel::cbor::Map::new();
     let text = |s: &str| Value::Text(s.into());
     m.insert(text("obligation"), text(&client::hex::digest(ob)));
+    m.insert(text("for"), text(&client::hex::digest(wrote)));
     m.insert(text("name"), text(name));
     m.insert(text("about"), text(&format!("{name}'s line")));
     Value::Map(m)
@@ -2231,10 +2232,10 @@ fn a_name_counts_from_the_share_maker_only_where_the_shares_list_binds() {
             .share_listing(a, 1170, false, Some(vec![test_az(false)]))
             .unwrap();
         let p = g.propose(agent, &[("c", 1)], &[]);
-        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha"), &[]);
+        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha", &agent), &[]);
         let bind = fields([(0, p.value()), (1, test_az(false))]);
         let o = g.add(other, "obligation", bind, &[p]);
-        let beta = g.add(other, "ratchet.name", naming(&t, "beta"), &[]);
+        let beta = g.add(other, "ratchet.name", naming(&t, "beta", &o), &[]);
         let state = client_state(&g, &[1, 2, 3], &[agent, p, alpha, o, beta]);
         let named = state.name_of(&p, &t).map(|(n, _)| n);
         assert_eq!(named.as_deref(), Some(wanted), "under {version}");
@@ -2691,5 +2692,272 @@ fn an_event_reaching_an_obligation_event_cites_it_where_it_could_have_made_it() 
         let judged = view.judge(&p).unwrap();
         assert_eq!(judged.states.contains_key(&t), could, "cited: {could}");
         assert_eq!(judged.open, !could);
+    }
+}
+
+/// Seat a makes a share listing T and seat b proposes outside it; then the share's proposal. D2 of K1's
+/// second round: a name counts only for the event it was given for, from that event's signer (P364).
+/// Seat a's name for its `obligation` event on b's proposal doesn't name T on its share's proposal, and its
+/// name for the share does; of one event's names, the first.
+#[test]
+fn a_name_counts_only_for_the_event_it_was_given_for() {
+    for for_share in [false, true] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        let t = id_of(&test_az(false));
+        let agent = g
+            .share_listing(a, 2600, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let elsewhere = g.propose(other, &[("d", 1)], &[]);
+        let bind = fields([(0, elsewhere.value()), (1, test_az(false))]);
+        let o = g.add(a, "obligation", bind, &[elsewhere]);
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let mut made = vec![agent, elsewhere, o, p];
+        made.push(g.add(a, "ratchet.name", naming(&t, "elsewhere", &o), &[o]));
+        if for_share {
+            made.push(g.add(a, "ratchet.name", naming(&t, "frozen", &agent), &[agent]));
+            made.push(g.add(a, "ratchet.name", naming(&t, "later", &agent), &[agent]));
+        }
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let named = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(named.as_deref(), for_share.then_some("frozen"));
+        let there = state.name_of(&elsewhere, &t).map(|(n, _)| n);
+        assert_eq!(there.as_deref(), Some("elsewhere"), "its own event's name");
+    }
+}
+
+/// D3 of K1's second round: two `obligation` events add T to one proposal, and only the second's signer
+/// names it. Every event that added T counts, in admission order, so the second's name does (P366).
+#[test]
+fn a_second_obligation_events_name_counts_where_the_first_gave_none() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, other) = (g.seat("a"), g.seat("b"));
+    let t = id_of(&test_az(false));
+    let p = g.propose(a, &[("c", 1)], &[]);
+    let bind = fields([(0, p.value()), (1, test_az(false))]);
+    let first = g.add(a, "obligation", bind.clone(), &[p]);
+    let second = g.add(other, "obligation", bind, &[p, first]);
+    let named = g.add(
+        other,
+        "ratchet.name",
+        naming(&t, "second", &second),
+        &[second],
+    );
+    let state = client_state(&g, &[1, 2, 3], &[p, first, second, named]);
+    assert_eq!(
+        state.name_of(&p, &t).map(|(n, _)| n).as_deref(),
+        Some("second")
+    );
+    let added: Vec<Digest> = state.added_on(&p).iter().map(|a| a.event).collect();
+    assert_eq!(added, vec![first], "bound already, by the first");
+}
+
+/// Two shares on one path list T, each maker naming it: seat a's share for `alpha`, and the share below,
+/// made by a's agent, for `gamma`. The share nearest the seat counts first, so `alpha`; where a named
+/// nothing, `gamma`. An `obligation` event's signer (`beta`) counts only after every share's maker (P359;
+/// the mutant `names_far_first` of K1's second round).
+#[test]
+fn the_share_nearest_the_seat_names_first() {
+    for a_names in [true, false] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        let t = id_of(&test_az(false));
+        let top = g
+            .share_listing(a, 2400, true, Some(vec![test_az(false)]))
+            .unwrap();
+        let below = g
+            .share_listing(top, 2401, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(below, &[("c", 1)], &[]);
+        let mut made = vec![top, below, p];
+        made.push(g.add(top, "ratchet.name", naming(&t, "gamma", &below), &[below]));
+        if a_names {
+            made.push(g.add(a, "ratchet.name", naming(&t, "alpha", &top), &[top]));
+        }
+        let bind = fields([(0, p.value()), (1, test_az(false))]);
+        let o = g.add(other, "obligation", bind, &[p]);
+        let beta = g.add(other, "ratchet.name", naming(&t, "beta", &o), &[o]);
+        made.extend([o, beta]);
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let named = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(
+            named.as_deref(),
+            Some(if a_names { "alpha" } else { "gamma" })
+        );
+    }
+}
+
+/// A5 of K1's second round: a grant's `obligation` event, dropped by a revocation that doesn't honor it,
+/// binds nothing (A781). The client reads it so too: it isn't bound already, so a new binding signs, and
+/// its signer's name doesn't count (P366).
+#[test]
+fn a_dropped_obligation_event_binds_nothing_in_the_client() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let t = id_of(&test_az(false));
+    let obliger = g.share_listing(a, 2500, false, None).unwrap();
+    let p = g.propose(b_, &[("c", 1)], &[]);
+    let yes = g.approve(a, p, &[p]);
+    let body = fields([(0, p.value()), (1, test_az(false))]);
+    let o = g.add(obliger, "obligation", body, &[p]);
+    let named = g.add(obliger, "ratchet.name", naming(&t, "dropped", &o), &[o]);
+    let revoke = g.add(a, "unshare", sim::unshare(&obliger, &[]), &[yes]);
+    let judged = g
+        .ledger
+        .reach(&[revoke, o, named])
+        .unwrap()
+        .judge(&p)
+        .unwrap();
+    assert!(
+        !judged.states.contains_key(&t) && judged.open,
+        "the kernel: T binds nothing"
+    );
+    let state = client_state(&g, &[1, 2, 3], &[obliger, p, yes, o, named, revoke]);
+    assert!(
+        state.added_on(&p).is_empty(),
+        "not bound already: a new binding signs"
+    );
+    assert!(!state.obligations_on(&p).iter().any(|o| o.id == t));
+    assert_eq!(state.name_of(&p, &t), None);
+}
+
+/// A3 of K1's second round: a landed proposal's check keeps the name its states were shown with. It
+/// landed under 3, where the share's list binds and its maker's name `alpha` counts first; then a charter
+/// block moves the version down to 2. The landing's states still hold T (P352), and the share's list
+/// bound where they were made, so `alpha` still counts (P365).
+#[test]
+fn a_landed_proposals_names_are_read_where_its_states_were_made() {
+    for with_event in [true, false] {
+        let mut g = obliging(&[2, 3], Some(3));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let t = id_of(&test_az(false));
+        let agent = g
+            .share_listing(a, 2130, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha", &agent), &[agent]);
+        let mut made = vec![agent, p, alpha];
+        if with_event {
+            let bind = fields([(0, p.value()), (1, test_az(false))]);
+            let o = g.add(other, "obligation", bind, &[p]);
+            let beta = g.add(other, "ratchet.name", naming(&t, "beta", &o), &[o]);
+            made.extend([o, beta]);
+        }
+        let yes = g.approve(other, p, &made);
+        let e = g.pass_toward(other, &test_az(false), p, &[yes]);
+        let r = g.land(other, p, &[("c", 1)], &[e]);
+        made.extend([yes, e, r]);
+        let before = client_state(&g, &[2, 3], &made)
+            .name_of(&p, &t)
+            .map(|(n, _)| n);
+        let text = g.text();
+        let set: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(2))))];
+        let q = g.change(a, &text, set, &[]);
+        let ok = g.approve(a, q, &[q]);
+        let (c, _) = g.carry(a, genesis, &text, q, set, &[ok, r]);
+        made.extend([q, ok, c]);
+        let view = g.ledger.reach(&[c]).unwrap();
+        assert!(
+            view.judge(&p).unwrap().states.contains_key(&t),
+            "the landing's states keep T"
+        );
+        let state = client_state(&g, &[2, 3], &made);
+        assert_eq!(state.kernel_version().unwrap(), 2);
+        let after = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(before.as_deref(), Some("alpha"));
+        assert_eq!(after.as_deref(), Some("alpha"), "with event {with_event}");
+        let view = state.view().unwrap();
+        assert!(state.shares_bind_on(&view, &p) && !state.shares_bind());
+    }
+}
+
+/// A2 of K1's second round: one summary of a proposal under 16 shares each listing 2,800 definitions,
+/// about what a share's 64 KiB holds, the path's limit, with evidence toward 2,800 of them. The summary
+/// looked each state up in the path's list, and scanned the evidence once per state: 3.5 s for one
+/// summary, against the kernel's judgment in a fraction of that. Read once and indexed by obligation, it
+/// costs about the list (P358).
+#[test]
+fn a_summary_at_the_paths_limit_costs_about_its_list() {
+    let (depth, per, evs) = (16, 2800, 2800);
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, other) = (g.seat("a"), g.seat("b"));
+    let mut under = a;
+    let mut made = vec![];
+    let mut n = 0u64;
+    let mut defs_all = vec![];
+    for level in 0..depth {
+        let defs: Vec<Value> = (0..per)
+            .map(|_| {
+                n += 1;
+                let kinds = list(vec![b(&format!("{n:x}"))]);
+                fields([(0, b("main")), (1, b("a")), (2, b("z")), (3, kinds)])
+            })
+            .collect();
+        defs_all.extend(defs.iter().cloned());
+        under = g
+            .share_listing(under, 4000 + level as u64, level + 1 < depth, Some(defs))
+            .unwrap();
+        made.push(under);
+    }
+    let p = g.propose(under, &[("c", 1)], &[]);
+    let yes = g.approve(other, p, &[p]);
+    made.extend([p, yes]);
+    let genesis = g.ledger.genesis().id;
+    for (i, d) in defs_all.iter().enumerate().take(evs) {
+        let kind = b(&format!("{:x}", i + 1));
+        let at = fields([(0, p.value()), (1, genesis.value())]);
+        let body = fields([
+            (0, id_of(d).value()),
+            (1, int(0)),
+            (2, kind),
+            (3, at),
+            (4, list(vec![])),
+        ]);
+        made.push(g.add(other, "evidence", body, &[p]));
+    }
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let t = std::time::Instant::now();
+    let j = view.judge(&p).unwrap();
+    let judged = t.elapsed();
+    assert_eq!(j.states.len(), depth * per);
+    let chain = state.chain(&view, "main").unwrap();
+    let t = std::time::Instant::now();
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    let took = t.elapsed();
+    eprintln!("one summary in {took:?}, the kernel's judgment in {judged:?}");
+    assert_eq!(s.obligations.len(), depth * per);
+    assert_eq!(
+        s.obligations
+            .iter()
+            .filter(|o| !o.evidence.is_empty())
+            .count(),
+        evs
+    );
+    // Generous against a slow machine: the product took seconds; the list, about the kernel's judgment.
+    assert!(
+        took < judged * 4 + std::time::Duration::from_millis(500),
+        "one summary in {took:?}, the kernel's judgment in {judged:?}"
+    );
+}
+
+/// A share's list binds a proposal only where its region touches the change (P285), so its maker's name
+/// counts only there (P359): the agent's change to `zz`, outside T's `a` to `z`, leaves T unnamed, and a
+/// change to `c` is named `alpha` (round 2's mutant `names_no_touch`).
+#[test]
+fn a_share_makers_name_counts_only_where_its_list_touches_the_change() {
+    for (name, wanted) in [("zz", None), ("c", Some("alpha"))] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let t = id_of(&test_az(false));
+        let agent = g
+            .share_listing(a, 2700, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[(name, 1)], &[]);
+        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha", &agent), &[agent]);
+        let state = client_state(&g, &[1, 2, 3], &[agent, p, alpha]);
+        let named = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(named.as_deref(), wanted, "a change to {name}");
     }
 }

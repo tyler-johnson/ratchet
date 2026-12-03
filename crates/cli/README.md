@@ -776,8 +776,13 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     one commons its capabilities name, and one naming several is refused; the client refuses under a version it
     doesn't implement; an intent made ready before this keeps its checks, shown as not on the share and run by CI
     where an `obligation` event bound them; a name from a share's maker counts only where its list binds; a summary
-    reads the path's list once; and the daemon keeps a share's kept questions. A member's own work still runs under
-    no share (gap 37).
+    reads the path's list once; and the daemon keeps a share's kept questions. After round 2 (P364 to P368): a name
+    counts only for the share or `obligation` event it was given for, from its signer, read where the states shown
+    were made; an `obligation` event a revocation dropped binds nothing in the client either, so a new binding
+    signs; CI runs only the checks that bind, and the flow says when a share's listed checks bind nothing (another
+    version, or a change outside their names); a summary indexes its list and evidence by obligation; and a share
+    draft is refused in one order, a capability without a commons naming every one. A member's own work still runs
+    under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
