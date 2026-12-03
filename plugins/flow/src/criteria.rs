@@ -396,8 +396,10 @@ pub fn named(e: &Json) -> Vec<String> {
 /// What a proposal works under, and its criteria: the intent of its share, or, for a member's own
 /// proposal, the adoption of its line ([`crate::adopt`]).
 ///
-/// Under a share, the checks it lists, and of those it doesn't, the ones an `obligation` event bound to
-/// this proposal before checks went into shares, so CI and `intent check` still run them (P357).
+/// Under a share, only the checks that bind this proposal, those among its judged obligations: the ones
+/// the share lists where its list binds (version 3 where the states were made, touching the change), and
+/// of those it doesn't, the ones an `obligation` event bound to it (P357, P367). CI runs nothing that
+/// binds nothing.
 pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
     let Some(share) = summary.get("share").and_then(Json::as_str) else {
         return crate::adopt::of_line(p, summary);
@@ -405,14 +407,10 @@ pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Js
     let Some(found) = share_checks(p, share)? else {
         return Ok(None);
     };
-    let on: Vec<&str> = summary
-        .get("obligations")
-        .and_then(Json::as_array)
-        .map(|a| a.iter().map(|o| s(o, "/id")).collect())
-        .unwrap_or_default();
+    let on = judged(summary);
     let commons = s(summary, "/commons").to_string();
-    let mut checks = found.listed;
-    for c in found.unlisted {
+    let mut checks = Vec::new();
+    for c in found.listed.into_iter().chain(found.unlisted) {
         if on.contains(&obligation_id(p, &commons, &c)?.as_str()) {
             checks.push(c);
         }
@@ -420,26 +418,60 @@ pub fn of_summary(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Js
     Ok(Some((found.intent, checks)))
 }
 
-/// Of an intent's checks its share doesn't list, those that bind this proposal nothing: no `obligation`
-/// event bound it to them (P357). What the flow says aloud, so nobody reads the intent as checked.
-pub fn unbound(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Json>)>> {
+/// The obligations a summary judged, by id: those that bind its proposal.
+fn judged(summary: &Json) -> Vec<&str> {
+    summary
+        .get("obligations")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().map(|o| s(o, "/id")).collect())
+        .unwrap_or_default()
+}
+
+/// Why an intent's checks bind a proposal nothing, so nobody reads the intent as checked (P357, P367).
+pub enum Unbound {
+    /// Checks the share doesn't list, that no `obligation` event bound: frozen before checks went into
+    /// shares.
+    Unlisted(Vec<Json>),
+    /// Checks the share lists, where its list doesn't bind: under a version other than 3 where the states
+    /// were made, as after a charter block moved the version down.
+    Version(Vec<Json>),
+    /// Checks the share lists whose region the proposal's change doesn't touch.
+    Region(Vec<Json>),
+}
+
+/// Of an intent's checks, those that bind this proposal nothing, by why: see [`Unbound`]. What the flow
+/// says aloud, so nobody reads the intent as checked.
+pub fn unbound(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Unbound>)>> {
     let Some(share) = summary.get("share").and_then(Json::as_str) else {
         return Ok(None);
     };
     let Some(found) = share_checks(p, share)? else {
         return Ok(None);
     };
-    let on: Vec<&str> = summary
-        .get("obligations")
-        .and_then(Json::as_array)
-        .map(|a| a.iter().map(|o| s(o, "/id")).collect())
-        .unwrap_or_default();
+    let on = judged(summary);
     let commons = s(summary, "/commons").to_string();
-    let mut out = Vec::new();
+    let binds = summary.get("shares_bind").and_then(Json::as_bool) != Some(false);
+    let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
+    for c in found.listed {
+        if !on.contains(&obligation_id(p, &commons, &c)?.as_str()) {
+            listed.push(c);
+        }
+    }
     for c in found.unlisted {
         if !on.contains(&obligation_id(p, &commons, &c)?.as_str()) {
-            out.push(c);
+            unlisted.push(c);
         }
+    }
+    let mut out = Vec::new();
+    if !listed.is_empty() {
+        out.push(if binds {
+            Unbound::Region(listed)
+        } else {
+            Unbound::Version(listed)
+        });
+    }
+    if !unlisted.is_empty() {
+        out.push(Unbound::Unlisted(unlisted));
     }
     Ok((!out.is_empty()).then_some((found.intent, out)))
 }

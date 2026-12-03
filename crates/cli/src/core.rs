@@ -410,6 +410,9 @@ impl<'a> Core<'a> {
                         "name": n, "commons": o.commons, "command": o.command.as_ref().map(|c| c.argv()),
                     })).collect::<Vec<_>>(),
                     "remote": self.toml.remote(),
+                    // The version in force at the head, and whether a share's list binds there (P367).
+                    "kernel": state.kernel_version()?,
+                    "shares_bind": state.shares_bind(),
                 }))
             }
             "status" => self.ask_status(&commons, params),
@@ -885,10 +888,7 @@ impl<'a> Core<'a> {
                     ));
                 }
                 if kind == "share" {
-                    share_may_oblige(&state, draft).map_err(|e| refuse(e.0))?;
-                    if listing(draft) {
-                        share_commons(&draft_caps(draft)?).map_err(|e| refuse(e.0))?;
-                    }
+                    share_refusal(&state, &me, draft).map_err(|e| refuse(e.0))?;
                 }
                 plan.push(Planned::Intent(kind, draft.clone()));
                 continue;
@@ -1022,7 +1022,7 @@ impl<'a> Core<'a> {
                                 && a.grant == me.grant
                                 && state.name_of(&o.proposal, &o.id).is_none()
                             {
-                                let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about });
+                                let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about, "for": hex::digest(&a.event) });
                                 signer.sign(state::NAME, json::to_cbor(&named)?, &[a.event])?;
                             }
                             made.push(a.event);
@@ -1032,7 +1032,7 @@ impl<'a> Core<'a> {
                         kept.extend(o.question);
                         let id = signer.sign("obligation", o.body, &[o.proposal])?;
                         if let Some(name) = &o.name {
-                            let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about });
+                            let named = json!({ "obligation": hex::digest(&o.id), "name": name, "about": o.about, "for": hex::digest(&id) });
                             signer.sign(state::NAME, json::to_cbor(&named)?, &[id])?;
                         }
                         made.push(id);
@@ -1052,9 +1052,14 @@ impl<'a> Core<'a> {
                             intent_body(state, &me, &commons_for, kind, &draft)?;
                         kept.extend(detail);
                         let id = signer.sign(kind, body, &[])?;
-                        // A share's maker names the checks it lists, as an `obligation` event's signer does.
+                        // A share's maker names the checks it lists, for the share, as an `obligation` event's
+                        // signer does for its event (P364).
                         for named in &names {
-                            signer.sign(state::NAME, json::to_cbor(named)?, &[id])?;
+                            let mut named = named.clone();
+                            if let Some(o) = named.as_object_mut() {
+                                o.insert("for".into(), json!(hex::digest(&id)));
+                            }
+                            signer.sign(state::NAME, json::to_cbor(&named)?, &[id])?;
                         }
                         made.push(id);
                         results.push(json!({ "id": hex::digest(&id), "skipped": false }));
@@ -1538,16 +1543,11 @@ fn intent_body(
             Ok((body, kept, Vec::new()))
         }
         "share" => {
-            if !me.may_share {
-                return Err(Error::new(format!("`{}` may not share", me.seat)));
-            }
+            let on = share_refusal(state, me, draft)?;
             let key = client::keys::parse_public(
                 s("key").ok_or_else(|| Error::new("a share draft names a key"))?,
             )?;
             let caps = draft_caps(draft)?;
-            if caps.is_empty() {
-                return Err(Error::new("a share draft names its capabilities"));
-            }
             let mut parts = vec![
                 (0, key.value()),
                 (1, Value::Array(caps)),
@@ -1560,10 +1560,8 @@ fn intent_body(
                 ));
             }
             let (mut kept, mut names) = (Vec::new(), Vec::new());
-            if listing(draft) {
-                share_may_oblige(state, draft)?;
-                // On the commons its capabilities name, whatever the command's default (P356).
-                let on = share_commons(&draft_caps(draft)?)?;
+            // On the commons its capabilities name, whatever the command's default (P356).
+            if let Some(on) = on {
                 let (listed, k, n) = share_obligations(&on, draft)?;
                 (kept, names) = (k, n);
                 parts.push((4, Value::Array(listed)));
@@ -1596,56 +1594,83 @@ fn listing(draft: &Json) -> bool {
         .is_some_and(|a| !a.is_empty())
 }
 
+/// Refuses a share draft, at plan time and again at signing, at the first check that fails, in one order
+/// (plugins §5, P368): the signer may share; for one listing obligations, version 3 or more is in force
+/// (P288, O102), this build implements it (P360), and its capabilities name one commons (P356); then it
+/// names some capability at all. Gives the commons its obligations are defined on, for one listing them.
+fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<Option<String>> {
+    if !me.may_share {
+        return Err(Error::new(format!("`{}` may not share", me.seat)));
+    }
+    let caps = draft_caps(draft)?;
+    let on = if listing(draft) {
+        share_may_oblige(state)?;
+        Some(share_commons(&caps)?)
+    } else {
+        None
+    };
+    if caps.is_empty() {
+        return Err(Error::new("a share draft names its capabilities"));
+    }
+    Ok(on)
+}
+
 /// The one commons a share's capabilities name, on which its obligations are defined (P356). A share
 /// listing obligations whose capabilities span several commons, or every one, is refused: which commons
 /// each check binds would be a guess, and one defined on a commons the share's proposals never touch binds
-/// nothing.
+/// nothing. A capability with no commons names every one (formats §4), beside others or alone (P368).
 fn share_commons(caps: &[Value]) -> Result<String> {
-    let mut named: BTreeSet<Option<Vec<u8>>> = BTreeSet::new();
+    let mut named: BTreeSet<Vec<u8>> = BTreeSet::new();
     for cap in caps {
-        named.insert(match cap {
+        match cap {
             Value::Array(parts) => match parts.get(2) {
-                Some(Value::Bytes(c)) => Some(c.clone()),
-                _ => None,
+                Some(Value::Bytes(c)) => named.insert(c.clone()),
+                _ => return Err(Error::new(EVERY_COMMONS)),
             },
-            _ => None,
-        });
+            _ => return Err(Error::new(EVERY_COMMONS)),
+        };
     }
     match named.into_iter().collect::<Vec<_>>().as_slice() {
-        [Some(one)] => Ok(String::from_utf8_lossy(one).into_owned()),
-        [] | [None] => Err(Error::new(
-            "a share listing checks names one commons in its capabilities, not every one: its checks are              defined on that commons (decisions P356)",
+        [one] => Ok(String::from_utf8_lossy(one).into_owned()),
+        [] => Err(Error::new(
+            "a share listing checks names one commons in its capabilities, and this names none: its \
+             checks are defined on that commons (decisions P356)",
         )),
         _ => Err(Error::new(
-            "a share listing checks names one commons in its capabilities: split it into one share per              commons, each with its own checks (decisions P356)",
+            "a share listing checks names one commons in its capabilities: split it into one share per \
+             commons, each with its own checks (decisions P356)",
         )),
     }
 }
 
-/// Refuses a share draft that lists obligations unless the version in force is one this kernel implements
-/// that reads them, 3: under 1 or 2 a share's list binds nothing (P288), on a ledger whose genesis lists no
-/// 3 it isn't even an event (P289), and under a version this kernel lacks every judgment is held, so it
-/// can't say they bind (P323, P360). Nothing signed claims to bind what the kernel ignores (O102).
-fn share_may_oblige(state: &State, draft: &Json) -> Result<()> {
-    if !listing(draft) {
-        return Ok(());
-    }
+/// Why a share listing checks can't have a capability without a commons.
+const EVERY_COMMONS: &str = "a share listing checks names one commons in its capabilities, not every \
+    one: a capability without a commons names every one, and its checks are defined on that one commons \
+    (decisions P356, P368)";
+
+/// Refuses a share listing obligations unless the version in force reads them, 3 or more: under 1 or 2 a
+/// share's list binds nothing (P288), on a ledger whose genesis lists no 3 it isn't even an event (P289);
+/// and unless this build implements it, since under a version it lacks every judgment is held, so it can't
+/// say they bind (P323, P360). Nothing signed claims to bind what the kernel ignores (O102).
+fn share_may_oblige(state: &State) -> Result<()> {
     let version = state.kernel_version()?;
     let v3 = kernel::ledger::SHARE_OBLIGATIONS;
-    if !kernel::ledger::IMPLEMENTED.contains(&version) {
+    if version < v3 {
         return Err(Error::new(format!(
-            "kernel version {version} is in force here, which this build doesn't implement: it holds every              judgment there, so it can't freeze checks it could say bind. Update ratchet to a build that              implements {version} (decisions P360)"
+            "kernel version {version} is in force here, under which a share's checks would bind nothing: \
+             they bind from version {v3}. A charter's `kernel` entry puts {v3} in force if genesis lists it; \
+             a ledger whose genesis versions (`kernel` in ratchet.toml's [ledger]) list no {v3} needs a new \
+             ledger that does (decisions O102)"
         )));
     }
-    if version >= v3 {
-        return Ok(());
+    if !kernel::ledger::IMPLEMENTED.contains(&version) {
+        return Err(Error::new(format!(
+            "kernel version {version} is in force here, which this build doesn't implement: it holds every \
+             judgment there, so it can't freeze checks it could say bind. Update ratchet to a build that \
+             implements {version} (decisions P360)"
+        )));
     }
-    Err(Error::new(format!(
-        "kernel version {version} is in force here, under which a share's checks would bind nothing: \
-         they bind from version {v3}. A charter's `kernel` entry puts {v3} in force if genesis lists it; \
-         a ledger whose genesis versions (`kernel` in ratchet.toml's [ledger]) list no {v3} needs a new \
-         ledger that does (decisions O102)"
-    )))
+    Ok(())
 }
 
 /// A share draft's `obligations`, each `{ obligation, name, about }` with `obligation` as an obligation

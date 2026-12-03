@@ -70,6 +70,9 @@ pub struct Summary {
     pub context: serde_json::Value,
     /// Where the author works under a share a seat made for it, as an agent: the share.
     pub share: Option<Digest>,
+    /// Whether a share's list binds it where the states shown were made: under version 3 there, where it
+    /// landed or at the head (P365). Where it doesn't, a share's listed checks bind nothing (P367).
+    pub shares_bind: bool,
     /// The block and revision that carried it out.
     pub landed: Option<(Digest, Option<String>)>,
     /// Whether its decision is open.
@@ -261,21 +264,28 @@ impl Summary {
         let differs = judgment.as_ref().is_some_and(|j| j.differs());
         let mut obligations = Vec::new();
         let evidence = state.evidence_on(id);
-        // The path's list and the names, once: a summary costs about them, never their product (P358).
+        // The path's list, the names and the evidence, each read once and indexed by obligation: a summary
+        // costs about them, never their product (P358).
         let names = state.names_on(id);
-        let on = state.obligations_on(id);
+        let on: BTreeMap<Digest, kernel::Obligation> = state
+            .charter
+            .obligations
+            .iter()
+            .map(|(_, o)| o.clone())
+            .chain(state.obligations_on(id))
+            .rev()
+            .map(|o| (o.id, o))
+            .collect();
+        let mut toward: BTreeMap<Digest, Vec<usize>> = BTreeMap::new();
+        for (i, (_, e)) in evidence.iter().enumerate() {
+            toward.entry(e.obligation).or_default().push(i);
+        }
         if let Some(j) = &judgment {
             for (ob_id, judged) in &j.states {
                 let name = obligation_name(state, &names, ob_id);
                 let about = names.get(ob_id).map(|(_, a)| a.clone()).unwrap_or_default();
-                let kinds: Vec<String> = state
-                    .charter
-                    .obligations
-                    .iter()
-                    .map(|(_, o)| o)
-                    .find(|o| o.id == *ob_id)
-                    .cloned()
-                    .or_else(|| on.iter().find(|o| o.id == *ob_id).cloned())
+                let kinds: Vec<String> = on
+                    .get(ob_id)
                     .map(|o| {
                         o.kinds
                             .iter()
@@ -286,7 +296,8 @@ impl Summary {
                 let st = judged.state.map_or("doesn't bind", St::name);
                 let marked = judged.state != judged.bare;
                 let mut evs: Vec<Ev> = Vec::new();
-                for (l, e) in evidence.iter().filter(|(_, e)| e.obligation == *ob_id) {
+                let mine = toward.get(ob_id).map_or(&[][..], Vec::as_slice);
+                for (l, e) in mine.iter().filter_map(|i| evidence.get(*i)) {
                     evs.push(Ev {
                         id: l.id,
                         who: state.who(&l.event.under),
@@ -301,8 +312,9 @@ impl Summary {
                     });
                 }
                 // Evidence made elsewhere that carries here.
+                let shown: BTreeSet<Digest> = evs.iter().map(|e| e.id).collect();
                 for c in &judged.current {
-                    if !evs.iter().any(|e| e.id == *c)
+                    if !shown.contains(c)
                         && let Some(l) = state.event(c)
                         && let Body::Evidence(e) = &l.event.body
                     {
@@ -351,6 +363,7 @@ impl Summary {
             revision: state.revisions_of(id).first().map(|(r, _)| r.clone()),
             context: state.context_of(id),
             share: state.is_share(&author_grant).then_some(author_grant),
+            shares_bind: state.shares_bind_on(view, id),
             landed,
             open,
             based: proposed.is_some(),
@@ -775,6 +788,7 @@ impl Summary {
             "commons": self.commons,
             "author": self.author,
             "share": self.share.as_ref().map(hex::digest),
+            "shares_bind": self.shares_bind,
             "revision": self.revision,
             "context": self.context,
             "state": self.word(),

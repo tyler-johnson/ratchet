@@ -328,3 +328,105 @@ fn checks_arent_frozen_under_a_version_this_build_lacks() {
     );
     assert!(!err.contains("signing share"), "{err}");
 }
+
+/// A7 of K1's second round: checks a share lists whose region the agent's change doesn't touch bind it
+/// nothing (P285). The member's sync says so, and CI's `intent check` runs only what binds: C2, never C1
+/// (P367).
+#[test]
+fn listed_checks_whose_region_the_change_misses_are_said_and_not_run() {
+    let t = Team::new(|s| {
+        with_flow(s) + "\n[flow.methods.test]\nkinds = [\"ci\"]\nby = \"ci\"\nnames = \"docs/*\"\n"
+    });
+    let (a, b, c) = (&t.a, &t.b, &t.c);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let ready = [
+        "--push",
+        "origin",
+        "intent",
+        "ready",
+        "ENG-9",
+        "--agent",
+        &agent_key,
+        "--names",
+        "*",
+        "--criteria",
+        "Logging in works",
+        "--checks",
+        checks.to_str().unwrap(),
+    ];
+    let out = t.dev_a.ok(a, &ready);
+    assert!(out.contains("and 2 frozen check(s)"), "{out}");
+    let p = agent_proposes(&t, &[]);
+    let synced = t.dev_b.ok(b, &["sync"]);
+    assert!(
+        synced.contains("is bound to none of ENG-9's check(s) C1: its share lists them, but its change touches none of their names"),
+        "{synced}"
+    );
+    assert!(!synced.contains("C1, C2"), "C2 binds: {synced}");
+    t.dev_a.ok(a, &["sync"]);
+    common::git(c, &["fetch", "--quiet", "origin", "+agent-work:agent-work"]);
+    t.ci.ok(c, &["sync"]);
+    let out = t.ci.ok(c, &["--push", "origin", "intent", "check", &p]);
+    assert!(!out.contains("C1 git ls-files"), "C1 binds nothing: {out}");
+}
+
+/// D4 of K1's second round: a share draft is refused at the first check that fails, in one order at plan
+/// time and at signing (P368): may share; then, listing checks, version 3 in force, implemented, one
+/// commons. A capability without a commons names every one, beside a named one too.
+#[test]
+fn a_share_draft_is_refused_in_one_order() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (agent, agent_key) = t.extra["agent"].clone();
+    // A capability without a commons beside one naming main: every commons, not several.
+    let err = t
+        .dev_a
+        .run_with(
+            a,
+            &["--push", "origin", "twoready", &agent_key],
+            drafting(vec![json!({
+                "kind": "share", "key": agent_key, "caps": ["propose main src/*", "propose * src/*"],
+                "max_events": 20,
+                "obligations": [{
+                    "name": "C1", "about": "the tests pass",
+                    "obligation": { "kinds": ["ci"], "names": "src/*", "by": "ci" },
+                }],
+            })]),
+        )
+        .unwrap_err();
+    assert!(
+        err.contains("not every one") && err.contains("P368"),
+        "{err}"
+    );
+    // An agent, which may not share, is refused for that first, whatever else the draft gets wrong.
+    let ready = [
+        "--push",
+        "origin",
+        "intent",
+        "ready",
+        "ENG-9",
+        "--agent",
+        &agent_key,
+        "--names",
+        "src/*",
+        "--criteria",
+        "Logging in works",
+    ];
+    t.dev_a.ok(a, &ready);
+    let err = agent
+        .run_with(
+            a,
+            &["twoready", &agent_key],
+            drafting(vec![json!({
+                "kind": "share", "key": agent_key, "caps": [], "max_events": 20,
+                "obligations": [{
+                    "name": "C1", "about": "the tests pass",
+                    "obligation": { "kinds": ["ci"], "names": "src/*", "by": "ci" },
+                }],
+            })]),
+        )
+        .unwrap_err();
+    assert!(err.contains("may not share"), "{err}");
+}
