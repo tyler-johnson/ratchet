@@ -192,6 +192,15 @@ fn prompt_text(p: &Plugin, role: &Role, values: &Values) -> Result<String> {
         std::fs::read_to_string(resolve_path(p, &f)?)?
     } else if let Some(t) = role.path("prompt") {
         t
+    } else if role.attended() {
+        let context = if values.contains_key("context_md") {
+            " What it waits on is in {context_md} ({context} as JSON): go through it with them. Write              the answers you settle together to {output}, as it says; nothing is signed until they run              `ratchet answer --apply`, by their own key."
+        } else {
+            ""
+        };
+        format!(
+            "A person works in this session with you, as the {{role}} on {{item}}, in {{worktree}}.{context}"
+        )
     } else {
         let push = if role.pushes() {
             " and pushed with `{push}`"
@@ -1133,7 +1142,16 @@ impl<'a> Drive<'a> {
             if phase != Phase::Running {
                 return Ok(phase);
             }
+            // A person closing an attended session is done with it, not a failure to restart.
+            if self.role.attended() {
+                p.say(format!("session {}: closed by its person", self.id()))?;
+                return Ok(Phase::Ready);
+            }
             return self.stopped(p);
+        }
+        // An attended session has a person in it: nothing is typed again, nudged or stopped.
+        if self.role.attended() {
+            return Ok(Phase::Running);
         }
         let grace = secs(self.cfg, "grace", 120);
         if !self.started && self.attempt.elapsed() >= grace {
