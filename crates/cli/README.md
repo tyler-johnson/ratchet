@@ -275,13 +275,14 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
   anything; whoever reads the secret can. Nor can they cost a run more than checking every signature: a load
   opens the cache's directories for each read or write, each through no link, and reaches every file through the
   one opened, so a directory swapped for a link meanwhile takes nothing elsewhere (on Windows each is held open so
-  none can be moved, on Linux each is reached by its handle; elsewhere a file is rewritten only in place, where it
-  is the cache's own, decisions P340 and O120). It refuses a local, cache or checks directory that is a link,
+  none can be moved, on Linux each is reached by its handle; elsewhere a file is rewritten only in place, the
+  records whatever they start with and the content cache only where it is one, decisions P340, P382 and O120). It refuses a local, cache or checks directory that is a link,
   writes the records only anew, by a file renamed into place, so no other name for them is written through, and
   says so where a rename is refused (P343). All the locks a load waits for, on the records and the content cache,
   share one second (P342); it reads at most four records for each event, at least 65,536, or the bound the file's
-  header carries, which only the secret can raise, so a small version's load keeps a large ledger's records
-  (P344); and it makes a secret that doesn't read anew. Each such case is said on standard error (decisions
+  header carries, which only the secret can sign, for this ledger and this file, so a small version's load keeps a
+  large ledger's records (P344, P381); a load raises the bound only by its own ledger's events, and past it drops
+  records of events it doesn't hold, so junk raises nothing (P380); and it makes a secret that doesn't read anew. Each such case is said on standard error (decisions
   P329). The content cache follows no link and waits within the same second; on Windows a hard link for it is
   appended through, only where it starts as a content cache does (O121). `RATCHET_CHECK_ALL` checks every signature.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
