@@ -1,7 +1,7 @@
 # Questions, answers and ready
 
 Status: draft 1. Not normative. A design for `ratchet-review`, `ratchet-session`, `ratchet-ops` and
-`ratchet-github`; none of it is built. The kernel needs nothing new.
+`ratchet-github`. Built, all but `[github.draft] mirror` (section 5). The kernel needs nothing new.
 
 This says what the plugins must be **able** to do so that a team can run a change through questions, answers and an
 author's "ready" without a long tail of rounds. How a team uses it (who answers what, when a change goes to review,
@@ -37,9 +37,10 @@ A `finding` names one `path` and `lines`. A question about a rule is about every
 | `finding add ... --site P:L [--site P:L ...]` | Repeated, the finding's `sites` |
 | `finding decide <F> fix\|defer\|wontfix [--rule T] [--applies-to P,Q]` | The rule and its reach. `--applies-to` without `--rule` is refused |
 
-The `findings` query returns each finding's `sites`, and each decision's `rule` and `applies_to`. The brief shows a
-question's sites under it, and a decision's rule in the Decided section. `github inline` comments on each site on the
-diff's right side, up to `[github.inline] max_sites` (3), and names the rest.
+The `findings` query returns each finding's `sites`, and each decision's `rule` and `applies_to`. The brief names a
+finding's other sites after its summary, and a decision's rule beside it in the Decided section. `github inline`
+places a blocking finding's comment at its own path and lines, else at the first of its sites the diff shows, and
+the comment names its other sites.
 
 **Not Ratchet's:** whether reviewers must list every site before asking, and how a question is worded. That is the
 reviewer's prompt.
@@ -52,12 +53,14 @@ A round is sized by the delta. A decision with a rule reaches past the delta.
   last round, the next review item has cause `decision`, and carries `decisions`: each decision's event, its finding,
   its rule and its patterns.
 - **A new scope.** A round's `scope` may be `rule`: the delta, plus every name on the latest proposal that a pending
-  decision's patterns take. `review done --scope rule --decisions D1,D2` records which decisions the round checked. A
-  decision is pending until a round names it.
+  decision's patterns take (`rule_names` in the item). `review done --scope rule --decisions F1,F2` records, by
+  finding, which decisions the round checked. A decision is pending until a round names it, and a pending one makes a
+  review due even with no new proposal. `ratchet-pipeline` gives its reviewers the decisions and the names, and
+  records them.
 - **The setting.** `[review] decision_scope`: `"rule"` (the default) sizes such a round as above, `"full"` makes it a
   full round, and `"delta"` leaves sizing alone and only lists the decisions in the item.
-- **What it finds.** A finding the reviewer makes against a decision's rule carries `decision`, the decision's event, so
-  the brief can say "breaks the rule decided in F3a9c". It is a finding like any other: whether it blocks is the
+- **What it finds.** A finding the reviewer makes against a decision's rule carries `decision`, the decided finding's
+  name (`finding add --decision F3a9c`), so the brief can say "breaks the rule decided in F3a9c". It is a finding like any other: whether it blocks is the
   reviewer's call and the team's config, as now.
 
 `decision` and `rule` size effort only. The kernel still needs evidence valid for the final version on every
@@ -88,13 +91,12 @@ state.
 
 | Kind | Holds | Trusted from |
 | --- | --- | --- |
-| `review.ready` | The proposal, the open asks it was signed over (none where `ready_requires` has `asks`), and an optional `note` of at most 280 characters | The seat whose voice the line is, by its own key: never a share. Of several naming one proposal, the first |
-| `review.unready` | The proposal, and a `note` | The same |
+| `review.ready` | The proposal, the open asks it was signed over (none where `ready_requires` has `asks`), an optional `note` of at most 280 characters, and `undo` when it takes an earlier ready back | The seat whose voice the line is, by its own key: never a share. Of the marks on a line, the last in ledger order counts |
 
 | Command | Does |
 | --- | --- |
 | `ready <proposal> [--note T]` | Signs `review.ready` on the line's latest proposal. Refused on an earlier one, from a share, and while anything `[review] ready_requires` names is open, each named |
-| `ready <proposal> --undo [--note T]` | Signs `review.unready` |
+| `ready <proposal> --undo [--note T]` | Signs a `review.ready` with `undo` |
 | `ready --list [--json]` | The lines this seat must say ready, and what each still has open |
 
 - **In the queue.** A line whose latest round is done, and which has no `review.ready` for its latest proposal, waits on
@@ -104,7 +106,7 @@ state.
   `evidence` (an obligation of the proposal without passing evidence), `review` (a review pass still due). `[]` by
   default.
 - **`[review] ready_on_push`**: what a new proposal of the line does to `ready`. `"drop"` (the default): the new one
-  needs its own. `"keep"`: a `ready` holds for every later proposal of the line until `review.unready`.
+  needs its own. `"keep"`: a `ready` holds for every later proposal of the line until it is undone.
   `"keep-mechanical"`: kept when the new proposal's round is `none` or `mechanical`, else dropped.
 - **`[review] ready_obligation`**: `false` by default. When `true`, each proposal of a line is bound to an obligation
   named `ready`, with `kinds = ["ready"]` and `by` the line's seat, so only that seat's `ready` evidence meets it.
@@ -120,8 +122,10 @@ state.
 - `github reviewers` asks for nobody while the line waits on `ready`, and asks once it is ready.
 - The brief's summary line says what the line waits on: "Waiting on the author: 2 questions open".
 - `[github.draft] reply = false` stops the reply.
-- `[github.draft] mirror = true` treats the author's own "ready for review" click as asking for `ratchet ready`, on the
-  author's machine, as approvals are mirrored. The signer confirms it.
+- `[github.draft] mirror = true` would treat the author's own "ready for review" click as asking for `ratchet ready`,
+  on the author's machine, as approvals are mirrored, the signer confirming it. Not built: it needs the click's actor
+  from the pull request's timeline, and an order with the `draft` part, which would put the pull request back first
+  on any other machine.
 
 **Not Ratchet's:** whether a team requires the author's ready at all, what must be settled first, what a push does
 to it, and whether landing waits on it.
@@ -135,8 +139,8 @@ session to work out each answer. Ratchet already opens sessions a person can wat
 - **Attended roles.** `[session.role.<r>] attended = true`. `session` launches the role's agent through `mux` as now,
   without the runner's liveness: no prompt typed again, no nudges, no restarts, no stuck check. The session ends when
   the person closes it, and that is `done`, not a failure.
-- **`ratchet answer --open <proposal> [--role R]`**, and an **Answer** action on a card that waits on `answer`,
-  `ready` or `decide`. It opens the role's session (`[session.person] role`, `"person"` by default) in a worktree at
+- **`ratchet answer --open <proposal> [--role R] [--wait]`**, and an **Answer** action on a review queue card that
+  waits on `answer`, `ready` or `decide`, offered where a session plugin has an agent for the person's role. It opens the role's session (`[session.person] role`, `"person"` by default) in a worktree at
   the line's latest proposal, focused where the backend can focus. One per line: a second asks the backend to bring
   the first forward.
 - **`{context}`.** A file in the session's directory, mode 0400, and a template value, built from the `findings` and
@@ -149,11 +153,12 @@ session to work out each answer. Ratchet already opens sessions a person can wat
 
   JSON, with a Markdown rendering beside it (`context.md`), so a prompt can place either.
 - **The person signs.** The session's agent holds no key. It drafts answers into `{output}` as
-  `{ decisions: [{ finding, decision, reason, rule, applies_to }], ready: { note } | null }`. When the session ends,
-  or on `ratchet answer --apply <session>`, the runner shows each, and signs what the person keeps with their seat's
-  key, through the signer where one is set. An answer the person didn't keep isn't signed.
-- **Opened on its own.** `[ops.notify] open`: events that open the session instead of only notifying, any of
-  `answer`, `ready`, `decide`. `[]` by default. `[ops.notify] questions` still says whose.
+  `{ decisions: [{ finding, decision, reason, rule, applies_to }], ready: { note } | null }`. `ratchet answer --apply
+  <proposal>` shows each as the command it would run; with `--sign` it runs `ratchet finding decide` for each and
+  then `ratchet ready`, by the person's own key, so every refusal those commands make still holds, and the signer's
+  `confirm` asks the person where it lists those kinds. `--skip F1,F2` leaves answers out.
+- **Opened on its own.** `[ops.notify] open`: notice events that also open the session when first sent, any of
+  `answer` and `ready` (this seat's own lines) and `round` (another's, waiting on a person). `[]` by default.
 
 **Not Ratchet's:** the person role's prompt and agent, whether it opens on its own, and what the agent may recommend.
 
@@ -161,11 +166,11 @@ session to work out each answer. Ratchet already opens sessions a person can wat
 
 | Setting or behavior | Does |
 | --- | --- |
-| Replies folded | A round's `answered` notes and decisions are added to the brief's Decided section, not posted as a comment. A comment that only asks still gets a reply in its own thread |
-| `[github] mention_self = false` | No marked comment mentions the pull request's author's login when the line is that author's voice. `true` by default |
-| `[github.notes] per = "round"` | At most one update note per round, covering every pass recorded on that head; `"edit"`, the default, keeps today's note per edit |
-| `[github.brief] where = "check"` | The brief is the summary of the `ratchet/brief` check run, not a comment; the pull request's thread gets the blocking inline comments only. `"comment"` is the default |
-| `[github.brief] link` | A URL template (`{proposal}`, `{short}`, `{pr}`) for the line's card on a board, put in the brief's summary line |
+| `[github.reply] top = "brief"` | A top-level reply (`github reply` with no `--to` or `--finding`) is folded into the brief, in a "From the author" block a later render keeps, not posted as a comment. With no brief yet it is posted. A reply on a thread is posted as now. `"post"` is the default |
+| `[github] mention_self = false` | A marked reply writes `@login` of the pull request's own author as plain `login`, so GitHub notifies nobody: the session speaking runs as them. `true` by default |
+| `[github.notes] per = "head"` | At most one update note per head: a later change on the same head edits it. `"edit"`, the default, posts one per change that matters |
+| `[github.brief] where = "check"` | The brief is the summary of a check run on the head (`[github.brief] check_name`, "Ratchet brief"), concluded `neutral`, and no comment; what decides is still the `ratchet/brief` status. Check runs need a GitHub App's token. `"comment"` is the default |
+| `[github.brief] link` | A URL template (`{proposal}`, `{short}`, `{pr}`) for the line's card on a board, put in the brief under its summary |
 
 **Not Ratchet's:** which of these a team turns on.
 
@@ -190,6 +195,9 @@ behavior as it is.
 3. **Section 3,** the `decision` cause and the `rule` scope, on section 2.
 4. **Section 6,** the attended role, `answer --open`, `{context}`, applying answers, and `[ops.notify] open`.
 5. **Section 7,** each setting alone.
+
+All five are built, with tests in `crates/cli/tests/ready.rs`, `decisions.rs`, `github_surface.rs` and
+`session.rs`.
 
 ## 10. Open questions
 
