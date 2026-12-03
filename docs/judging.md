@@ -1,6 +1,6 @@
 # Judging
 
-Status: draft 25. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
+Status: draft 26. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
 are read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every
 event is read as it was made, and what read what a charter ruling changed is unknown (section 4, P116); and unknown is
 exact, so every checker gives one answer: evidence known bare is read on the bare line, unknown evidence makes a state
@@ -53,6 +53,12 @@ restates a stale figure with the interpreter (section 11, P272).
 Draft 25 is kernel version 3, modeled and built: a share may name obligations, and every proposal made under it or
 under a share below it carries them from admission, wherever it is judged, as it carries its own list (section 2, P281
 to P289). Versions 1 and 2 judge as before, and give a share's obligations no force ([verdicts](verdicts.md) §2).
+Draft 26 is draft 25 after a round of attack, a blind build and a comparison, and changes no rule the kernel had:
+promise 3 now names what it covers, since an `obligation` event a revocation drops, where nothing anchors it, binds
+nothing, as before (P334); a share's list binds only while 3 is in force, so moving the version down from 3 frees
+proposals in flight, and P287's "nothing removes them" is about revocation and the span, never the version (section 2,
+P332); a share's list defines an obligation's region for citing, as the kernel always read it (section 5, P343); and a
+landed proposal where it stands is closed, its landing's states kept (section 7, P333).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -73,7 +79,12 @@ Section 8 says how.
 2. A key that has ended or been revoked makes nothing `met` and opens nothing. A voice that has ended makes nothing
    `met` and votes on nothing. A fail, a veto or an obligation stays closing wherever [blocks](blocks.md) §1 says
    closing stays.
-3. Nothing removes an obligation from a proposal. Only a waiver, which is marked, gets past one.
+3. Nothing removes an obligation from a proposal: no revocation, ending or later charter block removes one its own
+   list, its share's list or the charter's `oblige/` entries put on it, or one an `obligation` event puts on it at
+   closing or full ([blocks](blocks.md) §4). Only a waiver, which is marked, gets past one. An `obligation` event is an
+   act of its grant: a revocation that doesn't honor it drops it, and where it was never closing in a charter block's
+   reach and nothing cites it, it is at none wherever the revocation is seen and binds nothing there, as the grant's
+   evidence counts for nothing there (P334, A781).
 4. A ruling that changes a state or a decision, or leaves the record unable to say what it would have been, leaves a
    mark that names it, on every version where it makes the difference, and only there. Rulings change a result where it differs with them and bare, every one of them out at
    once.
@@ -160,7 +171,9 @@ its agent proposes under, bind each proposal from the moment it exists, and nobo
   a share's, an `obligation` event's and an `oblige/` entry's of the same bytes are one obligation, met once.
 - **Only under version 3.** A judgment made under version 1 or 2 reads no share's list; bare, under the version in
   force bare. The version is read where each judgment is made (P276), so a proposal made while 2 was in force carries
-  its share's obligations wherever it is judged under 3 ([verdicts](verdicts.md) §2).
+  its share's obligations wherever it is judged under 3 ([verdicts](verdicts.md) §2), and one judged after a charter
+  block moves the version down from 3 carries none: the version decides, and "from admission, everywhere" says what
+  no revocation or span can take away, never what an older version reads (P332, A778).
 
 ## 3. Evidence
 
@@ -593,7 +606,9 @@ says the same.
 
 **Citing** ([blocks](blocks.md) §4) evidence, a waiver or a set-aside of evidence needs a grant that could have made
 it: one holding the action on the obligation's region, as defined by any definition with that id in the citer's reach:
-a charter `oblige/` entry on its line, a proposal's own list, or an `obligation` event. A citer whose reach holds none
+a charter `oblige/` entry on its line, a proposal's own list, a share's list, or an `obligation` event. A share's list
+defines a region under every version, as an `obligation` event of a revoked grant still does: it says where the
+obligation is, never whether it binds (P343). A citer whose reach holds none
 can't cite evidence or a waiver, and cites a set-aside of evidence only with `rule/set-aside` on every name of every
 commons, inside a single capability.
 
@@ -693,7 +708,9 @@ Blocks with one root have one manifest, so which doesn't matter. At landing, the
   charter before it; otherwise in the reach, without itself, of the first report naming it whose id is lowest as a byte
   string ([formats](formats.md) §8). A proposal carried out by another's block is judged on its base as before. Bare,
   the landing is found the same way by bare statuses and on the bare line, and its judgment's bare side is kept
-  (section 4).
+  (section 4). Where it stands, its decision is closed, as the definition above says of anything carried out: the
+  states shown are the landing's, and whether the landing opened is the landing's judgment's, not the decision's
+  (P333, A780).
 
 **Levels.** What opens needs full. What closes needs closing. So losing authority takes away opening and never closing.
 

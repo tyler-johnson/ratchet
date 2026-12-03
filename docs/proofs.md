@@ -1,6 +1,6 @@
 # Proofs
 
-Status: draft 20. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
+Status: draft 21. Proposed as normative. Built through draft 15: `crates/kernel`'s `proof` module is the prover and the checker, and
 gives the model's outcome on every proof of the vectors (section 15). The model is `research/proofs/model.py`, on top
 of the verdicts model, which it doesn't change. What a proof can say, what it is, its bytes and how it is checked without the ledger. It
 makes [foundations](foundations.md) §6's last paragraph exact, and settles the first item of [verdicts](verdicts.md) §9.
@@ -59,8 +59,10 @@ follows blocks draft 9, judging draft 23 and verdicts draft 28 (P265 to P267): t
 its own made again at the pin with the blocks below as final, and every judgment given must be open, so a pin only
 closes (sections 3, 4 and 7, A670). Draft 20 follows blocks draft 10, judging draft 24 and verdicts draft 29 (P270,
 P271): no rule changes; section 4 names a first report of a block below added after a landing among the ways a
-provisional status changes, and A740 proves such a landing unmatched from its pin. Section 14 lists
-what broke, and section 15 what the model checked.
+provisional status changes, and A740 proves such a landing unmatched from its pin. Draft 21 follows judging draft 26
+and verdicts draft 31 (P331): a status that isn't unmatched or uncertified also needs the version in force before the
+block's first pin, since under a version a checker lacks that pin holds a block it would otherwise match (section 6).
+Section 14 lists what broke, and section 15 what the model checked.
 
 Out of this draft, and designed to fit later: a proof lighter than a reach, which can only rest on some key's word
 (section 10, O29); the strength report (section 11); forks of a ledger.
@@ -353,7 +355,9 @@ rule in force at the report or at any block it left out", the gate P250 removed)
   (verdicts §2). Genesis's adoption is one rule under every version (verdicts §8), and needs none. Of the answers:
   - a status needs every version it reads, both ways: of each first report naming a proposal of that commons, and of
     each re-judgment at the pin, each judgment both halves, with rulings and bare; and bare, those of the bare line's
-    first reports and re-judgments;
+    first reports and re-judgments; and, where the status isn't `unmatched` or `uncertified`, the version in force
+    before the block's first pin, since under one a checker lacks the pin holds a block that would be matched (verdicts
+    §2, P331);
   - a decision needs, each way, the status of each block on that way's chain, from the first up to the one that carried
     it out that way, whose first reports name the proposal, then each side's landing's version, or where it stands the
     version in force, both halves;
