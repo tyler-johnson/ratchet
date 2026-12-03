@@ -121,22 +121,26 @@ def trie(entries):
 class No(Exception): pass
 def need(c):
     if not c: raise No()
+def I(x):
+    """An integer, as formats section 8 reads one: CBOR's true and false are simple values, never 1 and 0, though Python's
+    bool is an int."""
+    return type(x) is int
 def rng(a,b): need(isinstance(a,bytes) and (b is None or isinstance(b,bytes) and a<b))
 def rising(xs): need(all(x<y for x,y in zip(xs,xs[1:])))
-def apart(n): need(isinstance(n,int) and 0<=n<8)
+def apart(n): need(I(n) and 0<=n<8)
 def rule(r,depth=1):
-    need(isinstance(r,list) and r and depth<=8); op,a=r[0],r[1:]
+    need(isinstance(r,list) and r and depth<=8 and I(r[0])); op,a=r[0],r[1:]
     action=lambda x: need(isinstance(x,bytes) and x not in (b'waive',b'set-aside'))
     def seats(x):
         if x!=0: need(isinstance(x,list) and len(x)==2); rng(*x)
     if op in (0,1): need(len(a)==1 and isinstance(a[0],list) and a[0]); [rule(x,depth+1) for x in a[0]]
     elif op==2: need(not a)
-    elif op==3: need(len(a)==4); action(a[0]); seats(a[1]); need(isinstance(a[2],int) and a[2]>=1); apart(a[3])
-    elif op==4: need(len(a)==5); action(a[0]); seats(a[1]); need(isinstance(a[2],int) and isinstance(a[3],int) and 1<=a[2]<=a[3]); apart(a[4])
+    elif op==3: need(len(a)==4); action(a[0]); seats(a[1]); need(I(a[2]) and a[2]>=1); apart(a[3])
+    elif op==4: need(len(a)==5); action(a[0]); seats(a[1]); need(I(a[2]) and I(a[3]) and 1<=a[2]<=a[3]); apart(a[4])
     elif op==5: need(len(a)==2 and isinstance(a[0],bytes)); action(a[1])
     elif op==6: need(len(a)==3); action(a[0]); seats(a[1]); apart(a[2])
     elif op==7: need(len(a)==3); rng(a[0],a[1]); rule(a[2],depth+1)
-    elif op==8: need(len(a)==4); seats(a[0]); need(isinstance(a[1],int) and a[1]>=1); rule(a[2],depth+1); apart(a[3])   # certified (verdicts.md)
+    elif op==8: need(len(a)==4); seats(a[0]); need(I(a[1]) and a[1]>=1); rule(a[2],depth+1); apart(a[3])   # certified (verdicts.md)
     else: raise No()
 def known_digest(x):
     """A digest of the one hash formats section 2 names, SHA-256, number 1: anything else names a hash no kernel knows."""
@@ -146,13 +150,13 @@ def definition(d):
     need(isinstance(d,dict) and set(d)<=set(range(11)) and {0,1,2,3}<=set(d))
     need(isinstance(d[0],bytes)); rng(d[1],d[2]); need(isinstance(d[3],list) and d[3] and all(isinstance(k,bytes) for k in d[3])); rising(d[3])
     if 4 in d: need(isinstance(d[4],list) and len(d[4])==2 and d[4]!=[b'',None]); rng(*d[4])
-    if 5 in d: need(isinstance(d[5],int) and d[5]>1)
+    if 5 in d: need(I(d[5]) and d[5]>1)
     if 6 in d: apart(d[6]); need(d[6]!=0)
     reads=d.get(7,[])
     if 7 in d: need(isinstance(reads,list) and reads and all(isinstance(x,bytes) for x in reads)); rising(reads)
     if 8 in d:
         need(isinstance(d[8],list) and d[8])
-        for f in d[8]: need(isinstance(f,list) and len(f)==4 and (f[0] is None or f[0] in reads) and f[3] in (0,1)); rng(f[1],f[2])
+        for f in d[8]: need(isinstance(f,list) and len(f)==4 and (f[0] is None or f[0] in reads) and I(f[3]) and f[3] in (0,1)); rng(f[1],f[2])
     if 9 in d: need(d[9] is True)
     if 10 in d: need(known_digest(d[10]))
     return digest(T%'obligation',enc(d))
@@ -161,7 +165,7 @@ v=json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'events
 gb=h(v['genesis']['bytes']); g=decode(gb); gid=digest(T%'genesis',gb); assert gid==h(v['genesis']['id'])
 enc_bytes=lambda b: (bytes([0x40+len(b)]) if len(b)<24 else bytes([0x58,len(b)]))+b
 keys={}
-versions=g[2]; assert isinstance(versions,list) and versions and all(isinstance(x,int) and x>0 for x in versions) and versions==sorted(set(versions)),'kernel versions'
+versions=g[2]; assert isinstance(versions,list) and versions and all(I(x) and x>0 for x in versions) and versions==sorted(set(versions)),'kernel versions'
 for name,content in g[3].items():
     if not name.startswith(b'seat/'): continue
     sid=digest(T%'seat',b'\x82'+enc_bytes(gid)+enc_bytes(name[5:]))
@@ -169,17 +173,17 @@ for name,content in g[3].items():
 for name,content in g[3].items():
     if name.startswith(b'rule/'): rule(decode(content))
     if name.startswith(b'root/'): assert decode(content)=={} and b'seat/'+name[5:] in g[3]
-    if name==b'kernel': assert decode(content) in versions,'a kernel entry names a listed version'
+    if name==b'kernel': assert I(decode(content)) and decode(content) in versions,'a kernel entry names a listed version'
 entry=lambda name: digest(T%'entry',g[3][name])
 known={}; used=set(); defs={}; empty={}; kinds=set()
 for row in v['events']:
-    n,body,sig=decode(h(row['wire'])); assert n==1 and len(sig)==64
+    n,body,sig=decode(h(row['wire'])); assert I(n) and n==1 and len(sig)==64
     e=decode(body); eid=digest(T%'event',body); assert eid==h(row['id']) and e[1]==row['kind'] and e[0]==gid
     key=keys[e[2]]; m=pae(T%'event',body); used.add(key[0])
     assert ok(key,m,sig),'signature'
     assert not ok(key,pae(T%'genesis',body),sig) and not ok(key,m+b'.',sig),'a signature fit other bytes'
     assert all(s in known for s in e[5]) and e[5]==sorted(set(e[5]))
-    assert (e[3]==0) if e[4] is None else (known[e[4]][2]==e[2] and known[e[4]][3]+1==e[3])
+    assert I(e[3]) and ((e[3]==0) if e[4] is None else (known[e[4]][2]==e[2] and known[e[4]][3]+1==e[3]))
     known[eid]=e
     if e[1]=='share': keys[eid]=e[6][1][0]
     b_=e[6][1] if e[6][0]==0 else None; kinds.add(e[1])
@@ -191,20 +195,20 @@ for row in v['events']:
         assert set(b_)=={0,1} and (b_[0] is None)==(b_[1].get(9) is True) and b_[1][0]!=b'charter' and b_[0] in known
         defs[definition(b_[1])]=b_[1]
     if e[1]=='evidence':
-        assert set(b_)<={0,1,2,3,4,5,6} and b_[0] in defs and b_[1] in (0,1,2) and isinstance(b_[2],bytes) and b_.get(5,True) is True
+        assert set(b_)<={0,1,2,3,4,5,6} and b_[0] in defs and I(b_[1]) and b_[1] in (0,1,2) and isinstance(b_[2],bytes) and b_.get(5,True) is True
         at=b_[3]; assert set(at)<={0,1,2,3} and at[0] in known and known[at[0]][1]=='proposal' and 3 not in at and at[1]==gid
         version={r[0]:r[2] for r in known[at[0]][6][1][2]}   # the proposal's change, on genesis's empty manifest
         for of,lo,hi,view,root in b_[4]:
-            assert of is None and view in (0,1); rng(lo,hi)
+            assert of is None and I(view) and view in (0,1); rng(lo,hi)
             part={n:(v if view==0 else True) for n,v in version.items() if lo<=n and (hi is None or n<hi)}
             assert trie(part)==root,'a slice root'
     if e[1]=='vouch': assert set(b_)=={0} and b_[0] in keys and b_[0] not in known
     if e[1]=='verdict':
-        assert set(b_)=={0,1,2,3,4} and known[b_[0]][1]=='proposal' and b_[4] in (0,1) and isinstance(b_[3],int) and b_[3]>=0
+        assert set(b_)=={0,1,2,3,4} and known[b_[0]][1]=='proposal' and I(b_[4]) and b_[4] in (0,1) and I(b_[3]) and b_[3]>=0
         commons=known[b_[0]][6][1][0]; assert b_[2] is None or b_[2]==entry(b'rule/'+commons),'a rule digest is of its entry'
         assert known_digest(b_[1]) and (b_[1]==gid or commons!=b'charter' or b_[1] in known)
     if e[1]=='ruling':
-        form=b_[1][0]; action=b_[0]
+        form=b_[1][0]; action=b_[0]; assert I(form)
         assert form==(2 if action==b'waive' else 3 if action==b'set-aside' else min(form,1)),'a ruling pairs its action and target'
         if form==2: assert known[b_[1][1]][1]=='proposal' and b_[1][2] in defs
         if form==3: assert known[b_[1][1]][1]=='evidence' or known[b_[1][1]][1]=='ruling' and known[b_[1][1]][6][1][0] not in (b'waive',b'set-aside')
@@ -215,14 +219,14 @@ for c in v['not-cbor']:
 assert used=={1,2} and {'proposal','obligation','evidence','vouch','ruling','verdict'}<=kinds
 # ---- what isn't one: each definition, rule and pairing above refuses a damaged copy
 d=next(iter(defs.values()))
-for bad in ({**d,5:1},{**d,6:0},{**d,3:[b'b',b'a']},{**d,4:[b'',None]},{**d,9:False},{**d,11:0},{**d,1:b'z',2:b'a'}):
+for bad in ({**d,5:1},{**d,6:0},{**d,6:True},{**d,5:True},{**d,3:[b'b',b'a']},{**d,4:[b'',None]},{**d,9:False},{**d,11:0},{**d,1:b'z',2:b'a'},{**d,7:[b'src'],8:[[None,b'a',b'z',False]]}):
     try: definition(bad)
     except No: continue
     sys.exit('read a bad definition')
 nest=[2]
 for _ in range(7): nest=[1,[nest]]
 rule(nest)
-for bad in ([1,[nest]],[8,0,1,nest,0],[3,b'waive',0,1,0],[4,b'a',0,3,2,0],[6,b'veto',1,0],[0,[]],[2,0],[8,0,0,[2],0],[8,0,1,[2]],[8,0,1,[2],8]):
+for bad in ([1,[nest]],[8,0,1,nest,0],[3,b'waive',0,1,0],[3,b'approve',0,True,0],[3,b'approve',0,1,False],[True,[nest]],[4,b'a',0,3,2,0],[6,b'veto',1,0],[0,[]],[2,0],[8,0,0,[2],0],[8,0,1,[2]],[8,0,1,[2],8]):
     try: rule(bad)
     except No: continue
     sys.exit('read a bad rule')
@@ -238,7 +242,7 @@ for name in ('judging','verdicts','proofs'):
     for w,a in zip(w2,a2):
         assert w['judging']==2,'judged under version 2'
         if not a['fit']: continue
-        ks=w.get('kernels',[1]); assert ks and all(isinstance(x,int) and x>0 for x in ks) and ks==sorted(set(ks)),'kernel versions'
+        ks=w.get('kernels',[1]); assert ks and all(I(x) and x>0 for x in ks) and ks==sorted(set(ks)),'kernel versions'
         assert all(e[1][1] in ks for e in w['genesis'] if e[0]=='kernel'),'a kernel entry names a listed version'
         assert w.get('impl') is None or set(w['impl'])<set(ks),'a kernel lacking a version implements some listed ones'
         if name=='proofs':
@@ -255,14 +259,14 @@ def share_list(b,versions):
     """A share body's 4, as formats §4 reads it: the ids of its definitions. No if it doesn't read."""
     need(isinstance(b,dict) and set(b)<={0,1,2,3,4} and {0,1,2}<=set(b))
     if 4 not in b: return []
-    need(isinstance(b[4],list) and b[4] and any(x>=3 for x in versions))
+    need(isinstance(b[4],list) and b[4] and any(I(x) and x>=3 for x in versions))
     for d in b[4]: need(9 not in d)
     return [definition(d) for d in b[4]]
 gens={}
 for k in ('genesis','old'):
     gb=h(v3[k]['bytes']); g3=decode(gb); gid=digest(T%'genesis',gb); assert gid==h(v3[k]['id'])
     gens[k]=(gid,g3)
-gid,g3=gens['genesis']; assert 3 in g3[2] and decode(g3[3][b'kernel'])==3,'version 3 listed and in force'
+gid,g3=gens['genesis']; assert 3 in g3[2] and I(decode(g3[3][b'kernel'])) and decode(g3[3][b'kernel'])==3,'version 3 listed and in force'
 assert max(gens['old'][1][2])<3,'the old ledger lists no version past 2'
 keys={}
 for name,content in g3[3].items():
@@ -271,7 +275,7 @@ for name,content in g3[3].items():
 known={}; defs3={}; chain={}; n3=0
 for row in v3['events']:
     n,body,sig=decode(h(row['wire'])); e=decode(body); eid=digest(T%'event',body)
-    assert n==1 and eid==h(row['id']) and e[0]==gid and e[1]==row['kind'] and ok(keys[e[2]],pae(T%'event',body),sig),'signature'
+    assert I(n) and n==1 and eid==h(row['id']) and e[0]==gid and e[1]==row['kind'] and ok(keys[e[2]],pae(T%'event',body),sig),'signature'
     b_=e[6][1]; known[eid]=e
     if e[1]=='share':
         keys[eid]=b_[0]; mine=share_list(b_,g3[2]); n3+=len(mine)
@@ -295,7 +299,7 @@ for name in ('judging','verdicts','proofs'):
     for w,a in zip(w3,a3):
         assert w['judging']==3,'judged under version 3'
         if not a['fit']: continue
-        ks=w.get('kernels',[1]); assert ks and all(isinstance(x,int) and x>0 for x in ks) and ks==sorted(set(ks)),'kernel versions'
+        ks=w.get('kernels',[1]); assert ks and all(I(x) and x>0 for x in ks) and ks==sorted(set(ks)),'kernel versions'
         assert all(e[1][1] in ks for e in w['genesis'] if e[0]=='kernel'),'a kernel entry names a listed version'
         if name=='proofs': assert len(a['outcomes'])==len(w['proofs']),'every proof has its outcome'
     n3+=len(w3)

@@ -283,9 +283,10 @@ pub struct Judgment {
     pub(crate) own: BTreeSet<Digest>,
     /// With rulings, the set-asides of rulings on its proposal that apply.
     pub(crate) on: BTreeSet<Digest>,
-    /// Where it was carried out by a block naming it, with rulings or bare: the event that did with
-    /// rulings, if one did, and where it landed bare. Its closure reads both sides (P152).
-    pub(crate) landed: Option<(Option<usize>, Landing)>,
+    /// Where it was carried out by a block naming it, with rulings or bare: where it landed with rulings,
+    /// and where it landed bare. Its closure reads both sides (P152); a side held for a version this
+    /// kernel lacks has none (P355).
+    pub(crate) landed: Option<(Landing, Landing)>,
 }
 
 /// A judgment's closure: every mark it gives whatever reads it, all its decision's mark would hold were
@@ -378,15 +379,6 @@ pub(crate) enum Landing {
     Unknown,
     /// A block held under a version this kernel lacks names it (A240).
     Held,
-}
-
-impl Landing {
-    pub(crate) fn at(self) -> Option<usize> {
-        match self {
-            Landing::At(ev) => Some(ev),
-            _ => None,
-        }
-    }
 }
 
 /// Where the judgment at a landing or report is made: the proposal, the height it lands at, the line,
@@ -1639,11 +1631,13 @@ impl<'a> View<'a> {
         };
         let out = match landed {
             // A kernel lacking a version judges none (A240).
-            (Landing::Held, _) | (_, Landing::Held) => Judgment::default(),
+            (Landing::Held, Landing::Held) => Judgment::default(),
             (Landing::None, Landing::None) => self.combine(place, proposal, kind),
+            // A side held for a version it lacks judges none there, and the other side is kept: a
+            // decision with its side with rulings held has each bare state (P355, A800).
             (with, without) => Judgment {
-                landed: Some((with.at(), without)),
-                ..self.landed_judgment(place, proposal, with.at(), without, kind)
+                landed: Some((with, without)),
+                ..self.landed_judgment(place, proposal, with, without, kind)
             },
         };
         if kind == Kind::Full && self.differs() {
@@ -1810,14 +1804,15 @@ impl<'a> View<'a> {
     }
 
     /// Carried out by a block naming it, with rulings or bare: each side keeps the judgment of its own
-    /// landing, and a side that didn't land is judged where it stands. A decision that differs names
-    /// every own ruling of every state of both sides' judgments (P145) and both sides' closures, and set
-    /// beside the bare pass the closure of every charter block on the line too (P152).
+    /// landing, a side that didn't land is judged where it stands, and a side whose landing is held for
+    /// a version this kernel lacks judges none: no state that way, and closed (P355). A decision that
+    /// differs names every own ruling of every state of both sides' judgments (P145) and both sides'
+    /// closures, and set beside the bare pass the closure of every charter block on the line too (P152).
     fn landed_judgment(
         &self,
         place: Place,
         proposal: &Proposal,
-        with: Option<usize>,
+        with: Landing,
         without: Landing,
         kind: Kind,
     ) -> Judgment {
@@ -1826,8 +1821,10 @@ impl<'a> View<'a> {
             let made = || Landed::Made(Rc::default());
             self.landing(ev, kind).unwrap_or_else(made)
         };
-        if with.is_some() && with == without.at() {
-            let Some(landed) = with.and_then(|ev| self.landing(ev, kind)) else {
+        if let Landing::At(ev) = with
+            && without == with
+        {
+            let Some(landed) = self.landing(ev, kind) else {
                 return Judgment::default();
             };
             return Judgment {
@@ -1838,19 +1835,25 @@ impl<'a> View<'a> {
             };
         }
         let here = || Landed::Made(self.judged_kind((p, None, maker, decided, true), kind));
-        let ruled = with.map_or_else(here, at);
+        let none = || Landed::Made(Rc::default());
+        let ruled = match with {
+            Landing::At(ev) => at(ev),
+            Landing::None => here(),
+            Landing::Held | Landing::Unknown => none(),
+        };
         // Whether it landed bare is unknown: so is everything bare of it.
         let bare = match without {
             Landing::At(ev) => at(ev),
             Landing::Unknown => Landed::Made(Rc::new(ruled.unknown())),
-            _ => here(),
+            Landing::Held => none(),
+            Landing::None => here(),
         };
         let marks = self.landing_marks(proposal, kind);
         let mut out = Judgment {
-            open: with.is_none() && ruled.open,
+            open: with == Landing::None && ruled.open,
             bare: match without {
-                Landing::At(_) => Tri::False,
-                _ => bare.bare,
+                Landing::At(_) | Landing::Held => Tri::False,
+                Landing::None | Landing::Unknown => bare.bare,
             },
             // Each side's judgment's own rulings: where it landed unknown bare, that side has none.
             own: ruled.own.union(&bare.own).copied().collect(),
@@ -1881,10 +1884,10 @@ impl<'a> View<'a> {
         }
         if out.differs() {
             let mut mark = marks;
-            if with.is_none() {
+            if with == Landing::None {
                 mark.extend(ruled.mark.iter().copied());
             }
-            if !matches!(without, Landing::At(_)) {
+            if matches!(without, Landing::None | Landing::Unknown) {
                 mark.extend(bare.mark.iter().copied());
             }
             mark.extend(out.own.iter().copied());
@@ -1901,23 +1904,23 @@ impl<'a> View<'a> {
     }
 
     /// Where it landed, each side's judgment's closure: its landing's, or the one where it stands; none
-    /// where whether it landed bare is unknown (P152). A judged decision reads the judged decision at
-    /// each, which reads no verdict.
+    /// where whether it landed bare is unknown, or where a side's landing is held (P152, P355). A judged
+    /// decision reads the judged decision at each, which reads no verdict.
     fn sides(
         &self,
         (p, maker, decided): (usize, Option<Digest>, bool),
-        with: Option<usize>,
+        with: Landing,
         without: Landing,
         kind: Kind,
     ) -> Vec<Closure> {
         let here = || Some(self.closure((p, None, maker, decided, true), kind));
         let landed = |ev: usize| self.landing_closure(ev, kind, decided);
-        let ruled = with.map_or_else(here, landed);
-        let bare = match without {
+        let side = |landing: Landing| match landing {
             Landing::At(ev) => landed(ev),
             Landing::None => here(),
             Landing::Unknown | Landing::Held => None,
         };
+        let (ruled, bare) = (side(with), side(without));
         ruled.into_iter().chain(bare).collect()
     }
 

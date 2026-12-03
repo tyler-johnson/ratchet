@@ -2281,3 +2281,415 @@ fn a_summary_reads_its_paths_list_once() {
         "one summary in {took:?}"
     );
 }
+
+// ---- kernel version 3, draft 3: round 2 of K1 (P363 to P374, A800 to A809)
+
+/// Genesis listing 3 and 4 with 3 in force, a charter review every charter change needs, and main under
+/// all[met, count 1]: the ledger A779 and A800 use, where a waiver of the review puts 4 in force with
+/// rulings only.
+fn lacking_with_rulings_only() -> Group {
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review())),
+        ("rule/main", encode(&met_and_one)),
+        ("kernel", encode(&int(3))),
+    ];
+    Group::new(&seats, more, vec![int(3), int(4)], None)
+}
+
+/// A800, A1 of K1's second round: 4 in force with rulings only (through a waiver), 3 bare. The agent's
+/// proposal lands in a report made after that: held with rulings, its own reach under 4, and matched bare,
+/// under 3. Where it stands, its decision has no state with rulings and each bare state, the landing's bare
+/// T, met; closed both ways (P355, P363). Before landing, the same (A779). The kernel judged none either
+/// way once one side was held.
+#[test]
+fn a_landed_proposal_held_with_rulings_only_keeps_its_bare_states() {
+    let mut g = lacking_with_rulings_only();
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    let set4: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(4))))];
+    let up = g.change(a, &text, set4, &[]);
+    let ok = g.approve(a, up, &[up]);
+    let waiver = g.waive(bb, up);
+    let (c4, _) = g.carry(a, genesis, &text, up, set4, &[ok, waiver]);
+    let agent = g
+        .share_listing(a, 2140, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[c4]);
+    let yes = g.approve(bb, p, &[p]);
+    let e = g.pass_toward(bb, &test_az(false), p, &[yes]);
+    let t = id_of(&test_az(false));
+    let before = g.ledger.reach(&[e]).unwrap().judge(&p).unwrap();
+    assert_eq!(
+        before.states.get(&t).map(|s| (s.state, s.bare)),
+        Some((None, Some(kernel::State::Met)))
+    );
+    let r = g.land(bb, p, &[("c", 1)], &[e]);
+    let (block, _, _) = g.ledger.report_of(&r).unwrap();
+    let view = g.ledger.reach(&[r]).unwrap();
+    assert_eq!(
+        (view.status(&block), view.bare_status(&block)),
+        ("held", "matched")
+    );
+    let j = view.judge(&p).unwrap();
+    assert_eq!(
+        (j.open, j.bare),
+        (false, Tri::known(false)),
+        "carried out bare"
+    );
+    assert_eq!(
+        j.states.get(&t).map(|s| (s.state, s.bare)),
+        Some((None, Some(kernel::State::Met))),
+        "no state with rulings, each bare state"
+    );
+}
+
+/// A800 through a first pin (P350 with P355): the block lands matched under 3 both ways; a charter block
+/// that sets 4 through a waiver, and reaches the report, comes before the block's first pin. With rulings
+/// the pin is made under 4, so the block is held; bare under 3, matched. The landed proposal keeps its
+/// bare states (P363); and the bare status reads the bare version before the pin, never the one with
+/// rulings.
+#[test]
+fn a_first_pin_under_a_version_lacking_with_rulings_only_holds_one_way() {
+    let mut g = lacking_with_rulings_only();
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let agent = g
+        .share_listing(a, 2110, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[]);
+    let yes = g.approve(bb, p, &[p]);
+    let e = g.pass_toward(bb, &test_az(false), p, &[yes]);
+    let r = g.land(bb, p, &[("c", 1)], &[e]);
+    let (block, matched, _) = g.ledger.report_of(&r).unwrap();
+    assert!(matched);
+    let text = g.text();
+    let set4: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(4))))];
+    let up = g.change(a, &text, set4, &[]);
+    let ok = g.approve(a, up, &[up]);
+    let waiver = g.waive(bb, up);
+    let (c4, after) = g.carry(a, genesis, &text, up, set4, &[ok, waiver, r]);
+    let (pin, _) = g.pinning(a, c4, &after, None, block, &[c4]);
+    let view = g.ledger.reach(&[pin]).unwrap();
+    assert_eq!(
+        (view.status(&block), view.bare_status(&block)),
+        ("held", "matched")
+    );
+    let j = view.judge(&p).unwrap();
+    assert!(!j.open);
+    assert_eq!(
+        j.states
+            .get(&id_of(&test_az(false)))
+            .map(|s| (s.state, s.bare)),
+        Some((None, Some(kernel::State::Met)))
+    );
+}
+
+/// P350, a pin only closes: a report under 3 that left out a tightening (count 2) made under 3, then a
+/// charter block that reached the report and set 4, then the block's first pin, under 4. The judgment the
+/// pin can make is in the set synced to the tightening, under 3, and closes: unmatched. With the block that
+/// sets 4 also leaving the report out, that judgment is under 4, which this kernel lacks: held.
+#[test]
+fn a_lacking_pin_closes_what_it_can() {
+    for set4_reaches in [true, false] {
+        let mut g = obliging(&[1, 2, 3, 4], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let agent = g
+            .share_listing(a, 2100, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let yes = g.approve(b_, p, &[p]);
+        let e = g.pass_toward(b_, &test_az(false), p, &[yes]);
+        let r = g.land(b_, p, &[("c", 1)], &[e]);
+        let (block, matched, _) = g.ledger.report_of(&r).unwrap();
+        assert!(matched);
+        let text = g.text();
+        let two = list(vec![int(0), list(vec![list(vec![int(2)]), count(2)])]);
+        let tighten: &[(&str, Option<Vec<u8>>)] = &[("rule/main", Some(encode(&two)))];
+        let q1 = g.change(a, &text, tighten, &[]);
+        let ok1 = g.approve(a, q1, &[q1]);
+        let (c1, text1) = g.carry(a, genesis, &text, q1, tighten, &[ok1]);
+        let set4: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(4))))];
+        let q2 = g.change(a, &text1, set4, &[c1]);
+        let ok2 = g.approve(a, q2, &[q2]);
+        let seen: Vec<Digest> = if set4_reaches {
+            vec![ok2, r]
+        } else {
+            vec![ok2]
+        };
+        let (c2, text2) = g.carry(a, c1, &text1, q2, set4, &seen);
+        let (pin, _) = g.pinning(a, c2, &text2, None, block, &[c2, r]);
+        let view = g.ledger.reach(&[pin]).unwrap();
+        let want = if set4_reaches { "unmatched" } else { "held" };
+        assert_eq!(
+            view.status(&block),
+            want,
+            "set 4 reaches the report: {set4_reaches}"
+        );
+    }
+}
+
+/// P277 with P350: a first pin that itself carries out the change to 4 is made under 3, the version before
+/// it, so it matches the block as 3's pins do; only a pin after it is under 4. A kernel that read the
+/// version at the pin, not before it, would hold here.
+#[test]
+fn a_pin_that_sets_4_pins_under_3() {
+    let mut g = obliging(&[1, 2, 3, 4], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let agent = g
+        .share_listing(a, 2300, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let e = g.pass_toward(b_, &test_az(false), p, &[yes]);
+    let r = g.land(b_, p, &[("c", 1)], &[e]);
+    let (block, _, _) = g.ledger.report_of(&r).unwrap();
+    let text = g.text();
+    let set4: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(4))))];
+    let q = g.change(a, &text, set4, &[]);
+    let ok = g.approve(a, q, &[q]);
+    let (pin, _) = g.pinning(a, genesis, &text, Some((q, set4)), block, &[ok, r]);
+    let view = g.ledger.reach(&[pin]).unwrap();
+    assert_eq!(
+        (view.status(&block), view.bare_status(&block)),
+        ("matched", "matched")
+    );
+}
+
+/// Proofs §6 as P350 amends it: a status that is unmatched or uncertified at a first pin under 4 needs
+/// nothing of 4, so this build proves it and its checker accepts it. An uncertified block: a report naming
+/// no proposal. An unmatched one: a report its own reach finds closed (no approval). A matched one needs
+/// the version before the pin: this build's checker, lacking 4, holds a proof a full one accepts.
+#[test]
+fn a_status_proof_at_a_lacking_pin_needs_4_only_where_matched() {
+    use kernel::proof::{Checker, Outcome, Question};
+    for (named, approved) in [(false, false), (true, false), (true, true)] {
+        let mut g = obliging(&[1, 2, 3, 4], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let mut made = vec![];
+        let r = if named {
+            let p = g.propose(a, &[("c", 1)], &[]);
+            let mut seen = vec![p];
+            if approved {
+                seen.push(g.approve(b_, p, &[p]));
+            }
+            made.extend(seen.iter().copied());
+            g.land_on(b_, "main", Some(p), &[("c", 1)], &seen)
+        } else {
+            g.land_on(b_, "main", None, &[("c", 1)], &[])
+        };
+        let (block, _, _) = g.ledger.report_of(&r).unwrap();
+        let text = g.text();
+        let set4: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(4))))];
+        let q = g.change(a, &text, set4, &[]);
+        let ok = g.approve(a, q, &[q]);
+        let (c4, after) = g.carry(a, genesis, &text, q, set4, &[ok, r]);
+        let (pin, _) = g.pinning(a, c4, &after, None, block, &[c4]);
+        made.extend([r, q, ok, c4, pin]);
+        let st = g.ledger.reach(&[pin]).unwrap().status(&block);
+        let want = match (named, approved) {
+            (false, _) => "uncertified",
+            (true, false) => "unmatched",
+            (true, true) => "held",
+        };
+        assert_eq!(st, want);
+        let question = Question::Status {
+            commons: b"main".to_vec(),
+            block,
+        };
+        // Made by a ledger judging every version under 3's rules, as a model does.
+        let mut full = Ledger::judging_every_as(g.ledger.genesis().clone(), None, 3);
+        for id in &made {
+            full.admit(g.ledger.wire(id).unwrap()).unwrap();
+        }
+        let proof = kernel::proof::prove(&full, &[pin], &question, &[]).unwrap();
+        let mine = Checker::new(genesis, None, None, None).check(&proof);
+        let model = Checker::new(genesis, None, None, None)
+            .judging_every_as(3)
+            .check(&proof);
+        assert!(matches!(model, Outcome::Accepted(_)), "{want}: {model:?}");
+        if approved {
+            assert!(matches!(mine, Outcome::Held(4)), "{mine:?}");
+        } else {
+            assert!(matches!(mine, Outcome::Accepted(_)), "{want}: {mine:?}");
+            let own = kernel::proof::prove(&g.ledger, &[pin], &question, &[]);
+            assert!(own.is_ok(), "this build proves {want}");
+        }
+    }
+}
+
+/// A801, A6 of K1's second round: a status a pin under a version this kernel lacks leaves unknown stays
+/// unknown, never held (P350: "one they leave unknown is unknown"). Seat d is set only through a waiver, so
+/// its report of bq is valid with rulings and not bare; a pass toward T made on bq is unknown bare, since
+/// bq isn't one bare (judging §4), and bears on the version judged. The agent's proposal lands in b on
+/// genesis: T unmet with rulings, so b is unmatched; T unknown bare, so b is unknown bare. A charter block
+/// sets 4 both ways, then b's first pin: bare, it is made under 4, which this kernel lacks, and b stays
+/// unknown bare.
+#[test]
+fn an_unknown_status_at_a_lacking_pin_stays_unknown() {
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats_only = fields([
+        (0, b("charter")),
+        (1, b("seat/")),
+        (2, b("seat0")),
+        (3, list(vec![b("test")])),
+    ]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/seats", encode(&seats_only)),
+        ("rule/main", encode(&met_and_one)),
+        ("commons/web", encode(&fields([]))),
+        ("kernel", encode(&int(3))),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1), int(2), int(3), int(4)], None);
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    let add_d: &[(&str, Option<Vec<u8>>)] = &[("seat/d", Some(seat_content(200, everything())))];
+    let p0 = g.change(a, &text, add_d, &[]);
+    let yes0 = g.approve(a, p0, &[p0]);
+    let waive = fields([
+        (0, b("waive")),
+        (
+            1,
+            list(vec![int(2), p0.value(), id_of(&seats_only).value()]),
+        ),
+        (2, Digest::of("why", b"").value()),
+    ]);
+    let waiver = g.add(bb, "ruling", waive, &[p0]);
+    let (c0, text0) = g.carry(a, genesis, &text, p0, add_d, &[yes0, waiver]);
+    let d = seat_id(&c0, b"d");
+    g.keys.insert(d, 200);
+    let rq = g.land_on(d, "web", None, &[("x", 1)], &[c0]);
+    assert!(g.ledger.report_of(&rq).is_some(), "valid with rulings");
+    let agent = g
+        .share_listing(a, 2600, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let p = g.propose(agent, &[("c", 1)], &[c0]);
+    let yes = g.approve(bb, p, &[p]);
+    let mut web = kernel::cbor::Map::new();
+    web.insert(b("web"), rq.value());
+    let at = fields([(0, p.value()), (1, genesis.value()), (2, Value::Map(web))]);
+    let pass = fields([
+        (0, id_of(&test_az(false)).value()),
+        (1, int(0)),
+        (2, b("test")),
+        (3, at),
+        (4, list(vec![])),
+    ]);
+    let e = g.add(bb, "evidence", pass, &[yes, rq]);
+    let r = g.land(bb, p, &[("c", 1)], &[e]);
+    let (block, _, _) = g.ledger.report_of(&r).unwrap();
+    let set4: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(4))))];
+    let q4 = g.change(a, &text0, set4, &[c0]);
+    let ok4 = g.approve(a, q4, &[q4]);
+    let (c4, text4) = g.carry(a, c0, &text0, q4, set4, &[ok4, r]);
+    let before = g.ledger.reach(&[c4]).unwrap();
+    assert_eq!(
+        before.bare_status(&block),
+        "unknown",
+        "unknown bare before the pin"
+    );
+    let (pin, _) = g.pinning(a, c4, &text4, None, block, &[c4]);
+    let view = g.ledger.reach(&[pin]).unwrap();
+    assert_eq!(
+        view.bare_status(&block),
+        "unknown",
+        "a pin under 4 leaves it unknown"
+    );
+}
+
+/// A802, A6 of K1's second round: a status proof's bare pass reads the version before the block's first
+/// pin bare, never the one with rulings (proofs §6). 1 is set through a waiver, so before the pin it is in
+/// force with rulings and 2 bare. The pass that meets the charter's T on the proposal is set aside, so its
+/// report is closed with rulings, unmatched, and needs no version before the pin there; bare it is open,
+/// matched, and needs the bare one, 2. A checker implementing 2 and 3 accepts the proof; one reading 1 bare
+/// would hold it.
+#[test]
+fn a_status_proofs_bare_pass_reads_the_version_before_the_pin_bare() {
+    use kernel::proof::{Checker, Outcome, Question};
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let seats = [("a", everything()), ("b", everything())];
+    let more = vec![
+        ("rule/charter", encode(&met_and_one)),
+        ("oblige/review", encode(&review())),
+        ("oblige/t", encode(&test_az(false))),
+        ("rule/main", encode(&met_and_one)),
+        ("kernel", encode(&int(2))),
+    ];
+    let mut g = Group::new(&seats, more, vec![int(1), int(2), int(3)], None);
+    let (a, bb) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let p = g.propose(a, &[("c", 1)], &[]);
+    let yes = g.approve(bb, p, &[p]);
+    let e = g.pass_toward(bb, &test_az(false), p, &[yes]);
+    let aside = fields([
+        (0, b("set-aside")),
+        (1, list(vec![int(3), e.value()])),
+        (2, Digest::of("why", b"").value()),
+    ]);
+    let aside = g.add(a, "ruling", aside, &[e]);
+    let r = g.land(bb, p, &[("c", 1)], &[aside]);
+    let (block, _, _) = g.ledger.report_of(&r).unwrap();
+    let text = g.text();
+    let set1: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(1))))];
+    let down = g.change(a, &text, set1, &[]);
+    let ok = g.approve(a, down, &[down]);
+    let waiver = g.waive(bb, down);
+    let (c1, after) = g.carry(a, genesis, &text, down, set1, &[ok, waiver]);
+    let (pin, _) = g.pinning(a, c1, &after, None, block, &[c1, r]);
+    let view = g.ledger.reach(&[pin]).unwrap();
+    assert_eq!(
+        (view.status(&block), view.bare_status(&block)),
+        ("unmatched", "matched")
+    );
+    let question = Question::Status {
+        commons: b"main".to_vec(),
+        block,
+    };
+    let proof = kernel::proof::prove(&g.ledger, &[pin], &question, &[]).unwrap();
+    let full = Checker::new(genesis, None, None, None).check(&proof);
+    assert!(matches!(full, Outcome::Accepted(_)), "{full:?}");
+    let lacking_1 = Checker::new(genesis, Some(&[2, 3]), None, None).check(&proof);
+    assert!(matches!(lacking_1, Outcome::Accepted(_)), "{lacking_1:?}");
+}
+
+/// A803, B3 of K1's second round: an `obligation` event is an act like any other, so an event that reaches
+/// it cites it as blocks §4 says, from a grant that could have made it, holding `oblige` over its region,
+/// before seeing the cut. Seat b's approval reaches the event and not the revocation, so the revocation that
+/// doesn't honor it leaves it closing and T binds. An approval from a share holding no `oblige` cites
+/// nothing: T binds nothing (P353, P371).
+#[test]
+fn an_event_reaching_an_obligation_event_cites_it_where_it_could_have_made_it() {
+    for could in [true, false] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let obliger = g.share_listing(a, 2700, false, None).unwrap();
+        let approver = if could {
+            b_
+        } else {
+            let caps = vec![on("rule/approve", "", None)];
+            let public = Signer::new(2701).public();
+            let id = g.add(b_, "share", sim::share(&public, caps, false, None), &[]);
+            g.keys.insert(id, 2701);
+            id
+        };
+        let p = g.propose(a, &[("c", 1)], &[]);
+        let body = fields([(0, p.value()), (1, test_az(false))]);
+        let o = g.add(obliger, "obligation", body, &[p]);
+        let yes = g.approve(approver, p, &[o]);
+        let revoke = g.add(a, "unshare", sim::unshare(&obliger, &[]), &[p]);
+        let view = g.ledger.reach(&[revoke, yes]).unwrap();
+        let t = id_of(&test_az(false));
+        let judged = view.judge(&p).unwrap();
+        assert_eq!(judged.states.contains_key(&t), could, "cited: {could}");
+        assert_eq!(judged.open, !could);
+    }
+}

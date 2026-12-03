@@ -156,7 +156,26 @@ fn main() {
         unreachable!("a definition is a map")
     };
     asked.insert(Value::Int(10), Value::Bytes(unknown_hash));
-    let cases: [(&str, Value, &Genesis); 4] = [
+    // CBOR's true and false are no integers: `apart` written as true, and a floor's view as false (formats §8).
+    let Value::Map(mut apart_true) = definition("a", "z", "test", false) else {
+        unreachable!("a definition is a map")
+    };
+    apart_true.insert(Value::Int(6), Value::Bool(true));
+    let Value::Map(mut view_false) = definition("a", "z", "test", false) else {
+        unreachable!("a definition is a map")
+    };
+    view_false.insert(
+        Value::Int(7),
+        Value::Array(vec![Value::Bytes(b"src".to_vec())]),
+    );
+    let floor = vec![
+        Value::Null,
+        Value::Bytes(b"a".to_vec()),
+        Value::Bytes(b"z".to_vec()),
+        Value::Bool(false),
+    ];
+    view_false.insert(Value::Int(8), Value::Array(vec![Value::Array(floor)]));
+    let cases: [(&str, Value, &Genesis); 6] = [
         (
             "standing",
             share_obliging(
@@ -192,6 +211,28 @@ fn main() {
                 false,
                 None,
                 vec![Value::Map(asked)],
+            ),
+            &genesis,
+        ),
+        (
+            "apart",
+            share_obliging(
+                &Signer::new(7).public(),
+                all(),
+                false,
+                None,
+                vec![Value::Map(apart_true)],
+            ),
+            &genesis,
+        ),
+        (
+            "view",
+            share_obliging(
+                &Signer::new(8).public(),
+                all(),
+                false,
+                None,
+                vec![Value::Map(view_false)],
             ),
             &genesis,
         ),
