@@ -204,7 +204,7 @@ fn kept_checks_give_the_state_a_load_gives() {
     same(&first, &plain);
     assert_eq!(kept, plain.ledger.len());
     let bytes = std::fs::read(&file).unwrap();
-    assert_eq!(bytes.len(), 32 + 65 * kept);
+    assert_eq!(bytes.len(), HEAD + 65 * kept);
     let (again, _) = load();
     same(&again, &plain);
     // Cut short, mid-record: the records before stand, and the load keeps the rest again.
@@ -212,18 +212,18 @@ fn kept_checks_give_the_state_a_load_gives() {
     let (cut, held) = load();
     same(&cut, &plain);
     assert_eq!(held, kept);
-    assert_eq!(std::fs::read(&file).unwrap().len(), 32 + 65 * kept);
+    assert_eq!(std::fs::read(&file).unwrap().len(), HEAD + 65 * kept);
     // Reordered: records are by id, so any order gives them.
-    let mut entries: Vec<&[u8]> = bytes[32..].chunks(65).collect();
+    let mut entries: Vec<&[u8]> = bytes[HEAD..].chunks(65).collect();
     entries.reverse();
-    let mut reordered = bytes[..32].to_vec();
+    let mut reordered = bytes[..HEAD].to_vec();
     reordered.extend(entries.concat());
     std::fs::write(&file, &reordered).unwrap();
     let (r, _) = load();
     same(&r, &plain);
     // Every record changed: each is passed over and its signature checked.
     let mut junk = bytes.clone();
-    for at in (32..junk.len()).step_by(65) {
+    for at in (HEAD..junk.len()).step_by(65) {
         junk[at + 40] ^= 0xff;
     }
     std::fs::write(&file, &junk).unwrap();
@@ -252,6 +252,9 @@ fn kept_checks_give_the_state_a_load_gives() {
     assert_eq!(checks.len(), kept + 12);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A records file's header: the MAC of its bound under the secret, then the bound.
+const HEAD: usize = 40;
 
 // ---- timing
 

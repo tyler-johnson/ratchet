@@ -2,10 +2,9 @@
 //! file under the store's local directory, so the next process's load reads one file rather than asking
 //! git for every object. Each entry is checked against its id as it is read (git's own hash of a blob), so
 //! the cache holds no trust of its own: an entry that doesn't match is passed over and read from the store.
-//! Only large reads use it; a few objects come quicker from git than the whole file. It is read and written
-//! through no link, in a cache directory that is none, and a process waits at most a second for another's
-//! lock on it, so whoever writes the cache can make a load read the store from git, and nothing else.
-//!
+//! Only large reads use it; a few objects come quicker from git than the whole file. So whoever writes the
+//! cache can make a load read the store from git, or read a long file of entries that match their ids, which
+//! nothing bounds yet (decisions O113), and nothing else.
 //!
 //! The kernel's signature checks, most of a load, are kept too, as [`Checks`]: a keyed record of each check a
 //! load made, under a secret in the user's config directory, which the next load gives the kernel in place of
@@ -13,12 +12,16 @@
 //! their grant's key under that secret is passed over and the signature checked, so a file anyone wrote
 //! never admits anything, and costs a load at most a bounded read, a second's wait and checking every
 //! signature: only whoever can read the secret can make a record.
+//!
+//! Both files are read and written in a [`Dir`]: the cache's directories, each opened through no link for one
+//! read or write, with every file reached through the one opened, so a directory swapped for a link meanwhile
+//! takes no read or write elsewhere (decisions P340). Every lock a load waits for shares one second ([`Wait`]).
 
 use crate::store::{Listing, Pushed, Store, Update};
-use crate::{Error, Result, hex, hmac};
+use crate::{Result, hex, hmac};
 use kernel::{Digest, Ledger, Record, Secret, Verified};
 use sha2::{Digest as _, Sha256};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -28,6 +31,9 @@ use std::time::{Duration, Instant, SystemTime};
 /// Reads this large or larger go through the cache.
 const LARGE: usize = 256;
 
+/// The content cache's name, in the cache directory.
+const BLOBS_FILE: &str = "blobs";
+
 /// What the content cache starts with, so a load appends only to a file the cache made: one a link names,
 /// which whoever made the link couldn't write, can't start with it.
 const BLOBS: &[u8] = b"ratchet content cache v1\n";
@@ -36,6 +42,8 @@ const BLOBS: &[u8] = b"ratchet content cache v1\n";
 pub struct Cached<'a> {
     inner: &'a dyn Store,
     checks: Option<&'a Checks>,
+    /// What this load has waited for locks, where it keeps no checks; with checks, theirs.
+    wait: Wait,
 }
 
 impl<'a> Cached<'a> {
@@ -44,19 +52,37 @@ impl<'a> Cached<'a> {
         Cached {
             inner,
             checks: None,
+            wait: Wait::default(),
         }
     }
 
-    /// The store, as [`Cached::new`], with the checks its loads give the kernel and keep.
+    /// The store, as [`Cached::new`], with the checks its loads give the kernel and keep. A load through it
+    /// begins: every lock it waits for, of the records or the content cache, shares one second.
     pub fn with_checks(inner: &'a dyn Store, checks: Option<&'a Checks>) -> Cached<'a> {
-        Cached { inner, checks }
+        if let Some(c) = checks {
+            c.wait.begin();
+        }
+        Cached {
+            inner,
+            checks,
+            wait: Wait::default(),
+        }
     }
 
-    fn cached_read(&self, file: &Path, ids: &[String]) -> Result<Vec<Vec<u8>>> {
-        if file.parent().is_some_and(is_link) {
-            return self.inner.read(ids);
-        }
-        let mut have = read_file(file);
+    fn wait(&self) -> &Wait {
+        self.checks.map_or(&self.wait, |c| &c.wait)
+    }
+
+    /// The ids' content through the cache in `local`'s `cache/`. Its directory is opened for the read, and
+    /// again for the write after git is read, each time through no link, so one swapped for a link while git
+    /// is read is refused, not written through: then the content comes from git alone.
+    fn cached_read(&self, local: &Path, ids: &[String]) -> Result<Vec<Vec<u8>>> {
+        let wait = self.wait();
+        let mut have = match Dir::open(local, &["cache"], false) {
+            Ok(Some(dir)) => read_file(&dir, wait),
+            Ok(None) => BTreeMap::new(),
+            Err(_) => return self.inner.read(ids),
+        };
         let missing: Vec<String> = ids
             .iter()
             .filter(|id| !have.contains_key(*id))
@@ -69,7 +95,9 @@ impl<'a> Cached<'a> {
                 record(&mut out, id, bytes);
             }
             // Best effort: a cache that can't be written is read from the store next time.
-            let _ = append(file, &out);
+            if let Ok(Some(dir)) = Dir::open(local, &["cache"], true) {
+                let _ = append(&dir, &out, wait);
+            }
             for (id, bytes) in missing.into_iter().zip(got) {
                 have.insert(id, bytes);
             }
@@ -96,38 +124,45 @@ fn record(out: &mut Vec<u8>, id: &str, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// Appends entries to the file through no link, one writer at a time so two processes' entries don't
-/// interleave, waiting at most [`WAIT`] for another; makes it where there is none, and replaces it, never
-/// writing through it, where it is a link or no plain file.
-fn append(file: &Path, bytes: &[u8]) -> Result<()> {
-    let anew = || write_new(file, &[BLOBS, bytes].concat());
-    let mut f = match open_plain(file, true) {
+/// Appends entries to the content cache, one writer at a time so two processes' entries don't interleave;
+/// makes it where there is none, and writes it anew, never writing through it, where it is a link, no plain
+/// file, or doesn't start as the cache's own.
+fn append(dir: &Dir, bytes: &[u8], wait: &Wait) -> std::result::Result<(), String> {
+    let anew = || {
+        dir.write_new(
+            BLOBS_FILE,
+            &[BLOBS, bytes].concat(),
+            &|head| head.starts_with(BLOBS),
+            wait,
+        )
+    };
+    let mut f = match dir.file(BLOBS_FILE, true) {
         Ok(Some(f)) => f,
         Ok(None) | Err(_) => return anew(),
     };
-    if !hold(&f, true) {
-        return Err(Error::new("the cache is held by another process"));
+    if !hold(&f, true, wait) {
+        return Err("is held by another process".into());
     }
     let mut head = [0u8; BLOBS.len()];
     if f.read_exact(&mut head).is_err() || head != BLOBS {
         drop(f);
         return anew();
     }
-    f.seek(SeekFrom::End(0))?;
-    f.write_all(bytes)?;
-    f.flush()?;
-    Ok(())
+    f.seek(SeekFrom::End(0))
+        .and_then(|_| f.write_all(bytes))
+        .and_then(|()| f.flush())
+        .map_err(|e| format!("can't be written ({e})"))
 }
 
-/// Every entry of the file that matches its id. One cut short, by a write still going on or one that
-/// stopped, ends it. Read through no link, waiting at most [`WAIT`] for a writer.
-fn read_file(file: &Path) -> BTreeMap<String, Vec<u8>> {
+/// Every entry of the content cache that matches its id. One cut short, by a write still going on or one
+/// that stopped, ends it.
+fn read_file(dir: &Dir, wait: &Wait) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
-    let Ok(Some(mut f)) = open_plain(file, false) else {
+    let Ok(Some(mut f)) = dir.file(BLOBS_FILE, false) else {
         return out;
     };
     let mut all = Vec::new();
-    if !hold(&f, false) || f.read_to_end(&mut all).is_err() {
+    if !hold(&f, false, wait) || f.read_to_end(&mut all).is_err() {
         return out;
     }
     drop(f);
@@ -239,9 +274,16 @@ fn sha1(mut msg: Vec<u8>) -> [u8; 20] {
 /// The secret records are made under, in the user's config directory.
 pub const SECRET_FILE: &str = "checks.secret";
 
-/// What a file of records starts with: the MAC of this under the secret, so a file made under another
-/// secret is read as empty, and replaced.
-const HEADER: &[u8] = b"ratchet kept checks file v1";
+/// What the records file's name is the MAC of, under the secret, so each secret has its own file: draft 16's
+/// header, which a file of this secret written then still starts with.
+const NAME: &[u8] = b"ratchet kept checks file v1";
+
+/// What a file of records starts with: the MAC of this and its bound under the secret, then the bound, so a
+/// file made under another secret is read as none, and nobody without the secret can raise the bound.
+const HEADER: &[u8] = b"ratchet kept checks file v2\0";
+
+/// The header's length: the MAC, then the bound as eight bytes, big-endian.
+const HEAD: usize = 32 + 8;
 
 /// One record in the file: the event's id, then the record.
 const ENTRY: usize = 33 + 32;
@@ -249,8 +291,8 @@ const ENTRY: usize = 33 + 32;
 /// The fewest records a load reads before it calls a file too long: 4 MiB of them.
 const LEAST: usize = 1 << 16;
 
-/// How long a load waits for another process's hold on the records file, as one appending, before it
-/// checks every signature instead.
+/// How long a load waits, for every lock it waits for together, before it reads past them: the records
+/// checking every signature, the content cache reading from git.
 const WAIT: Duration = Duration::from_secs(1);
 
 /// Keyed records of the signature checks loads made, kept across processes in a file under the store's
@@ -261,67 +303,114 @@ const WAIT: Duration = Duration::from_secs(1);
 /// What it trusts: the secret, which is the user's, in their config directory, never in the repository.
 /// Whoever can write the cache but can't read the secret can drop records, keep stale ones or write junk:
 /// each costs one signature check, once, since the record kept in its place stands the next time; and they
-/// can cost nothing else. A load reads the file only through no link, and refuses a checks directory that is
-/// one; it writes a file anew only by renaming a new one into place, so it never empties or writes through
-/// a file that isn't the cache's own; it waits at most a second for a lock, and reads at most four records
-/// for each event it loads (at least 65,536), so whoever holds the file or makes it long costs a load at most
-/// those, then every signature checked, and says so.
+/// can cost nothing else. The file is read and written in its directory opened through no link ([`Dir`]),
+/// refusing a checks directory, or one above it, that is one; it is written anew, never appended to, so no
+/// other name for it is written through; a load waits at most a second for locks in all, and reads at most
+/// the bound the file's header carries, four records for each event of the largest load that wrote it, and
+/// at least 65,536, so whoever holds the file or makes it long costs a load at most those, then every
+/// signature checked, and says so.
 pub struct Checks {
     secret: Secret,
-    header: [u8; 32],
-    file: PathBuf,
-    /// The directories the file is in, from the store's local one down: none may be a link.
-    dirs: Vec<PathBuf>,
+    /// The secret's bytes, which the file's header is the MAC under.
+    key: [u8; 32],
+    /// The MAC of [`NAME`]: the file's name, and a draft 16 file's header.
+    tag: [u8; 32],
+    /// The directory the file is in: the top, then each directory below it, in the one before.
+    top: PathBuf,
+    below: Vec<&'static str>,
+    name: String,
     kept: RefCell<Kept>,
     /// What a user should be told: why records were passed over, or a secret made anew.
     notes: RefCell<Vec<String>>,
+    /// What the load under way has waited for locks.
+    wait: Wait,
 }
 
 /// The records held, read from the file at the first load.
 #[derive(Default)]
 struct Kept {
     read: bool,
-    /// Records are neither read nor kept: the checks directory is a link.
+    /// Records are neither read nor kept: a directory the file is in is a link.
     off: bool,
     have: BTreeMap<Digest, Record>,
-    /// Whether the file is of this secret, whole and within the bound, so records are appended to it; else
-    /// it is written anew.
-    ours: bool,
+    /// The bound the file is written with: the larger of the one its header carried and this process's first
+    /// load's, and at least every record held.
+    most: usize,
 }
 
 impl Checks {
     /// The records in a store's local directory, under the secret in `config` (made there if there is none,
-    /// or none that reads): in `cache/checks/`, a file for each secret, named by its header's first bytes, so
+    /// or none that reads): in `cache/checks/`, a file for each secret, named by the MAC of [`NAME`], so
     /// users who share a clone each keep their own. An error, to tell the user, where the secret can't be
     /// read or made: then every signature is checked.
     pub fn open(config: &Path, store: &dyn Store) -> std::result::Result<Checks, String> {
         let mut notes = Vec::new();
         let secret = secret(&config.join(SECRET_FILE), &mut notes)?;
-        let name = hex::encode(hmac::sha256(&secret, HEADER).get(..8).unwrap_or_default());
         let local = store.local_dir().map_err(|e| e.to_string())?;
-        let cache = local.join("cache");
-        let dir = cache.join("checks");
-        let mut checks = Checks::at(&secret, dir.join(name));
-        checks.dirs = vec![local, cache, dir];
+        let mut checks = Checks::at(&secret, local.join("cache").join("checks").join("-"));
+        checks.name = hex::encode(checks.tag.get(..8).unwrap_or_default());
+        checks.top = local;
+        checks.below = vec!["cache", "checks"];
         checks.notes.borrow_mut().extend(notes);
         Ok(checks)
     }
 
-    /// The records in a file, under a secret. Nothing is read until a load asks for a record.
+    /// The records in a file, under a secret, the file's directory no link. Nothing is read until a load
+    /// asks for a record.
     pub fn at(secret: &[u8; 32], file: PathBuf) -> Checks {
-        let dirs = file.parent().map(Path::to_path_buf).into_iter().collect();
+        let top = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         Checks {
             secret: Secret::new(secret),
-            header: hmac::sha256(secret, HEADER),
-            file,
-            dirs,
+            key: *secret,
+            tag: hmac::sha256(secret, NAME),
+            top,
+            below: Vec::new(),
+            name,
             kept: RefCell::new(Kept::default()),
             notes: RefCell::new(Vec::new()),
+            wait: Wait::default(),
         }
     }
 
-    /// Reads the file, once, for a load of this many events: at most four records for each, and at least
-    /// 65,536. A file longer than that is read as none and written anew with the records this load keeps.
+    /// Where the file is, to tell the user.
+    fn file(&self) -> PathBuf {
+        let mut file = self.top.clone();
+        file.extend(&self.below);
+        file.join(&self.name)
+    }
+
+    /// The header of a file written with this bound.
+    fn header(&self, most: u64) -> [u8; HEAD] {
+        let most = most.to_be_bytes();
+        let mac = hmac::sha256(&self.key, &[HEADER, &most].concat());
+        let mut out = [0u8; HEAD];
+        for (o, b) in out.iter_mut().zip(mac.iter().chain(&most)) {
+            *o = *b;
+        }
+        out
+    }
+
+    /// The bound a header carries, where it is this secret's.
+    fn bound_of(&self, head: &[u8]) -> Option<usize> {
+        let most: [u8; 8] = head.get(32..HEAD)?.try_into().ok()?;
+        let most = u64::from_be_bytes(most);
+        let want = self.header(most);
+        hmac::equal(head.get(..HEAD)?, &want).then(|| usize::try_from(most).unwrap_or(usize::MAX))
+    }
+
+    /// Whether a file starts as one of this secret's, of this draft or draft 16's: only those are rewritten in
+    /// place where a file can't be renamed into its directory's place ([`Dir::write_new`]).
+    fn own(&self, head: &[u8]) -> bool {
+        self.bound_of(head).is_some() || head.get(..32).is_some_and(|h| hmac::equal(h, &self.tag))
+    }
+
+    /// Reads the file, once, for a load of this many events: at most the bound its header carries, four
+    /// records for each of these, and 65,536, whichever is most. A file longer than that, or not of this
+    /// secret, is read as none and written anew with the records this load keeps.
     pub fn load(&self, events: usize) {
         if self.kept.borrow().read {
             return;
@@ -334,45 +423,59 @@ impl Checks {
     fn read(&self, bound: usize) -> Kept {
         let mut kept = Kept {
             read: true,
+            most: bound,
             ..Kept::default()
         };
-        if let Some(dir) = self.dirs.iter().find(|d| is_link(d)) {
-            self.note(format!(
-                "{} is a link, so no records of signature checks are read or kept through it, and every \
-                 signature is checked; remove it to keep them again",
-                dir.display()
-            ));
-            kept.off = true;
-            return kept;
-        }
-        let mut f = match open_plain(&self.file, false) {
+        let dir = match Dir::open(&self.top, &self.below, false) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return kept,
+            Err(why) => {
+                self.note(format!(
+                    "{why}, so no records of signature checks are read or kept through it, and every \
+                     signature is checked; remove it to keep them again"
+                ));
+                kept.off = true;
+                return kept;
+            }
+        };
+        let mut f = match dir.file(&self.name, false) {
             Ok(Some(f)) => f,
             Ok(None) => return kept,
             Err(why) => {
                 self.note(format!(
                     "the records of signature checks in {} {why}: every signature is checked, and the file \
                      written anew",
-                    self.file.display()
+                    self.file().display()
                 ));
                 return kept;
             }
         };
-        if !hold(&f, false) {
+        if !hold(&f, false, &self.wait) {
             self.note(format!(
                 "the records of signature checks in {} are held by another process: every signature is checked, \
                  and the file written anew",
-                self.file.display()
+                self.file().display()
             ));
             return kept;
         }
+        let mut head = Vec::new();
+        if (&mut f).take(HEAD as u64).read_to_end(&mut head).is_err() {
+            return kept;
+        }
+        let Some(theirs) = self.bound_of(&head) else {
+            // Another secret's, draft 16's, cut short or junk: read as none.
+            return kept;
+        };
+        let bound = bound.max(theirs);
+        kept.most = bound;
         let limit =
-            u64::try_from(bound.saturating_mul(ENTRY).saturating_add(32)).unwrap_or(u64::MAX);
+            u64::try_from(bound.saturating_mul(ENTRY).saturating_add(HEAD)).unwrap_or(u64::MAX);
         let len = f.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
         if len > limit {
             self.note(format!(
-                "the records of signature checks in {} hold more than {bound}, four for each event loaded: \
-                 they are passed over, and the file written anew",
-                self.file.display()
+                "the records of signature checks in {} hold more than {bound}, the most its header or this load \
+                 allows: they are passed over, and the file written anew",
+                self.file().display()
             ));
             return kept;
         }
@@ -381,21 +484,12 @@ impl Checks {
             return kept;
         }
         drop(f);
-        let mine = all.get(..32) == Some(self.header.as_slice());
-        let entries = all.get(32..).unwrap_or_default();
-        // An entry cut short, by a write still going on or one that stopped, ends it; the next records kept
-        // write the file anew, since one appended after it wouldn't be read. Of two records of one id, the
-        // later stands: it was kept in place of one that didn't.
-        let (whole, cut) = entries.as_chunks::<ENTRY>();
-        kept.ours = mine && cut.is_empty();
-        if mine {
-            for entry in whole {
-                let (id, record) = entry.split_at(33);
-                if let (Some(id), Ok(record)) =
-                    (Digest::from_bytes(id), <[u8; 32]>::try_from(record))
-                {
-                    kept.have.insert(id, Record::from_bytes(record));
-                }
+        // An entry cut short, by a write that stopped, ends it. Of two records of one id, the later stands: it
+        // was kept in place of one that didn't.
+        for entry in all.as_chunks::<ENTRY>().0 {
+            let (id, record) = entry.split_at(33);
+            if let (Some(id), Ok(record)) = (Digest::from_bytes(id), <[u8; 32]>::try_from(record)) {
+                kept.have.insert(id, Record::from_bytes(record));
             }
         }
         kept
@@ -430,99 +524,327 @@ impl Checks {
 
     /// Keeps a record of each of these events the ledger admitted whose signature it checked: the ledger
     /// gives a check of no other (`Ledger::verified`). So an event with no record gets one, and one whose
-    /// record didn't stand, as a record of another copy of its id or junk, gets its own in its place. Best
-    /// effort: records that can't be written are made again by a later load.
+    /// record didn't stand, as a record of another copy of its id or junk, gets its own in its place. The
+    /// file is written anew with every record held, under a header that keeps its bound, so a later load of
+    /// a smaller version reads them all. Best effort: records that can't be written are made again by a
+    /// later load, and the user is told why.
     pub fn keep(&self, ledger: &Ledger, ids: &[Digest]) {
         self.load(ids.len());
         let mut kept = self.kept.borrow_mut();
         if kept.off {
             return;
         }
-        let mut out = Vec::new();
+        let mut new = false;
         for id in ids {
             let Some(record) = ledger.record_of(id, &self.secret) else {
                 continue;
             };
-            if kept.have.get(id) == Some(&record) {
-                continue;
-            }
-            kept.have.insert(*id, record);
-            out.extend_from_slice(id.as_bytes());
-            out.extend_from_slice(&record.to_bytes());
-        }
-        if out.is_empty() {
-            return;
-        }
-        if self.dirs.iter().any(|d| is_link(d)) {
-            return;
-        }
-        if kept.ours {
-            match self.append(&out) {
-                Ok(true) => return,
-                Ok(false) => {}
-                Err(_) => {
-                    self.note(format!(
-                        "the records of signature checks in {} are held by another process: they are kept by a \
-                         later load",
-                        self.file.display()
-                    ));
-                    return;
-                }
+            if kept.have.get(id) != Some(&record) {
+                kept.have.insert(*id, record);
+                new = true;
             }
         }
-        // Another secret's file, none, or one passed over: written anew, with every record held.
-        let mut all = self.header.to_vec();
+        if !new {
+            return;
+        }
+        kept.most = kept.most.max(kept.have.len());
+        let mut all = self
+            .header(u64::try_from(kept.most).unwrap_or(u64::MAX))
+            .to_vec();
         for (id, record) in &kept.have {
             all.extend_from_slice(id.as_bytes());
             all.extend_from_slice(&record.to_bytes());
         }
-        kept.ours = write_new(&self.file, &all).is_ok();
-    }
-
-    /// Appends records to the file, if it is still this secret's and no link: false where it isn't, or the
-    /// write failed, so the file is written anew; an error where it is held too long.
-    fn append(&self, bytes: &[u8]) -> Result<bool> {
-        let Ok(Some(mut f)) = open_plain(&self.file, true) else {
-            return Ok(false);
+        let dir = match Dir::open(&self.top, &self.below, true) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return,
+            Err(why) => {
+                self.note(format!(
+                    "{why}, so no records of signature checks are read or kept through it, and every \
+                     signature is checked; remove it to keep them again"
+                ));
+                kept.off = true;
+                return;
+            }
         };
-        if !hold(&f, true) {
-            return Err(Error::new("held"));
+        if let Err(why) = dir.write_new(&self.name, &all, &|head| self.own(head), &self.wait) {
+            self.note(format!(
+                "the records of signature checks in {} {why}: they are kept by a later load",
+                self.file().display()
+            ));
         }
-        let mut head = [0u8; 32];
-        if f.read_exact(&mut head).is_err() || head != self.header {
-            return Ok(false);
-        }
-        // A write that fails part way leaves an entry cut short: the file is written anew instead.
-        let wrote = f
-            .seek(SeekFrom::End(0))
-            .and_then(|_| f.write_all(bytes))
-            .and_then(|()| f.flush());
-        Ok(wrote.is_ok())
     }
 }
 
-/// Whether a path is a link: a symbolic one, or on Windows a junction or any other reparse point.
-fn is_link(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & REPARSE_POINT != 0 {
-            return true;
-        }
+/// What a load has waited for locks, so all it waits for together is at most [`WAIT`]: a load begins with
+/// [`Cached::with_checks`], or a new [`Cached`].
+#[derive(Default)]
+struct Wait(Cell<Duration>);
+
+impl Wait {
+    fn begin(&self) {
+        self.0.set(Duration::ZERO);
     }
-    meta.file_type().is_symlink()
+}
+
+/// Takes a lock on a file, shared to read or alone to write, trying while the load has waited less than
+/// [`WAIT`] in all.
+fn hold(f: &File, alone: bool, wait: &Wait) -> bool {
+    let start = Instant::now();
+    let got = loop {
+        let got = if alone {
+            f.try_lock()
+        } else {
+            f.try_lock_shared()
+        };
+        match got {
+            Ok(()) => break true,
+            Err(std::fs::TryLockError::WouldBlock)
+                if wait.0.get().saturating_add(start.elapsed()) < WAIT =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break false,
+        }
+    };
+    wait.0.set(wait.0.get().saturating_add(start.elapsed()));
+    got
+}
+
+/// A directory of the cache, opened for one read or write: the top one given, then each below it, each
+/// opened in the one before, through no link, and each a directory. Every file is reached through the one
+/// opened, so a directory swapped for a link meanwhile takes no read or write elsewhere (decisions P340):
+///
+/// - On Windows each is held open, without sharing delete, so none can be renamed or removed while held,
+///   and NTFS renames no directory with one open below it: every path through them names the same ones.
+/// - On Linux each is held open and reached through its handle, `/proc/self/fd/<n>`, as `openat` would,
+///   whatever is renamed meanwhile.
+/// - Elsewhere, and on Linux without `/proc`, std offers no way to work in a directory by its handle, so a
+///   file is never renamed into place: one is written anew in place only where it is the cache's own, and
+///   made only where there is none. A directory swapped between the look and the open can then make a load
+///   make a file of the cache's name where there was none, never write into, empty or replace one that
+///   isn't the cache's (decisions O120).
+struct Dir {
+    /// Where its files are reached: on Linux its handle's path; elsewhere its own.
+    base: PathBuf,
+    /// Its path, to tell the user.
+    path: PathBuf,
+    /// The handles held, from the top down.
+    held: Vec<File>,
+    /// Whether a file reached through `base` is in this directory whatever is swapped meanwhile, so a new
+    /// one may be renamed into place.
+    confined: bool,
+}
+
+impl Dir {
+    /// `top`, then each of `below`, made where `make` and there is none. None where one isn't there; why,
+    /// with its path, where one is a link or no directory.
+    fn open(top: &Path, below: &[&str], make: bool) -> std::result::Result<Option<Dir>, String> {
+        if make {
+            let _ = std::fs::create_dir_all(top);
+        }
+        let mut dir = Dir {
+            base: PathBuf::new(),
+            path: PathBuf::new(),
+            held: Vec::new(),
+            confined: cfg!(any(windows, target_os = "linux")),
+        };
+        let Some(f) = open_dir(top).map_err(|why| format!("{} {why}", top.display()))? else {
+            return Ok(None);
+        };
+        dir.step(top.to_path_buf(), f);
+        for name in below {
+            let at = dir.base.join(name);
+            let shown = dir.path.join(name);
+            if make {
+                match std::fs::create_dir(&at) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("{} can't be made ({e})", shown.display())),
+                }
+            }
+            let Some(f) = open_dir(&at).map_err(|why| format!("{} {why}", shown.display()))? else {
+                return Ok(None);
+            };
+            dir.step(shown, f);
+        }
+        Ok(Some(dir))
+    }
+
+    /// Goes into a directory opened in this one.
+    fn step(&mut self, path: PathBuf, f: File) {
+        #[cfg(target_os = "linux")]
+        match through(&f).filter(|_| self.confined) {
+            Some(at) => self.base = at,
+            None => {
+                self.confined = false;
+                self.base = path.clone();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.base = path.clone();
+        }
+        self.path = path;
+        self.held.push(f);
+    }
+
+    /// A file in it, opened as [`open_plain`] opens one.
+    fn file(&self, name: &str, write: bool) -> std::result::Result<Option<File>, String> {
+        open_plain(&self.base.join(name), write)
+    }
+
+    /// Writes a file in it anew. Where the directory is confined, a new file beside it renamed into its place,
+    /// so what was there, a link or another file, is replaced and never emptied or written through; a new
+    /// file that isn't renamed is removed. Elsewhere in place, under its lock, only where it starts as `own`
+    /// says the cache's own do, and made only where there is none. Why not, where it isn't written.
+    fn write_new(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        own: &dyn Fn(&[u8]) -> bool,
+        wait: &Wait,
+    ) -> std::result::Result<(), String> {
+        let file = self.base.join(name);
+        if !self.confined {
+            return write_in_place(&file, bytes, own, wait);
+        }
+        let new = beside(&file);
+        let made = (|| -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&new)?;
+            f.write_all(bytes)?;
+            f.flush()?;
+            drop(f);
+            std::fs::rename(&new, &file)
+        })();
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&new);
+            return Err(format!("can't be replaced ({e})"));
+        }
+        Ok(())
+    }
+}
+
+/// Where std works in a directory by no handle: the file opened through no link, with one name, written over
+/// under its lock where it starts as the cache's own; made where there is none; left otherwise.
+fn write_in_place(
+    file: &Path,
+    bytes: &[u8],
+    own: &dyn Fn(&[u8]) -> bool,
+    wait: &Wait,
+) -> std::result::Result<(), String> {
+    let mut f = match open_plain(file, true)? {
+        Some(f) => f,
+        None => {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(
+                &mut options,
+                libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            );
+            let mut f = options
+                .open(file)
+                .map_err(|e| format!("can't be made ({e})"))?;
+            return f
+                .write_all(bytes)
+                .and_then(|()| f.flush())
+                .map_err(|e| format!("can't be written ({e})"));
+        }
+    };
+    if !hold(&f, true, wait) {
+        return Err("are held by another process".into());
+    }
+    let mut head = Vec::new();
+    if (&mut f).take(64).read_to_end(&mut head).is_err() || !own(&head) {
+        return Err(
+            "aren't the cache's own, so they are left as they are: remove them to keep records"
+                .into(),
+        );
+    }
+    f.set_len(0)
+        .and_then(|()| f.seek(SeekFrom::Start(0)))
+        .and_then(|_| f.write_all(bytes))
+        .and_then(|()| f.flush())
+        .map_err(|e| format!("can't be written ({e})"))
+}
+
+/// The path that reaches a directory through its handle, where `/proc` names this one.
+#[cfg(target_os = "linux")]
+fn through(f: &File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let at = PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()));
+    let (a, b) = (std::fs::metadata(&at).ok()?, f.metadata().ok()?);
+    ((a.dev(), a.ino()) == (b.dev(), b.ino())).then_some(at)
+}
+
+/// Opens a directory as itself, never what a link names: none where there is none; why it isn't one to
+/// work in otherwise.
+#[cfg(windows)]
+fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, not FILE_SHARE_DELETE: while held it can't be renamed or removed.
+        .share_mode(0x1 | 0x2)
+        // FILE_FLAG_BACKUP_SEMANTICS, to open a directory; FILE_FLAG_OPEN_REPARSE_POINT, a link as itself.
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path);
+    let f = match opened {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("can't be opened ({e})")),
+    };
+    let meta = f.metadata().map_err(|e| format!("can't be read ({e})"))?;
+    if meta.file_attributes() & REPARSE_POINT != 0 {
+        return Err("is a link".into());
+    }
+    if !meta.is_dir() {
+        return Err("isn't a directory".into());
+    }
+    Ok(Some(f))
+}
+
+/// Opens a directory as itself, never what a link names: the one looked at, opened without following a
+/// link or waiting. None where there is none; why it isn't one to work in otherwise.
+#[cfg(unix)]
+fn open_dir(path: &Path) -> std::result::Result<Option<File>, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let before = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => return Err("is a link".into()),
+        Ok(m) if m.is_dir() => m,
+        Ok(_) => return Err("isn't a directory".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("can't be read ({e})")),
+    };
+    let f = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("can't be opened ({e})")),
+    };
+    let meta = f.metadata().map_err(|e| format!("can't be read ({e})"))?;
+    if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
+        return Err("is a link".into());
+    }
+    Ok(Some(f))
 }
 
 #[cfg(windows)]
 const REPARSE_POINT: u32 = 0x400;
 
-/// Opens a file the cache made, for reading and, with `write`, appending, without following a link and
+/// Opens a file the cache made, for reading and, with `write`, writing, without following a link and
 /// without waiting on what isn't a plain file: none where there is none, and why it isn't one to read
-/// otherwise. A hard link, which a plain file can be, is refused where the system says how many names it
-/// has.
+/// otherwise. On Unix a hard link is refused, by the file's count of names; on Windows std gives no such
+/// count (decisions O121), so the records file is never appended to, and the content cache appended to only
+/// where it starts as the cache's own.
 fn open_plain(file: &Path, write: bool) -> std::result::Result<Option<File>, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(write);
@@ -542,11 +864,9 @@ fn open_plain(file: &Path, write: bool) -> std::result::Result<Option<File>, Str
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // O_NONBLOCK, so a pipe put in the file's place between the look above and the open can't hold it.
-        #[cfg(target_os = "linux")]
-        options.custom_flags(0o4000);
-        #[cfg(target_os = "macos")]
-        options.custom_flags(0x4);
+        // O_NONBLOCK, so a pipe put in the file's place between the look above and the open can't hold it;
+        // O_NOFOLLOW, so a link put there is refused.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let f = match options.open(file) {
         Ok(f) => f,
@@ -577,25 +897,6 @@ fn open_plain(file: &Path, write: bool) -> std::result::Result<Option<File>, Str
     Ok(Some(f))
 }
 
-/// Takes a lock on a file, shared to read or alone to write, trying for at most [`WAIT`].
-fn hold(f: &File, alone: bool) -> bool {
-    let start = Instant::now();
-    loop {
-        let got = if alone {
-            f.try_lock()
-        } else {
-            f.try_lock_shared()
-        };
-        match got {
-            Ok(()) => return true,
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < WAIT => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return false,
-        }
-    }
-}
-
 /// A name for a new file beside another, no other process's: the process and the time.
 fn beside(file: &Path) -> PathBuf {
     let nanos = SystemTime::now()
@@ -604,30 +905,6 @@ fn beside(file: &Path) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.{nanos}.new", std::process::id()));
     file.with_file_name(name)
-}
-
-/// Writes a file anew: a new file beside it, renamed into its place, so what was there, a link or another
-/// file, is replaced and never emptied or written through.
-fn write_new(file: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let new = beside(file);
-    let made = (|| -> Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&new)?;
-        f.write_all(bytes)?;
-        f.flush()?;
-        drop(f);
-        std::fs::rename(&new, file)?;
-        Ok(())
-    })();
-    if made.is_err() {
-        let _ = std::fs::remove_file(&new);
-    }
-    made
 }
 
 /// The secret in a file, made there if there is none, or none that reads: 32 bytes from the system's
@@ -720,12 +997,11 @@ impl Store for Cached<'_> {
         self.inner.listing(version)
     }
     fn read(&self, ids: &[String]) -> Result<Vec<Vec<u8>>> {
-        let file = (ids.len() >= LARGE)
+        let local = (ids.len() >= LARGE)
             .then(|| self.inner.local_dir().ok())
-            .flatten()
-            .map(|d| d.join("cache").join("blobs"));
-        match file {
-            Some(file) => self.cached_read(&file, ids),
+            .flatten();
+        match local {
+            Some(local) => self.cached_read(&local, ids),
             None => self.inner.read(ids),
         }
     }
@@ -808,7 +1084,6 @@ mod tests {
     #[test]
     fn an_entry_that_doesnt_match_its_id_or_is_cut_short_is_passed_over() {
         let dir = std::env::temp_dir().join(format!("ratchet-cache-test-{}", std::process::id()));
-        let file = dir.join("blobs");
         let _ = std::fs::remove_dir_all(&dir);
         let mut out = Vec::new();
         record(&mut out, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"");
@@ -822,15 +1097,79 @@ mod tests {
             "ce013625030ba8dba906f756967f9e9ca394464a",
             b"hello\n",
         );
-        append(&file, &out).unwrap();
-        append(&file, &[40, b'0']).unwrap();
-        let got = read_file(&file);
+        let dir = Dir::open(&dir, &[], true).unwrap().unwrap();
+        let wait = Wait::default();
+        append(&dir, &out, &wait).unwrap();
+        append(&dir, &[40, b'0'], &wait).unwrap();
+        let got = read_file(&dir, &wait);
         assert_eq!(got.len(), 2);
         assert_eq!(
             got.get("ce013625030ba8dba906f756967f9e9ca394464a")
                 .map(Vec::as_slice),
             Some(&b"hello\n"[..])
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(dir);
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("ratchet-cache-test-{}", std::process::id())),
+        );
+    }
+
+    /// Where a file can't be renamed into a directory's place (decisions O120), it is written anew in place
+    /// only where it starts as the cache's own, made where there is none, and left, with why, otherwise.
+    #[test]
+    fn written_in_place_only_where_the_file_is_the_caches_own() {
+        let top =
+            std::env::temp_dir().join(format!("ratchet-in-place-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let mut dir = Dir::open(&top, &[], true).unwrap().unwrap();
+        dir.confined = false;
+        let wait = Wait::default();
+        let own = |head: &[u8]| head.starts_with(BLOBS);
+        let file = top.join(BLOBS_FILE);
+        let first = [BLOBS, b"first, and longer than the second"].concat();
+        dir.write_new(BLOBS_FILE, &first, &own, &wait).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        let second = [BLOBS, b"second"].concat();
+        dir.write_new(BLOBS_FILE, &second, &own, &wait).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), second);
+        std::fs::write(&file, b"the user's own words\n").unwrap();
+        let why = dir.write_new(BLOBS_FILE, &second, &own, &wait).unwrap_err();
+        assert!(why.contains("aren't the cache's own"), "{why}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"the user's own words\n");
+        assert_eq!(
+            std::fs::read_dir(&top).unwrap().count(),
+            1,
+            "no file beside it"
+        );
+        drop(dir);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// Where it is confined, a new file renamed into place replaces what was there, whatever it starts with;
+    /// a rename refused leaves no new file beside it.
+    #[test]
+    fn written_anew_by_a_rename_where_the_directory_is_confined() {
+        let top = std::env::temp_dir().join(format!("ratchet-rename-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = Dir::open(&top, &[], true).unwrap().unwrap();
+        if !dir.confined {
+            return;
+        }
+        let wait = Wait::default();
+        let file = top.join(BLOBS_FILE);
+        std::fs::write(&file, b"junk").unwrap();
+        dir.write_new(BLOBS_FILE, BLOBS, &|_| false, &wait).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), BLOBS);
+        // A directory where the file would go: the rename is refused, and the new file removed.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(dir.write_new(BLOBS_FILE, BLOBS, &|_| true, &wait).is_err());
+        assert_eq!(
+            std::fs::read_dir(&top).unwrap().count(),
+            1,
+            "no file beside it"
+        );
+        drop(dir);
+        let _ = std::fs::remove_dir_all(&top);
     }
 }
