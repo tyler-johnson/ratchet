@@ -435,6 +435,15 @@ impl Ledger {
         self.carries(before, bare)
     }
 
+    /// Whether a pin is judged under a version this kernel lacks, the version in force before it. It still
+    /// makes, as version 2's pins do, each judgment it can, each under the version of its own set (P277),
+    /// and a block they find closed is unmatched, since a pin only closes; but that version's pins may judge
+    /// more, so a block they leave matched is held there (verdicts §2, P331).
+    pub(crate) fn pin_lacks(&self, pin: usize, bare: bool) -> bool {
+        let before = self.charter(pin).and_then(|c| c.up).unwrap_or(0);
+        !self.judges_under_as(before, bare)
+    }
+
     fn make(genesis: Genesis, implements: Option<BTreeSet<u64>>) -> Self {
         let mut ledger = Ledger {
             records: Vec::new(),
