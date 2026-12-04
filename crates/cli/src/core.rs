@@ -887,9 +887,6 @@ impl<'a> Core<'a> {
                         "a source signs only the kinds its section lists".into(),
                     ));
                 }
-                if kind == "share" {
-                    share_refusal(&state, &me, draft).map_err(|e| refuse(e.0))?;
-                }
                 plan.push(Planned::Intent(kind, draft.clone()));
                 continue;
             }
@@ -955,6 +952,17 @@ impl<'a> Core<'a> {
                 })
                 .unwrap_or_default();
             plan.push(Planned::Kind(kind, body, refs));
+        }
+        // A share's own refusals (P368) come after every draft's capability, so a seat that may not make the
+        // whole is told what it lacks first, as before shares listed checks.
+        for p in &plan {
+            if let Planned::Intent(kind, draft) = p
+                && kind == "share"
+            {
+                share_refusal(&state, &me, draft).map_err(|e| {
+                    Error::new(format!("refused `{plugin}`'s draft of `share`: {}", e.0))
+                })?;
+            }
         }
         drop(state);
         let label = {
