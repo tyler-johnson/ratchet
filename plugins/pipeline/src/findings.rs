@@ -488,6 +488,7 @@ pub fn input_doc(
             json!({
                 "name": s(f, "/name"), "severity": s(f, "/severity"), "summary": s(f, "/summary"),
                 "path": s(f, "/path"), "lines": s(f, "/lines"), "decision": f.get("decision"),
+                "rule": f.get("rule"), "applies_to": f.get("applies_to"), "sites": f.get("sites"),
             })
         })
         .collect();
