@@ -69,10 +69,11 @@ each write it would make with its body, and makes none.
 | `github brief --pr N` | One comment, marked `<!-- ratchet:brief -->`, posted once and edited in place. After an edit that changes what it shows (`[github.notes] on`), a short update note, since GitHub notifies nobody of an edit, and every earlier note minimized as outdated (GraphQL `minimizeComment`) |
 | `github inline --pr N` | One review, always `COMMENT`, never `APPROVE` or `REQUEST_CHANGES`, with an inline comment for each open blocking finding whose lines are on the diff's right side: the whole span when it is in one hunk, else one line of it. A comment posted before is edited, not posted again. The head is read again right before the review is posted, and nothing is posted to a head that moved. A finding with no line on the diff is only in the brief |
 | `github threads --pr N` | Each unresolved thread that a finding's comment starts, once the ledger shows that finding `met` (`[github.threads] resolve_on`): a marked reply (`reply`, `""` for none), then `resolveReviewThread` |
-| `github reply --pr N --body T [--to ID \| --finding F] [--key K]` | A marked reply on a thread (a review comment's, or finding F's) or on the pull request. Its key, a digest of where it goes and what it says unless `--key` names one, makes a rerun edit it |
+| `github reply --pr N --body T [--to ID \| --finding F] [--key K]` | A marked reply on a thread (a review comment's, or finding F's) or on the pull request. Its key, a digest of where it goes and what it says unless `--key` names one, makes a rerun edit it. With `[github.reply] top = "brief"`, one on the pull request is folded into the brief's "From the author" block instead; with `[github] mention_self = false`, `@` before the pull request's author's login is dropped |
 | `github labels --pr N` | Each `[[github.labels]]` added when its `when` holds and removed when it doesn't; no other label is touched |
 | `github labels --check \| --create` | Whether the repository has every configured label, or create the missing ones |
-| `github reviewers <pr>` | Human reviewers by code area (below), and one request for them |
+| `github reviewers <pr>` | Human reviewers by code area (below), and one request for them; none while the line waits on its author's ready |
+| `github draft --pr N` | With `ratchet-review`'s `[review] ready = true`: a pull request whose line has no ready for the proposal at its head is made a draft (`convertPullRequestToDraft`), and once its person says ready it is marked ready for review (`markPullRequestReadyForReview`). One put back by hand gets a marked reply per head saying what's still open (`[github.draft] reply = false` for none). Off, it touches nothing |
 | `github contexts --pr N` | Each `[[github.contexts]]` on the head; a context already showing the same state and description is left alone |
 | `github surface [--pr N]` | All of them, for one pull request or every open one into the commons' branch, in the order of `[github.surface] parts` |
 
@@ -93,11 +94,13 @@ summary. Findings reach the human sections by `category` (`question`, `look-hard
 ```toml
 [github.surface]
 marker = "ratchet"                 # the prefix of every hidden marker
-parts = ["inline", "brief", "threads", "labels", "contexts", "reviewers"]
+parts = ["inline", "brief", "threads", "labels", "contexts", "draft", "reviewers"]
 
 [github.brief]
 title = "Ratchet brief"
 marker = "ratchet:brief"
+# where = "comment"                # or "check": the brief as a check run's summary (a GitHub App's token), no comment
+# link = "https://board.example/line/{short}"   # a link to the line on a board; {proposal}, {short}, {pr}
 above = ["blocking", "questions", "look-hard", "worth-a-look", "unusual"]
 collapsed = ["decided", "intent", "risk", "verified", "unverified", "low", "cost", "dropped"]
 risk_depth = 1                     # directories that make an area, where no reviewer areas are set
@@ -116,6 +119,10 @@ match = [{ reviewer = ["security"], verdict = ["confirmed", "unverified"] }]
 enabled = true
 minimize = true
 on = ["blocking", "above", "state"]  # and "head", for every new head
+# per = "edit"                     # or "head": one note per head at most, edited after
+
+[github.reply]
+# top = "post"                     # or "brief": a reply on the pull request goes into the brief instead
 
 [github.inline]
 max_chars = 600                    # visible characters of each inline comment

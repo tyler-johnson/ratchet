@@ -15,6 +15,12 @@
 //! | `pause` | This machine or the fleet is paused |
 //! | `budget` | An agent's limits are spent, and its sessions wait |
 //! | `blocked` | A work item failed too often, and no machine takes it until `ratchet now` |
+//! | `answer` | This seat's line waits on it to answer a question only it may (`ratchet-review`'s `person_answers`) |
+//! | `ready` | This seat's line waits on its ready (`ratchet-review`'s `[review] ready`) |
+//!
+//! `[ops.notify] open` names events that also open a session for the person, `ratchet answer --open
+//! <proposal>` (`ratchet-session`), when their notice is first sent: any of `answer`, `ready`, `round`.
+//! None by default.
 //!
 //! Backends (`[ops.notify] backend`): `mux`, the multiplexer the machine runs (`mux`, else as `ratchet
 //! mux` finds it: Herdr's `notification show`, Rex's OSC 777 written to `tty`, tmux's `display-message`);
@@ -31,7 +37,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Every event a notice can be.
-pub const EVENTS: [&str; 8] = [
+pub const EVENTS: [&str; 10] = [
     "hold",
     "question",
     "round",
@@ -40,7 +46,12 @@ pub const EVENTS: [&str; 8] = [
     "pause",
     "budget",
     "blocked",
+    "answer",
+    "ready",
 ];
+
+/// The events `[ops.notify] open` may name.
+pub const OPENS: [&str; 3] = ["answer", "ready", "round"];
 
 fn cfg(p: &Plugin) -> Json {
     p.config().get("notify").cloned().unwrap_or(json!({}))
@@ -57,6 +68,40 @@ fn enabled(p: &Plugin) -> Vec<String> {
 
 fn notice(key: String, event: &str, text: String) -> Json {
     json!({ "key": key, "event": event, "title": format!("ratchet: {event}"), "text": text })
+}
+
+/// A notice that names the proposal it is about, for `[ops.notify] open`.
+fn with_proposal(mut n: Json, proposal: &str) -> Json {
+    if let Some(o) = n.as_object_mut() {
+        o.insert("proposal".into(), json!(proposal));
+    }
+    n
+}
+
+/// `[ops.notify] open`, checked.
+fn opens(p: &Plugin) -> Result<Vec<String>> {
+    let v = strs(cfg(p).get("open"));
+    if let Some(bad) = v.iter().find(|x| !OPENS.contains(&x.as_str())) {
+        return Err(Error::new(format!(
+            "[ops.notify] open is some of {OPENS:?}, not `{bad}`"
+        )));
+    }
+    Ok(v)
+}
+
+/// Opens the person's session for a notice's proposal: `ratchet answer --open <proposal>`, through
+/// `[ops.notify] ratchet` (`["ratchet"]` by default).
+fn open_session(p: &mut Plugin, n: &Json) -> Result<()> {
+    let mut argv = strs(cfg(p).get("ratchet"));
+    if argv.is_empty() {
+        argv.push("ratchet".into());
+    }
+    argv.extend([
+        "answer".to_string(),
+        "--open".to_string(),
+        s(n, "/proposal").to_string(),
+    ]);
+    run(p, &argv)
 }
 
 /// Another plugin's answer; nothing, where it isn't installed or fails, so one source of notices failing
@@ -150,7 +195,7 @@ pub fn notices(p: &mut Plugin) -> Result<Vec<Json>> {
         out.push(notice(format!("{event}:{}", s(&h, "/id")), event, text));
     }
     // What the queue says waits on a person.
-    if want("round") || want("approve") || want("no-reviewer") {
+    if want("round") || want("approve") || want("no-reviewer") || want("answer") || want("ready") {
         let q = query(p, "review", "queue")?;
         let revisions = p
             .ask("events", json!({ "kind": "ratchet.revision" }))?
@@ -190,12 +235,41 @@ pub fn notices(p: &mut Plugin) -> Result<Vec<Json>> {
             let author = s(&i, "/author");
             let decide = strs(i.get("decide"));
             let approvals = strs(i.get("approvals"));
+            if author == seat && want("answer") && waits.iter().any(|w| w == "answer") {
+                let names = strs(i.get("answer"));
+                out.push(with_proposal(
+                    notice(
+                        format!("answer:{proposal}:{}", names.join(",")),
+                        "answer",
+                        format!("{short}: only you answer {}", names.join(", ")),
+                    ),
+                    &proposal,
+                ));
+            }
+            if author == seat && want("ready") && waits.iter().any(|w| w == "ready") {
+                let open = strs(i.get("ready_open"));
+                out.push(with_proposal(
+                    notice(
+                        format!("ready:{proposal}"),
+                        "ready",
+                        if open.is_empty() {
+                            format!("{short} waits on your ready")
+                        } else {
+                            format!("{short} waits on your ready; open: {}", open.join(", "))
+                        },
+                    ),
+                    &proposal,
+                ));
+            }
             if author != seat {
                 if want("round") && !decide.is_empty() {
-                    out.push(notice(
-                        format!("round:{proposal}:{}", decide.join(",")),
-                        "round",
-                        format!("{short} by {author} needs a person: {}", decide.join(", ")),
+                    out.push(with_proposal(
+                        notice(
+                            format!("round:{proposal}:{}", decide.join(",")),
+                            "round",
+                            format!("{short} by {author} needs a person: {}", decide.join(", ")),
+                        ),
+                        &proposal,
                     ));
                 } else if want("approve")
                     && decide.is_empty()
@@ -395,6 +469,7 @@ pub fn command(p: &mut Plugin, args: &[String]) -> Result<Json> {
         return Ok(json!({ "sent": sent }));
     }
     let now = notices(p)?;
+    let open = opens(p)?;
     let dry = opts.contains_key("dry-run");
     let had = p.ask("kv-get", json!({ "key": "notify:sent" }))?;
     let had = had.as_object().cloned().unwrap_or_default();
@@ -421,6 +496,15 @@ pub fn command(p: &mut Plugin, args: &[String]) -> Result<Json> {
                 p.say(format!("notify: {}: {}", s(n, "/title"), s(n, "/text")))?;
                 keep.insert(key, json!(now_ms()));
                 sent.push(n.clone());
+                if open.iter().any(|e| e == s(n, "/event")) && !s(n, "/proposal").is_empty() {
+                    match open_session(p, n) {
+                        Ok(()) => p.say(format!(
+                            "notify: opened a session for {}",
+                            s(n, "/proposal").get(..12).unwrap_or("")
+                        ))?,
+                        Err(e) => p.say(format!("notify: couldn't open a session: {e}"))?,
+                    }
+                }
             }
             // Not recorded, so the next pass tries again.
             Err(e) => {

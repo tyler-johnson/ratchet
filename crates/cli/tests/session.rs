@@ -51,6 +51,11 @@ fn bin(name: &str) -> String {
 
 /// A rig: `session` adds to `[session]`, `author` to the author role, and `more` to ratchet.toml.
 fn rig(session: &str, author: &str, more: &str, scenario: Json) -> Option<Rig> {
+    rig_with(session, author, more, scenario, "")
+}
+
+/// A rig whose `[review]` also gets `review`.
+fn rig_with(session: &str, author: &str, more: &str, scenario: Json, review: &str) -> Option<Rig> {
     use std::os::unix::fs::PermissionsExt;
     let py = python()?;
     let dir = tempfile::tempdir().unwrap();
@@ -81,6 +86,7 @@ fn rig(session: &str, author: &str, more: &str, scenario: Json) -> Option<Rig> {
     );
     let p = |x: &Path| x.to_string_lossy().into_owned();
     let (session, author, more) = (session.to_string(), author.to_string(), more.to_string());
+    let review = review.to_string();
     let (state_s, mux_s, scen_s, tmux_s, agent_s, d_s) = (
         p(&state),
         p(&mux),
@@ -109,7 +115,8 @@ fn rig(session: &str, author: &str, more: &str, scenario: Json) -> Option<Rig> {
     .collect::<String>()
         + &session;
     let t = Team::new(move |s| {
-        s.replace(
+        s.replace("\n[review]\n", &format!("\n[review]\n{review}\n"))
+            .replace(
             "[plugins]\ngit = \"\"\n",
             &format!(
                 "[plugins]\ngit = \"\"\nflow = \"\"\nreview = \"\"\nwork = \"\"\nsession = '{session_bin}'\n\
@@ -1085,4 +1092,169 @@ fn a_pause_that_stops_defers_a_running_session_until_resumed() {
         "{out}"
     );
     assert_eq!(r.calls("resume").len(), 1);
+}
+
+#[test]
+fn a_session_for_the_person_with_what_they_need_and_their_answers_signed_by_them() {
+    let more = "[session.role.person]\nattended = true\nagents = [\"fake-agent\"]\n";
+    let Some(r) = rig_with(
+        "",
+        "",
+        more,
+        json!({ "launch": [["exit", 0]] }),
+        "ready = true\nready_requires = [\"asks\"]\nperson_answers = [\"question\"]",
+    ) else {
+        return;
+    };
+    let (a, b) = (r.a(), &r.t.b);
+    r.intent(&[]);
+    // The agent's proposal, by hand: a branch with a line the question is about.
+    git(a, &["checkout", "--quiet", "-b", "agent-work"]);
+    write(
+        &a.join("src/login.txt"),
+        "one\ntwo\nthree\naccept expired tokens\nfive\n",
+    );
+    git(a, &["add", "."]);
+    git(a, &["commit", "--quiet", "-m", "login"]);
+    let out = r.agent.ok(a, &["--push", "origin", "propose"]);
+    let p = common::id_after(&out, "proposed ");
+    git(a, &["push", "--quiet", "origin", "agent-work"]);
+    git(a, &["checkout", "--quiet", "main"]);
+    r.t.dev_b.ok(b, &["sync"]);
+    let out = r.t.dev_b.ok(
+        b,
+        &[
+            "--push",
+            "origin",
+            "finding",
+            "add",
+            &p,
+            "--severity",
+            "medium",
+            "--category",
+            "question",
+            "--summary",
+            "should an expired token still count here?",
+            "--path",
+            "src/login.txt",
+            "--lines",
+            "4",
+            "--site",
+            "src/lib.txt:1",
+        ],
+    );
+    let at = out.find("finding F").unwrap();
+    let f = out[at + 8..].split_whitespace().next().unwrap().to_string();
+    r.t.dev_b.ok(
+        b,
+        &[
+            "--push", "origin", "review", "done", &p, "--scope", "full", "--asks", &f,
+        ],
+    );
+    r.t.dev_a.ok(a, &["sync"]);
+
+    // The session's agent writes the answers it drafted with its person, then the person closes it.
+    r.scenario(json!({ "launch": [
+        ["output", { "decisions": [{ "finding": f, "decision": "wontfix", "reason": "they never count",
+                                     "rule": "expired tokens never sign anyone in",
+                                     "applies_to": ["src/*"] }],
+                     "ready": { "note": "answered" } }],
+        ["exit", 0],
+    ] }));
+    // The board offers an Answer button on the line, which the board accepts.
+    let board = r.t.dev_a.ok(a, &["board", "data", "--json"]);
+    assert!(
+        board.contains("\"label\":\"Answer\"") && board.contains(&format!("\"proposal\":\"{p}\"")),
+        "{board}"
+    );
+    assert!(!board.contains("refused"), "{board}");
+    let out = r.t.dev_a.ok(a, &["answer", "--open", &p, "--wait"]);
+    assert!(out.contains("closed by its person"), "{out}");
+    assert!(out.contains("answer --apply"), "{out}");
+    // What the session was given: the question, its sites, and the code at each.
+    let short = &p;
+    let dir = a.join(".git/ratchet/session/answers").join(short);
+    let ctx: Json =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("context.json")).unwrap()).unwrap();
+    let ask = &ctx["asks"][0];
+    assert_eq!(ask["name"], f.as_str(), "{ctx}");
+    assert_eq!(ask["person"], true, "{ctx}");
+    assert_eq!(ask["sites"][0]["path"], "src/login.txt");
+    assert!(
+        ask["sites"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("4  accept expired tokens"),
+        "{ctx}"
+    );
+    assert_eq!(ask["sites"][1]["path"], "src/lib.txt");
+    assert!(
+        strings(&ctx["waits"]).contains(&"answer".to_string()),
+        "{ctx}"
+    );
+    let md = std::fs::read_to_string(dir.join("context.md")).unwrap();
+    assert!(
+        md.contains("yours to answer") && md.contains("`src/login.txt:4`"),
+        "{md}"
+    );
+    let calls = r.calls("launch");
+    let values = &calls.last().unwrap()["params"]["values"];
+    assert!(
+        values["context_md"]
+            .as_str()
+            .unwrap()
+            .ends_with("context.md"),
+        "{values}"
+    );
+    assert!(
+        values["proposal"].as_str().unwrap().contains(p.as_str()),
+        "{values}"
+    );
+    assert_eq!(values["item"], format!("answer-{p}"), "{values}");
+    let prompt = values["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("A person works in this session") && prompt.contains("context.md"),
+        "{prompt}"
+    );
+
+    // Shown, then signed by the person's own key; the line is ready.
+    // The person's shell has the plugins on its PATH, as an install puts them.
+    let person =
+        r.t.dev_a
+            .with("PATH", r.agent.env.get("PATH").map_or("", String::as_str));
+    let shown = person.ok(a, &["answer", "--apply", &p]);
+    assert!(
+        shown.contains(&format!("would sign: ratchet finding decide {f} wontfix")),
+        "{shown}"
+    );
+    assert!(shown.contains("would sign: ratchet ready"), "{shown}");
+    let signed = person.ok(a, &["answer", "--apply", &p, "--sign"]);
+    assert!(
+        signed.contains(&format!("decision on {f}: wontfix")),
+        "{signed}"
+    );
+    assert!(signed.contains(": ready"), "{signed}");
+    let q = r.t.dev_a.ok(a, &["review", "queue", "--json"]);
+    let items: Json =
+        serde_json::from_str(q.lines().find(|l| l.starts_with('[')).unwrap()).unwrap();
+    let item = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["short"] == p.as_str())
+        .unwrap();
+    assert_eq!(item["ready"], true, "{item}");
+    let again = person.fails(a, &["answer", "--apply", &p]);
+    assert!(again.contains("no answers"), "{again}");
+}
+
+fn strings(v: &Json) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }

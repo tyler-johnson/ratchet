@@ -17,6 +17,7 @@ pub mod workflow;
 // The review surface: a brief, update notes, inline comments, threads, labels, reviewers, contexts.
 mod brief;
 mod contexts;
+mod draft;
 mod inline;
 mod labels;
 mod reviewers;

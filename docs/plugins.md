@@ -141,7 +141,7 @@ it is no sandbox. Install plugins you would run yourself.
 | `ledger` | The ledger's id, commons and their settings, seats, sources, obligations and their commands, the remote |
 | `status` | A proposal's summary, by `proposal` (id) or `revision` (the domain finds it): the kernel's decision, obligations, rulings, the share it works under, what is missing |
 | `proposals` | Every proposal's summary on a commons; `all` includes landed ones |
-| `events` | Events of a `kind`, with bodies as JSON, each marked `trusted` (section 9); `trusted: true` returns only those |
+| `events` | Events of a `kind`, with bodies as JSON, each marked `trusted` (section 9) and with its signer's `seat`, `grant`, and whether that grant is a `share`; `trusted: true` returns only those |
 | `domain` | A method of the commons' domain plugin, forwarded |
 | `query` | Another plugin's `query`, forwarded; null if it isn't installed |
 | `sign` | Section 5, now: one result per draft, `{ id, skipped }` |
