@@ -3,7 +3,7 @@ references to the ledger id, charter verdicts, shares, charter blocks that make 
 them in random orders and in arranged batches under random bounds, drains, releases, prechecks and moves, and checks
 formats section 3's promises; then the scenarios A700 to A736 the model can express. Then kept checks (formats
 section 3, Kept checks): the same calls given checks and records, right and wrong, against the same calls given none
-(P27 to P29), and scenarios A760 to A768 and A771 to A774.
+(P27 to P29), and scenarios A760 to A768 and A771 to A774. Last, `arrange`'s order in A827 to A829.
 
     PYTHONHASHSEED=0 python research/admission/sim.py [worlds] [seed]
 """
@@ -792,6 +792,35 @@ def scenarios():
     K = k(); K.offer(M.Copy(a_, 'k0'), 'p', 0); K.offer(M.Copy(b_, 'k0'), 'p', 1); K.offer(M.Copy(x0, 'k1'), 'p', 2)
     K.drain(); out['A724'] = [w.copy.body.id for w in K.release(lambda w: False)] == ['a_', 'b_']
     out.update(kept_scenarios())
+    out.update(arrange_scenarios())
+    return out
+
+
+def arrange_scenarios():
+    """A827 to A829: `arrange`'s order (formats section 3, Offering a batch), which round 4 found no test pinned."""
+    out = {}
+    # A827: an item goes after every copy of what it names, not the first placed: a forged copy of `x` and the honest
+    # one, in either order, then `y` under the seat that sorts first, naming `x`. Offered so, nothing waits.
+    x = M.Body('x', 's1', 0, None); y = M.Body('y', 's0', 0, None, ['x'])
+    ok = True
+    for batch in ([M.Copy(x, 'evil'), M.Copy(x, 'k1'), M.Copy(y, 'k0')],
+                  [M.Copy(x, 'k1'), M.Copy(x, 'evil'), M.Copy(y, 'k0')]):
+        order = M.arrange(batch)
+        K = M.Kernel(SEATS)
+        rs = [K.offer(batch[i], 'p') for i in order]
+        ok &= order[2] == 2 and not K.waiting and sorted(K.L.events) == ['x', 'y'] and all(r[0] != 'waiting' for r in rs)
+    out['A827'] = ok
+    # A828: ties go by `under`, then `seq`, then as they came.
+    h = M.Body('h', 's1', 0, None); w = M.Body('w', 's0', 0, None)
+    w0 = M.Body('w0', 's0', 0, None); w1 = M.Body('w1', 's0', 1, 'w0')
+    out['A828'] = (M.arrange([M.Copy(h, 'k1'), M.Copy(w, 'k0')]) == [1, 0]
+                   and M.arrange([M.Copy(w, 'k0'), M.Copy(h, 'k1')]) == [0, 1]
+                   and M.arrange([M.Copy(h, 'k1'), M.Copy(w1, 'k0'), M.Copy(w0, 'k0')]) == [2, 1, 0])
+    # A829: a verdict's `at` counts as named: a verdict under the seat that sorts first whose `at` is `x`, which it
+    # names nowhere else, goes after `x`.
+    v = M.Body('v', 's0', 0, None, verdict=('cp', 'x'))
+    out['A829'] = (M.arrange([M.Copy(v, 'k0'), M.Copy(x, 'k1')]) == [1, 0]
+                   and M.arrange([M.Copy(x, 'k1'), M.Copy(v, 'k0')]) == [0, 1])
     return out
 
 

@@ -21,6 +21,8 @@ of 64 caught at 150 worlds with seed 1; with seed 4242, 63, the precheck that ru
 precheck there met bytes that fail a later check. Draft 7 (round 1 of kept checks) adds A771, which catches it on
 every seed, and a ledger that gives a check of an event admitted on a record (B13), and a move that gives bytes
 waiting already the moved copy's check.
+Draft 8 (round 4 of kept checks) adds three of `arrange` that passed every kernel test and this model's: an item let go
+at the first copy placed of what it names, ties by `seq` alone, and a verdict's `at` not named. A827 to A829 catch them.
 """
 import sys
 import model as M
@@ -272,6 +274,44 @@ def arrange_with(makes=True, unreadable_first=True):
 orig_arrange = M.arrange
 
 
+def arrange_variant(first_copy=False, seq_first=False, no_at=False):
+    """The model's arrange with an item let go at the first copy placed of what it names, ties by `seq` alone (as
+    they came otherwise), or a verdict's `at` not named: each a kernel mutant round 4 found alive."""
+    def arrange(copies):
+        reads = lambda c: c.body.bytes_ok
+        stands = lambda c: {c.body.id} | set(c.body.makes)
+        left = {}
+        for c in copies:
+            if reads(c):
+                for x in stands(c): left[x] = left.get(x, 0) + 1
+        verdict = lambda c: set(c.body.verdict[:1] if no_at else c.body.verdict) if c.body.verdict else set()
+        names = lambda c: ({c.body.under} | set(c.body.refs) | ({c.body.prev} if c.body.prev is not None else set())
+                           | verdict(c))
+        waits, users = [0] * len(copies), {}
+        for i, c in enumerate(copies):
+            if not reads(c): continue
+            for r in names(c) - stands(c):
+                if r in left:
+                    waits[i] += 1; users.setdefault(r, []).append(i)
+        def key(i):
+            if not reads(copies[i]): return (0, i)
+            return (1, '', copies[i].body.seq, i) if seq_first else (1, str(copies[i].body.under), copies[i].body.seq, i)
+        ready = sorted((i for i in range(len(copies)) if waits[i] == 0), key=key)
+        out = []
+        while ready:
+            i = ready.pop(0); out.append(i)
+            if not reads(copies[i]): continue
+            for x in stands(copies[i]):
+                left[x] -= 1
+                if left[x] and not first_copy: continue
+                for u in users.pop(x, []):
+                    waits[u] -= 1
+                    if waits[u] == 0: ready.append(u); ready.sort(key=key)
+        placed = set(out)
+        return out + sorted((i for i in range(len(copies)) if i not in placed), key=key)
+    return arrange
+
+
 def arrange_by_chain(copies):
     return sorted(range(len(copies)), key=lambda i: (str(copies[i].body.under), copies[i].body.seq, i))
 
@@ -431,6 +471,9 @@ MUTANTS = [
     ('a batch arranged by chain alone', None, 'arrange', arrange_by_chain),
     ('arrange ignores the seats a block in the batch makes', None, 'arrange', arrange_with(makes=False)),
     ('arrange puts bytes that don\x27t read last', None, 'arrange', arrange_with(unreadable_first=False)),
+    ('arrange lets an item go at the first copy of what it names', None, 'arrange', arrange_variant(first_copy=True)),
+    ('arrange ties by seq alone', None, 'arrange', arrange_variant(seq_first=True)),
+    ("arrange names no verdict's at", None, 'arrange', arrange_variant(no_at=True)),
     ('a drain due whenever something waits', Kernel, 'drain_due', due_when_anything_waits),
     ('a drain due only when a list empties', Kernel, 'drain_due', due_when_a_list_empties),
     ('kept: a check taken under any key', None, 'holds', holds_with(any_key=True)),
