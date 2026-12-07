@@ -1,4 +1,4 @@
-//! HMAC-SHA256 (RFC 2104), for the push intake's signature header.
+//! HMAC-SHA256 (RFC 2104), for the push intake's signature header and the records of kept checks.
 
 use sha2::{Digest, Sha256};
 
@@ -6,6 +6,11 @@ const BLOCK: usize = 64;
 
 /// The MAC of a message under a key.
 pub fn sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    sha256_parts(key, &[message])
+}
+
+/// The MAC of a message given in parts, as of the parts one after another, read once each without copying.
+pub fn sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut k = [0u8; BLOCK];
     if key.len() > BLOCK {
         let hashed = Sha256::digest(key);
@@ -19,7 +24,9 @@ pub fn sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     }
     let mut inner = Sha256::new();
     inner.update(k.map(|b| b ^ 0x36));
-    inner.update(message);
+    for part in parts {
+        inner.update(part);
+    }
     let inner = inner.finalize();
     let mut outer = Sha256::new();
     outer.update(k.map(|b| b ^ 0x5c));
