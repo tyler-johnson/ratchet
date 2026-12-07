@@ -63,7 +63,7 @@ event.
 | --- | --- |
 | Place | `prev` is the charter in force there |
 | Signer | Its grant covers `order` on the charter, no share on its path has an `at-block` ending, and **no cut drops it** (section 4). A branched chain is no bar: the decision is what opens things, and a key that branches must be able to order its own ending |
-| Change | Empty, naming no proposal, or exactly that of a proposal whose decision is open there |
+| Change | Empty, naming no proposal, or exactly that of a proposal whose decision is open there ([judging](judging.md) §7: among the rest, the proposal is full, so a proposal whose author's chain branched opens nothing, though a branched signer is no bar, P396) |
 | Content | It applies to the charter before it and gives `root`. If it changes anything, the result can be adopted |
 | Pins | Section 5 |
 
@@ -131,7 +131,8 @@ share on its path has an `at-block` ending; it builds on that commons' head ther
 a block already on the chain there; and its change applies and gives its root. Any other block
 event has no effect. A block's change is read from a valid event.
 
-**Pins.** Every charter block names a block of every commons in the charter it makes. A new commons is pinned
+**Pins.** Every charter block names a block of every commons in the charter it makes, and of no other: a pin of a
+commons that charter doesn't have is refused `charter` (P394). A new commons is pinned
 at genesis. **A pinned block is final.** A pin must be
 the last pin, or a block backed in the charter block's reach with the last pin below it. A block is **backed**
 in R when some valid event for it, or for a block above it, is full in R.
