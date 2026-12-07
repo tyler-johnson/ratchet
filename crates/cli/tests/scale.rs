@@ -166,7 +166,8 @@ fn events_out_of_time_order_stand_where_a_load_puts_them() {
 
 /// Kept checks (formats §3, Kept checks): a load that gives the kernel records of the checks an earlier load
 /// made is the load that checks every signature, and so is an advance through them; and so it stays with the
-/// records file cut short, reordered, made under another secret, or with every record changed. A forged
+/// records file cut short, reordered, made under another secret, or with every record changed, each of which the
+/// seal passes over (decisions P397). A forged
 /// event in the store stays out whatever the file holds.
 #[test]
 fn kept_checks_give_the_state_a_load_gives() {
@@ -207,13 +208,13 @@ fn kept_checks_give_the_state_a_load_gives() {
     assert_eq!(bytes.len(), HEAD + 65 * kept);
     let (again, _) = load();
     same(&again, &plain);
-    // Cut short, mid-record: the records before stand, and the load keeps the rest again.
+    // Cut short, mid-record: the seal no longer matches, so none stand, and the load keeps them all again.
     std::fs::write(&file, &bytes[..bytes.len() - 100]).unwrap();
     let (cut, held) = load();
     same(&cut, &plain);
     assert_eq!(held, kept);
     assert_eq!(std::fs::read(&file).unwrap().len(), HEAD + 65 * kept);
-    // Reordered: records are by id, so any order gives them.
+    // Reordered: the seal no longer matches, so the load checks every signature, and gives the same state.
     let mut entries: Vec<&[u8]> = bytes[HEAD..].chunks(65).collect();
     entries.reverse();
     let mut reordered = bytes[..HEAD].to_vec();
@@ -221,7 +222,7 @@ fn kept_checks_give_the_state_a_load_gives() {
     std::fs::write(&file, &reordered).unwrap();
     let (r, _) = load();
     same(&r, &plain);
-    // Every record changed: each is passed over and its signature checked.
+    // Every record changed: passed over, and every signature checked.
     let mut junk = bytes.clone();
     for at in (HEAD..junk.len()).step_by(65) {
         junk[at + 40] ^= 0xff;
@@ -256,8 +257,9 @@ fn kept_checks_give_the_state_a_load_gives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A records file's header: the MAC under the secret of its ledger, place and bound, then the bound.
-const HEAD: usize = 40;
+/// A records file's header: the MAC under the secret of its ledger, place and bound, then the bound, the count of
+/// records and the seal over them (decisions P397).
+const HEAD: usize = 80;
 
 // ---- timing
 
