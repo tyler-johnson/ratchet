@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 18. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 19. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
@@ -29,7 +29,12 @@ after a third round, changes no bytes and nothing about what is an event. It spe
 (section 1), which no draft had; says in Kept checks' lead, as it said below it, that the holder's record of a bad
 signature changes an answer; and says that check 4 refuses bytes under a grant that isn't held, that an offer of
 bytes that wait updates `signed` and checks their signature again, and that `arrange` doesn't group the copies of
-one id (decisions P384 to P386; P380 to P383 are the client's).
+one id (decisions P384 to P386; P380 to P383 are the client's). Draft 19, after a fourth round, changes no bytes and
+nothing about what is an event, and says what the kernel and the model did and the text left unsaid: map keys go in
+the bytewise order of their encodings (section 1); a P-256 signature is `r` then `s` (section 2); a signature is 64
+bytes, checked at check 1, `claimed-time` is any integer, every inline body is at most 64 KiB encoded, and a precheck
+takes no check (section 3); and an `unshare` of what isn't a share is admitted and ends nothing (section 4)
+(decisions P387 to P394; P397 and P398 are the client's).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -38,7 +43,8 @@ O2). It is inside every signature, so changing it would be a new format.
 
 **Encoding: deterministic CBOR, strictly read.** Kernels must agree on what bytes mean, not only on
 whether they were signed. A decoder rejects anything that isn't the one valid encoding of its value:
-unsorted or repeated map keys, long integers, indefinite lengths, trailing bytes. Also rejected:
+unsorted or repeated map keys, long integers, indefinite lengths, trailing bytes. A map's keys are sorted by
+the bytewise order of their encodings, RFC 8949's core deterministic order, whatever their types (P391). Also rejected:
 floating point, tags, simple values other than true, false and null, integers outside signed 64 bits,
 nesting past 32, and unknown keys in a kind the kernel knows. Maps use small integer keys,
 except where they map digests or names. A key is an integer, a byte string or text, and nothing else.
@@ -98,6 +104,9 @@ multiple signatures.
 - **Verification is specified to the edge cases.** Ed25519 libraries disagree on some signatures, and a
   signature that one kernel accepts and another rejects splits the group. The rule is
   [ZIP-215](https://zips.z.cash/zip-0215)'s cofactored equation. ECDSA accepts both forms of `s`.
+- **Every signature in force is 64 bytes.** Ed25519's is `R` then `S`, over the PAE bytes themselves. P-256's is `r`
+  then `s`, each 32 bytes big-endian, over SHA-256 of the PAE bytes: never DER, which has more than one length and
+  more than one encoding of a value (P392). A wrapped signature carries its device's form inside the wrapper.
 - **Nothing outside the signed bytes matters to the kernel:** not flags, counters or a WebAuthn wrapper's
   JSON. Presence is an attribute that someone attests. A bad signature seen for an id never blocks a
   good one.
@@ -120,8 +129,8 @@ event = { 0: ledger-id, 1: kind, 2: under, 3: seq, 4: prev / null,
 | `under` | The grant this acts under: a seat or a share. **The grant names the key,** so the event doesn't |
 | `seq`, `prev` | One chain **per grant**, from 0, with no gaps |
 | `seen` | Latest events known from others. At most 64, in rising order, none twice. Leaving out what is implied is advice |
-| body | Kinds the kernel knows are inline, at most 64 KiB. Only reasons, manifest entries and unknown kinds may be digests. Slices are inline: judging reads their roots |
-| `claimed-time` | Never read by the kernel |
+| body | Kinds the kernel knows are inline. Every inline body, of any kind, known or not, is at most 64 KiB, measured as the inline value's encoding (P389). Only reasons, manifest entries and unknown kinds may be digests. Slices are inline: judging reads their roots |
+| `claimed-time` | Never read by the kernel. Where present it is an integer, any in signed 64 bits, negative included, and nothing else (P388) |
 
 A key with two grants has two chains, and revoking one leaves the other. Kinds are text. Unknown ones are
 kept and have no effect.
@@ -160,7 +169,7 @@ The checks run in this order, and the first that fails gives the answer:
 
 | # | Check | Needs held | Fails as |
 | --- | --- | --- | --- |
-| 1 | The bytes are `[1, body, signature]` and the body is the one encoding of an event: rule 1 but the ledger | Nothing | `bytes` |
+| 1 | The bytes are `[1, body, signature]`, the signature 64 bytes (P387), and the body is the one encoding of an event: rule 1 but the ledger | Nothing | `bytes` |
 | 2 | Its `ledger` is this ledger's id | Nothing | `ledger` |
 | 3 | `under` is a grant (rule 3). Checked only if `under` is held; a held id that is an event but not a share is no grant | `under` | `grant` |
 | 4 | `prev` is null and `seq` is 0, or `prev` isn't null and `seq` isn't 0. If `prev` is held, it is an event under the same grant at `seq - 1` (rule 4); a held `prev` that is a seat fails | `prev`, for its second half | `chain` |
@@ -281,7 +290,8 @@ and nothing about what is an event.
 - **Trying alone keeps nothing.** A kernel's admit tries, and neither keeps a copy nor drains. A **precheck** runs
   checks 1 to 6 and admits nothing: for a caller deciding whether bytes are worth keeping before it keeps them. It
   answers not an event or missing as trying would, or **complete**, with the id, when nothing so far refuses them and
-  every reference is held: the rest of the checks would run, and the bytes may still be refused by them.
+  every reference is held: the rest of the checks would run, and the bytes may still be refused by them. A precheck
+  takes no check or record: it checks the signature itself, so what a caller keeps never rests on a record (P390).
 - **Offering a batch.** A caller with many bytes at once, as a peer's catch-up, offers them each after what it names
   among them, then by `under` and `seq`, then as they came (a kernel's `arrange` gives that order). The copies of one id
   aren't kept together: each item goes by its own `under`, `seq` and place in the batch (P386). What an item names
@@ -412,7 +422,9 @@ unshare = { 0: share-id, 1: honor: { * grant-id => event-id } }
 ending  = [0, commons, height] / [1, max-events]
 ```
 
-`honor` names the last event that still stands on each chain, for the share and anything under it. What an
+`honor` names the last event that still stands on each chain, for the share and anything under it. An `unshare`
+whose 0, once held, is no share, a seat or an event of another kind, is admitted and ends nothing, as one by a grant
+not above the share is: there is nothing under it to end (P393). What an
 event is worth after revocations, endings and equivocation is in [blocks](blocks.md) §4: **losing authority
 takes away an event's power to open, never its power to close.** A share with a `max-events` ending may not
 share further. Budgets in tokens or money are evidence, not endings.
