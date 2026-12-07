@@ -479,7 +479,8 @@ refusal; within a step, the checks are in the order written.
    version the checker lacks is held, and so is whatever cites one, unchecked, only if it fails for want of that version
    alone: if, with its decision deemed open, it would be an event. So the checker checks first everything else that
    makes a charter block one, none of which needs a version: its signature, its maker's grant (`order`, full in its
-   reach, no share on its path with an `at-block` ending), its `prev` the charter in force in its reach, its proposal a
+   reach as Q46 reads it, with no level read, so a branched chain is no bar, as blocks §3 says; no share on its path
+   with an `at-block` ending), its `prev` the charter in force in its reach, its proposal a
    charter proposal with exactly its change, that change applying and giving its `root`, its `ended/` entries, a
    `kernel` entry genesis lists, adoption (verdicts §8), and its pins. Failing any, it isn't an event, at every checker
    (A189). If any event isn't one: `not-an-event`, naming the lowest id of those that fail though every event they

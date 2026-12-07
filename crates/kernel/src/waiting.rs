@@ -6,6 +6,7 @@ use crate::genesis::seat_id;
 use crate::id::Digest;
 use crate::key::Signature;
 use crate::ledger::Refused;
+use crate::verified::Verified;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What each reference a copy waits for adds to its charge, for the kernel's indexes of it (§3, Bounds).
@@ -141,6 +142,8 @@ pub(crate) struct Entry {
     /// What can change its answer before its list is all held: its `under`, its `prev`, and a verdict's
     /// proposal.
     pub(crate) triggers: Vec<Digest>,
+    /// A check of its signature the caller gave, which the drain that tries it takes (§3, Kept checks).
+    pub(crate) verified: Option<Box<Verified>>,
 }
 
 /// Everything that waits, with its indexes.

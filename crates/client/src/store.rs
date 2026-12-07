@@ -72,6 +72,11 @@ pub trait Store {
     fn has_remote(&self, remote: &str) -> Result<bool>;
     /// A local directory for caches and plugins' own state, never synced.
     fn local_dir(&self) -> Result<PathBuf>;
+    /// Records of signature checks a load gives the kernel and keeps ([`crate::cache::Checks`]): none for a
+    /// store read plainly, whose loads check every signature.
+    fn checks(&self) -> Option<&crate::cache::Checks> {
+        None
+    }
     /// What a version adds to another, if that is all it does: each path it holds that `from` doesn't,
     /// with its content id. None when it changes or drops any path `from` holds.
     fn added(&self, from: &str, to: &str) -> Result<Option<Listing>> {
