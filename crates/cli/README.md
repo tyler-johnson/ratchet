@@ -282,7 +282,10 @@ Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`
   share one second (P342); it reads at most four records for each event, at least 65,536, or the bound the file's
   header carries, which only the secret can sign, for this ledger and this file, so a small version's load keeps a
   large ledger's records (P344, P381); a load raises the bound only by its own ledger's events, and past it drops
-  records of events it doesn't hold, so junk raises nothing (P380); and it makes a secret that doesn't read anew. Each such case is said on standard error (decisions
+  records of events it doesn't hold, by id (P380); it reads only the records the header's count names, under a seal
+  the secret makes, so junk is never taken for a record, bytes after the records are never read, and records changed
+  without the secret are passed over once and said (P397); something at the file's name that no write replaces, a
+  directory, is said with "remove it" (P398); and it makes a secret that doesn't read anew. Each such case is said on standard error (decisions
   P329). The content cache follows no link and waits within the same second; on Windows a hard link for it is
   appended through, only where it starts as a content cache does (O121). `RATCHET_CHECK_ALL` checks every signature.
 - **`sync`** fetches the remote's ref, joins it, and pushes; a refused push means the remote moved, so it joins again.
@@ -821,8 +824,11 @@ and both holes, until a charter block sets `kernel` to 2, judged under 1. Its ge
     `offer_verified` take a `Verified` in place of the signature check where it is of the bytes and their grant's
     key, either a check the kernel made apart (`Verified::check`, on any thread) or a keyed record of one under the
     caller's secret (`Verified::recorded`); the client keeps a record of each check under a secret in the user's
-    config directory, so a command checks only what is new, at 50,000 events `status` from 4.5 s to 2.6 s. No answer
-    of the kernel changes, and the order stays the client's. The first option was rejected as trusting the file for
+    config directory, so a command checks only what is new, at 50,000 events `status` from 4.5 s to 2.6 s. The records
+    are sealed under the secret, so whoever writes the cache without it adds nothing a load reads: each change costs a
+    check of each signature once, and a lock held costs each load while held at most a second and every signature
+    checked (decisions P342, P397). No answer of the kernel changes, and the order
+    stays the client's. The first option was rejected as trusting the file for
     every answer, the third as halving the cost at best with a check sound only up to a chance.
 22. **A session is not a grant.** Every session an agent's machine runs signs under the one share its key holds, on
     one chain, so two sessions at once contend for it (gap 4) and nothing on the ledger says which session signed

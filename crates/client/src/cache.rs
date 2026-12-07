@@ -11,7 +11,8 @@
 //! checking the signature again (formats §3, Kept checks). A record the kernel finds isn't of the bytes and
 //! their grant's key under that secret is passed over and the signature checked, so a file anyone wrote
 //! never admits anything, and costs a load at most a bounded read, a second's wait and checking every
-//! signature: only whoever can read the secret can make a record.
+//! signature: only whoever can read the secret can make a record. The records a load reads are sealed under
+//! the secret too, so whatever else is in the file is never taken for one.
 //!
 //! Both files are read and written in a [`Dir`]: the cache's directories, each opened through no link for one
 //! read or write, with every file reached through the one opened, so a directory swapped for a link meanwhile
@@ -280,11 +281,19 @@ const NAME: &[u8] = b"ratchet kept checks file v1";
 
 /// What a file of records starts with: the MAC under the secret of this, the ledger's id, the file's place and its
 /// bound, then the bound; so a file of another secret, another ledger or another place is read as none, and nobody
-/// without the secret can raise the bound (decisions P344, P381).
-const HEADER: &[u8] = b"ratchet kept checks file v3\0";
+/// without the secret can raise the bound (decisions P344, P381). Draft 4's files, `v3`, read as none once.
+const HEADER: &[u8] = b"ratchet kept checks file v4\0";
 
-/// The header's length: the MAC, then the bound as eight bytes, big-endian.
-const HEAD: usize = 32 + 8;
+/// What the seal is the MAC of, under the secret, with the header's MAC and bound, the count of records and the
+/// records: so only records a load of the secret's holder wrote are read, and whatever else is in the file is
+/// never taken for one (decisions P397).
+const SEAL: &[u8] = b"ratchet kept checks records v4\0";
+
+/// The part of the header its MAC signs: the MAC, then the bound as eight bytes, big-endian.
+const SIGNED: usize = 32 + 8;
+
+/// The header's length: the MAC and the bound, the count of records as eight bytes, big-endian, then the seal.
+const HEAD: usize = SIGNED + 8 + 32;
 
 /// One record in the file: the event's id, then the record.
 const ENTRY: usize = 33 + 32;
@@ -302,15 +311,20 @@ const WAIT: Duration = Duration::from_secs(1);
 /// had none, or whose record didn't stand, as one of another copy of the id.
 ///
 /// What it trusts: the secret, which is the user's, in their config directory, never in the repository.
-/// Whoever can write the cache but can't read the secret can drop records, keep stale ones or write junk:
-/// each costs one signature check, once, since the record kept in its place stands the next time; and they
-/// can cost nothing else. The file is read and written in its directory opened through no link ([`Dir`]),
+/// The records are sealed under it: a file whose records the seal doesn't match, as one whoever writes the cache
+/// changed or a write that stopped cut short, is read as none, said, and written anew; bytes after the records
+/// are never read, and the file is written anew without them. So whoever can write the cache but can't read the
+/// secret can add nothing a load reads: they can remove the file or change it, each of which costs a check of
+/// every signature, once, or put back an older file of the user's, which costs a check of each record it lacks,
+/// once; and they can cost nothing else. The file is read and written in its directory opened through no link ([`Dir`]),
 /// refusing a checks directory, or one above it, that is one; it is written anew, never appended to, so no
 /// other name for it is written through; a load waits at most a second for locks in all, and reads at most
 /// the bound the file's header carries, four records for each event of the largest load that wrote it, and
 /// at least 65,536. A load signs only a bound its own ledger justifies, and past it drops the records of events
-/// its ledger doesn't hold, so whoever writes junk can't raise the bound, and whoever holds the file or makes it
-/// long costs a load at most those, then every signature checked, and says so.
+/// its ledger doesn't hold, by id, so neither the bound nor the file grows past what the user's own loads
+/// allow, and whoever holds the file costs a load at most a second, then every signature checked, and says
+/// so. Something at the file's name that can't be written over, a directory, or where the file is written in
+/// place a link, turns records off until the user removes it, and every load says so (decisions P398).
 pub struct Checks {
     secret: Secret,
     /// The secret's bytes, which the file's header is the MAC under.
@@ -336,8 +350,12 @@ pub struct Checks {
 #[derive(Default)]
 struct Kept {
     read: bool,
-    /// Records are neither read nor kept: a directory the file is in is a link, or no directory.
+    /// Records are neither read nor kept: a directory the file is in is a link, or no directory, or what is at
+    /// the file's name can't be written over.
     off: bool,
+    /// The file is to be written anew though no record is new: it holds what no load wrote, after the records
+    /// or in their place.
+    stale: bool,
     /// The ledger read for, whose id the header's MAC names.
     ledger: Option<Digest>,
     have: BTreeMap<Digest, Record>,
@@ -402,15 +420,15 @@ impl Checks {
         self
     }
 
-    /// The header of this file, for this ledger, written with this bound.
-    fn header(&self, ledger: &Digest, most: u64) -> [u8; HEAD] {
+    /// The signed part of this file's header, for this ledger, written with this bound.
+    fn header(&self, ledger: &Digest, most: u64) -> [u8; SIGNED] {
         let most = most.to_be_bytes();
         let place = u64::try_from(self.place.len())
             .unwrap_or(u64::MAX)
             .to_be_bytes();
         let signed = [HEADER, ledger.as_bytes(), &place, &self.place, &most].concat();
         let mac = hmac::sha256(&self.key, &signed);
-        let mut out = [0u8; HEAD];
+        let mut out = [0u8; SIGNED];
         for (o, b) in out.iter_mut().zip(mac.iter().chain(&most)) {
             *o = *b;
         }
@@ -419,16 +437,36 @@ impl Checks {
 
     /// The bound a header carries, where it is this secret's, for this ledger and this file.
     fn bound_of(&self, ledger: &Digest, head: &[u8]) -> Option<usize> {
-        let most: [u8; 8] = head.get(32..HEAD)?.try_into().ok()?;
+        let most: [u8; 8] = head.get(32..SIGNED)?.try_into().ok()?;
         let most = u64::from_be_bytes(most);
         let want = self.header(ledger, most);
-        hmac::equal(head.get(..HEAD)?, &want).then(|| usize::try_from(most).unwrap_or(usize::MAX))
+        hmac::equal(head.get(..SIGNED)?, &want).then(|| usize::try_from(most).unwrap_or(usize::MAX))
     }
 
-    /// Reads the file, once, for a load of this ledger of this many events: at most the bound its header
-    /// carries, four records for each of these, and 65,536, whichever is most. A file longer than that, or
-    /// whose header isn't this secret's for this ledger and this file, is read as none and written anew with the
-    /// records this load keeps.
+    /// The seal over records: the MAC under the secret of [`SEAL`], the header's signed part and count, and the
+    /// records.
+    fn seal(&self, signed: &[u8], records: &[u8]) -> [u8; 32] {
+        hmac::sha256_parts(&self.key, &[SEAL, signed, records])
+    }
+
+    /// For tests: the file a load of the secret's holder writes for this ledger, under this bound, of these
+    /// records, each an id's 33 bytes and then a record's 32. So a test can stand in for records a load of
+    /// another version kept, which only the secret's holder can write.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn sealed(&self, ledger: &Digest, most: u64, records: &[u8]) -> Vec<u8> {
+        let count = u64::try_from(records.len() / ENTRY).unwrap_or(u64::MAX);
+        let mut signed = self.header(ledger, most).to_vec();
+        signed.extend_from_slice(&count.to_be_bytes());
+        let seal = self.seal(&signed, records);
+        [&signed[..], &seal, records].concat()
+    }
+
+    /// Reads the file, once, for a load of this ledger of this many events (every event file the store holds,
+    /// admitted or not): at most the bound its header carries, four records for each of these, and 65,536,
+    /// whichever is most. A file whose header isn't this secret's for this ledger and this file, or whose
+    /// records its seal doesn't match, is read as none and written anew with the records this load keeps;
+    /// bytes after the records are never read, and the file is written anew without them.
     pub fn load(&self, ledger: &Digest, events: usize) {
         if self.kept.borrow().read {
             return;
@@ -457,6 +495,10 @@ impl Checks {
             Ok(Some(f)) => f,
             Ok(None) => return kept,
             Err(why) => {
+                if let Some(what) = self.not_a_file(&dir, dir.confined && self.confined) {
+                    kept.off = self.blocked(&Blocked::Lasting(what));
+                    return kept;
+                }
                 self.note(format!(
                     "the records of signature checks in {} {why}: this load checks every signature, and writes \
                      the file anew where it can",
@@ -483,24 +525,44 @@ impl Checks {
         };
         let bound = bound.max(theirs);
         kept.most = bound;
-        let limit =
-            u64::try_from(bound.saturating_mul(ENTRY).saturating_add(HEAD)).unwrap_or(u64::MAX);
+        // The count of records, then the seal over them. Only the secret's holder writes a count, never past
+        // its bound, so a load reads at most the bound, whatever the file holds after them.
+        let count = head
+            .get(SIGNED..SIGNED + 8)
+            .and_then(|c| <[u8; 8]>::try_from(c).ok())
+            .map(u64::from_be_bytes)
+            .and_then(|c| usize::try_from(c).ok())
+            .filter(|c| *c <= bound);
+        let mut all = Vec::new();
+        let read = count.is_some_and(|count| {
+            let want = count.saturating_mul(ENTRY);
+            (&mut f)
+                .take(u64::try_from(want).unwrap_or(u64::MAX))
+                .read_to_end(&mut all)
+                .is_ok()
+                && all.len() == want
+        });
+        let sealed = read
+            && head.get(SIGNED + 8..HEAD).is_some_and(|seal| {
+                hmac::equal(
+                    seal,
+                    &self.seal(head.get(..SIGNED + 8).unwrap_or_default(), &all),
+                )
+            });
         let len = f.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-        if len > limit {
+        drop(f);
+        if !sealed {
             self.note(format!(
-                "the records of signature checks in {} hold more than {bound}, the most its header or this load \
-                 allows: they are passed over, and the file written anew",
+                "the records of signature checks in {} aren't those a load wrote under this user's secret: changed \
+                 since, or cut short by a write that stopped. They are passed over, so this load checks every \
+                 signature, and the file is written anew",
                 self.file().display()
             ));
+            kept.stale = true;
             return kept;
         }
-        let mut all = Vec::new();
-        if (&mut f).take(limit).read_to_end(&mut all).is_err() {
-            return kept;
-        }
-        drop(f);
-        // An entry cut short, by a write that stopped, ends it. Of two records of one id, the later stands: it
-        // was kept in place of one that didn't.
+        // Bytes after the records, which no load wrote, are never read: the file is written anew without them.
+        kept.stale = len > u64::try_from(all.len().saturating_add(HEAD)).unwrap_or(u64::MAX);
         for entry in all.as_chunks::<ENTRY>().0 {
             let (id, record) = entry.split_at(33);
             if let (Some(id), Ok(record)) = (Digest::from_bytes(id), <[u8; 32]>::try_from(record)) {
@@ -563,9 +625,11 @@ impl Checks {
     /// record didn't stand, as a record of another copy of its id or junk, gets its own in its place. The
     /// file is written anew with every record held, under a header that keeps its bound, so a later load of
     /// a smaller version reads them all. The bound is raised only by the ledger: to four for each event it
-    /// holds. Past it, records of events the ledger doesn't hold are dropped until they fit, so neither the
-    /// file nor its bound grows with what the file held (decisions P380). Best effort: records that can't be
-    /// written are made again by a later load that can write them, and the user is told why.
+    /// holds. Past it, records of events the ledger doesn't hold are dropped, by id, until they fit, so neither
+    /// the file nor its bound grows with what the file held (decisions P380); the records it holds are only ever
+    /// those loads of the secret's holder kept, since the seal passes over any other (P397). Best effort:
+    /// records that can't be written are made again by a later load that can write them, and the user is told
+    /// why.
     pub fn keep(&self, ledger: &Ledger, ids: &[Digest]) {
         let of = ledger.genesis().id;
         self.load(&of, ledger.len());
@@ -582,7 +646,7 @@ impl Checks {
                 ..Kept::default()
             };
         }
-        let mut new = false;
+        let mut new = kept.stale;
         for id in ids {
             let Some(record) = ledger.record_of(id, &self.secret) else {
                 continue;
@@ -613,13 +677,12 @@ impl Checks {
                 keep
             });
         }
-        let mut all = self
-            .header(&of, u64::try_from(most).unwrap_or(u64::MAX))
-            .to_vec();
+        let mut records = Vec::with_capacity(kept.have.len().saturating_mul(ENTRY));
         for (id, record) in &kept.have {
-            all.extend_from_slice(id.as_bytes());
-            all.extend_from_slice(&record.to_bytes());
+            records.extend_from_slice(id.as_bytes());
+            records.extend_from_slice(&record.to_bytes());
         }
+        let all = self.sealed(&of, u64::try_from(most).unwrap_or(u64::MAX), &records);
         let mut dir = match Dir::open(&self.top, &self.below, true) {
             Ok(Some(dir)) => dir,
             Ok(None) => return,
@@ -632,19 +695,70 @@ impl Checks {
         // Written in place, where it must be, whatever it starts with: its name is the MAC of a label under the
         // secret, so no file of that name is anyone's but a records file's or whoever read the name and made it
         // (decisions P382).
-        if let Err(why) = dir.write_new(&self.name, &all, &|_| true, &self.wait) {
-            self.note(format!(
-                "the records of signature checks in {} {why}: this load's aren't kept, and a load that can \
-                 write the file keeps them",
-                self.file().display()
-            ));
+        match dir.write_new(&self.name, &all, &|_| true, &self.wait) {
+            Ok(()) => kept.stale = false,
+            Err(why) => {
+                // What no write replaces, as a directory at its name, stays until the user removes it.
+                if let Some(what) = self.not_a_file(&dir, false) {
+                    kept.off = self.blocked(&Blocked::Lasting(what));
+                    return;
+                }
+                self.note(format!(
+                    "the records of signature checks in {} {why}: this load's aren't kept, and a load that can \
+                     write the file keeps them",
+                    self.file().display()
+                ));
+            }
         }
+    }
+
+    /// What is at the file's name, with its path, where it is no plain file and no write replaces it: a
+    /// directory, or on Windows a link to one; or, unless the file is renamed into place (`renamed`), a link, a
+    /// file with another name, or anything else that isn't a plain file. None where there is nothing there, or a plain file, or what a
+    /// rename replaces (decisions P398).
+    fn not_a_file(&self, dir: &Dir, renamed: bool) -> Option<String> {
+        let meta = std::fs::symlink_metadata(dir.base.join(&self.name)).ok()?;
+        let kind = meta.file_type();
+        // On Windows a link to a directory, as a junction, is itself a directory, which no rename replaces.
+        #[cfg(windows)]
+        let (link, dir) = {
+            use std::os::windows::fs::MetadataExt;
+            let attributes = meta.file_attributes();
+            (
+                kind.is_symlink() || attributes & REPARSE_POINT != 0,
+                attributes & DIRECTORY != 0,
+            )
+        };
+        #[cfg(not(windows))]
+        let (link, dir) = (kind.is_symlink(), kind.is_dir());
+        #[cfg(unix)]
+        let names = std::os::unix::fs::MetadataExt::nlink(&meta);
+        #[cfg(not(unix))]
+        let names = 1;
+        let what = if dir && !link {
+            "is a directory"
+        } else if dir {
+            "is a link"
+        } else if renamed {
+            return None;
+        } else if link {
+            "is a link"
+        } else if !kind.is_file() {
+            "isn't a plain file"
+        } else if names != 1 {
+            "has another name, a hard link"
+        } else {
+            return None;
+        };
+        Some(format!("{} {what}", self.file().display()))
     }
 }
 
 /// Where a file is, as its header's MAC names it: the canonical path of the nearest of its directories that is
-/// there, then the rest of its path. So the same file is named alike by every path that reaches it, and a file
-/// moved, or another clone's, otherwise (decisions P381).
+/// there, then the rest of its path. So the same file is named alike by every path to it that canonicalizes to
+/// one, through a link, a junction, a `subst` drive, another case or a short name; and a file moved, or another
+/// clone's, otherwise. A path through a share, as `\\localhost\C$\...`, canonicalizes to the share, so the file
+/// reached so reads as none, and two such paths used in turn write it anew at each switch (decisions P381).
 fn place(top: &Path, below: &[&str], name: &str) -> Vec<u8> {
     let mut rest: Vec<std::ffi::OsString> = below.iter().map(Into::into).collect();
     rest.push(name.into());
@@ -955,6 +1069,10 @@ fn open_dir(path: &Path) -> std::result::Result<Option<File>, Blocked> {
 
 #[cfg(windows)]
 const REPARSE_POINT: u32 = 0x400;
+
+/// `FILE_ATTRIBUTE_DIRECTORY`.
+#[cfg(windows)]
+const DIRECTORY: u32 = 0x10;
 
 /// Opens a file the cache made, for reading and, with `write`, writing, without following a link and
 /// without waiting on what isn't a plain file: none where there is none, and why it isn't one to read
