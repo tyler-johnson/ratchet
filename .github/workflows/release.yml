@@ -1,0 +1,77 @@
+name: Release
+
+# A tag `v*` makes a draft release and attaches every binary, built for each platform, as
+# `ratchet-<tag>-<target>.tar.gz` with its SHA-256: whoever pushed the tag reads it over and publishes it. Started by
+# hand from the Actions tab, it only builds, so a platform's build can be checked before a tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  draft:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Make the draft release for the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag
+          --title "$GITHUB_REF_NAME" --generate-notes
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: draft
+    if: always() && (needs.draft.result == 'success' || needs.draft.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the binaries run on any glibc since its 2.35.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the toolchain rust-toolchain.toml names
+        run: rustup toolchain install
+      - run: cargo build --release --locked --bins
+      - name: Package every binary
+        id: package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="ratchet-${GITHUB_REF_NAME//\//-}-$TARGET"
+          mkdir "$name"
+          for bin in target/release/ratchet target/release/ratchet-*; do
+            if [ -f "$bin" ] && [ -x "$bin" ]; then cp "$bin" "$name/"; fi
+          done
+          cp LICENSE README.md "$name/"
+          ls "$name"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"
+      - name: Attach to the draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" --repo "$GITHUB_REPOSITORY" --clobber
