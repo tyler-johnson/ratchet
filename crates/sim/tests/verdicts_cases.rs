@@ -3049,7 +3049,7 @@ fn one_key_under_two_shares_never_signs_under_the_one_without_its_checks() {
         let why = if older_unlisted {
             "has no events left"
         } else {
-            "listing check(s) its newest share"
+            "carrying check(s)"
         };
         assert!(err.contains(why) && err.contains("P399"), "{err}");
         // Why: the kernel opens a proposal under the share without T on one approval, bound by nothing.
@@ -3254,4 +3254,448 @@ fn a_share_listing_obligations_is_bytes_before_ledger_where_genesis_lists_no_3()
         other.ledger.admit(&wire(&listing)),
         Err(Refused::NotAnEvent(Why::Ledger))
     );
+}
+
+// ---- K1's fourth round: what a key's shares carry, which is newest, and which are live (P409 to P414)
+
+impl Group {
+    /// A share to a given key, as `share_to`, naming what its signer has seen, as a client's share names
+    /// the frontier it holds, and ending after `max` events or never.
+    fn share_seeing(
+        &mut self,
+        under: Digest,
+        key: u64,
+        max: Option<i64>,
+        obligations: Option<Vec<Value>>,
+        seen: &[Digest],
+    ) -> Digest {
+        let public = Signer::new(key).public();
+        let body = match obligations {
+            Some(list) => sim::share_obliging(&public, everything(), false, max, list),
+            None => sim::share(&public, everything(), false, max),
+        };
+        let id = self.sign(under, "share", body, seen).unwrap();
+        self.keys.insert(id, key);
+        id
+    }
+
+    /// A revocation of a share by a grant above it, honoring nothing under it.
+    fn revoke(&mut self, by: Digest, share: Digest, seen: &[Digest]) -> Digest {
+        self.add(by, "unshare", sim::unshare(&share, &[]), seen)
+    }
+}
+
+/// The share the client signs a key's work under, or why it signs none.
+fn signs_under(g: &Group, made: &[Digest], key: u64) -> Result<Digest, String> {
+    let state = client_state(g, &[1, 2, 3], made);
+    client::sign::Me::find(&state, Box::new(PublicOnly(Signer::new(key).public())))
+        .map(|me| me.grant)
+        .map_err(|e| e.0)
+}
+
+/// R4-1 of K1's fourth round (A839): key K holds sub-share A under PA, which lists T, so A's path carries
+/// T though A lists nothing of its own, and a newer share B from a seat, listing nothing. The client
+/// compared own lists, signed K's work under B, the newest, and the proposal opened with no T. It now
+/// compares what each share's path carries: B carries no T, which A, with events left, does, so it signs
+/// under neither, and says which is in the way (P409, P412).
+#[test]
+fn a_newer_share_cant_shed_what_an_older_sub_shares_parent_lists() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let t = id_of(&test_az(false));
+    let key = 4100;
+    // PA: a share to another key that may share, with no end, listing T.
+    let pa = g
+        .share_listing(a, 4101, true, Some(vec![test_az(false)]))
+        .unwrap();
+    // A: PA's holder shares on to K, listing nothing of its own; its path carries T.
+    let sa = g.share_to(pa, key, 20, None);
+    assert!(
+        g.ledger
+            .grant(&sa)
+            .unwrap()
+            .obligations
+            .iter()
+            .any(|o| o.id == t),
+        "A's grant path carries T"
+    );
+    let under_a = g.propose(sa, &[("c", 1)], &[]);
+    let j = g.ledger.reach(&[under_a]).unwrap().judge(&under_a).unwrap();
+    assert!(j.states.contains_key(&t), "work under A is bound by T");
+    // B: a seat's share to K, newer, listing nothing.
+    let sb = g.share_to(a, key, 20, None);
+    let state = client_state(&g, &[1, 2, 3], &[pa, sa, under_a, sb]);
+    let view = state.view().unwrap();
+    let shares = state.key_shares(&view, &Signer::new(key).public());
+    let ids: Vec<Digest> = shares.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![sa, sb], "oldest first, by admission");
+    assert!(shares[0].carries.contains(&t) && shares[1].carries.is_empty());
+    let found = client::sign::Me::find(&state, Box::new(PublicOnly(Signer::new(key).public())));
+    match found {
+        Ok(me) => {
+            // The kernel: the next proposal, under the share the client picked, must be bound by T.
+            let p = g.propose(me.grant, &[("d", 1)], &[]);
+            let yes = g.approve(b_, p, &[p]);
+            let j = g.ledger.reach(&[yes]).unwrap().judge(&p).unwrap();
+            panic!(
+                "P399: a key's shares can't shed one another's checks, but the client signed K's work \
+                 under {}, where it is open {} with {} state(s)",
+                client::hex::short(&me.grant),
+                j.open,
+                j.states.len()
+            );
+        }
+        Err(e) => {
+            let short = |d: &Digest| client::hex::short(d);
+            assert!(
+                e.0.contains(&format!("holds share(s) {}", short(&sa)))
+                    && e.0.contains(&format!("carrying check(s) {}", short(&t)))
+                    && e.0.contains(&format!("newest live share, {}", short(&sb)))
+                    && e.0.contains("P412"),
+                "{}",
+                e.0
+            );
+        }
+    }
+}
+
+/// R4-1b of K1's fourth round (A840): K's newest share B is a sub-share whose path carries T by its parent,
+/// listing nothing of its own; an older seat share A lists T. B carries every check A does, so the client
+/// signs under B. Comparing own lists, it refused to sign at all (P409).
+#[test]
+fn a_newest_sub_share_carrying_t_by_its_parent_is_signed_under() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let t = id_of(&test_az(false));
+    let key = 4200;
+    let older = g.share_to(a, key, 20, Some(vec![test_az(false)]));
+    let pa = g
+        .share_listing(a, 4201, true, Some(vec![test_az(false)]))
+        .unwrap();
+    let sb = g.share_to(pa, key, 20, None);
+    assert!(
+        g.ledger
+            .grant(&sb)
+            .unwrap()
+            .obligations
+            .iter()
+            .any(|o| o.id == t),
+        "B's path carries T"
+    );
+    assert_eq!(signs_under(&g, &[older, pa, sb], key), Ok(sb));
+}
+
+/// R4-2 of K1's fourth round (A841, A842): "newest" was the latest claimed time, which the signer chooses
+/// and the kernel never reads, so a share claimed far ahead was a key's newest for good. (a) A share for
+/// K claimed far ahead, listing none, then P357's remedy listing T, claimed behind it: the remedy names
+/// what its signer held, so it is admitted after, and the client signs under it, and under a later share
+/// too. (b) A holder of `may_share` makes K a one-event share claimed far ahead; K signs its one event
+/// under it; a member's new share, made once the member holds that event, as a client's share names the
+/// frontier it holds, is newer, and K signs under it. Both were refused for good (P410).
+#[test]
+fn a_share_claimed_far_ahead_is_newest_only_until_a_share_made_after_it() {
+    // (a)
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let key = 4300;
+    g.time = 10_000_000;
+    let old = g.share_to(a, key, 20, None);
+    g.time = 1_000;
+    let remedy = g.share_to(a, key, 20, Some(vec![test_az(false)]));
+    assert_eq!(signs_under(&g, &[old, remedy], key), Ok(remedy));
+    let again = g.share_to(a, key, 20, Some(vec![test_az(false)]));
+    let a_again = signs_under(&g, &[old, remedy, again], key);
+    // (b)
+    let mut h = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (h.seat("a"), h.seat("b"));
+    let key = 4310;
+    let own = h.share_to(a, key, 20, Some(vec![test_az(false)]));
+    h.time = i64::MAX / 4;
+    let far = h.share_to(b_, key, 1, Some(vec![test_az(false)]));
+    h.time = 2_000;
+    assert_eq!(
+        signs_under(&h, &[own, far], key),
+        Ok(far),
+        "the far share is K's newest"
+    );
+    let used = h.propose(far, &[("c", 1)], &[]);
+    // The member's share, signed holding K's event: it names it, as the client's frontier does.
+    let fresh = h.share_seeing(a, key, Some(20), Some(vec![test_az(false)]), &[used]);
+    let b_found = signs_under(&h, &[own, far, used, fresh], key);
+    assert!(
+        a_again == Ok(again) && b_found == Ok(fresh),
+        "a member's newer share should let K sign again: (a) {a_again:?} (b) {b_found:?}"
+    );
+}
+
+/// A841 (clock skew, R4-2's (a) across two members): member b, whose clock runs far ahead, makes K's share
+/// listing none; member a, whose clock is behind, then makes K a share listing T. Where a held b's share,
+/// a's names it and is K's newest, whatever either claims, and K signs under it. Where a didn't, neither
+/// names the other, claimed time orders them, and b's is newest: K signs under neither, since a's, with
+/// events left, carries T, and a share a makes after holding both is K's newest (P410, P412).
+#[test]
+fn a_share_made_after_another_is_newer_whatever_their_clocks_claim() {
+    let base = || {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        g.time = 50_000_000;
+        let ahead = g.share_to(b_, 4320, 20, None);
+        g.time = 1_000;
+        (g, a, ahead)
+    };
+    let (mut g, a, ahead) = base();
+    let behind = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[ahead]);
+    assert_eq!(signs_under(&g, &[ahead, behind], 4320), Ok(behind));
+    let (mut g, a, ahead) = base();
+    let blind = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[]);
+    let err = signs_under(&g, &[ahead, blind], 4320).unwrap_err();
+    assert!(
+        err.contains("carrying check(s)") && err.contains("P412"),
+        "{err}"
+    );
+    let after = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[ahead]);
+    assert_eq!(signs_under(&g, &[ahead, blind, after], 4320), Ok(after));
+}
+
+/// A842 (griefing, R4-2's (b)): a holder of `may_share` makes K a one-event share claimed far ahead, and K
+/// signs its one event under it. The client then signs under nothing for K: its newest share has run out,
+/// and it never falls back to K's older one, which has events left. A member's new share made without
+/// holding the far one names neither it nor K's event, so claimed time puts it first and K is still
+/// refused; one made once the member holds them is K's newest, and K signs under it (P410, P412).
+#[test]
+fn a_far_claimed_one_event_share_is_undone_by_a_members_share_made_after_it() {
+    let mut h = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (h.seat("a"), h.seat("b"));
+    let key = 4330;
+    let own = h.share_to(a, key, 20, Some(vec![test_az(false)]));
+    h.time = i64::MAX / 4;
+    let far = h.share_to(b_, key, 1, None);
+    h.time = 2_000;
+    let used = h.propose(far, &[("c", 1)], &[]);
+    let blind = h.share_seeing(a, key, Some(20), Some(vec![test_az(false)]), &[]);
+    let err = signs_under(&h, &[own, far, used, blind], key).unwrap_err();
+    let short = client::hex::short(&far);
+    assert!(
+        err.contains(&format!("newest live share, {short}, has no events left"))
+            && err.contains("stay unused")
+            && err.contains("A member makes the key a new share"),
+        "{err}"
+    );
+    let synced = h.share_seeing(a, key, Some(20), Some(vec![test_az(false)]), &[used]);
+    assert_eq!(
+        signs_under(&h, &[own, far, used, blind, synced], key),
+        Ok(synced)
+    );
+}
+
+/// A843 (I3 of K1's fourth round): a cut share is neither signed under nor in the way. K's newest share,
+/// revoked by its maker, is passed over and K signs under its older one; so is one whose block ending a
+/// report at that height has passed, under which nothing more counts. Before, the client chose the cut
+/// share, under which nothing it signed counted (P411).
+#[test]
+fn a_cut_or_ended_newest_share_is_passed_over() {
+    let t = test_az(false);
+    // Revoked.
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let key = 4340;
+    let older = g.share_to(a, key, 20, Some(vec![t.clone()]));
+    let newest = g.share_to(a, key, 20, Some(vec![t.clone()]));
+    assert_eq!(signs_under(&g, &[older, newest], key), Ok(newest));
+    let cut = g.revoke(a, newest, &[newest]);
+    assert!(!g.view().live(&newest) && g.view().live(&older));
+    assert_eq!(signs_under(&g, &[older, newest, cut], key), Ok(older));
+    // Ended at a block: K's newest share ends at main's height 1, and a report at 1 passes it.
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let older = g.share_to(a, key, 20, Some(vec![t.clone()]));
+    let public = Signer::new(key).public();
+    let Value::Map(mut body) = sim::share_obliging(&public, everything(), false, None, vec![t])
+    else {
+        unreachable!("a share's body is a map")
+    };
+    assert!(body.insert(
+        Value::Int(3),
+        list(vec![list(vec![int(0), b("main"), int(1)])])
+    ));
+    let ending = g.sign(a, "share", Value::Map(body), &[]).unwrap();
+    g.keys.insert(ending, key);
+    assert_eq!(signs_under(&g, &[older, ending], key), Ok(ending));
+    let report = g.land_on(a, "main", None, &[("c", 1)], &[ending]);
+    assert!(!g.view().live(&ending), "ended");
+    assert_eq!(signs_under(&g, &[older, ending, report], key), Ok(older));
+    let late = g.propose(ending, &[("d", 1)], &[]);
+    assert_ne!(
+        g.view().level(&late),
+        Some(kernel::Level::Full),
+        "nothing signed under it counts"
+    );
+}
+
+/// A844: each remedy the refusal names works. K holds T's share with events left and a newer share
+/// carrying no T, made by another tool, so the client signs under neither. A member's new share carrying
+/// T is K's newest and is signed under; or revoking T's share, the one in the way, leaves the newer one to
+/// sign under; or revoking the newer one and giving its intent a key of its own leaves K under T's share
+/// and the other key under its own (P412).
+#[test]
+fn each_remedy_for_a_key_whose_shares_shed_works() {
+    let base = || {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let checked = g.share_to(a, 4350, 20, Some(vec![test_az(false)]));
+        let free = g.share_to(a, 4350, 20, None);
+        (g, a, checked, free)
+    };
+    let (g, _, checked, free) = base();
+    let err = signs_under(&g, &[checked, free], 4350).unwrap_err();
+    let short = |d: &Digest| client::hex::short(d);
+    assert!(
+        err.contains(&format!("holds share(s) {}", short(&checked)))
+            && err.contains(&format!(
+                "revokes {}, leaving {} to sign under",
+                short(&checked),
+                short(&free)
+            ))
+            && err.contains(&format!(
+                "or revokes {} and gives its intent a key of its own",
+                short(&free)
+            ))
+            && err.contains("carrying every check"),
+        "{err}"
+    );
+    // A new share carrying T.
+    let (mut g, a, checked, free) = base();
+    let carrying = g.share_seeing(a, 4350, Some(20), Some(vec![test_az(false)]), &[free]);
+    assert_eq!(
+        signs_under(&g, &[checked, free, carrying], 4350),
+        Ok(carrying)
+    );
+    // Revoking the share in the way.
+    let (mut g, a, checked, free) = base();
+    let cut = g.revoke(a, checked, &[free]);
+    assert_eq!(signs_under(&g, &[checked, free, cut], 4350), Ok(free));
+    // Revoking the newer one, and a key of its own for its intent.
+    let (mut g, a, checked, free) = base();
+    let cut = g.revoke(a, free, &[free]);
+    let own = g.share_seeing(a, 4351, Some(20), None, &[cut]);
+    let made = [checked, free, cut, own];
+    assert_eq!(signs_under(&g, &made, 4350), Ok(checked));
+    assert_eq!(signs_under(&g, &made, 4351), Ok(own));
+}
+
+/// A845 (the draft step, R4-1's other half): a share for K drafted by a seat listing nothing would carry
+/// nothing, beside K's sub-share whose path carries T: it is refused, as the client's draft step reads
+/// what each carries. Drafted carrying T it isn't; nor once the share in the way is revoked (P413).
+#[test]
+fn a_share_draft_is_read_against_what_the_keys_shares_carry() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let t = id_of(&test_az(false));
+    let key = 4360;
+    let pa = g
+        .share_listing(a, 4361, true, Some(vec![test_az(false)]))
+        .unwrap();
+    let sa = g.share_to(pa, key, 20, None);
+    let state = client_state(&g, &[1, 2, 3], &[pa, sa]);
+    let view = state.view().unwrap();
+    let public = Signer::new(key).public();
+    // The draft's path: the signer's, a seat's carrying nothing, and the draft's own list.
+    let bare = state.carries(&a);
+    assert!(bare.is_empty());
+    let beside = state.beside(&view, &public, &bare);
+    let blocks: Vec<(Digest, Vec<Digest>)> = beside
+        .blocks
+        .iter()
+        .map(|(s, m)| (s.id, m.iter().copied().collect()))
+        .collect();
+    assert_eq!(
+        blocks,
+        vec![(sa, vec![t])],
+        "A, with events left, carries T"
+    );
+    let with_t: std::collections::BTreeSet<Digest> = [t].into_iter().collect();
+    assert!(state.beside(&view, &public, &with_t).blocks.is_empty());
+    let cut = g.revoke(pa, sa, &[sa]);
+    let state = client_state(&g, &[1, 2, 3], &[pa, sa, cut]);
+    let view = state.view().unwrap();
+    assert!(
+        state.beside(&view, &public, &bare).blocks.is_empty(),
+        "A is cut"
+    );
+}
+
+/// A846 (I2 of K1's fourth round): K's share for one intent, carrying T, has run out; a share for another
+/// intent carrying none is drafted. Nothing is in the way, so it is signed, but the draft step says the
+/// newest share ran out carrying T, which K's work from now on carries none of; and the summary of a
+/// proposal under the new share names the old one as the share before it, run out, carrying T, which the
+/// flow says on a member's sync (P413, P414).
+#[test]
+fn a_share_after_one_run_out_says_what_the_keys_work_no_longer_carries() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let t = id_of(&test_az(false));
+    let key = 4370;
+    let first = g.share_to(a, key, 1, Some(vec![test_az(false)]));
+    let done = g.propose(first, &[("c", 1)], &[]);
+    let state = client_state(&g, &[1, 2, 3], &[first, done]);
+    let view = state.view().unwrap();
+    let public = Signer::new(key).public();
+    let beside = state.beside(&view, &public, &Default::default());
+    assert!(beside.blocks.is_empty() && beside.stays.is_empty());
+    let (ran, missing) = beside.ran_out.expect("the newest ran out carrying T");
+    assert_eq!(
+        (ran.id, missing.into_iter().collect::<Vec<_>>()),
+        (first, vec![t])
+    );
+    assert!(
+        !state.key_choice(&view, &public).stuck(),
+        "run out alone is done, not stuck"
+    );
+    let next = g.share_seeing(a, key, Some(20), None, &[done]);
+    let p = g.propose(next, &[("d", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let state = client_state(&g, &[1, 2, 3], &[first, done, next, p, yes]);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    let others: Vec<(Digest, bool, bool, Vec<Digest>)> = s
+        .key_shares
+        .iter()
+        .map(|o| (o.id, o.left, o.newer, o.sheds.iter().copied().collect()))
+        .collect();
+    assert_eq!(others, vec![(first, false, false, vec![t])]);
+}
+
+/// A847 (I4 of K1's fourth round): a key is stuck where the client signs nothing for it though one of its
+/// live shares has events left: its newest has run out beside an older one with events left, or another
+/// with events left carries a check the newest doesn't. One whose shares have all run out isn't (P414).
+#[test]
+fn a_key_is_stuck_only_where_a_live_share_has_events_left() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let key = 4380;
+    let public = Signer::new(key).public();
+    let older = g.share_to(a, key, 20, None);
+    let newest = g.share_to(a, key, 1, Some(vec![test_az(false)]));
+    let used = g.propose(newest, &[("c", 1)], &[]);
+    let state = client_state(&g, &[1, 2, 3], &[older, newest, used]);
+    let view = state.view().unwrap();
+    let choice = state.key_choice(&view, &public);
+    assert!(choice.stuck());
+    let said = choice.refusal("agent key K").unwrap();
+    assert!(
+        said.starts_with("agent key K holds no seat")
+            && said.contains(&client::hex::short(&older))
+            && said.contains("stay unused"),
+        "{said}"
+    );
+    assert_eq!(state.share_keys(), vec![public]);
+    // Every share run out: done.
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let only = g.share_to(a, key, 1, None);
+    let used = g.propose(only, &[("c", 1)], &[]);
+    let state = client_state(&g, &[1, 2, 3], &[only, used]);
+    let view = state.view().unwrap();
+    assert!(!state.key_choice(&view, &public).stuck());
 }

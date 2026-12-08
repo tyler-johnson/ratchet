@@ -3,7 +3,7 @@
 
 use crate::constitution::{CapInfo, fields};
 use crate::keys::KeyHolder;
-use crate::state::State;
+use crate::state::{KeyChoice, State};
 use crate::{Error, Result, hex};
 use kernel::cbor::{self, Value};
 use kernel::event::MAX_SEEN;
@@ -27,8 +27,8 @@ pub struct Me {
 }
 
 impl Me {
-    /// The grant a key holds: its seat, or else the newest full share made for it, where it has events left
-    /// and no other share of the key with events left lists a check it doesn't (P399).
+    /// The grant a key holds: its seat, or else its newest live share by admission, where that share has
+    /// events left and no other live share of the key with events left carries a check it doesn't (P412).
     pub fn find(state: &State, key: Box<dyn KeyHolder>) -> Result<Me> {
         let public = key.public()?;
         let seats = state.charter.seat_by_key(&public);
@@ -52,54 +52,34 @@ impl Me {
             }
         }
         let view = state.view()?;
-        // The newest full share made for the key, and never an older one: one key can hold several, and
-        // a proposal carries only the list of the share it is signed under, so falling back to an older
-        // share, or signing beside one with events left that lists a check the newest doesn't, would put
-        // the work under a share without its intent's checks (P399).
-        let shares = state.key_shares(&view, &public);
-        let Some(newest) = shares.last() else {
-            return Err(Error::new(format!(
-                "key `{}` ({}) holds no seat in this ledger, and no grant with events left",
-                key.name(),
-                key.public_text()?
-            )));
+        // The newest live share made for the key, and never an older one: one key can hold several, and a
+        // proposal carries the checks on its own share's path and no other share's, so falling back to an
+        // older share, or signing beside one with events left that carries a check the newest doesn't,
+        // would put the work under a share without its intent's checks (P399, P412).
+        let newest = match state.key_choice(&view, &public) {
+            KeyChoice::Signs(newest) => newest,
+            KeyChoice::None => {
+                return Err(Error::new(format!(
+                    "key `{}` ({}) holds no seat in this ledger, and no grant: no live share is made for it",
+                    key.name(),
+                    key.public_text()?
+                )));
+            }
+            refused => {
+                let who = format!("key `{}` ({})", key.name(), key.public_text()?);
+                return Err(Error::new(refused.refusal(&who).unwrap_or(who)));
+            }
         };
-        if !newest.left() {
-            return Err(Error::new(format!(
-                "key `{}` ({}) holds no seat in this ledger, and its newest share, {}, has no events left: \
-                 the client signs under no older share, which may not list the checks the newest does. A \
-                 member makes the key a new share, as `ratchet intent ready` does (decisions P399)",
-                key.name(),
-                key.public_text()?,
-                hex::short(&newest.id)
-            )));
-        }
-        if let Some(other) = shares
-            .iter()
-            .find(|s| s.id != newest.id && s.left() && !s.lists.is_subset(&newest.lists))
-        {
-            return Err(Error::new(format!(
-                "key `{}` ({}) holds share {}, with events left, listing check(s) its newest share, {}, \
-                 doesn't: a proposal carries only the list of the share it is signed under, so the client \
-                 signs under neither. A member lets one run out, or gives each intent a key of its own \
-                 (decisions P399)",
-                key.name(),
-                key.public_text()?,
-                hex::short(&other.id),
-                hex::short(&newest.id)
-            )));
-        }
         let grant = newest.id;
         let Some(Body::Share(share)) = state.event(&grant).map(|l| &l.event.body) else {
             return Err(Error::new("a key's share isn't one here"));
         };
-        let used = newest.used;
         Ok(Me {
             grant,
             seat: state.who(&grant),
             caps: share.caps.iter().map(CapInfo::of).collect(),
             may_share: share.may_share,
-            budget: share.max_events().map(|m| (m, used)),
+            budget: share.max_events().map(|m| (m, newest.used)),
             key,
         })
     }

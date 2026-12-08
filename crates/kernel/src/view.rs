@@ -763,6 +763,32 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Whether a grant can still sign anything that counts here, as cuts and endings go: it is sound, its seat
+    /// was made on this line, every share on its path is full here, and no grant on its path, from the seat
+    /// down, has a cut here, firm or not: a charter block ending its seat, an `unshare` of it, or a block
+    /// ending a report at its height has passed (blocks §4). What an event under it is worth is still read
+    /// for that event, and its `max-events` are the caller's to count. It reads and changes nothing a
+    /// judgment reads: a client finds with it which of a key's shares it may sign under (P411).
+    pub fn live(&self, grant: &Digest) -> bool {
+        let l = self.ledger;
+        let Some(g) = l.grants.get(grant) else {
+            return false;
+        };
+        let seat_here = g
+            .made
+            .and_then(|c| l.charter(c))
+            .and_then(|c| c.at)
+            .is_none_or(|at| self.set.has(at));
+        let full = |s: &Digest| {
+            l.position(s)
+                .is_some_and(|at| self.set.has(at) && self.full(at, false))
+        };
+        g.sound
+            && seat_here
+            && g.path.iter().skip(1).all(full)
+            && g.path.iter().all(|on| self.cuts(on).is_empty())
+    }
+
     /// A proposal, judged as a report would land it at a height: on the version of the block before.
     pub fn judge_landing(&self, id: &Digest, height: usize) -> Option<Judgment> {
         let at = self.ledger.position(id)?;

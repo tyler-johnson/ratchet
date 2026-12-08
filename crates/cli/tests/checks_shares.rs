@@ -492,7 +492,9 @@ fn a_second_intent_for_one_agent_key_cant_shed_the_firsts_checks() {
         .dev_a
         .fails(a, &ready_args("ENG-10", &agent_key, "20", None));
     assert!(
-        err.contains("listing check(s) this share doesn't") && err.contains("P399"),
+        err.contains("carrying check(s)")
+            && err.contains("this share wouldn't")
+            && err.contains("P399"),
         "{err}"
     );
     assert!(!err.contains("signing share"), "nothing signed: {err}");
@@ -526,7 +528,7 @@ fn a_newer_share_run_out_never_falls_back_to_an_older_one() {
         .dev_a
         .ok(a, &ready_args("ENG-9", &agent_key, "2", Some(checks)));
     assert!(
-        out.contains("stays live") && out.contains("listing 0 of this share's 2 check(s)"),
+        out.contains("stays live") && out.contains("carrying 0 of this share's 2 check(s)"),
         "{out}"
     );
     let synced = t.dev_b.ok(b, &["sync"]);
@@ -607,4 +609,82 @@ fn a_share_listing_a_malformed_check_is_refused_before_signing_is_shown() {
         .unwrap_err();
     assert!(err.contains("formats §8"), "{err}");
     assert!(!err.contains("signing share"), "{err}");
+}
+
+/// A845 (the draft step's remedies, P413): ENG-9 is made ready for the agent's key with two checks, and
+/// ENG-10 for the same key with none is refused, naming what a member can do. Each this client can do
+/// works: ENG-10 for a key of its own is signed; so is a share for the agent's key carrying ENG-9's
+/// checks, as making ENG-9 ready again does (a criterion's obligation names its intent, so ENG-10's own
+/// checks are other definitions); and once ENG-9's share has run out, ENG-10 for the agent's key is
+/// signed, as the stuck key's test shows. Revoking the share in the way is another tool's (O123).
+#[test]
+fn a_refused_freeze_is_signed_carrying_the_checks_or_for_a_key_of_its_own() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    let err = t
+        .dev_a
+        .fails(a, &ready_args("ENG-10", &agent_key, "20", None));
+    assert!(
+        err.contains("give this work a key of")
+            && err.contains("let that share run out first, or revoke it")
+            && err.contains("carry them in this share too")
+            && err.contains("P413"),
+        "{err}"
+    );
+    let other = common::Who::new(t.root.path(), "agent2").new_key(t.root.path());
+    let out = t.dev_a.ok(a, &ready_args("ENG-10", &other, "20", None));
+    assert!(out.contains("signing share"), "{out}");
+    let out = t
+        .dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    assert!(out.contains("signing share"), "{out}");
+}
+
+/// A846, A847 (I2 and I4 of K1's fourth round): ENG-10 is made ready for the agent's key with no checks,
+/// then ENG-9 with two checks and two events, and the agent's ENG-9 fix uses them up. The agent's key is
+/// stuck: its newest share has run out beside ENG-10's, which has events left, and a member's sync says so,
+/// naming the remedy. A member makes ENG-11 ready for the key: it is signed, saying ENG-9's share ran out
+/// carrying checks ENG-11's won't; the agent signs again, under ENG-11's share; and a member's sync says
+/// that proposal is bound to none of ENG-9's checks, the share before it having run out (P413, P414).
+#[test]
+fn a_stuck_key_is_said_on_sync_and_a_members_new_share_frees_it() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
+    t.dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "2", Some(checks)));
+    agent_tries(&t, "agent-work", "src/login.txt").unwrap();
+    let err = agent_tries(&t, "agent-more", "src/more.txt").unwrap_err();
+    assert!(err.contains("has no events left"), "{err}");
+    let synced = t.dev_b.ok(b, &["sync"]);
+    assert!(
+        synced.contains(&format!("note: agent key {agent_key} holds no seat"))
+            && synced.contains("stay unused")
+            && synced.contains("A member makes the key a new share"),
+        "{synced}"
+    );
+    let out = t.dev_a.ok(a, &ready_args("ENG-11", &agent_key, "20", None));
+    assert!(
+        out.contains("has run out carrying check(s)") && out.contains("P413"),
+        "{out}"
+    );
+    agent_tries(&t, "agent-next", "docs/next.txt").unwrap();
+    let synced = t.dev_b.ok(b, &["sync"]);
+    assert!(!synced.contains("note: agent key"), "freed: {synced}");
+    assert!(
+        synced.contains("is bound to none of ENG-9's check(s) C1, C2")
+            && synced.contains("has run out carrying them")
+            && synced.contains("P414"),
+        "{synced}"
+    );
 }

@@ -476,49 +476,75 @@ pub fn unbound(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Unbou
     Ok((!out.is_empty()).then_some((found.intent, out)))
 }
 
-/// Another intent's checks that bind a proposal nothing because it was signed under another share of the
-/// same key ([`key_unbound`], P399).
+/// Another share's checks that bind a proposal nothing because it was signed under another share of the
+/// same key ([`key_unbound`], P399, P414).
 pub struct KeyUnbound {
     /// The other share, by id.
     pub share: String,
-    /// The intent it was made for.
-    pub intent: Json,
-    /// Its criteria that bind the proposal nothing.
+    /// Whether it has events left.
+    pub left: bool,
+    /// Whether it was admitted after the proposal's share.
+    pub newer: bool,
+    /// The intent it was made for, where one counts.
+    pub intent: Option<Json>,
+    /// Its intent's criteria that bind the proposal nothing: those its path carries and the proposal's
+    /// share's doesn't, and those it doesn't list that nothing bound.
     pub checks: Vec<Json>,
+    /// The obligations its path carries and the proposal's share's doesn't that are no criterion of its
+    /// intent, as a parent share's list, by id.
+    pub others: Vec<String>,
 }
 
-/// For a proposal under a share, each other share of the same key it might have been meant for, newer
-/// than its own or with events left (the summary's `key_shares`), whose intent has checks that bind it
-/// nothing: one key under several shares carries only the list of the share it signs under (P399).
+/// For a proposal under a share, each other live share of the same key it might have been meant for (the
+/// summary's `key_shares`: admitted after its own, or with events left, or the one the key signed under
+/// before it, run out), whose checks bind it nothing: those its path carries that the proposal's share's
+/// doesn't, and its intent's unlisted ones that nothing bound. A proposal carries the checks on its own
+/// share's path and no other share's (P399, P409, P414).
 pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
-    let others: Vec<String> = summary
+    let others: Vec<Json> = summary
         .get("key_shares")
         .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string)
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
     let on = judged(summary);
     let commons = s(summary, "/commons").to_string();
     let mut out = Vec::new();
-    for share in others {
-        let Some(found) = share_checks(p, &share)? else {
-            continue;
-        };
+    for other in others {
+        let share = s(&other, "/share").to_string();
+        let mut sheds: Vec<String> = other
+            .get("sheds")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let found = share_checks(p, &share)?;
         let mut checks = Vec::new();
-        for c in found.listed.into_iter().chain(found.unlisted) {
-            if !on.contains(&obligation_id(p, &commons, &c)?.as_str()) {
-                checks.push(c);
+        if let Some(found) = &found {
+            for c in &found.listed {
+                let id = obligation_id(p, &commons, c)?;
+                if let Some(at) = sheds.iter().position(|d| *d == id) {
+                    sheds.remove(at);
+                    checks.push(c.clone());
+                }
+            }
+            for c in &found.unlisted {
+                if !on.contains(&obligation_id(p, &commons, c)?.as_str()) {
+                    checks.push(c.clone());
+                }
             }
         }
-        if !checks.is_empty() {
+        if !checks.is_empty() || !sheds.is_empty() {
             out.push(KeyUnbound {
                 share,
-                intent: found.intent,
+                left: other.get("left").and_then(Json::as_bool) == Some(true),
+                newer: other.get("newer").and_then(Json::as_bool) == Some(true),
+                intent: found.map(|f| f.intent),
                 checks,
+                others: sheds,
             });
         }
     }

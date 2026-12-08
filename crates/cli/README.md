@@ -810,8 +810,10 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     let a key's work shed another live share's checks is refused, so a second `intent ready` for one agent key can't
     move its first intent's work off its checks; a member's sync says when a proposal's key holds another share whose
     checks don't bind it; a landing, and so a name and a share's binding, is read where the kernel lands it; a name
-    comes only from a definition touching the change; and a share's definitions are read as it is planned. A member's
-    own work still runs under no share (gap 37).
+    comes only from a definition touching the change; and a share's definitions are read as it is planned. After round
+    4 (P409 to P414): what a key's shares carry is read off their paths, the newest is the one admitted last, never
+    the one claimed last, a cut or ended share counts for nothing, each refusal names a remedy that works, and a
+    member's sync says when an agent's key is stuck. A member's own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
