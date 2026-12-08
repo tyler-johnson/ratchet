@@ -375,6 +375,13 @@ fn pick(area: &Area, seed: &str, n: usize, skip: &BTreeSet<String>) -> Vec<(Stri
 /// and the one request for them.
 pub(crate) fn run(p: &mut Plugin, w: &mut Writer<'_>, pr: &Pr, rec: &Record) -> Result<Json> {
     let n = pr.number;
+    // While the line waits on its person's ready, nobody is asked to review it yet.
+    if rec.ready_on() && !rec.is_ready() {
+        p.say(format!(
+            "#{n}: waits on its author's ready: no reviewers asked yet"
+        ))?;
+        return Ok(json!({ "requested": [], "waits": "ready" }));
+    }
     let Some(team) = Team::load(p)? else {
         p.say(format!(
             "#{n}: no reviewer areas: set [github.reviewers], or write {FILE} or {LOCAL}"

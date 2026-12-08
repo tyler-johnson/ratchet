@@ -9,7 +9,9 @@
 //! | `respond` | A blocking finding open, or a check refuted or disputed | The author |
 //! | `evidence` | An obligation unmet whose kinds CI gives | CI |
 //! | `decide` | An obligation unmet that a person answers, or an approval missing | A member other than the author |
+//! | `answer` | An ask in a category `[review] person_answers` names, undecided | The line's person, by their seat's own key |
 //! | `respond`, `recheck`, `reply`, `mechanical` | The last `review.signals` naming the latest proposal lists items | The author |
+//! | `ready` | With `[review] ready = true`: the line's rounds are done, and its seat hasn't said ready | The line's person |
 //! | `land` | The decision is open | Whoever lands it |
 //!
 //! A round may name a pass due next on the same proposal (`then`, as a second opinion once a brief
@@ -18,6 +20,11 @@
 //! While a review pass on the latest proposal is due, the author's work from findings waits for it
 //! (`[review] batch`, on by default; `"all"` holds outside signals too), so every reviewer's answer on
 //! a head reaches the author in one round.
+//!
+//! A decision whose rule names what it reaches (`applies_to`) and that no round has checked (a round's
+//! `decisions`) makes a review due with cause `decision`, sized `rule`: the delta and every name on the
+//! latest proposal its patterns take (`[review] decision_scope`: `rule`, `full`, or `delta` to only list
+//! them in `decisions`).
 //!
 //! A round's size comes from the delta since the last round: the names either proposal changes whose
 //! content differs between them. None reviewed yet, or a delta past `[review] scoped_max` (20), or the
@@ -204,44 +211,10 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
             continue;
         }
         let mut waits: Vec<&str> = Vec::new();
-        let mut detail = serde_json::Map::new();
         let rounds = rounds_of(p, &line)?;
-        if !rounds
-            .iter()
-            .any(|r| s(r, "/body/proposal") == s(&latest, "/id"))
-        {
-            let (mut size, since, delta) = size(p, &line, &latest)?;
-            // A proposal made by a mechanical round, applying suggested edits as they were, is
-            // checked for that alone, with no reviewers.
-            let before = line
-                .iter()
-                .rev()
-                .skip_while(|x| s(x, "/id") != s(&latest, "/id"))
-                .nth(1);
-            let mechanical = before.is_some_and(|b| {
-                signals
-                    .iter()
-                    .rev()
-                    .find(|e| s(e, "/body/proposal") == s(b, "/id"))
-                    .is_some_and(|e| s(e, "/body/action") == "mechanical")
-            });
-            if mechanical && size != "none" {
-                size = "mechanical".into();
-            }
-            if size != "none" {
-                waits.push("review");
-            }
-            detail.insert("size".into(), json!(size));
-            detail.insert("since".into(), json!(since));
-            detail.insert("delta".into(), json!(delta));
-        } else if let Some((pass, scope)) = pass_due(&rounds, s(&latest, "/id")) {
-            // A pass the last round on this proposal named as due next, as a second opinion once a
-            // brief passed: a review again, of the same size.
+        let (mut detail, due) = review_due(p, &line, &latest, &rounds, &signals)?;
+        if due {
             waits.push("review");
-            detail.insert("size".into(), json!(scope));
-            detail.insert("pass".into(), json!(pass));
-            detail.insert("since".into(), Json::Null);
-            detail.insert("delta".into(), json!(0));
         }
         let findings = findings_of(p, &line)?;
         let mut blocking: BTreeSet<String> = BTreeSet::new();
@@ -302,9 +275,21 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
             });
         // Findings a round put to the author that no decision answers yet: the author's to decide,
         // once each.
+        // An ask in a category `[review] person_answers` names is the line's person's (`answer`),
+        // not among what the author's agent is given.
+        let person = crate::ready::person_categories(p.config());
+        let mut answer: Vec<String> = Vec::new();
         let decided = crate::decide::decisions_of(p, &line, &findings)?;
         for name in crate::decide::pending_asks(p, &line, &findings, &decided)? {
-            respond.push(format!("ask:{name}"));
+            let theirs = findings
+                .iter()
+                .find(|f| s(f, "/body/name") == name)
+                .is_some_and(|f| crate::ready::for_person(f, &person));
+            if theirs {
+                answer.push(name);
+            } else {
+                respond.push(format!("ask:{name}"));
+            }
         }
         // Batching: while a review pass on the latest proposal is still due, the author is asked
         // nothing its findings would give them, so every reviewer's answer on a head reaches the
@@ -314,6 +299,10 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
         if review_due && batch != Batch::Off && !respond.is_empty() {
             detail.insert("batched".into(), json!(respond));
             respond = Vec::new();
+        }
+        if review_due && batch != Batch::Off && !answer.is_empty() {
+            detail.insert("batched_answer".into(), json!(answer));
+            answer = Vec::new();
         }
         let mut asked: Option<&str> = None;
         let outside = if review_due && batch == Batch::All {
@@ -331,10 +320,13 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
                 a @ ("recheck" | "reply" | "mechanical") => asked = Some(a),
                 _ => {}
             }
-            detail.insert(
-                "cause".into(),
-                e.pointer("/body/causes").cloned().unwrap_or(json!([])),
-            );
+            let mut causes = crate::decide::strs(detail.get("cause"));
+            for c in crate::decide::strs(e.pointer("/body/causes")) {
+                if !causes.contains(&c) {
+                    causes.push(c);
+                }
+            }
+            detail.insert("cause".into(), json!(causes));
             detail.insert(
                 "signals".into(),
                 e.pointer("/body/items").cloned().unwrap_or(json!([])),
@@ -346,8 +338,23 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
         if !respond.is_empty() {
             waits.push("respond");
         }
+        if !answer.is_empty() {
+            waits.push("answer");
+        }
         if let Some(a) = asked {
             waits.push(a);
+        }
+        // The author's ready, where `[review] ready` is on: once the line's rounds are done, until
+        // its seat says so.
+        if crate::ready::on(p.config()) {
+            let ready = crate::ready::is_ready(p, &line, &latest, &signals)?;
+            detail.insert("ready".into(), json!(ready));
+            if !ready && !review_due && !rounds.is_empty() {
+                let requires = crate::ready::requires(p.config())?;
+                let left = crate::ready::open(p, &line, &latest, &signals, &requires)?;
+                detail.insert("ready_open".into(), json!(left));
+                waits.push("ready");
+            }
         }
         if !ci.is_empty() {
             waits.push("evidence");
@@ -378,6 +385,7 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
             latest.get("issues").cloned().unwrap_or(json!([])),
         );
         detail.insert("respond".into(), json!(respond));
+        detail.insert("answer".into(), json!(answer));
         detail.insert("evidence".into(), json!(ci));
         detail.insert("decide".into(), json!(decide));
         detail.insert("approvals".into(), json!(approvals));
@@ -385,6 +393,164 @@ pub fn items(p: &mut Plugin) -> Result<Vec<Json>> {
         items.push(Json::Object(detail));
     }
     Ok(items)
+}
+
+/// Whether a review is due on a line's latest proposal, and its detail: the size, the proposal it
+/// looks from and the delta, and the pass when a round named one due next.
+pub(crate) fn review_due(
+    p: &mut Plugin,
+    line: &[Json],
+    latest: &Json,
+    rounds: &[Json],
+    signals: &[Json],
+) -> Result<(serde_json::Map<String, Json>, bool)> {
+    let mut detail = serde_json::Map::new();
+    let mut due = false;
+    if !rounds
+        .iter()
+        .any(|r| s(r, "/body/proposal") == s(latest, "/id"))
+    {
+        let (mut size, since, delta) = size(p, line, latest)?;
+        // A proposal made by a mechanical round, applying suggested edits as they were, is
+        // checked for that alone, with no reviewers.
+        if made_mechanically(line, latest, signals) && size != "none" {
+            size = "mechanical".into();
+        }
+        due = size != "none";
+        detail.insert("size".into(), json!(size));
+        detail.insert("since".into(), json!(since));
+        detail.insert("delta".into(), json!(delta));
+    } else if let Some((pass, scope)) = pass_due(rounds, s(latest, "/id")) {
+        // A pass the last round on this proposal named as due next, as a second opinion once a
+        // brief passed: a review again, of the same size.
+        due = true;
+        detail.insert("size".into(), json!(scope));
+        detail.insert("pass".into(), json!(pass));
+        detail.insert("since".into(), Json::Null);
+        detail.insert("delta".into(), json!(0));
+    }
+    // Decided rules no round has checked yet reach past the delta (`[review] decision_scope`).
+    let pending = pending_decisions(p, line, rounds)?;
+    if !pending.is_empty() {
+        let mode = decision_scope(p.config())?;
+        detail.insert("decisions".into(), json!(pending));
+        if mode != "delta" {
+            due = true;
+            detail.insert("cause".into(), json!(["decision"]));
+            let size = detail.get("size").and_then(Json::as_str).unwrap_or("");
+            if mode == "full" || size == "full" {
+                detail.insert("size".into(), json!("full"));
+            } else {
+                let mut names: BTreeSet<String> = BTreeSet::new();
+                if let Some(since) = detail.get("since").and_then(Json::as_str)
+                    && let Some(prev) = line.iter().find(|x| s(x, "/id") == since)
+                {
+                    names.extend(delta(p, prev, latest)?);
+                }
+                let patterns: Vec<String> = pending
+                    .iter()
+                    .flat_map(|d| crate::decide::strs(d.get("applies_to")))
+                    .collect();
+                if let Some(rev) = latest.get("revision").and_then(Json::as_str) {
+                    for hex in manifest(p, rev)?.keys() {
+                        let name = unhex(hex);
+                        if patterns.iter().any(|pat| matches_pattern(pat, &name)) {
+                            names.insert(name);
+                        }
+                    }
+                }
+                detail.insert("size".into(), json!("rule"));
+                detail.insert("delta".into(), json!(names.len()));
+                detail.insert(
+                    "rule_names".into(),
+                    json!(names.into_iter().take(500).collect::<Vec<_>>()),
+                );
+            }
+        }
+    }
+    Ok((detail, due))
+}
+
+/// `[review] decision_scope`: how a round sizes for decided rules, `rule` by default.
+pub(crate) fn decision_scope(cfg: &Json) -> Result<String> {
+    let v = cfg
+        .get("decision_scope")
+        .and_then(Json::as_str)
+        .unwrap_or("rule");
+    if !matches!(v, "rule" | "full" | "delta") {
+        return Err(client::Error::new(format!(
+            "[review] decision_scope is one of rule, full, delta, not `{v}`"
+        )));
+    }
+    Ok(v.to_string())
+}
+
+/// The decisions on a line whose rules reach names (`applies_to`) and that no round named as checked
+/// yet, oldest first: `{ event, finding, rule, applies_to }`.
+pub(crate) fn pending_decisions(
+    p: &mut Plugin,
+    line: &[Json],
+    rounds: &[Json],
+) -> Result<Vec<Json>> {
+    let checked: BTreeSet<String> = rounds
+        .iter()
+        .flat_map(|r| crate::decide::strs(r.pointer("/body/decisions")))
+        .collect();
+    let findings = findings_of(p, line)?;
+    let decided = crate::decide::decisions_of(p, line, &findings)?;
+    let mut out: Vec<(usize, Json)> = Vec::new();
+    for (i, f) in findings.iter().enumerate() {
+        let Some(d) = decided.get(s(f, "/id")) else {
+            continue;
+        };
+        let applies = crate::decide::strs(d.pointer("/body/applies_to"));
+        let name = s(f, "/body/name");
+        if applies.is_empty() || checked.contains(name) {
+            continue;
+        }
+        out.push((
+            i,
+            json!({ "event": s(d, "/id"), "finding": name, "rule": s(d, "/body/rule"), "applies_to": applies }),
+        ));
+    }
+    Ok(out.into_iter().map(|(_, d)| d).collect())
+}
+
+fn unhex(hex: &str) -> String {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .filter_map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+        })
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Whether a name pattern, as a share's names are written, takes a name: `*` takes everything, a
+/// pattern ending in `*` every name it begins, and any other only itself.
+pub(crate) fn matches_pattern(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
+
+/// Whether a proposal was made by a mechanical round: the last signals event naming the proposal
+/// before it in its line asked for one.
+pub(crate) fn made_mechanically(line: &[Json], proposal: &Json, signals: &[Json]) -> bool {
+    let before = line
+        .iter()
+        .rev()
+        .skip_while(|x| s(x, "/id") != s(proposal, "/id"))
+        .nth(1);
+    before.is_some_and(|b| {
+        signals
+            .iter()
+            .rev()
+            .find(|e| s(e, "/body/proposal") == s(b, "/id"))
+            .is_some_and(|e| s(e, "/body/action") == "mechanical")
+    })
 }
 
 fn show(p: &mut Plugin, items: &[Json], as_json: bool) -> Result<()> {
@@ -430,6 +596,11 @@ fn show(p: &mut Plugin, items: &[Json], as_json: bool) -> Result<()> {
                             .unwrap_or_default()
                     ),
                     "respond" => format!("respond ({})", list("respond")),
+                    "answer" => format!("answer ({})", list("answer")),
+                    "ready" => match list("ready_open") {
+                        l if l.is_empty() => "ready".to_string(),
+                        l => format!("ready ({l} open)"),
+                    },
                     "recheck" | "reply" | "mechanical" => format!("{w} ({})", list("signals")),
                     "evidence" => format!("evidence ({})", list("evidence")),
                     "decide" => {

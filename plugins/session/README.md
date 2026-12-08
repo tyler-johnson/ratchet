@@ -18,6 +18,8 @@ of the role's agents in turn and exits 0 (`done`), 76 (`held`, for a person) or 
 | `holds [--json]`, `hold release <id> [--force]` | Every hold across work and sessions, and letting one go (below) |
 | `session gate open\|close <name>`, `session gate list` | Local gates |
 | `answer [<question> <text...>]` | The questions no person has answered; answers one |
+| `answer --open <proposal> [--role R] [--wait]` | A session for the person a line waits on (below) |
+| `answer --apply <proposal> [--sign] [--skip F1,F2]` | Shows the answers that session drafted; `--sign` signs them by your own key |
 
 ## Configuration
 
@@ -240,3 +242,45 @@ rendered files, `session.log`, `run.lock` while driven), `results/<id>.json`, `g
 `crates/cli/tests/session.rs` runs it as `[work.run]` does, through the binary, against `fake_agent.py` (an agent
 plugin, local or hosted, whose sessions play a scenario) and `fake_mux.py`; no coding agent, multiplexer or API is
 reached. The Linear channel runs in-process against `ratchet_http::Fake`.
+
+## A session for the person
+
+A role with `attended = true` is one a person works in: launched as any other, in a detached worktree by default,
+with none of the runner's liveness (no prompt typed again, no nudges, no restarts, no stuck check), and done when
+the person closes it. Its default prompt says so.
+
+`ratchet answer --open <proposal>` opens one for the person a line waits on ([design](../../docs/ready.md) §6): the
+role `[session.person] role` names (`person` by default), at the line's latest proposal. First it writes, read-only,
+into `<git common dir>/ratchet/session/answers/<short>/`:
+
+- `context.json`: the asks still open, each with its sites and a few numbered lines of code at each; the open
+  blocking findings, likewise; the decisions and rules so far; the line's checks; what its ready still waits on;
+  the outside signals since its last round; and what the queue says it waits on;
+- `context.md`, the same for a person or a prompt to read.
+
+The session's values add `context`, `context_md` and `output` (`answers.json` there, also `RATCHET_OUTPUT`), and its
+item is `answer-<short>`. A second `--open` brings the open session forward. Without `--wait` the runner runs apart,
+its output in `runner.log` there; the board's Answer button and `[ops.notify] open` use that.
+
+```toml
+[session.person]
+role = "person"
+
+[session.role.person]
+attended = true
+agents = ["agent-claude"]
+# prompt_file = ".ratchet/prompts/person.md"
+```
+
+The session's agent holds no key. It writes what it settles with its person to `{output}`:
+
+```json
+{ "decisions": [{ "finding": "F3a9c", "decision": "wontfix", "reason": "...", "rule": "...", "applies_to": ["src/*"] }],
+  "ready": { "note": "..." } }
+```
+
+`ratchet answer --apply <proposal>` shows each as the command it would run. With `--sign` it runs them, by the
+person's own key: `ratchet finding decide ...` for each (so every refusal of `finding decide` holds, and
+`person_answers` too), then `ratchet ready` when every answer was signed. Where the signer's `confirm` lists
+`review.decision` or `review.ready`, each asks the person first. A file with a refused answer is kept to fix and apply
+again; one fully applied is kept as `answers.applied-<ms>.json`.

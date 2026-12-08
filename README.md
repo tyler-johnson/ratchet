@@ -141,6 +141,7 @@ the gaps the trial has found so far.
 | [docs/decisions.md](docs/decisions.md) | What's decided, what's proposed, what's open |
 | [docs/prior-art.md](docs/prior-art.md) | What others do, with what we checked and what we haven't |
 | [docs/plugins.md](docs/plugins.md) | How plugins talk to the core, sign nothing themselves, and bring in signals. Not normative |
+| [docs/ready.md](docs/ready.md) | Questions that name what they decide, answers only a person gives, the author's ready, and a session for the person. Built, all but the draft mirror. Not normative |
 
 ## Checking the kernel
 

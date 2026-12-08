@@ -16,6 +16,7 @@
 )]
 
 pub mod agent;
+pub mod answers;
 pub mod ask;
 pub mod config;
 pub mod gate;
@@ -61,7 +62,7 @@ fn describe() -> Json {
             },
             CommandDef {
                 name: "answer".into(),
-                about: "answer [<question> <text...>]: answer a session's question, or list the open ones"
+                about: "answer [<question> <text...>]: answer a session's question, or list the open ones; answer --open <proposal> [--wait]: a session for the person a line waits on; answer --apply <proposal> [--sign] [--skip F1,F2]: sign its answers"
                     .into(),
             },
             CommandDef {
@@ -149,6 +150,14 @@ fn handle(p: &mut Plugin) -> Result<Json> {
             let mut args = p.args();
             let mut command = p.field("command").unwrap_or("").to_string();
             if command == "answer" {
+                if args.iter().any(|a| {
+                    a == "--open"
+                        || a == "--apply"
+                        || a.starts_with("--open=")
+                        || a.starts_with("--apply=")
+                }) {
+                    return answers::run(p, &args);
+                }
                 return manage::answer(p, &args);
             }
             if command == "holds" {
