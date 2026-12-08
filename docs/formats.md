@@ -1,6 +1,6 @@
 # Formats
 
-Status: draft 22. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
+Status: draft 23. Proposed as normative. Everything here, in [blocks](blocks.md), in [judging](judging.md), in
 [verdicts](verdicts.md) and in [proofs](proofs.md) is implemented in `crates/kernel`, except retiring algorithms, wrapped
 signatures, forks of a ledger and attestations. There is no certificate kind. Section 10 says how it's checked.
 Draft 11 makes the edits [proofs](proofs.md) §13 asked for: a proof's type and the event's type number, 1 (section 1);
@@ -44,6 +44,8 @@ Draft 22 changes no bytes. It says what section 1 already implied: true and fals
 a field this document calls an integer or a uint, as `apart` or a floor's view, doesn't read where they stand. The
 Python checker read them as 1 and 0, as Python's booleans are; it now refuses them where the kernel does, and
 `vectors/v3/events.json` holds two share bodies that write one, which aren't events (section 10).
+Draft 23 changes no bytes and no answer: it says that check 1 reads a share's 4 against this ledger's genesis, before
+check 2 reads its `ledger`, as the kernel did (section 4, P403).
 
 Notation is CDDL-like. `ratchet` in each media type is the project's name, Ratchet, settled ([decisions](decisions.md)
 O2). It is inside every signature, so changing it would be a new format.
@@ -419,7 +421,9 @@ Paths are at most 16 shares deep.
 one if 4 is present. A share whose list breaks this doesn't read. Every proposal made under the share, or under a share
 below it, carries each that touches its change ([judging](judging.md) §2): naming them needs no capability, and a share
 below can't shed them, since its proposals carry the list of every share on their path. A 4 reads only on a ledger
-whose genesis lists a version of 3 or more (section 9): elsewhere the share isn't one encoding of an event, `bytes`, so
+whose genesis lists a version of 3 or more (section 9): elsewhere the share isn't one encoding of an event, `bytes`, at
+check 1, read against this ledger's genesis before check 2 reads the share's `ledger`, so a share made for another
+ledger that lists 3 is `bytes` here, not `ledger` (P403); so
 a kernel that implements only versions 1 and 2 and one that implements 3 agree on every ledger whose genesis lists
 nothing past 2. A genesis listing a version past 3 without 3, such as `[1, 2, 4]`, reads a 4 too: every version past 3
 is to be 3 with more, as 3 is 2 with more, so a ledger that may name one may carry a share's list. On such a ledger, as
