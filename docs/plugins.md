@@ -156,7 +156,7 @@ Plugins read state only this way, or by `ratchet status --json`; never by readin
 
 | Hook | When | `data` |
 | --- | --- | --- |
-| `before-propose` | Only to a commons' domain, as a domain method | `revision`, `head`, `title` |
+| `before-propose` | Only to a commons' domain, as a domain method | `revision`, `head`, `bases` (the chain's revisions, newest first), `title` |
 | `after-land` | After `land` | `commons`, `proposal` (summary), `block`, `revision` (the landed one), `proposed` (the proposal's), `onto` (whether onto a moved head) |
 | `status-changed` | A proposal's state moved: new, closed, open, landed | `proposal`, `from`, `to` |
 | `signal-added` | A new trusted signal | `event` |
@@ -175,7 +175,7 @@ A commons names its domain: `[commons.main] domain = "git"`. The core asks it:
 | --- | --- |
 | `head` | The commons' current revision |
 | `manifest` | A revision's canonical name and its manifest: `[[name in hex, digest in hex], ...]` |
-| `before-propose` | The revision to propose, what it found around it (`context`, `issues`), or a refusal, as "rebase first" |
+| `before-propose` | The revision to propose, the `base` it's proposed on (the newest of `head` and `bases` it descends from; the head where it names none), what it found around it (`context`, `issues`), or a refusal, as "rebase first" |
 | `checkout`, `release` | A directory holding a revision, for `evidence run`, and its removal |
 | `prepare-landing` | What the store must move with the landing's block, atomically: for git, the branch. Given `onto` and `names`, for a head that moved since the proposal's base, it first makes the landed revision, the head with exactly the change, which the core checks by root |
 | `apply-landing` | The landing's local effect: for git, the fast-forward |

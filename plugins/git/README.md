@@ -30,7 +30,7 @@ mode is in it because an executable bit changes what a file does. Digests are ca
 ## Domain methods
 
 `head` (the branch's commit), `manifest` (a commit's tree; it fetches a commit it lacks from the remote),
-`before-propose` (refuses a commit that doesn't descend from the head's; finds the branch and issue keys),
+`before-propose` (proposes on the newest block a commit descends from, so a branch needn't be rebased first, and refuses one that descends from none; finds the branch and issue keys),
 `checkout` and `release` (a temporary worktree), `prepare-landing` (the branch must fast-forward on the remote; the
 store pushes it with the block), `apply-landing` (fast-forwards the local branch), `blob` and `file`.
 

@@ -575,6 +575,9 @@ fn report_revision(
 
 // ---- propose
 
+/// How many of a chain's newest revisions a proposal may be based on.
+const MAX_BASES: usize = 1000;
+
 fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     a.only(&["title", "if-missing"])?;
     let mut core = Core::open(ctx, &a)?;
@@ -583,18 +586,28 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let rev = a.take().unwrap_or_else(|| "HEAD".into());
     let state = core.load()?;
     let me = core.me(&state)?;
-    let (head_rev, head_root) = {
+    let (head_rev, head_root, bases) = {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let head = chain
             .last()
             .ok_or_else(|| Error::new("a chain has genesis"))?;
-        (head.revision.clone(), head.manifest.root(Root::Full))
+        // The revisions a branch that hasn't caught up may be proposed on, newest first.
+        let mut bases: Vec<String> = Vec::new();
+        for r in chain.iter().rev().filter_map(|b| b.revision.as_ref()) {
+            if bases.len() >= MAX_BASES {
+                break;
+            }
+            if !bases.contains(r) {
+                bases.push(r.clone());
+            }
+        }
+        (head.revision.clone(), head.manifest.root(Root::Full), bases)
     };
     let found = core.domain(
         &commons,
         "before-propose",
-        json!({ "revision": rev, "head": head_rev, "title": a.opt("title") }),
+        json!({ "revision": rev, "head": head_rev, "bases": bases, "title": a.opt("title") }),
     )?;
     let revision = found
         .get("revision")
@@ -610,13 +623,27 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let (_, root, tree) = core
         .root_of(&commons, &revision)?
         .ok_or_else(|| Error::new("the domain lost the revision"))?;
-    let change = {
+    // The block proposed on: the newest with the revision the domain chose, else the head.
+    let (base_root, behind, change) = {
         let view = state.view()?;
         let chain = state.chain(&view, &commons)?;
         let head = chain
             .last()
             .ok_or_else(|| Error::new("a chain has genesis"))?;
-        state::diff(&head.manifest, &tree)
+        let chosen = found.get("base").and_then(Json::as_str);
+        let base = chosen
+            .and_then(|r| {
+                chain
+                    .iter()
+                    .rev()
+                    .find(|b| b.revision.as_deref() == Some(r))
+            })
+            .unwrap_or(head);
+        (
+            base.manifest.root(Root::Full),
+            head.height.saturating_sub(base.height),
+            state::diff(&base.manifest, &tree),
+        )
     };
     let names: Vec<Vec<u8>> = change.iter().map(|(n, _, _)| n.clone()).collect();
     if !me.may_all("propose", &commons, &names) {
@@ -675,7 +702,7 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         let existing = state
             .proposals_for_root(&chain, &commons, &root, Some(&revision))
             .into_iter()
-            .find(|p| state.proposal(p).is_some_and(|(p, _)| p.base == head_root));
+            .find(|p| state.proposal(p).is_some_and(|(p, _)| p.base == base_root));
         if let Some(p) = existing {
             said = format!(
                 "proposal {} already proposes {}",
@@ -689,7 +716,7 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         }
         let body = fields([
             (0, Value::Bytes(commons.as_bytes().to_vec())),
-            (1, head_root.value()),
+            (1, base_root.value()),
             (2, state::rows(&change)),
         ]);
         let size = kernel::cbor::encode(&body).len();
@@ -712,10 +739,15 @@ fn propose(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             })
             .unwrap_or_default();
         said = format!(
-            "proposed {} on `{commons}`: {} file(s) from {}{}",
+            "proposed {} on `{commons}`: {} file(s) from {}{}{}",
             hex::short(&p),
             change.len(),
             short_rev(&revision),
+            if behind == 0 {
+                String::new()
+            } else {
+                format!(", on the block {behind} below the head")
+            },
             if keys.is_empty() {
                 String::new()
             } else {
