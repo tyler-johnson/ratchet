@@ -1631,8 +1631,8 @@ fn listing(draft: &Json) -> bool {
 
 /// Refuses a share draft, at plan time and again at signing, at the first check that fails, in one order
 /// (plugins §5, P368): the signer may share; for one listing obligations, version 3 or more is in force
-/// (P288, O102), this build implements it (P360), and its capabilities name one commons (P356); then it
-/// names some capability at all; then its key holds no other
+/// (P288, O102), this build implements it (P360), its capabilities name one commons (P356), and each
+/// definition it lists reads (P402); then it names some capability at all; then its key holds no other
 /// share with events left that lists a check this one doesn't (P399). Gives the commons its obligations
 /// are defined on, for one listing them, and what to say of the key's other shares that stay beside it.
 fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>, Vec<String>)> {
@@ -1642,7 +1642,10 @@ fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>
     let caps = draft_caps(draft)?;
     let on = if listing(draft) {
         share_may_oblige(state)?;
-        Some(share_commons(&caps)?)
+        let on = share_commons(&caps)?;
+        // Read each definition now, so a malformed one is refused before anything is shown as signing.
+        share_obligations(&on, draft)?;
+        Some(on)
     } else {
         None
     };
@@ -1763,7 +1766,8 @@ fn share_may_oblige(state: &State) -> Result<()> {
 
 /// A share draft's `obligations`, each `{ obligation, name, about }` with `obligation` as an obligation
 /// draft has it, on the commons the draft is for: their values for key 4, each kept question's text, and
-/// the `ratchet.name` bodies its maker signs for the named ones. None may be standing (P284).
+/// the `ratchet.name` bodies its maker signs for the named ones. None is standing: no draft field sets
+/// `standing`, so this step refuses only a definition that breaks formats §8 (P284, P402).
 fn share_obligations(
     commons: &str,
     draft: &Json,
@@ -1779,13 +1783,10 @@ fn share_obligations(
             Error::new("a share draft's obligation has its definition in `obligation`")
         })?;
         let (value, question) = obligation_t(commons, def).value()?;
+        // Never standing: no draft field sets formats §8's 9, so the core builds none, and the kernel
+        // refuses a share listing one (formats §4, P284, P402).
         let ob = kernel::Obligation::read(value.clone())
             .ok_or_else(|| Error::new("a share draft's obligation breaks formats §8"))?;
-        if ob.standing {
-            return Err(Error::new(
-                "a share's obligations bind its own proposals, never standing ones (P284)",
-            ));
-        }
         if def.get("keep_question").and_then(Json::as_bool) == Some(true) {
             kept.extend(question);
         }
