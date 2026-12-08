@@ -218,12 +218,12 @@ ratchet intent ready ENG-9 --agent <agent key> --names "src/*" --events 20
 `intent ready`, by a member holding `refine`, signs an intent and a share for the agent's key holding only `propose`
 on those names, ending after that many events. With `--checks checks.md` it also freezes the acceptance checks: one
 `criterion` per list item, each becoming an obligation the share itself lists, so every proposal the agent makes under
-it carries them from admission (kernel version 3, gap 17). `ratchet intent check` runs the checks that name a command
-and signs CI's result; a member other than the author records an inspection with `ratchet evidence record --obligation
-C2 --result pass`. The agent then runs `ratchet propose` with its own key: with no intent there is no grant, and a
-change outside its names is refused. Its proposals are the granting member's voice, so that member's approval doesn't
-count and another's does. On a landing, the issue moves to Done and the signal's source hears it was addressed.
-[Plugins](../../docs/plugins.md) §12 walks the whole flow.
+it carries them from admission (kernel version 3 or later in force, gap 17). `ratchet intent check` runs the checks
+that name a command and signs CI's result; a member other than the author records an inspection with `ratchet evidence
+record --obligation C2 --result pass`. The agent then runs `ratchet propose` with its own key: with no intent there is
+no grant, and a change outside its names is refused. Its proposals are the granting member's voice, so that member's
+approval doesn't count and another's does. On a landing, the issue moves to Done and the signal's source hears it was
+addressed. [Plugins](../../docs/plugins.md) §12 walks the whole flow.
 
 ## Core commands
 
@@ -794,10 +794,10 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     under it, or under a share below it, carries them from admission. `intent ready` freezes the checks into the
     share it makes, and its maker names them; `intent bind`, the flow's binding hook for agents' proposals, CI's
     bind step and the defenses around who names a check first are gone, and a check's name counts only from a
-    grant that wrote it into what binds the proposal. A ledger needs version 3 in force: new ledgers list `[3]` by
-    default, the client refuses to freeze checks into a share under 1 or 2, and a ledger whose genesis lists no 3
-    needs a new ledger that does (O102). After round 1's attack (P356 to P361): a share's checks are defined on the
-    one commons its capabilities name, and one naming several is refused; the client refuses under a version it
+    grant that wrote it into what binds the proposal. A ledger needs version 3 or later in force: new ledgers list
+    `[3]` by default, the client refuses to freeze checks into a share under 1 or 2, and a ledger whose genesis lists
+    no 3 needs a new ledger that does (O102). After round 1's attack (P356 to P361): a share's checks are defined on
+    the one commons its capabilities name, and one naming several is refused; the client refuses under a version it
     doesn't implement; an intent made ready before this keeps its checks, shown as not on the share and run by CI
     where an `obligation` event bound them; a name from a share's maker counts only where its list binds; a summary
     reads the path's list once; and the daemon keeps a share's kept questions. After round 2 (P364 to P368): a name
@@ -811,7 +811,7 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     move its first intent's work off its checks; a member's sync says when a proposal's key holds another share whose
     checks don't bind it; a landing, and so a name and a share's binding, is read where the kernel lands it; a name
     comes only from a definition touching the change; and a share's definitions are read as it is planned. After round
-    4 (P409 to P416): what a key's shares carry is read off their paths, the newest is the one admitted last, never
+    4 (P409 to P417): what a key's shares carry is read off their paths, the newest is the one admitted last, never
     the one claimed last, a cut or ended share counts for nothing, each refusal names a remedy that works, and a
     member's sync says when an agent's key is stuck; `prove` anchors a landed decision at its landing report; and a
     share may sign a share only where the kernel lets it. A member's own work still runs under no share (gap 37).

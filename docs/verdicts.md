@@ -196,7 +196,7 @@ commons, which no verdict binds (section 10).
 | A verdict | Admits it, with its truth unknown. It counts for nothing there, and is never shown false |
 | Any decision | Judges none |
 | A block's first pin, made under it (the version in force before the pin) | Makes the judgments version 2's pin makes (section 6) that it can: of each first report, the synced judgment and the judgment with the blocks below as final, each under the version of its own set, so the block is unmatched or unknown as they and its reports make it, a pin only closing. Where they would make it matched, it is **held** instead: no text says what that version's pins judge, and they may judge more (P350, P370, A777). Each side reads its own version before the pin: bare, the version in force bare there, so a pin held with rulings can match bare (A777) |
-| A proposal landed by a block naming it | Gives it the judgment its landing was made with, in the landing's own reach and under the version in force there, since nothing is judged where it stands; unless the walk to the landing meets a held block whose first reports name the proposal, which may be where it landed: then it judges none (A240, P118) |
+| A proposal landed by a block naming it | Gives it the judgment its landing was made with, in the landing's own reach and under the version in force there, since nothing is judged where it stands; unless the walk to the landing meets a held block whose first reports name the proposal, which may be where it landed: then it judges none (A240, P118). A held block below that doesn't name it, one landing another proposal for the same change or whose proposal's list holds a standing definition touching the change, is held where a judgment reads it as a block below, as one naming it is, so that judgment is held too (P405) |
 
 ## 3. The cut rule
 
@@ -501,9 +501,9 @@ Presets, as illustrations:
 - **`held` before the pin** combines as at the pin: unmatched first, then held. A report that names no proposal, or one
   of another commons, needs no judgment and is never held. A first report naming a proposal of its own commons whose
   change isn't the block's is judged as any first report naming a proposal of that commons is, in its own reach and
-  at the block's first pin (section 2, P370); its change makes it unmatched where those judgments are made, and under
+  at the block's first pin (section 2, P404); its change makes it unmatched where those judgments are made, and under
   a version a kernel lacks they aren't, so it is held there, as section 2's table says, and a proof needs the versions
-  of both ([proofs](proofs.md) §6, P404). Before the pin, holding is decided by the version in force in the
+  of both ([proofs](proofs.md) §6). Before the pin, holding is decided by the version in force in the
   report's own reach.
 - **Landed states stay** (judging §7): a proposal carried out by a block naming it keeps the judgment its charter block,
   or its lowest first report naming it, was made with, counted without that block's maker. One carried out by another's
