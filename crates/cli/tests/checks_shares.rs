@@ -583,3 +583,28 @@ fn readying_an_old_intent_again_never_falls_back_to_its_old_share() {
         "{err}"
     );
 }
+
+/// A837 (R3-3 of K1's third round): a share draft listing a definition that breaks formats §8 is refused
+/// at plan time, before anything is shown as signing, as every other refusal of P368 is (P402).
+#[test]
+fn a_share_listing_a_malformed_check_is_refused_before_signing_is_shown() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (_, agent_key) = t.extra["agent"].clone();
+    let err = t
+        .dev_a
+        .run_with(
+            a,
+            &["--push", "origin", "twoready", &agent_key],
+            drafting(vec![json!({
+                "kind": "share", "key": agent_key, "caps": ["propose main src/*"], "max_events": 20,
+                "obligations": [{
+                    "name": "C1", "about": "the tests pass",
+                    "obligation": { "kinds": [], "names": "src/*", "by": "ci" },
+                }],
+            })]),
+        )
+        .unwrap_err();
+    assert!(err.contains("formats §8"), "{err}");
+    assert!(!err.contains("signing share"), "{err}");
+}

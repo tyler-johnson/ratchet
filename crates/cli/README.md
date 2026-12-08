@@ -805,8 +805,13 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     were made; an `obligation` event a revocation dropped binds nothing in the client either, so a new binding
     signs; CI runs only the checks that bind, and the flow says when a share's listed checks bind nothing (another
     version, or a change outside their names); a summary indexes its list and evidence by obligation; and a share
-    draft is refused in one order, a capability without a commons naming every one. A member's own work still runs
-    under no share (gap 37).
+    draft is refused in one order, a capability without a commons naming every one. After round 3 (P399 to P402):
+    a key's work is signed only under its newest share, never falling back to an older one, and a freeze that would
+    let a key's work shed another live share's checks is refused, so a second `intent ready` for one agent key can't
+    move its first intent's work off its checks; a member's sync says when a proposal's key holds another share whose
+    checks don't bind it; a landing, and so a name and a share's binding, is read where the kernel lands it; a name
+    comes only from a definition touching the change; and a share's definitions are read as it is planned. A member's
+    own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
