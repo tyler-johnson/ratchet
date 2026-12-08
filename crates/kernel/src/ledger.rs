@@ -92,6 +92,12 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
+    /// Whether it may make shares: it may share, has no `max-events` ending, and is fewer than 16 shares
+    /// from its seat (formats §4).
+    pub(crate) fn shares_further(&self) -> bool {
+        self.may_share && self.max_events.is_none() && self.path.len() <= MAX_PATH
+    }
+
     pub(crate) fn within(&self, seq: u64) -> bool {
         self.sound && self.max_events.is_none_or(|max| seq < max)
     }
@@ -1269,6 +1275,14 @@ impl Ledger {
         })
     }
 
+    /// Whether a grant may make shares, as admission reads it: it may share, has no `max-events` ending, and
+    /// is fewer than 16 shares from its seat (formats §4); a share it makes otherwise isn't covered, and the
+    /// grant it makes isn't sound. It reads and changes nothing a judgment reads: a client checks a share
+    /// draft's signer with it (P415).
+    pub fn may_make_shares(&self, grant: &Digest) -> bool {
+        self.grants.get(grant).is_some_and(Grant::shares_further)
+    }
+
     /// The obligations of every share on a grant's path, from the seat down, by id (judging §2, P283): a share
     /// below adds to its parent's and can't shed them.
     pub(crate) fn chain_obligations(&self, grant: &Digest) -> BTreeMap<Digest, &Obligation> {
@@ -1485,8 +1499,7 @@ impl Ledger {
     }
 
     pub(crate) fn may_make(&self, grant: &Grant, share: &Share) -> bool {
-        let may = grant.may_share && grant.max_events.is_none() && grant.path.len() <= MAX_PATH;
-        may && scope::all_inside(&share.caps, &grant.caps)
+        grant.shares_further() && scope::all_inside(&share.caps, &grant.caps)
     }
 
     /// What an act needs. `None` if that can't be said.
