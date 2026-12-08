@@ -819,8 +819,45 @@ impl State {
         chain: &'b [BlockInfo],
         p: &Digest,
     ) -> Option<&'b BlockInfo> {
-        let (block, _, _) = self.ledger.report_of(&self.landed_report(view, p)?)?;
-        chain.iter().find(|b| b.id == block)
+        self.landed(view, chain, p).map(|(b, _, _)| b)
+    }
+
+    /// Where a proposal was carried out with rulings (P400): its block on the chain, its landing report, and
+    /// the revision that report names. The block's lowest report, [`BlockInfo::event`], may name another
+    /// proposal, or none, so what is read of the landing is read off the landing report itself (P416).
+    pub fn landed<'b>(
+        &self,
+        view: &View,
+        chain: &'b [BlockInfo],
+        p: &Digest,
+    ) -> Option<(&'b BlockInfo, Digest, Option<String>)> {
+        let report = self.landed_report(view, p)?;
+        let (block, _, _) = self.ledger.report_of(&report)?;
+        let info = chain.iter().find(|b| b.id == block)?;
+        let revision = match self.event(&report).map(|l| &l.event.body) {
+            Some(Body::Block(r)) => r
+                .outside
+                .as_ref()
+                .map(|o| String::from_utf8_lossy(o).into_owned()),
+            _ => None,
+        };
+        Some((info, report, revision))
+    }
+
+    /// What `prove` proves a landed proposal's decision from (P416): the first charter block here that pins
+    /// its landing block, where one does, since a pin fixes the block's first reports; else its landing
+    /// report, the kernel's, which reaches the proposal and what it landed with. Never the block's lowest
+    /// report, which may name another proposal and not reach this one, or reach it and read it otherwise.
+    /// None where it hasn't landed.
+    pub fn landed_anchor(&self, view: &View, chain: &[BlockInfo], p: &Digest) -> Option<Digest> {
+        let (block, report, _) = self.landed(view, chain, p)?;
+        let pin = self.events.iter().find(|l| match &l.event.body {
+            Body::Charter(cb) => {
+                cb.pins.values().any(|pinned| *pinned == block.id) && view.level(&l.id).is_some()
+            }
+            _ => false,
+        });
+        Some(pin.map_or(report, |l| l.id))
     }
 
     /// Rulings on a proposal: `(event, action)`.

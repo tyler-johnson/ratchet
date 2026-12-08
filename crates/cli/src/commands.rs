@@ -1761,18 +1761,10 @@ fn prove(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let state = core.load()?;
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
-    // A landed decision is proved from its first pin, if a charter block pins it, else its landing; one
-    // that stands, from everything known here.
-    let anchors: Vec<Digest> = match state.landing(&view, &chain, &p) {
-        Some(b) => {
-            let pin = state.events.iter().find(|l| match &l.event.body {
-                kernel::Body::Charter(cb) => {
-                    cb.pins.values().any(|pinned| *pinned == b.id) && view.level(&l.id).is_some()
-                }
-                _ => false,
-            });
-            vec![pin.map_or(b.event, |l| l.id)]
-        }
+    // A landed decision is proved from its first pin, if a charter block pins it, else its landing report,
+    // the kernel's; one that stands, from everything known here (P416).
+    let anchors: Vec<Digest> = match state.landed_anchor(&view, &chain, &p) {
+        Some(anchor) => vec![anchor],
         None => {
             let mut f = state.frontier();
             f.sort();

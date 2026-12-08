@@ -3699,3 +3699,139 @@ fn a_key_is_stuck_only_where_a_live_share_has_events_left() {
     let view = state.view().unwrap();
     assert!(!state.key_choice(&view, &public).stuck());
 }
+
+// ---- K1's fourth round: where `prove` anchors a landed decision (P416)
+
+impl Group {
+    /// A report of a block at height 1 on main, from the empty manifest, carrying out a proposal, with the
+    /// revision an outside system calls it, which is part of the block's id.
+    fn land_named(
+        &mut self,
+        by: Digest,
+        p: Digest,
+        set: &[(&str, u8)],
+        seen: &[Digest],
+        outside: &str,
+    ) -> Digest {
+        let genesis = self.ledger.genesis().id;
+        let rows = set
+            .iter()
+            .map(|(n, v)| list(vec![b(n), Value::Null, Digest::of(ENTRY, &[*v]).value()]))
+            .collect();
+        let root = made(set).root(Root::Full);
+        let body = fields([
+            (0, b("main")),
+            (1, int(1)),
+            (2, genesis.value()),
+            (3, list(rows)),
+            (4, root.value()),
+            (5, Value::Bytes(outside.as_bytes().to_vec())),
+            (6, p.value()),
+        ]);
+        self.add(by, "block", body, seen)
+    }
+}
+
+/// A834's world, with or without Q's report having seen P and its evidence: an agent's P and a member's Q of
+/// the same change, one block, Q's report the lower and P's a higher first report, matched. The events, P,
+/// P's report, Q's report and the block, or none where no salt puts Q's report lowest.
+fn landed_beside_q(q_saw_p: bool) -> Option<(Group, Vec<Digest>, Digest, Digest, Digest, Digest)> {
+    for salt in 0..48 {
+        let mut g = obliging(&[2, 3], Some(3));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        g.time += salt;
+        let agent = g
+            .share_listing(a, 3200, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let q = g.propose(other, &[("c", 1)], &[]);
+        let yes_p = g.approve(other, p, &[p]);
+        let e = g.pass_toward(other, &test_az(false), p, &[yes_p]);
+        let (yes_q, r_q) = if q_saw_p {
+            let yes_q = g.approve(a, q, &[q, e]);
+            (
+                yes_q,
+                g.land_named(a, q, &[("c", 1)], &[yes_q, e], "rev-c1"),
+            )
+        } else {
+            let yes_q = g.approve(a, q, &[q]);
+            (yes_q, g.land_named(a, q, &[("c", 1)], &[yes_q], "rev-c1"))
+        };
+        let r_p = g.land_named(other, p, &[("c", 1)], &[e], "rev-c1");
+        if r_q >= r_p {
+            continue;
+        }
+        let (block, _, _) = g.ledger.report_of(&r_p).unwrap();
+        assert_eq!(g.ledger.report_of(&r_q).unwrap().0, block, "one block");
+        if g.ledger.reach(&[r_p, r_q]).unwrap().status(&block) != "matched" {
+            continue;
+        }
+        let made = vec![agent, p, q, yes_p, e, yes_q, r_q, r_p];
+        return Some((g, made, p, r_p, r_q, block));
+    }
+    None
+}
+
+/// R4-3 of K1's fourth round (A848): in A834's world, with no charter block pinning the block, `ratchet
+/// prove` anchored P's landed decision at the block's lowest report, which names Q and doesn't reach P, so
+/// no proof could be made. It now anchors at the kernel's landing, P's own report (P416).
+#[test]
+fn prove_anchors_a_landed_decision_at_its_landing_report() {
+    use kernel::proof::{self, Question};
+    let (g, made, p, r_p, r_q, _) = landed_beside_q(false).expect("no salt put Q's report lowest");
+    let state = client_state(&g, &[2, 3], &made);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let b = state.landing(&view, &chain, &p).expect("P landed (P400)");
+    assert_eq!(b.event, r_q, "the block's lowest report names Q");
+    let anchor = state.landed_anchor(&view, &chain, &p);
+    assert_eq!(
+        anchor,
+        Some(r_p),
+        "the kernel's landing, {:?}",
+        view.landed(&p)
+    );
+    let made = proof::prove(&g.ledger, &[r_p], &Question::Decision(p), &[]);
+    assert!(made.is_ok(), "`ratchet prove` of a landed P: {made:?}");
+}
+
+/// R4-3b of K1's fourth round (A848): as R4-3, but Q's report has seen P and its evidence, so the old anchor
+/// reached P, and the proof answered P's decision as Q's report reads it, standing and closed, where the
+/// head reads it landed and open. From P's landing report the proof answers as the head does (P416).
+#[test]
+fn prove_from_the_landing_answers_a_landed_decision_as_the_head_does() {
+    use kernel::proof::{self, Question};
+    let (g, made, p, r_p, r_q, _) = landed_beside_q(true).expect("no salt put Q's report lowest");
+    let state = client_state(&g, &[2, 3], &made);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let anchor = state.landed_anchor(&view, &chain, &p).expect("P landed");
+    assert_eq!(anchor, r_p);
+    let head = proof::answer(&view, &Question::Decision(p)).unwrap();
+    let at = proof::answer(&g.ledger.reach(&[anchor]).unwrap(), &Question::Decision(p)).unwrap();
+    let at_q = proof::answer(&g.ledger.reach(&[r_q]).unwrap(), &Question::Decision(p)).unwrap();
+    assert_ne!(at_q.said, head.said, "Q's report reads P otherwise");
+    assert!(proof::prove(&g.ledger, &[anchor], &Question::Decision(p), &[]).is_ok());
+    assert_eq!(
+        at.said, head.said,
+        "`ratchet prove` proves P's decision as the head reads it"
+    );
+}
+
+/// A848: the summary's landed revision is read off P's landing report, not the block's lowest report, which
+/// names Q. A block's id covers the revision an outside system calls it, so every report of one block names
+/// the same one: the value shown is the same either way, and is read where the landing is (P416).
+#[test]
+fn a_summarys_landed_revision_is_its_landing_reports() {
+    let (g, made, p, r_p, r_q, block) =
+        landed_beside_q(false).expect("no salt put Q's report lowest");
+    let state = client_state(&g, &[2, 3], &made);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let (info, report, revision) = state.landed(&view, &chain, &p).expect("P landed");
+    assert_eq!((info.id, info.event, report), (block, r_q, r_p));
+    assert_eq!(revision.as_deref(), Some("rev-c1"));
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    assert_eq!(s.landed, Some((block, Some("rev-c1".to_string()))));
+    assert_eq!(s.json()["landed"]["revision"], "rev-c1");
+}
