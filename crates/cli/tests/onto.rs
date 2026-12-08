@@ -426,3 +426,48 @@ fn a_branch_behind_the_head_is_proposed_on_the_block_it_descends_from_and_merges
     let (_, statuses) = kernel_says(&t.a, &pl);
     assert_eq!(statuses, ["uncertified", "matched", "matched"]);
 }
+
+#[test]
+fn a_merge_on_the_host_without_approval_names_the_proposal_and_what_it_lacked() {
+    let t = team("");
+    git(&t.a, &["checkout", "--quiet", "main"]);
+    let old = git(&t.a, &["rev-parse", "main"]);
+    let (pa, _) = t.propose_branch("pa", "pa/a.txt");
+    open_up(&t, "pa", &pa, Some("pa/*"));
+    t.dev_a.ok(&t.a, &["land", &pa]);
+
+    // Proposed on the block before, never approved or tested, and merged on the host anyway.
+    git(&t.a, &["checkout", "--quiet", "-B", "rushed", &old]);
+    write(&t.a.join("rushed/r.txt"), "content\n");
+    git(&t.a, &["add", "."]);
+    git(&t.a, &["commit", "--quiet", "-m", "add rushed/r.txt"]);
+    let out = t.dev_a.ok(&t.a, &["propose"]);
+    let pr = common::id_after(&out, "proposed ");
+    git(&t.a, &["checkout", "--quiet", "main"]);
+    git(&t.a, &["fetch", "--quiet", "origin", "main"]);
+    git(&t.a, &["reset", "--quiet", "--hard", "origin/main"]);
+    git(
+        &t.a,
+        &[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "-m",
+            "merge rushed",
+            "rushed",
+        ],
+    );
+    git(&t.a, &["push", "--quiet", "origin", "main"]);
+    let out = t.dev_a.ok(&t.a, &["observe", "main"]);
+    assert!(out.contains(&format!("naming {pr}")), "{out}");
+    assert!(
+        out.contains("wasn't open, so the block is unmatched"),
+        "{out}"
+    );
+    assert!(
+        out.contains("approve"),
+        "it says the approval is missing: {out}"
+    );
+    let (_, statuses) = kernel_says(&t.a, &pr);
+    assert_eq!(statuses, ["uncertified", "matched", "unmatched"]);
+}
