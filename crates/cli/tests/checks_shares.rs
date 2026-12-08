@@ -430,3 +430,156 @@ fn a_share_draft_is_refused_in_one_order() {
         .unwrap_err();
     assert!(err.contains("may not share"), "{err}");
 }
+
+/// The agent's commit of one file on a branch of its own, from main: `propose` with the agent's key,
+/// pushed where it signed. The proposal's id, or the refusal.
+fn agent_tries(t: &Team, branch: &str, file: &str) -> Result<String, String> {
+    let a = &t.a;
+    let (agent, _) = t.extra["agent"].clone();
+    common::git(a, &["checkout", "--quiet", "-B", branch, "main"]);
+    common::write(&a.join(file), "fixed\n");
+    common::git(a, &["add", "."]);
+    common::git(a, &["commit", "--quiet", "-m", &format!("change {file}")]);
+    let out = agent.run(a, &["--push", "origin", "propose"])?;
+    common::git(a, &["push", "--quiet", "origin", branch]);
+    Ok(common::id_after(&out, "proposed "))
+}
+
+fn ready_args<'a>(
+    issue: &'a str,
+    key: &'a str,
+    events: &'a str,
+    checks: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut args = vec![
+        "--push",
+        "origin",
+        "intent",
+        "ready",
+        issue,
+        "--agent",
+        key,
+        "--names",
+        "*",
+        "--events",
+        events,
+        "--criteria",
+        "Logging in works",
+    ];
+    if let Some(c) = checks {
+        args.extend(["--checks", c]);
+    }
+    args
+}
+
+/// A831 (R3-1 of K1's third round, its first trigger): ENG-9 is made ready with two frozen checks, then
+/// ENG-10 for the same agent key with none. The client signs under a key's newest share, so the agent's
+/// ENG-9 fix would have gone under ENG-10's and carried neither check, with nothing said. The second
+/// freeze is refused before anything is signed, and the fix carries ENG-9's checks (P399).
+#[test]
+fn a_second_intent_for_one_agent_key_cant_shed_the_firsts_checks() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    let out = t
+        .dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    assert!(out.contains("and 2 frozen check(s)"), "{out}");
+    let err = t
+        .dev_a
+        .fails(a, &ready_args("ENG-10", &agent_key, "20", None));
+    assert!(
+        err.contains("listing check(s) this share doesn't") && err.contains("P399"),
+        "{err}"
+    );
+    assert!(!err.contains("signing share"), "nothing signed: {err}");
+    let p = agent_proposes(&t, &[]);
+    t.dev_b.ok(b, &["sync"]);
+    t.dev_a.ok(a, &["sync"]);
+    let status = t.dev_a.ok(a, &["status", &p]);
+    assert!(
+        status.contains("obligation C1") && status.contains("obligation C2"),
+        "the ENG-9 fix carries ENG-9's checks: {status}"
+    );
+}
+
+/// A832 (R3-1's second trigger): ENG-10 is made ready for the agent's key with no checks, and the agent
+/// proposes under it; then ENG-9, for the same key, with two checks and two events, one proposal. Its
+/// freeze lists every check the older share does, so it is signed, saying the older share stays live. A
+/// member's sync says the proposal under ENG-10's share is bound to none of ENG-9's checks; the agent's
+/// ENG-9 fix goes under ENG-9's share and carries both; and once that share has run out the client refuses
+/// to sign rather than fall back to ENG-10's, which lists none (P399).
+#[test]
+fn a_newer_share_run_out_never_falls_back_to_an_older_one() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
+    agent_tries(&t, "agent-docs", "docs/tidy.txt").unwrap();
+    let out = t
+        .dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "2", Some(checks)));
+    assert!(
+        out.contains("stays live") && out.contains("listing 0 of this share's 2 check(s)"),
+        "{out}"
+    );
+    let synced = t.dev_b.ok(b, &["sync"]);
+    assert!(
+        synced.contains("is bound to none of ENG-9's check(s) C1, C2: it is under share")
+            && synced.contains("P399"),
+        "{synced}"
+    );
+    let fix = agent_tries(&t, "agent-work", "src/login.txt").unwrap();
+    t.dev_a.ok(a, &["sync"]);
+    let status = t.dev_a.ok(a, &["status", &fix]);
+    assert!(
+        status.contains("obligation C1") && status.contains("obligation C2"),
+        "{status}"
+    );
+    let err = agent_tries(&t, "agent-more", "src/more.txt").unwrap_err();
+    assert!(
+        err.contains("has no events left") && err.contains("P399"),
+        "{err}"
+    );
+}
+
+/// A833 (R3-1's third trigger, P357's own remedy): an intent made ready before checks went into shares,
+/// its share listing none, is made ready again with its checks and two events, one proposal. The new share
+/// is signed, saying the old one stays live; the agent's fix goes under the new share and carries both
+/// checks; and once it has run out the client refuses to sign rather than fall back to the old share
+/// (P357, P399).
+#[test]
+fn readying_an_old_intent_again_never_falls_back_to_its_old_share() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (_, agent_key) = t.extra["agent"].clone();
+    t.dev_a
+        .run_with(a, &["--push", "origin", "oldready", &agent_key], old())
+        .unwrap();
+    t.dev_a.ok(a, &["sync"]);
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let out = t.dev_a.ok(
+        a,
+        &ready_args("ENG-9", &agent_key, "2", Some(checks.to_str().unwrap())),
+    );
+    assert!(out.contains("stays live"), "{out}");
+    let fix = agent_tries(&t, "agent-work", "src/login.txt").unwrap();
+    t.dev_a.ok(a, &["sync"]);
+    let status = t.dev_a.ok(a, &["status", &fix]);
+    assert!(
+        status.contains("obligation C1") && status.contains("obligation C2"),
+        "{status}"
+    );
+    let err = agent_tries(&t, "agent-more", "src/more.txt").unwrap_err();
+    assert!(
+        err.contains("has no events left") && err.contains("P399"),
+        "{err}"
+    );
+}

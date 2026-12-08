@@ -37,6 +37,26 @@ pub struct Added {
     pub obligation: kernel::Obligation,
 }
 
+/// A share made for a key, full where it was read ([`State::key_shares`]).
+#[derive(Clone, Debug)]
+pub struct KeyShare {
+    /// The share's event id.
+    pub id: Digest,
+    /// How many events were signed under it.
+    pub used: u64,
+    /// How many it may sign, where it ends after some.
+    pub max: Option<u64>,
+    /// The ids of the obligations it lists.
+    pub lists: BTreeSet<Digest>,
+}
+
+impl KeyShare {
+    /// Whether it may sign another event.
+    pub fn left(&self) -> bool {
+        self.max.is_none_or(|m| self.used < m)
+    }
+}
+
 /// One event, as read.
 pub struct Loaded {
     /// Its id.
@@ -300,6 +320,35 @@ impl State {
     pub fn is_share(&self, grant: &Digest) -> bool {
         self.event(grant)
             .is_some_and(|l| matches!(l.event.body, Body::Share(_)))
+    }
+
+    /// The shares made for a key that are full on a view's line, oldest first by claimed time, then
+    /// admission: each with what it lists and whether it has events left. One key may hold several, and a
+    /// proposal carries only the list of the share it is signed under, so the client signs only under the
+    /// newest, never falling back to an older one, and only where no other with events left lists a check
+    /// it doesn't (P399).
+    pub fn key_shares(&self, view: &View, key: &kernel::PublicKey) -> Vec<KeyShare> {
+        let mut out: Vec<(i64, usize, KeyShare)> = Vec::new();
+        for (n, l) in self.events.iter().enumerate() {
+            if let Body::Share(s) = &l.event.body
+                && s.key == *key
+                && view.level(&l.id) == Some(kernel::Level::Full)
+            {
+                let used = self.events.iter().filter(|e| e.event.under == l.id).count() as u64;
+                out.push((
+                    l.time,
+                    n,
+                    KeyShare {
+                        id: l.id,
+                        used,
+                        max: s.max_events(),
+                        lists: s.obligations.iter().map(|o| o.id).collect(),
+                    },
+                ));
+            }
+        }
+        out.sort_by_key(|(time, n, _)| (*time, *n));
+        out.into_iter().map(|(_, _, s)| s).collect()
     }
 
     /// Content kept by digest.

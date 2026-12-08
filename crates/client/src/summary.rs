@@ -70,6 +70,10 @@ pub struct Summary {
     pub context: serde_json::Value,
     /// Where the author works under a share a seat made for it, as an agent: the share.
     pub share: Option<Digest>,
+    /// Where it is under a share: the key's other full shares that it might have been meant for, each newer
+    /// than its share or with events left. Each lists what it lists, and the proposal carries none of it
+    /// (P399).
+    pub key_shares: Vec<Digest>,
     /// Whether a share's list binds it where the states shown were made: under version 3 there, where it
     /// landed or at the head (P365). Where it doesn't, a share's listed checks bind nothing (P367).
     pub shares_bind: bool,
@@ -240,6 +244,21 @@ fn outcome(o: Outcome) -> &'static str {
     }
 }
 
+/// A share's key's other full shares a proposal under it might have been meant for: each newer than the
+/// share, or with events left (P399). None for a seat.
+fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<Digest> {
+    let Some(Body::Share(share)) = state.event(grant).map(|l| &l.event.body) else {
+        return Vec::new();
+    };
+    let all = state.key_shares(view, &share.key);
+    let at = all.iter().position(|s| s.id == *grant);
+    all.iter()
+        .enumerate()
+        .filter(|(n, s)| s.id != *grant && (at.is_none_or(|at| *n > at) || s.left()))
+        .map(|(_, s)| s.id)
+        .collect()
+}
+
 impl Summary {
     /// Summarizes a proposal on a commons.
     pub fn of(
@@ -363,6 +382,7 @@ impl Summary {
             revision: state.revisions_of(id).first().map(|(r, _)| r.clone()),
             context: state.context_of(id),
             share: state.is_share(&author_grant).then_some(author_grant),
+            key_shares: key_shares(state, view, &author_grant),
             shares_bind: state.shares_bind_on(view, id),
             landed,
             open,
@@ -788,6 +808,7 @@ impl Summary {
             "commons": self.commons,
             "author": self.author,
             "share": self.share.as_ref().map(hex::digest),
+            "key_shares": self.key_shares.iter().map(hex::digest).collect::<Vec<_>>(),
             "shares_bind": self.shares_bind,
             "revision": self.revision,
             "context": self.context,

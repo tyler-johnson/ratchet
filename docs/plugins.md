@@ -136,8 +136,12 @@ checks a share at plan time and again at signing, in the same order (P368):
 4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
 5. For a share, the signer's seat may share; then, for one listing obligations, kernel version 3 or more is in force,
    under which they bind, that version is one this build implements (P360), and its `caps` name one commons, on which
-   its obligations are defined, never several or every one (P356): a capability with no commons names every one,
-   beside others too (formats §4, P368), and none may be standing; then it names some capability.
+   its obligations are defined, never several or every one (P356): a capability with no commons names every one, beside
+   others too (formats §4, P368), and none may be standing; then it names some capability; then, where its key holds
+   another share with events left, that share lists no check this one doesn't. One key may hold several shares, and a
+   proposal carries only the list of the share it is signed under, so a second share for an agent's key that dropped the
+   first's checks would let the agent's work shed them. One that lists every check the older shares do is signed, and
+   the core says which stay live beside it (P399).
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
@@ -388,12 +392,19 @@ landing. Each step names who signs.
    a `flow.draft` and each answer a `flow.review`, signed by the member's machine and binding nothing. `ratchet
    intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
    intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
-4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, refuses a change outside
+4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share, the newest made for the
+   key, and never an older one: where that share has run out, or another of the key's with events left lists a check
+   it doesn't, it refuses to sign, since a proposal carries only the list of the share it is signed under (P399). It
+   refuses a change outside
    its names before signing, and links the proposal to its revision. The share lists each criterion's obligation
    (kernel version 3), so the proposal, and every revision the agent proposes, carries them from admission, with
    nobody signing anything after it exists. An intent made ready before checks went into shares has a share listing
    none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says when an
-   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357). CI
+   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357).
+   Making it ready again leaves the old share live: the client signs only under the newest, and a member's sync says
+   when a proposal is under the old one, or under any share of a key whose other share, for another intent, lists
+   checks it carries none of (P399). A second intent for one agent key that would shed the first's checks is
+   refused: one key works one intent at a time. CI
    and `intent check` run only the checks among the proposal's judged obligations, those that bind it: a listed check
    binds nothing where the version isn't 3 or later where it was judged (as after a charter block moved it down), or
    where the change touches none of its names, and `intent show` and a member's sync say which and why (P367). By

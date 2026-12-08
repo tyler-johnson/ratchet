@@ -907,7 +907,8 @@ fn unlisted_note(issue: &str, n: usize) -> String {
         "  {n} check(s) of {issue} aren't on its share: the intent was made ready before checks went into \
          shares (kernel version 3), so they bind a proposal only where an `obligation` event bound it, and \
          nothing binds the agent's new proposals to them. Under version 3, `ratchet intent ready {issue}` \
-         again freezes them into a new share (decisions P357)"
+         again freezes them into a new share (decisions P357). The old share stays live: the client signs \
+         only under the newest, and a member's sync says when a proposal is under the old one (P399)"
     )
 }
 
@@ -935,6 +936,7 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
     if landed || summary.is_null() {
         return Ok(json!({}));
     }
+    let mut said: Vec<String> = Vec::new();
     if let Some((intent, unbound)) = criteria::unbound(p, &summary)? {
         let issue = s(&intent, "/body/issue");
         for why in &unbound {
@@ -954,12 +956,38 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
                 ),
             };
             let ids: Vec<&str> = checks.iter().map(|c| s(c, "/body/id")).collect();
+            said.extend(checks.iter().map(|c| s(c, "/id").to_string()));
             p.say(format!(
                 "flow: {} is bound to none of {issue}'s check(s) {}: {reason}. See `ratchet intent show {issue}`",
                 s(&summary, "/short"),
                 ids.join(", "),
             ))?;
         }
+    }
+    // One key under several shares carries only the list of the share it signs under: a proposal under
+    // one share that another intent's share for the same key, newer or with events left, has checks for
+    // carries none of them, and nobody should read that intent as checked (P399).
+    for other in criteria::key_unbound(p, &summary)? {
+        let issue = s(&other.intent, "/body/issue");
+        let fresh: Vec<&Json> = other
+            .checks
+            .iter()
+            .filter(|c| !said.iter().any(|d| d == s(c, "/id")))
+            .collect();
+        if fresh.is_empty() {
+            continue;
+        }
+        said.extend(fresh.iter().map(|c| s(c, "/id").to_string()));
+        let ids: Vec<&str> = fresh.iter().map(|c| s(c, "/body/id")).collect();
+        p.say(format!(
+            "flow: {} is bound to none of {issue}'s check(s) {}: it is under share {}, and its key holds \
+             {issue}'s share {} too, whose checks bind only what is signed under it (decisions P399). See \
+             `ratchet intent show {issue}`",
+            s(&summary, "/short"),
+            ids.join(", "),
+            s(&summary, "/share").get(2..12).unwrap_or(""),
+            other.share.get(2..12).unwrap_or(""),
+        ))?;
     }
     let bound = adopt::bind(p, &summary, true)?;
     Ok(json!({ "bound": bound }))

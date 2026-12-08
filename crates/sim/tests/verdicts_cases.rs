@@ -2961,3 +2961,101 @@ fn a_share_makers_name_counts_only_where_its_list_touches_the_change() {
         assert_eq!(named.as_deref(), wanted, "a change to {name}");
     }
 }
+
+// ---- K1's third round: one key under several shares, landing names, and names off the change
+
+/// A key holder that only knows its public half: enough for `Me::find`.
+struct PublicOnly(kernel::PublicKey);
+
+impl client::keys::KeyHolder for PublicOnly {
+    fn name(&self) -> &str {
+        "agent"
+    }
+    fn public(&self) -> client::Result<kernel::PublicKey> {
+        Ok(self.0)
+    }
+    fn sign_event(&self, _: &[u8]) -> client::Result<kernel::Signature> {
+        unimplemented!()
+    }
+    fn sign_for(&self, _: &str, _: &[u8]) -> client::Result<kernel::Signature> {
+        unimplemented!()
+    }
+    fn held(&self) -> String {
+        "nowhere".into()
+    }
+}
+
+impl Group {
+    /// A share to a given key, ending after `max` events, listing obligations or none: what `intent ready`
+    /// signs for an agent's key.
+    fn share_to(
+        &mut self,
+        under: Digest,
+        key: u64,
+        max: i64,
+        obligations: Option<Vec<Value>>,
+    ) -> Digest {
+        let public = Signer::new(key).public();
+        let body = match obligations {
+            Some(list) => sim::share_obliging(&public, everything(), false, Some(max), list),
+            None => sim::share(&public, everything(), false, Some(max)),
+        };
+        let id = self.sign(under, "share", body, &[]).unwrap();
+        self.keys.insert(id, key);
+        id
+    }
+}
+
+/// A831, A832 (R3-1 of K1's third round): one agent key, two shares, one listing T and one listing none.
+/// The kernel carries only the list of the share a proposal is signed under, so a proposal under the share
+/// without T opens on one approval. The client used to sign under the newest full share with events left:
+/// the one without T where it was newer, and, where the newer share listing T had run out, the older one
+/// without it. It now signs under neither: never beside an older share with events left that lists a check
+/// the newest doesn't, and never falling back from a newest share that has run out (P399).
+#[test]
+fn one_key_under_two_shares_never_signs_under_the_one_without_its_checks() {
+    for older_unlisted in [false, true] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let key = 3100;
+        let (checked, free) = if older_unlisted {
+            let free = g.share_to(a, key, 20, None);
+            let checked = g.share_to(a, key, 1, Some(vec![test_az(false)]));
+            (checked, free)
+        } else {
+            let checked = g.share_to(a, key, 20, Some(vec![test_az(false)]));
+            let free = g.share_to(a, key, 20, None);
+            (checked, free)
+        };
+        let mut made = vec![checked, free];
+        if older_unlisted {
+            // The agent's one proposal under the share listing T, bound by it: that share is used up.
+            let first = g.propose(checked, &[("c", 1)], &[]);
+            let j = g.ledger.reach(&[first]).unwrap().judge(&first).unwrap();
+            assert!(j.states.contains_key(&id_of(&test_az(false))));
+            made.push(first);
+        }
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let public = Signer::new(key).public();
+        let found = client::sign::Me::find(&state, Box::new(PublicOnly(public)));
+        let err = match found {
+            Ok(me) => panic!(
+                "older unlisted {older_unlisted}: the client signs under {}, the share without T is {}",
+                client::hex::digest(&me.grant),
+                client::hex::digest(&free)
+            ),
+            Err(e) => e.0,
+        };
+        let why = if older_unlisted {
+            "has no events left"
+        } else {
+            "listing check(s) its newest share"
+        };
+        assert!(err.contains(why) && err.contains("P399"), "{err}");
+        // Why: the kernel opens a proposal under the share without T on one approval, bound by nothing.
+        let p = g.propose(free, &[("d", 1)], &[]);
+        let yes = g.approve(b_, p, &[p]);
+        let j = g.ledger.reach(&[yes]).unwrap().judge(&p).unwrap();
+        assert!(j.open && j.states.is_empty(), "open, bound by nothing");
+    }
+}
