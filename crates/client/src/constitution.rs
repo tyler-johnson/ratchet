@@ -245,6 +245,32 @@ impl Toml {
             .as_ref()
             .and_then(|l| l.kernel.clone())
             .unwrap_or_else(|| vec![1]);
+        let (entries, details) = self.entries()?;
+        let mut charter_map = Map::new();
+        for (name, value) in &entries {
+            if !charter_map.insert(
+                Value::Bytes(name.as_bytes().to_vec()),
+                Value::Bytes(cbor::encode(value)),
+            ) {
+                return Err(Error::new(format!("`{name}` is written twice")));
+            }
+        }
+        let bytes = cbor::encode(&fields([
+            (0, Value::Int(kernel::genesis::PROTOCOL)),
+            (1, Value::Int(1)),
+            (
+                2,
+                Value::Array(versions.into_iter().map(Value::Int).collect()),
+            ),
+            (3, Value::Map(charter_map)),
+            (6, Value::Bytes(nonce)),
+        ]));
+        Ok((bytes, details))
+    }
+
+    /// The charter entries the file writes, by name, and the questions its obligations ask: genesis's,
+    /// and after `init`, what `ratchet charter` compares with the charter in force.
+    pub fn entries(&self) -> Result<(Vec<(String, Value)>, Kept)> {
         let mut entries: Vec<(String, Value)> = Vec::new();
         let mut details = Vec::new();
         if self.seat.is_empty() {
@@ -299,26 +325,7 @@ impl Toml {
             }
             entries.push((format!("oblige/{name}"), value));
         }
-        let mut charter_map = Map::new();
-        for (name, value) in &entries {
-            if !charter_map.insert(
-                Value::Bytes(name.as_bytes().to_vec()),
-                Value::Bytes(cbor::encode(value)),
-            ) {
-                return Err(Error::new(format!("`{name}` is written twice")));
-            }
-        }
-        let bytes = cbor::encode(&fields([
-            (0, Value::Int(kernel::genesis::PROTOCOL)),
-            (1, Value::Int(1)),
-            (
-                2,
-                Value::Array(versions.into_iter().map(Value::Int).collect()),
-            ),
-            (3, Value::Map(charter_map)),
-            (6, Value::Bytes(nonce)),
-        ]));
-        Ok((bytes, details))
+        Ok((entries, details))
     }
 }
 
@@ -468,6 +475,8 @@ pub struct Charter {
     pub commons: Vec<String>,
     /// The charter's manifest: entry names to digests of their content.
     pub manifest: Manifest,
+    /// Seats it no longer has, by id, and their names: so what they signed still reads by name.
+    pub former: Vec<(Digest, String)>,
 }
 
 fn text(b: &[u8]) -> String {
@@ -528,6 +537,89 @@ impl Charter {
                 .map(|c| text(c.strip_prefix(b"commons/").unwrap_or(c)))
                 .collect(),
             manifest: genesis.manifest().clone(),
+            former: Vec::new(),
+        })
+    }
+
+    /// The charter in force on a line: genesis's as the charter blocks since have changed it. Seats
+    /// set and since replaced or removed are kept in `former`.
+    pub fn in_force(
+        genesis: &Genesis,
+        ledger: &kernel::Ledger,
+        view: &kernel::View,
+    ) -> Result<Charter> {
+        let now = view
+            .in_force()
+            .ok_or_else(|| Error::new("the charter line can't be read"))?;
+        let mut seats: Vec<(Vec<u8>, SeatInfo)> = now
+            .seats()
+            .into_iter()
+            .map(|(name, id, seat)| {
+                let info = SeatInfo {
+                    name: text(&name),
+                    id,
+                    key: seat.key,
+                    caps: seat.caps.iter().map(CapInfo::of).collect(),
+                    may_share: seat.may_share,
+                };
+                ([b"seat/", name.as_slice()].concat(), info)
+            })
+            .collect();
+        seats.sort_by(|(a, _), (b, _)| map_order(a, b));
+        let mut ever: Vec<(Digest, String)> = genesis
+            .seats()
+            .into_iter()
+            .map(|(name, id)| (id, text(&name)))
+            .collect();
+        for block in view.charter() {
+            let Some(kernel::Body::Charter(cb)) = ledger.event(&block).map(|e| &e.body) else {
+                continue;
+            };
+            let Some(kernel::Body::Proposal(p)) =
+                cb.proposal.and_then(|p| ledger.event(&p)).map(|e| &e.body)
+            else {
+                continue;
+            };
+            for (name, _, to) in &p.change {
+                if let (Some(seat), Some(_)) = (name.strip_prefix(b"seat/"), to) {
+                    ever.push((kernel::genesis::seat_id(&block, seat), text(seat)));
+                }
+            }
+        }
+        let former = ever
+            .into_iter()
+            .filter(|(id, _)| !seats.iter().any(|(_, s)| s.id == *id))
+            .collect();
+        let mut obligations: Vec<(&Vec<u8>, &Obligation)> = now.obligations().iter().collect();
+        obligations.sort_by(|(a, _), (b, _)| map_order(a, b));
+        let mut commons: Vec<Vec<u8>> = now
+            .commons()
+            .iter()
+            .map(|c| [b"commons/", c.as_slice()].concat())
+            .collect();
+        commons.sort_by(|a, b| map_order(a, b));
+        Ok(Charter {
+            seats: seats.into_iter().map(|(_, s)| s).collect(),
+            rules: now
+                .rules()
+                .iter()
+                .map(|(commons, rule)| (text(commons), rule.clone()))
+                .collect(),
+            obligations: obligations
+                .into_iter()
+                .map(|(name, o)| {
+                    (
+                        text(name.strip_prefix(b"oblige/").unwrap_or(name)),
+                        o.clone(),
+                    )
+                })
+                .collect(),
+            commons: commons
+                .iter()
+                .map(|c| text(c.strip_prefix(b"commons/").unwrap_or(c)))
+                .collect(),
+            manifest: now.manifest().clone(),
+            former,
         })
     }
 
@@ -541,9 +633,14 @@ impl Charter {
         self.seats.iter().find(|s| s.id == *id)
     }
 
-    /// A seat's name by id.
+    /// A seat's name by id, one it has or a former one.
     pub fn seat_name(&self, id: &Digest) -> Option<&str> {
-        self.seat(id).map(|s| s.name.as_str())
+        self.seat(id).map(|s| s.name.as_str()).or_else(|| {
+            self.former
+                .iter()
+                .find(|(f, _)| f == id)
+                .map(|(_, n)| n.as_str())
+        })
     }
 
     /// An obligation's name by id.
@@ -606,9 +703,10 @@ pub fn template(me: Option<&str>, nonce: &str) -> String {
 const TEMPLATE: &str = r#"# Ratchet constitution for this repository: a trial (crates/cli/README.md).
 #
 # `ratchet init` turns the [ledger], [[seat]], [commons.*], [charter] and [obligation.*]
-# sections into the ledger's genesis. After that, editing them changes nothing: this trial
-# can't amend a charter yet. Every other section is read on every run, and so is an
-# obligation's `command`.
+# sections into the ledger's genesis. After that, editing them changes nothing until the
+# change is decided: `ratchet charter` shows what an edit would change, `ratchet charter propose`
+# proposes it under [charter]'s rule, and `ratchet charter land` carries it out. Every other
+# section is read on every run, and so is an obligation's `command`.
 
 [ledger]
 # Makes this ledger's id unique. Never reuse it for another ledger.

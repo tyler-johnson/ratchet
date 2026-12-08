@@ -233,7 +233,11 @@ impl State {
             })
             .collect();
         let events = new.len();
+        let charter_moved = new.iter().any(|l| matches!(l.event.body, Body::Charter(_)));
         self.place(new);
+        if charter_moved && let Some(c) = super::in_force(&self.genesis, &self.ledger)? {
+            self.charter = c;
+        }
         for (d, bytes) in details {
             self.details.insert(d, bytes);
         }
@@ -268,6 +272,10 @@ impl State {
             "the details"
         } else if unadmitted(self) != unadmitted(other) {
             "what isn't admitted"
+        } else if self.charter.root() != other.charter.root()
+            || self.charter.former != other.charter.former
+        {
+            "the charter in force"
         } else {
             return None;
         };

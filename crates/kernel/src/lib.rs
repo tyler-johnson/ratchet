@@ -30,7 +30,7 @@ pub mod verified;
 pub mod view;
 pub mod waiting;
 
-pub use charter::{CHARTER, Seat};
+pub use charter::{CHARTER, InForce, Seat};
 pub use event::{
     At, Body, CharterBlock, Ending, Event, Evidence, Outcome, Proposal, Report, Share, Slice,
     Target, Unshare, Verdict,

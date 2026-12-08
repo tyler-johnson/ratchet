@@ -241,6 +241,7 @@ impl State {
             index.insert(l.id, events.len());
             events.push(l);
         }
+        let charter = in_force(&genesis, &ledger)?.unwrap_or(charter);
         Ok(State {
             head,
             listing,
@@ -280,7 +281,7 @@ impl State {
 
     /// The seat a grant is, or is under: its voice's seat.
     pub fn seat_of(&self, grant: &Digest) -> Option<Digest> {
-        if self.charter.seat(grant).is_some() {
+        if self.charter.seat_name(grant).is_some() {
             return Some(*grant);
         }
         let l = self.event(grant)?;
@@ -715,6 +716,17 @@ impl State {
     pub fn described_by(&self, toml: &Toml) -> bool {
         toml.genesis()
             .is_ok_and(|(bytes, _)| bytes.as_slice() == self.genesis.bytes())
+    }
+}
+
+/// The charter in force, where the line is one: `None` where it forked, as [`State::view`] refuses then.
+pub(crate) fn in_force(genesis: &Genesis, ledger: &Ledger) -> Result<Option<Charter>> {
+    match ledger.lines().as_slice() {
+        [tip] => match ledger.line(tip) {
+            Some(view) => Charter::in_force(genesis, ledger, &view).map(Some),
+            None => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 

@@ -34,6 +34,8 @@ Core commands:
   check-landed [<block>] [-- <cmd...>]     run the commons' check on a landed tree, the head's by default; record it
   observe [<rev>]                          report the block for where the commons' revision is now
   checkpoint                               pin every commons' head with an empty charter block
+  charter [diff] | charter propose [-m R]  what ratchet.toml changes in the charter in force; propose it
+  charter status [<p>] | charter land <p>  the charter's proposals and what each lacks; carry one out
   log [--all]                              the chain of blocks
   prove <proposal> [--out F]               write a proof of the decision that proof::Checker accepts
   check-proof <file> [--ledger ID]         check a proof without the ledger
@@ -73,6 +75,7 @@ const CORE: &[&str] = &[
     "check-landed",
     "observe",
     "checkpoint",
+    "charter",
     "log",
     "prove",
     "check-proof",
@@ -152,6 +155,7 @@ pub(crate) fn run_status(raw: &[String], ctx: &mut Ctx) -> Result<u8> {
         "check-landed" => check_landed(ctx, a),
         "observe" => observe(ctx, a),
         "checkpoint" => checkpoint(ctx, a),
+        "charter" => crate::charter::run(ctx, a),
         "log" => log(ctx, a),
         "prove" => prove(ctx, a),
         "check-proof" => check_proof(ctx, a),
@@ -783,6 +787,10 @@ fn here<'a>(ctx: &'a mut Ctx, a: &mut Args, what: &str) -> Result<(Core<'a>, Dig
         .take()
         .ok_or_else(|| Error::new(format!("{what} which proposal? Give its id, or a revision")))?;
     let state = core.load()?;
+    // A charter proposal, by its id, whatever commons is named.
+    if let Some(id) = state.by_id("charter", &given)? {
+        return Ok((core, id, "charter".into()));
+    }
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
     let (id, _) = core.resolve(&state, &chain, &commons, &given)?;
@@ -1120,7 +1128,11 @@ fn status(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let as_json = a.has("json");
     if !as_json {
         if !state.described_by(&core.toml) {
-            core.say("warning: ratchet.toml doesn't describe this ledger's genesis; it may have been edited after `init`")?;
+            let differs =
+                crate::charter::wanted(&core, &state).map_or(true, |(c, _, _)| !c.is_empty());
+            if differs {
+                core.say("warning: ratchet.toml differs from the charter in force: `ratchet charter` shows how, and `ratchet charter propose` proposes it")?;
+            }
         }
         if !state.unadmitted.is_empty() {
             core.say(format!(
@@ -1342,10 +1354,23 @@ fn log(ctx: &mut Ctx, a: Args) -> Result<()> {
 
 /// An empty charter block (a checkpoint, blocks §3) pinning each commons' head, with the given blocks
 /// standing in for heads not yet held.
-fn checkpoint_body(
+pub(crate) fn checkpoint_body(
     state: &State,
     view: &kernel::View,
     newer: &[(String, Digest)],
+) -> Result<Value> {
+    charter_body(state, view, newer, &[], state.charter.root(), None)
+}
+
+/// A charter block's body: after the line's last, with `change` making `root`, carrying out `proposal`
+/// if there is one, and pinning each commons' head, or the block `newer` gives for it.
+pub(crate) fn charter_body(
+    state: &State,
+    view: &kernel::View,
+    newer: &[(String, Digest)],
+    change: &[kernel::event::Change],
+    root: Digest,
+    proposal: Option<Digest>,
 ) -> Result<Value> {
     let prev = view
         .charter()
@@ -1366,9 +1391,9 @@ fn checkpoint_body(
     }
     Ok(fields([
         (0, prev.value()),
-        (1, Value::Array(Vec::new())),
-        (2, state.charter.root().value()),
-        (3, Value::Null),
+        (1, state::rows(change)),
+        (2, root.value()),
+        (3, proposal.map_or(Value::Null, |p| p.value())),
         (4, Value::Map(pins)),
     ]))
 }
