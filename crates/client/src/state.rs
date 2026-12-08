@@ -489,29 +489,13 @@ impl State {
         }
     }
 
-    /// The report that carried a proposal out with rulings on a view's line, as [`State::landing`] finds
-    /// it: the lowest valid report of the first matched block on its commons' chain whose that report
-    /// names it.
+    /// The report that carried a proposal out with rulings on a view's line: the kernel's own, the lowest
+    /// first report naming it of the first block on its commons' chain whose first reports name it, where
+    /// that block is matched ([`View::landed`], P400). The block's lowest report may name another proposal
+    /// for the same change, or none, and its first reports are fixed at its first pin, so nothing read off
+    /// the reports alone gives it.
     fn landed_report(&self, view: &View, p: &Digest) -> Option<Digest> {
-        let (proposal, _) = self.proposal(p)?;
-        let (ids, _) = view.chain(&proposal.commons)?;
-        let on: BTreeSet<Digest> = ids.iter().copied().collect();
-        let mut lowest: BTreeMap<Digest, (Digest, Option<Digest>)> = BTreeMap::new();
-        for l in &self.events {
-            if let Body::Block(r) = &l.event.body
-                && let Some((block, _, _)) = self.ledger.report_of(&l.id)
-                && on.contains(&block)
-            {
-                let entry = lowest.entry(block).or_insert((l.id, r.proposal));
-                if l.id < entry.0 {
-                    *entry = (l.id, r.proposal);
-                }
-            }
-        }
-        ids.iter().find_map(|b| {
-            let (at, named) = lowest.get(b)?;
-            (*named == Some(*p) && view.status(b) == "matched").then_some(*at)
-        })
+        view.landed(p)
     }
 
     /// Proposals on a commons: `(id, proposal, grant)`.
@@ -638,17 +622,16 @@ impl State {
         found.into_iter().map(|(_, _, id)| id).collect()
     }
 
-    /// The block on the chain that carried a proposal out, if a matched one names it.
+    /// The block on the chain that carried a proposal out with rulings: the block of its landing report, as
+    /// the kernel reads it, matched (P400).
     pub fn landing<'b>(
         &self,
         view: &View,
         chain: &'b [BlockInfo],
         p: &Digest,
     ) -> Option<&'b BlockInfo> {
-        chain.iter().find(|b| {
-            b.report.as_ref().is_some_and(|r| r.proposal == Some(*p))
-                && view.status(&b.id) == "matched"
-        })
+        let (block, _, _) = self.ledger.report_of(&self.landed_report(view, p)?)?;
+        chain.iter().find(|b| b.id == block)
     }
 
     /// Rulings on a proposal: `(event, action)`.

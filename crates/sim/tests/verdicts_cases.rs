@@ -3059,3 +3059,132 @@ fn one_key_under_two_shares_never_signs_under_the_one_without_its_checks() {
         assert!(j.open && j.states.is_empty(), "open, bound by nothing");
     }
 }
+
+/// A834 (R3-2 of K1's third round): two first reports of one block, the lower naming Q, a member's
+/// proposal of the same change, the higher naming the agent's P. The kernel lands P at the lowest first
+/// report naming it; the client took the block's lowest report, which names Q, and found P not landed, so
+/// after the version moved down to 2 it read the share maker's name of T at the head and lost it, though
+/// P's landing states keep T. It now reads the kernel's landing (P400, P365).
+#[test]
+fn a_landing_is_read_at_the_lowest_first_report_naming_the_proposal() {
+    let mut done = false;
+    for salt in 0..24 {
+        let mut g = obliging(&[2, 3], Some(3));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let t = id_of(&test_az(false));
+        g.time += salt;
+        let agent = g
+            .share_listing(a, 3200, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha", &agent), &[agent]);
+        let q = g.propose(other, &[("c", 1)], &[]);
+        let yes_p = g.approve(other, p, &[p, alpha]);
+        let e = g.pass_toward(other, &test_az(false), p, &[yes_p]);
+        let yes_q = g.approve(a, q, &[q]);
+        let r_q = g.land(a, q, &[("c", 1)], &[yes_q]);
+        let r_p = g.land(other, p, &[("c", 1)], &[e]);
+        if r_q >= r_p {
+            continue;
+        }
+        let (block, _, _) = g.ledger.report_of(&r_p).unwrap();
+        assert_eq!(g.ledger.report_of(&r_q).unwrap().0, block, "one block");
+        if g.ledger.reach(&[r_p, r_q]).unwrap().status(&block) != "matched" {
+            continue;
+        }
+        let made = vec![agent, p, alpha, q, yes_p, e, yes_q, r_q, r_p];
+        let state = client_state(&g, &[2, 3], &made);
+        let view = state.view().unwrap();
+        let chain = state.chain(&view, "main").unwrap();
+        assert_eq!(
+            state.landing(&view, &chain, &p).map(|b| b.id),
+            Some(block),
+            "P landed in the block, as the kernel lands it"
+        );
+        assert_eq!(state.landing(&view, &chain, &q).map(|b| b.id), Some(block));
+        let before = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(before.as_deref(), Some("alpha"));
+        let text = g.text();
+        let set: &[(&str, Option<Vec<u8>>)] = &[("kernel", Some(encode(&int(2))))];
+        let down = g.change(a, &text, set, &[]);
+        let ok = g.approve(a, down, &[down]);
+        let (c, _) = g.carry(a, genesis, &text, down, set, &[ok, r_p, r_q]);
+        let states = g.ledger.reach(&[c]).unwrap().judge(&p).unwrap().states;
+        assert!(states.contains_key(&t), "the landing's states keep T");
+        let mut all = made.clone();
+        all.extend([down, ok, c]);
+        let state = client_state(&g, &[2, 3], &all);
+        let after = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(
+            after.as_deref(),
+            Some("alpha"),
+            "P365: read where the states were made"
+        );
+        done = true;
+        break;
+    }
+    assert!(done, "no salt put Q's report lowest");
+}
+
+/// A835 (R3-2b of K1's third round): the block's lowest valid report names no proposal, but its first pin,
+/// under 3, doesn't reach it, so its only first report is the agent's, naming P; a charter block then moves
+/// the version to 4, which this kernel lacks. P landed at its own report, under 3, so its share's list
+/// binds where its states were made, and its maker's name of T stands. The client, reading the block's
+/// lowest report, found no landing and read the head's version, 4, under which a list binds nothing (P400).
+#[test]
+fn a_landing_beside_a_lower_report_naming_nothing_keeps_its_version_past_a_lacking_one() {
+    let mut done = false;
+    for salt in 0..24 {
+        let mut g = obliging(&[3, 4], Some(3));
+        let (a, other) = (g.seat("a"), g.seat("b"));
+        let genesis = g.ledger.genesis().id;
+        let t = id_of(&test_az(false));
+        g.time += salt;
+        let agent = g
+            .share_listing(a, 3300, false, Some(vec![test_az(false)]))
+            .unwrap();
+        let orderer = g.share_listing(a, 3301, false, None).unwrap();
+        let p = g.propose(agent, &[("c", 1)], &[]);
+        let alpha = g.add(a, "ratchet.name", naming(&t, "alpha", &agent), &[agent]);
+        let yes_p = g.approve(other, p, &[p, alpha]);
+        let e = g.pass_toward(other, &test_az(false), p, &[yes_p]);
+        let r_p = g.land(other, p, &[("c", 1)], &[e]);
+        // Another key's report of the same block, naming nothing, that the pin below doesn't reach.
+        let rx = g.land_on(orderer, "main", None, &[("c", 1)], &[]);
+        if rx >= r_p {
+            continue;
+        }
+        let (block, _, _) = g.ledger.report_of(&r_p).unwrap();
+        assert_eq!(g.ledger.report_of(&rx).unwrap().0, block, "one block");
+        let text = g.text();
+        let (pin, text) = g.pinning(a, genesis, &text, None, block, &[r_p]);
+        assert_eq!(g.ledger.reach(&[pin]).unwrap().status(&block), "matched");
+        let set: Set = &[("kernel", Some(encode(&int(4))))];
+        let up = g.change(a, &text, set, &[pin]);
+        let ok = g.approve(a, up, &[up]);
+        let (c, _) = g.pinning(a, pin, &text, Some((up, set)), block, &[ok, rx]);
+        let all = vec![agent, orderer, p, alpha, yes_p, e, r_p, rx, pin, up, ok, c];
+        let state = client_state(&g, &[3, 4], &all);
+        let view = state.view().unwrap();
+        assert_eq!(view.status(&block), "matched");
+        assert_eq!(
+            state.kernel_version_in(&view).unwrap(),
+            4,
+            "4 in force at the head"
+        );
+        assert!(
+            !state.shares_bind_in(&view),
+            "a share's list binds nothing at the head"
+        );
+        assert!(
+            state.shares_bind_on(&view, &p),
+            "P's list binds where its states were made, at its own report, under 3"
+        );
+        let named = state.name_of(&p, &t).map(|(n, _)| n);
+        assert_eq!(named.as_deref(), Some("alpha"));
+        done = true;
+        break;
+    }
+    assert!(done, "no salt put the report naming nothing lowest");
+}
