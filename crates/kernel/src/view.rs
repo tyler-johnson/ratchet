@@ -745,10 +745,13 @@ impl<'a> View<'a> {
     }
 
     /// The report that carried a proposal out with rulings here, as its judgment reads its landing (judging
-    /// §7): of the first block on its commons' chain whose first reports name it, the lowest of those that
-    /// do, where that block is matched. `None` where it hasn't landed so, where that block is unknown or
-    /// held, and for a charter proposal, which a charter block carries out. It reads and changes nothing a
-    /// judgment reads: a client finds with it where the states it shows were made (P400).
+    /// §7). The walk takes the blocks of the valid reports naming it, in their order on its commons' chain;
+    /// passes over each that isn't matched, unknown or held, or whose first reports don't name it; and stops
+    /// at the first left: there, the lowest first report naming it where that block is matched, and `None`
+    /// where it is unknown or held. A block carrying out another proposal's same change isn't its landing:
+    /// the proposal is judged on its base. `None` also where no block is left, and for a charter proposal,
+    /// which a charter block carries out. It reads and changes nothing a judgment reads: a client finds with
+    /// it where the states it shows were made (P400, P417).
     pub fn landed(&self, id: &Digest) -> Option<Digest> {
         let at = self.ledger.position(id)?;
         let Body::Proposal(proposal) = &self.ledger.record(at)?.event.body else {

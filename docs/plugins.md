@@ -407,15 +407,16 @@ landing. Each step names who signs.
    proposal carries the checks on its own share's path and no other share's (P409); the refusal names the share in the
    way and what a member can do, and a member's sync says the key is stuck until one does (P412, P414). It refuses a
    change outside its names before signing, and links the proposal to its revision. The share lists each criterion's
-   obligation (kernel version 3), so the proposal, and every revision the agent proposes, carries them from admission, with
-   nobody signing anything after it exists. An intent made ready before checks went into shares has a share listing
-   none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says when an
-   agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357).
+   obligation (kernel version 3 or later), so the proposal, and every revision the agent proposes, carries them from
+   admission, with nobody signing anything after it exists. An intent made ready before checks went into shares has a
+   share listing none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says
+   when an agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357).
    Making it ready again leaves the old share live: the client signs only under the newest, and a member's sync says
-   when a proposal is bound to none of the checks of another live share of its key that it might have been meant
-   for: one newer than its own, one with events left, or the one before its own, run out, whose intent's work now
-   goes under it (P399, P414). A second intent for one agent key that would shed the first's checks is refused: one
-   key works one intent at a time. CI
+   when a proposal is bound to none of the checks of another live share of its key that it might have been meant for:
+   one newer than its own, one with events left, or the one before its own, run out, whose intent's work now goes under
+   it (P399, P414). A share for another intent of the key is refused while a live share of the key with events left
+   carries a check the new one wouldn't: one key works one intent at a time; one after the key's newest share has run
+   out is signed, saying what the key's work no longer carries (P413). CI
    and `intent check` run only the checks among the proposal's judged obligations, those that bind it: a listed check
    binds nothing where the version isn't 3 or later where it was judged (as after a charter block moved it down), or
    where the change touches none of its names, and `intent show` and a member's sync say which and why (P367). By
