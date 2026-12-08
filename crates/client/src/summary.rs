@@ -89,7 +89,7 @@ pub struct Summary {
     /// Whether a share's list binds it where the states shown were made: under version 3 there, where it
     /// landed or at the head (P365). Where it doesn't, a share's listed checks bind nothing (P367).
     pub shares_bind: bool,
-    /// The block and revision that carried it out.
+    /// The block that carried it out, and the revision its landing report names (P416).
     pub landed: Option<(Digest, Option<String>)>,
     /// Whether its decision is open.
     pub open: bool,
@@ -301,9 +301,10 @@ impl Summary {
         let proposed = state.proposed(chain, proposal);
         let head = chain.last();
         let on_head = head.is_some_and(|h| h.manifest.root(Root::Full) == proposal.base);
+        // The landing report's revision, read where the kernel lands it (P416).
         let landed = state
-            .landing(view, chain, id)
-            .map(|b| (b.id, b.revision.clone()));
+            .landed(view, chain, id)
+            .map(|(b, _, revision)| (b.id, revision));
         let judgment = view.judge(id);
         let open = judgment.as_ref().is_some_and(|j| j.open) && landed.is_none();
         let differs = judgment.as_ref().is_some_and(|j| j.differs());
