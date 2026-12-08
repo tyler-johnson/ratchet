@@ -465,7 +465,7 @@ fn chunked(change: &[kernel::event::Change]) -> Vec<Vec<kernel::event::Change>> 
 }
 
 /// Reports the block for a revision of a commons, naming the proposal whose tree it is if one is based
-/// on the head, open or not; otherwise none, so `uncertified`.
+/// on the head, open or not, or whose change it is on a moved head; otherwise none, so `uncertified`.
 fn report_revision(
     core: &mut Core,
     me: &Me,
@@ -496,28 +496,58 @@ fn report_revision(
             .proposals_for_root(&chain, commons, &target.root(Root::Full), Some(&canonical))
             .into_iter()
             .find(|p| state.proposal(p).is_some_and(|(p, _)| p.base == head_root));
+        // What a proposal named lacked where its decision wasn't open there: the block is unmatched.
+        let lacked = |p: &Digest| -> String {
+            if view
+                .judge_made(p, Some(head.height + 1), &me.grant)
+                .is_some_and(|j| j.open)
+            {
+                return String::new();
+            }
+            let missing = client::summary::Summary::of(state, &view, &chain, commons, p)
+                .map(|s| s.missing.join("; "))
+                .unwrap_or_default();
+            if missing.is_empty() {
+                "; its decision wasn't open, so the block is unmatched".to_string()
+            } else {
+                format!("; its decision wasn't open, so the block is unmatched: {missing}")
+            }
+        };
         if let Some(p) = named {
             let body = report_body(commons, head, &change, &target, Some(&canonical), Some(p));
             let id = signer.sign("block", body, &[])?;
-            said = format!("block {} naming {}", hex::short(&id), hex::short(&p));
+            said = format!(
+                "block {} naming {}{}",
+                hex::short(&id),
+                hex::short(&p),
+                lacked(&p)
+            );
             return Ok(Vec::new());
         }
-        // A merge on the host onto a head that moved since a proposal's base: named only when the tree
-        // is exactly the head with that proposal's change, and its decision is open there, so the
-        // kernel matches the block, as `land` onto a moved head would have made it.
+        // A merge on the host onto a head that moved since a proposal's base: named when the tree is
+        // exactly the head with that proposal's change. One whose decision is open there first, so the
+        // kernel matches the block, as `land` onto a moved head would have made it; else one that isn't,
+        // so the block says which proposal landed without its decision, unmatched, not uncertified.
         let onto = (!ff_only)
             .then(|| {
-                state.proposals(commons).into_iter().find(|(id, p, _)| {
-                    p.base != head_root
-                        && state.landing(&view, &chain, id).is_none()
-                        && head
-                            .manifest
-                            .apply(&p.change)
-                            .is_some_and(|m| m.root(Root::Full) == target.root(Root::Full))
-                        && view
-                            .judge_made(id, Some(head.height + 1), &me.grant)
-                            .is_some_and(|j| j.open)
-                })
+                let fits: Vec<_> = state
+                    .proposals(commons)
+                    .into_iter()
+                    .filter(|(id, p, _)| {
+                        p.base != head_root
+                            && state.landing(&view, &chain, id).is_none()
+                            && head
+                                .manifest
+                                .apply(&p.change)
+                                .is_some_and(|m| m.root(Root::Full) == target.root(Root::Full))
+                    })
+                    .collect();
+                let open = fits.iter().position(|(id, _, _)| {
+                    view.judge_made(id, Some(head.height + 1), &me.grant)
+                        .is_some_and(|j| j.open)
+                });
+                open.or((!fits.is_empty()).then_some(0))
+                    .and_then(|i| fits.into_iter().nth(i))
             })
             .flatten();
         if let Some((p, proposal, _)) = onto {
@@ -531,9 +561,10 @@ fn report_revision(
             );
             let id = signer.sign("block", body, &[p])?;
             said = format!(
-                "block {} naming {}, onto a head that moved since its base",
+                "block {} naming {}, onto a head that moved since its base{}",
                 hex::short(&id),
-                hex::short(&p)
+                hex::short(&p),
+                lacked(&p)
             );
             return Ok(Vec::new());
         }
