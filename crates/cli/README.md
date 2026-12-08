@@ -98,8 +98,8 @@ Put each member's and CI's public key in it and commit it. The default for a cod
 - `[plugins] git = ""`, and commented lines for `github`, `linear`, `flow` and a feedback source.
 
 Capabilities are `"action commons [names]"`; rules are the kernel's rule language in text (formats §8, judging §6),
-which the core checks the kernel reads. After `init`, editing the constitution's sections changes nothing; every
-plugin's section is read on every run.
+which the core checks the kernel reads. After `init`, editing the constitution's sections changes nothing until the
+change is decided ([Changing the charter](#changing-the-charter)); every plugin's section is read on every run.
 
 ### 3. Init, and the day-to-day loop
 
@@ -240,6 +240,7 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `land <p> [--checkpoint] [--local] [--ff-only] [--no-check]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it. Onto a head that moved since the proposal, when no name it changes moved (below) |
 | `check-landed [<block>] [-- <cmd...>]` | Runs the commons' `check_after_land` on a landed tree, the head's by default, and records the outcome; fails when the check does |
 | `observe [<rev>]`, `checkpoint`, `log [--all]` | A block for where the commons is; a pin; the chain |
+| `charter [diff]`, `charter propose`, `charter status [<p>]`, `charter land <p>` | What `ratchet.toml` changes in the charter in force; that change proposed; the charter's proposals and what each lacks; one carried out as a charter block, pushed ([below](#changing-the-charter)) |
 | `prove <p>`, `check-proof <file>` | A proof `kernel::proof::Checker` accepts; checking one |
 | `sync [<remote>] [--pull-only]` | Fetches, joins and pushes the events |
 | `plugins [list]`, `plugins new <name> --lang python\|typescript\|rust [--role R]` | The plugins here; a working one to start from |
@@ -254,6 +255,24 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 
 Options before a plugin's name, anywhere for a core command: `-C <dir>`, `--key`, `--key-env`, `--signer`,
 `--push <remote>`, `--commons`.
+
+## Changing the charter
+
+Seats, rules, commons and obligations are charter entries. To admit a member, replace a key, remove a seat or change a
+rule, edit those sections of `ratchet.toml` and propose the difference:
+
+```
+ratchet charter                     # what the edit changes: + seat/dev/c, ~ rule/main, - seat/dev/b
+ratchet charter propose --push origin
+ratchet approve <p> --push origin   # each approval [charter]'s rule asks for
+ratchet charter land <p>            # a seat holding `order charter`; the charter block is pushed at once
+```
+
+The charter's own rule decides it, as it stood before the change. Once landed, every clone reads the charter in
+force: a new member's key acts as its seat after a `sync`, a removed seat's key acts no more, and what a removed
+seat signed still reads by its name. Commit the edited `ratchet.toml` with the change; `status` warns while the file
+and the charter in force differ. A key replaced is a new seat with the same name, so its grants start again.
+Entries the file doesn't write (`ended/`, `lifted/`, `kernel`) are left as they are.
 
 ## Storage and sync
 
@@ -727,7 +746,9 @@ kernel's waiting set and `arrange` ([formats](../../docs/formats.md) §3); a ker
   <p>` from 4.4 s to 2.4 s and `approve` from 5.1 s to 2.8 s; at 10,000, `status` from 1.4 s to 0.74 s and
   `approve` from 1.7 s to 1.1 s. What is left is reading the store and the rest of admission, so the memo and the
   advance within a process stay. `cargo test --release -p cli --test scale -- --ignored --nocapture` measures it.
-- **No strength report, no verdicts, no charter amendments** beyond checkpoints; one line followed.
+- **No strength report, no verdicts**; one line followed. Charter amendments are the difference `ratchet.toml`
+  makes, proposed whole: there is no replay of past blocks under the new text yet, the amendment's evidence that
+  [the constitution](../../docs/constitution.md) describes.
 - **Overlap by name**: a proposal lands onto a moved head only when no file it changes moved there, and nothing tests
   the merged tree before it lands; the check after landing finds a semantic conflict one landing late. Same files
   changed identically still count as an overlap, as the kernel's change requires.

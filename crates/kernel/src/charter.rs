@@ -107,6 +107,54 @@ pub(crate) fn endings(proposal: &Proposal) -> Vec<(Vec<u8>, Ended)> {
         .collect()
 }
 
+/// The charter in force on a line, read only: what its entries say and each live seat's id.
+#[derive(Clone, Copy, Debug)]
+pub struct InForce<'a> {
+    pub(crate) text: &'a Text,
+    pub(crate) live: &'a BTreeMap<Vec<u8>, Digest>,
+}
+
+impl<'a> InForce<'a> {
+    /// Each live seat: its name, its id and what its entry says.
+    pub fn seats(&self) -> Vec<(Vec<u8>, Digest, &'a Seat)> {
+        self.text
+            .seats
+            .iter()
+            .filter_map(|(name, seat)| Some((name.clone(), *self.live.get(name)?, seat)))
+            .collect()
+    }
+
+    /// Its rules, by commons.
+    pub fn rules(&self) -> &'a BTreeMap<Vec<u8>, Rule> {
+        &self.text.rules
+    }
+
+    /// Its `oblige/` entries, by name, whole.
+    pub fn obligations(&self) -> &'a BTreeMap<Vec<u8>, Obligation> {
+        &self.text.obliges
+    }
+
+    /// The commons it has, the charter left out.
+    pub fn commons(&self) -> &'a BTreeSet<Vec<u8>> {
+        &self.text.commons
+    }
+
+    /// Names with a `root/` entry.
+    pub fn roots(&self) -> &'a BTreeSet<Vec<u8>> {
+        &self.text.roots
+    }
+
+    /// Its manifest: each entry's name and its content's digest.
+    pub fn manifest(&self) -> &'a Manifest {
+        &self.text.manifest
+    }
+
+    /// Whether it is sealed.
+    pub fn sealed(&self) -> bool {
+        self.text.sealed
+    }
+}
+
 /// A charter's text: its entries, as read, and the manifest of their digests.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Text {

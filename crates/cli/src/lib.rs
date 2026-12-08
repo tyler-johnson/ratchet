@@ -10,6 +10,7 @@
 
 mod args;
 pub mod board;
+mod charter;
 mod commands;
 mod core;
 mod intake;

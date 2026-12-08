@@ -417,6 +417,15 @@ impl<'a> View<'a> {
         index.get(block).map_or(&[], Vec::as_slice)
     }
 
+    /// The charter in force at the line's tip. `None` where the line can't be read.
+    pub fn in_force(&self) -> Option<crate::charter::InForce<'a>> {
+        let tip = self.tip()?;
+        Some(crate::charter::InForce {
+            text: &tip.text,
+            live: &tip.live,
+        })
+    }
+
     /// The charter blocks of the line, from genesis.
     pub fn charter(&self) -> Vec<Digest> {
         self.path
