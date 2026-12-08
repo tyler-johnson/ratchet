@@ -220,15 +220,23 @@ impl Role {
         strs(self.raw.get("agents"))
     }
 
+    /// Whether a person works in its sessions (`attended = true`): launched as any other, without the
+    /// runner's liveness (no prompt typed again, no nudges, no restarts, no stuck check), and done when
+    /// the person closes the session (`docs/ready.md` §6).
+    pub fn attended(&self) -> bool {
+        self.raw.get("attended").and_then(Json::as_bool) == Some(true)
+    }
+
     /// Its worktree: `worktree = "branch" | "detached" | "none"`; by default detached for those that
-    /// read (reviewer, plan-reviewer, `reviewer.<any>`, verifier, `verifier.<any>`), a branch for the
-    /// rest.
+    /// read (reviewer, plan-reviewer, `reviewer.<any>`, verifier, `verifier.<any>`) and for attended
+    /// roles, a branch for the rest.
     pub fn tree(&self) -> Result<Tree> {
         let reads = matches!(
             self.name.as_str(),
             "reviewer" | "plan-reviewer" | "verifier"
         ) || self.name.starts_with("reviewer.")
-            || self.name.starts_with("verifier.");
+            || self.name.starts_with("verifier.")
+            || self.attended();
         let default = if reads { "detached" } else { "branch" };
         match self
             .raw

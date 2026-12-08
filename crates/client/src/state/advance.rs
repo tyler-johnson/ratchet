@@ -11,9 +11,10 @@
 //! `events` is put in the order a load would give it. When anything was changed or dropped, it loads the
 //! newer version in full instead.
 //!
-//! Both admit through the kernel's waiting set ([`admit_all`]) and put `events` in the order [`order`]
-//! gives, so a change to either is a change to both. `crates/cli/tests/scale.rs` compares the two, and with
-//! `RATCHET_CHECK_STATE` set the command line compares every advance it makes with a load.
+//! Both admit through the kernel's waiting set ([`admit_all`]), giving the store's kept checks where it has
+//! them, and put `events` in the order [`order`] gives, so a change to either is a change to both.
+//! `crates/cli/tests/scale.rs` compares the two, and with `RATCHET_CHECK_STATE` set the command line compares
+//! every advance it makes with a load that checks every signature.
 
 use super::{Loaded, State, admit_all, claimed_time};
 use crate::store::{self, Store};
@@ -217,7 +218,12 @@ impl State {
                 .map(|p| (p, "not at its own path".to_string())),
         );
         pending.sort_by_key(|(p, _, t)| (*t, p.clone()));
-        let admitted = admit_all(&mut self.ledger, pending, &mut self.unadmitted);
+        let admitted = admit_all(
+            &mut self.ledger,
+            pending,
+            &mut self.unadmitted,
+            store.checks(),
+        );
         let new: Vec<Loaded> = admitted
             .into_iter()
             .filter(|(id, _)| !self.index.contains_key(id))

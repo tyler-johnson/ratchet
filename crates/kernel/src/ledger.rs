@@ -13,6 +13,7 @@ use crate::key::PublicKey;
 use crate::manifest::Manifest;
 use crate::rule::{Obligation, Rule, SET_ASIDE, WAIVE};
 use crate::scope::{self, Cap, Need, Range, Region};
+use crate::verified::{Record as Kept, Secret, Verified};
 use crate::view::{Chain, Final, Kind, Mode, View};
 use crate::waiting::{
     Bounds, COPY_CHARGE, Drained, Entry, Offered as Offer, Pool, REFERENCE_CHARGE, Unkept, Waiting,
@@ -364,6 +365,10 @@ pub struct Ledger {
     pub(crate) unbare: BTreeMap<usize, BTreeSet<Vec<u8>>>,
     /// Copies that wait for what they refer to (§3, Waiting). Nothing in it is an event, or changes what is.
     pool: Pool,
+    /// For each event, by position, whether it was admitted on a record, its signature unchecked: of those
+    /// the ledger gives no check, since their admission trusted the record's secret (§3, Kept checks). Last,
+    /// with what waits, since it changes no answer.
+    on_record: Vec<bool>,
 }
 
 /// A grant as the kernel reads it: a seat, or a share (§4, §9 Reading grants).
@@ -482,6 +487,7 @@ impl Ledger {
             bare_reports: BTreeMap::new(),
             unbare: BTreeMap::new(),
             pool: Pool::new(Bounds::default()),
+            on_record: Vec::new(),
             genesis: genesis.clone(),
         };
         let mut first = Charter {
@@ -728,7 +734,13 @@ impl Ledger {
 
     /// Checks 1 to 6 of §3 (Trying bytes): the event and its references, once nothing held refuses it and
     /// every reference is held.
-    fn early(&self, wire: &[u8]) -> Result<(Event, BTreeSet<Digest>), Refused> {
+    /// A check given ([`Verified`]) stands in for checking the signature where it is of these bytes and the
+    /// grant's key; it changes no answer. With the event, whether a record stood for its signature.
+    fn early(
+        &self,
+        wire: &[u8],
+        verified: Option<&Verified>,
+    ) -> Result<(Event, BTreeSet<Digest>, bool), Refused> {
         let never = |why| Err(Refused::NotAnEvent(why));
         let Some((bytes, signature)) = Event::open(wire) else {
             return never(Why::Bytes);
@@ -770,14 +782,19 @@ impl Ledger {
         if event.prev.as_ref().is_some_and(known) && !self.follows(&event, prev) {
             return never(Why::Chain);
         }
-        if grant.is_some_and(|grant| !grant.key.verify(EVENT, &bytes, &signature)) {
+        let stood =
+            grant.and_then(|grant| verified.filter(|v| v.holds(&grant.key, &event.id, &signature)));
+        let on_record = stood.is_some_and(Verified::is_record);
+        if grant
+            .is_some_and(|grant| stood.is_none() && !grant.key.verify(EVENT, &bytes, &signature))
+        {
             return never(Why::Signature);
         }
         let missing: Vec<Digest> = names.iter().filter(|id| !known(id)).copied().collect();
         if !missing.is_empty() {
             return Err(Refused::Missing(missing));
         }
-        Ok((event, names))
+        Ok((event, names, on_record))
     }
 
     /// Checks 1 to 6 of §3 without admitting anything: complete, the id, once nothing so far refuses the bytes
@@ -785,7 +802,7 @@ impl Ledger {
     /// not an event, or missing, as trying would answer. For a caller that
     /// wants to know whether bytes are worth keeping before it keeps them.
     pub fn precheck(&self, wire: &[u8]) -> Result<Digest, Refused> {
-        self.early(wire).map(|(event, _)| event.id)
+        self.early(wire, None).map(|(event, ..)| event.id)
     }
 
     /// Admits an event from the wire. Admitting one twice changes nothing.
@@ -795,8 +812,42 @@ impl Ledger {
     /// and their `prev` show is said before anything is called missing, and the answer depends only on the
     /// bytes and which of their references are held. It keeps nothing that is missing: see [`Ledger::offer`].
     pub fn admit(&mut self, wire: &[u8]) -> Result<Digest, Refused> {
+        self.admit_with(wire, None)
+    }
+
+    /// Admits as [`Ledger::admit`] does, taking a check of the signature made apart, or a keyed record of
+    /// one, in place of checking it, where it is of these bytes and their grant's key; otherwise the signature
+    /// is checked (§3, Kept checks). Every answer is the one `admit` gives, and so is the ledger after it.
+    pub fn admit_verified(&mut self, wire: &[u8], verified: &Verified) -> Result<Digest, Refused> {
+        self.admit_with(wire, Some(verified))
+    }
+
+    /// A check of the signature of an event admitted: its grant's key signed it, so the kernel found when
+    /// it admitted it. A caller keeps it as a record ([`Verified::record`]) to admit the event again in
+    /// another run without checking the signature. None for an event admitted on a record, whose signature
+    /// the kernel never checked: that admission trusted the record's secret, and a check trusts nothing, so
+    /// it would carry the secret's trust to another ledger or secret (§3, Kept checks). So a caller learns
+    /// which records stood: an event admitted with one has a check here only where it didn't.
+    pub fn verified(&self, id: &Digest) -> Option<Verified> {
+        let at = self.position(id)?;
+        if self.on_record.get(at).copied().unwrap_or(true) {
+            return None;
+        }
+        let record = self.record(at)?;
+        let key = self.grants.get(&record.event.under)?.key;
+        let (_, signature) = Event::open(&record.wire)?;
+        Some(Verified::checked(key, *id, signature))
+    }
+
+    /// A keyed record of the check of an event admitted, under a caller's secret: [`Ledger::verified`]'s,
+    /// recorded; none where that is none.
+    pub fn record_of(&self, id: &Digest, secret: &Secret) -> Option<Kept> {
+        self.verified(id)?.record(secret)
+    }
+
+    fn admit_with(&mut self, wire: &[u8], verified: Option<&Verified>) -> Result<Digest, Refused> {
         let never = |why| Err(Refused::NotAnEvent(why));
-        let (event, names) = self.early(wire)?;
+        let (event, names, on_record) = self.early(wire, verified)?;
         let prev = event.prev.and_then(|id| self.position(&id));
         // `under` is a reference, so it is held: a grant, by check 3.
         let Some(grant) = self.grants.get(&event.under) else {
@@ -813,6 +864,21 @@ impl Ledger {
         ) else {
             return never(Why::Lines);
         };
+        // An event reaches itself, so a charter block is on its reach's line only where its `prev` is the
+        // line's last block: otherwise it and that block don't follow one another. Its `prev` is a reference,
+        // so it is on the line, at or below its end. Where `prev` is neither genesis nor a charter block, the
+        // block follows nothing, and two lines meet only if another block is in its reach.
+        if let Body::Charter(block) = &event.body {
+            let own = if block.prev == self.genesis.id {
+                Some(0)
+            } else {
+                self.position(&block.prev)
+                    .and_then(|at| self.charter_of.get(&at).copied())
+            };
+            if own.map_or(line != 0, |own| own != line) {
+                return never(Why::Lines);
+            }
+        }
         if grant.made.is_some_and(|made| !self.below(made, line)) {
             return never(Why::Seat);
         }
@@ -863,6 +929,8 @@ impl Ledger {
             _ => None,
         };
         self.index.insert(id, at);
+        self.on_record.resize(at, false);
+        self.on_record.push(on_record);
         for r in self
             .records
             .get(at)
@@ -961,13 +1029,36 @@ impl Ledger {
     /// Offers bytes (§3, Waiting): tries them, and keeps a copy that is missing something, for an account
     /// the caller names and with a stamp the kernel never reads. It doesn't drain.
     pub fn offer(&mut self, wire: &[u8], account: &[u8], stamp: u64) -> Offer {
+        self.offer_with(wire, account, stamp, None)
+    }
+
+    /// Offers as [`Ledger::offer`] does, with a check of the signature as [`Ledger::admit_verified`] takes
+    /// one. A copy that waits keeps it, so the drain that tries it takes it too; the same bytes waiting
+    /// already take it if they have none. Every answer, and what waits, is what `offer` gives.
+    pub fn offer_verified(
+        &mut self,
+        wire: &[u8],
+        account: &[u8],
+        stamp: u64,
+        verified: &Verified,
+    ) -> Offer {
+        self.offer_with(wire, account, stamp, Some(verified))
+    }
+
+    fn offer_with(
+        &mut self,
+        wire: &[u8],
+        account: &[u8],
+        stamp: u64,
+        verified: Option<&Verified>,
+    ) -> Offer {
         let opened = Event::open(wire);
         let event = opened.as_ref().and_then(|(body, _)| Event::read(body));
         let same = match (&opened, &event) {
             (Some((_, signature)), Some(event)) => self.pool.same(&event.id, signature),
             _ => None,
         };
-        let answer = self.admit(wire);
+        let answer = self.admit_with(wire, verified);
         let (Err(Refused::Missing(list)), Some((_, signature)), Some(event)) =
             (&answer, opened, event)
         else {
@@ -981,7 +1072,10 @@ impl Ledger {
         };
         let list = list.clone();
         let signed = self.grants.contains_key(&event.under);
-        if let Some(entry) = same.and_then(|a| self.pool.take(a)) {
+        if let Some(mut entry) = same.and_then(|a| self.pool.take(a)) {
+            if entry.verified.is_none() {
+                entry.verified = verified.cloned().map(Box::new);
+            }
             self.pool.again(entry, list.clone(), signed);
             return Offer::Waiting(list);
         }
@@ -1016,6 +1110,7 @@ impl Ledger {
             copy,
             signature,
             triggers,
+            verified: verified.cloned().map(Box::new),
         });
         Offer::Waiting(list)
     }
@@ -1039,7 +1134,7 @@ impl Ledger {
                 continue;
             };
             let was = self.index.contains_key(&entry.copy.id);
-            match self.admit(&entry.copy.wire) {
+            match self.admit_with(&entry.copy.wire, entry.verified.as_deref()) {
                 Ok(id) => {
                     if !was {
                         out.admitted.push(id);

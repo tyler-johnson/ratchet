@@ -48,6 +48,9 @@ pub(crate) struct Core<'a> {
     /// The state of the version last loaded, kept while nothing moves the store, and advanced when
     /// something does: see [`Core::state_at`].
     memo: RefCell<Option<Rc<State>>>,
+    /// The records of signature checks loads give the kernel and keep, opened at the first load: none
+    /// where the user has no config directory, or `RATCHET_CHECK_ALL` is set.
+    checks: std::cell::OnceCell<Option<client::cache::Checks>>,
     /// A read, as the board's: no plugin may have anything signed, start an agent, resolve a signal or
     /// run a domain method that writes, however deep the asks go.
     pub(crate) read_only: bool,
@@ -103,6 +106,7 @@ impl<'a> Core<'a> {
             describes: BTreeMap::new(),
             roots: BTreeMap::new(),
             memo: RefCell::new(None),
+            checks: std::cell::OnceCell::new(),
             read_only: false,
         })
     }
@@ -135,8 +139,24 @@ impl<'a> Core<'a> {
         {
             return Ok(s.clone());
         }
-        // A full load reads the store's content through the cache other processes left.
-        let store = client::cache::Cached::new(&self.store);
+        // A full load reads the store's content through the cache other processes left, and gives the
+        // kernel the records of the signature checks they made.
+        let checks = self.checks.get_or_init(|| {
+            if self.ctx.env.var("RATCHET_CHECK_ALL").is_some() {
+                return None;
+            }
+            let config = keys::config_dir(&self.ctx.env).ok()?;
+            client::cache::Checks::open(&config, &self.store)
+                .map_err(|why| note(&why))
+                .ok()
+        });
+        let store = client::cache::Cached::with_checks(&self.store, checks.as_ref());
+        // What the records' file made of this load, said once: records passed over, a secret made anew.
+        let told = || {
+            for why in checks.iter().flat_map(client::cache::Checks::notes) {
+                note(&why);
+            }
+        };
         let state = match memo.take() {
             Some(kept) => {
                 // Still held by a caller: that one keeps its version, and this advances a copy.
@@ -155,6 +175,7 @@ impl<'a> Core<'a> {
             }
             None => State::load(&store, Some(&head))?,
         };
+        told();
         let state = Rc::new(state);
         *memo = Some(state.clone());
         Ok(state)
@@ -1393,6 +1414,7 @@ pub(crate) fn event_json(
         "kind": l.event.kind,
         "seat": state.who(&l.event.under),
         "grant": hex::digest(&l.event.under),
+        "share": state.is_share(&l.event.under),
         "time": l.time,
         "seen": l.event.seen.iter().map(hex::digest).collect::<Vec<_>>(),
         "body": body,
@@ -1814,4 +1836,10 @@ pub(crate) fn evidence_body(
         (6, dd.value()),
     ]);
     Ok((body, vec![(dd, bytes)]))
+}
+
+/// Tells the user something about a load that changes no answer, as why it checked every signature: on
+/// standard error, so no output a caller reads changes.
+fn note(why: &str) {
+    eprintln!("ratchet: note: {why}");
 }

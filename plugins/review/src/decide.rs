@@ -7,7 +7,8 @@
 //! settled only by an answer from a member other than the author, CI's reproduction, or a waiver, so
 //! deciding a blocking finding is refused. Readers trust a decision only from the voice of the
 //! finding's line of work (the author's seat, or a share under it, as an agent's), and only the first
-//! such one per finding: a decision is made once, and a later round never asks it again.
+//! such one per finding: a decision is made once, and a later round never asks it again. A finding in a
+//! category `[review] person_answers` names is decided only by the seat's own key, never a share.
 //!
 //! Why a signed event, not an answer: an answer is `evidence` on a blocking finding's obligation, given
 //! by a member other than the author, and it clears the obligation. A non-blocking finding has no
@@ -39,7 +40,9 @@ pub fn schema() -> Json {
             "name": { "type": "string", "minLength": 2, "maxLength": 16 },
             "proposal": { "type": "string", "maxLength": 66, "description": "the proposal it was decided on" },
             "decision": { "enum": DECISIONS },
-            "reason": { "type": "string", "maxLength": 140, "description": "why, in the author's words: no names, no customer text" }
+            "reason": { "type": "string", "maxLength": 140, "description": "why, in the author's words: no names, no customer text" },
+            "rule": { "type": "string", "minLength": 1, "maxLength": 140, "description": "what the decision makes true, wherever it reaches" },
+            "applies_to": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "description": "name patterns the rule reaches, as a share's names are written" }
         }
     })
 }
@@ -56,6 +59,7 @@ pub fn decisions_of(
         .map(|x| (s(x, "/id"), s(x, "/author")))
         .collect();
     let by_event: BTreeMap<&str, &Json> = findings.iter().map(|f| (s(f, "/id"), f)).collect();
+    let person = crate::ready::person_categories(p.config());
     let mut out: BTreeMap<String, Json> = BTreeMap::new();
     for d in events(p, KIND)? {
         let fid = s(&d, "/body/finding");
@@ -64,6 +68,12 @@ pub fn decisions_of(
         };
         let author = author_of.get(s(f, "/body/proposal")).copied().unwrap_or("");
         if author.is_empty() || s(&d, "/seat") != author {
+            continue;
+        }
+        // A finding only the line's person answers counts their seat's own key, never a share.
+        if crate::ready::for_person(f, &person)
+            && d.get("share").and_then(Json::as_bool) == Some(true)
+        {
             continue;
         }
         out.entry(fid.to_string()).or_insert(d);
@@ -114,10 +124,11 @@ pub(crate) fn strs(v: Option<&Json>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `finding decide <F> fix|defer|wontfix [--reason T] [--proposal P]`: the author's decision on a
-/// non-blocking finding, signed once.
+/// `finding decide <F> fix|defer|wontfix [--reason T] [--rule T [--applies-to P,Q]] [--proposal P]`:
+/// the author's decision on a non-blocking finding, signed once. A `rule` says what the decision makes
+/// true, and `applies_to` the names it reaches, so the next round checks it there (`docs/ready.md` §3).
 pub fn run(p: &mut Plugin, pos: &[String], opts: &BTreeMap<String, String>) -> Result<Json> {
-    let usage = "finding decide <finding> fix|defer|wontfix [--reason T] [--proposal P]";
+    let usage = "finding decide <finding> fix|defer|wontfix [--reason T] [--rule T [--applies-to P,Q]] [--proposal P]";
     let (Some(name), Some(decision)) = (pos.get(1), pos.get(2)) else {
         return Err(Error::new(usage));
     };
@@ -139,6 +150,35 @@ pub fn run(p: &mut Plugin, pos: &[String], opts: &BTreeMap<String, String>) -> R
     if reason.chars().count() > 140 {
         return Err(Error::new(
             "--reason is at most 140 characters, with no names or customer text",
+        ));
+    }
+    let rule = opts
+        .get("rule")
+        .map(|r| r.trim().to_string())
+        .unwrap_or_default();
+    let applies_to: Vec<String> = opts
+        .get("applies-to")
+        .map(|a| {
+            a.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !applies_to.is_empty() && rule.is_empty() {
+        return Err(Error::new(
+            "--applies-to needs --rule: what the decision makes true where it reaches",
+        ));
+    }
+    if rule.chars().count() > 140 {
+        return Err(Error::new(
+            "--rule is at most 140 characters, with no names or customer text",
+        ));
+    }
+    if applies_to.len() > 32 || applies_to.iter().any(|a| a.len() > 200) {
+        return Err(Error::new(
+            "--applies-to takes at most 32 name patterns, each at most 200 characters",
         ));
     }
     // The finding, by name or event id, on the line given or wherever it is.
@@ -186,6 +226,15 @@ pub fn run(p: &mut Plugin, pos: &[String], opts: &BTreeMap<String, String>) -> R
             s(&may, "/seat")
         )));
     }
+    let person = crate::ready::person_categories(p.config());
+    if crate::ready::for_person(&f, &person)
+        && may.get("share").and_then(Json::as_bool) == Some(true)
+    {
+        return Err(Error::new(format!(
+            "{name} is a `{}`, which [review] person_answers leaves to the line's person: they decide it with their seat's own key, not a share",
+            s(&f, "/body/category")
+        )));
+    }
     let decided = decisions_of(p, &line, std::slice::from_ref(&f))?;
     if let Some(d) = decided.get(s(&f, "/id")) {
         p.say(format!(
@@ -204,10 +253,16 @@ pub fn run(p: &mut Plugin, pos: &[String], opts: &BTreeMap<String, String>) -> R
         "proposal": s(&latest, "/id"),
         "decision": decision,
     });
-    if !reason.is_empty()
-        && let Some(o) = body.as_object_mut()
-    {
-        o.insert("reason".into(), json!(reason));
+    if let Some(o) = body.as_object_mut() {
+        if !reason.is_empty() {
+            o.insert("reason".into(), json!(reason));
+        }
+        if !rule.is_empty() {
+            o.insert("rule".into(), json!(rule));
+        }
+        if !applies_to.is_empty() {
+            o.insert("applies_to".into(), json!(applies_to));
+        }
     }
     p.say(format!(
         "decision on {name}: {decision}{}",
