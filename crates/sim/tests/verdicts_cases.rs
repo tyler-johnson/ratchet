@@ -3225,3 +3225,33 @@ fn an_obligation_event_off_the_change_gives_no_name() {
         names.get(&x)
     );
 }
+
+/// A838 (R3-4 of K1's third round): check 1 reads a share's 4 against this ledger's genesis, before check 2
+/// compares its `ledger`: a share listing T made on a ledger whose genesis lists 3 is `bytes` on one whose
+/// genesis lists only 1 and 2, not `ledger`; on another ledger listing 3 it is `ledger` (formats §3, P403).
+#[test]
+fn a_share_listing_obligations_is_bytes_before_ledger_where_genesis_lists_no_3() {
+    let mut v3 = obliging(&[1, 2, 3], Some(3));
+    let a = v3.seat("a");
+    let listing = v3
+        .share_listing(a, 3400, false, Some(vec![test_az(false)]))
+        .unwrap();
+    let bare = v3.share_listing(a, 3401, false, None).unwrap();
+    let wire = |id: &Digest| v3.ledger.wire(id).unwrap().to_vec();
+    let mut old = obliging(&[1, 2], None);
+    let mut other = obliging(&[2, 3], Some(3));
+    assert_ne!(other.ledger.genesis().id, v3.ledger.genesis().id);
+    assert_eq!(
+        old.ledger.admit(&wire(&listing)),
+        Err(Refused::NotAnEvent(Why::Bytes)),
+        "check 1, before the ledger id"
+    );
+    assert_eq!(
+        old.ledger.admit(&wire(&bare)),
+        Err(Refused::NotAnEvent(Why::Ledger))
+    );
+    assert_eq!(
+        other.ledger.admit(&wire(&listing)),
+        Err(Refused::NotAnEvent(Why::Ledger))
+    );
+}
