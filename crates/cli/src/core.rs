@@ -1636,7 +1636,11 @@ fn listing(draft: &Json) -> bool {
 /// obligations are defined on, for one listing them, and what to say of the key's other shares beside it.
 fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>, Vec<String>)> {
     if !me.may_share {
-        return Err(Error::new(format!("`{}` may not share", me.seat)));
+        return Err(Error::new(format!(
+            "`{}` may not share: its grant's may-share flag isn't set, or it has a `max-events` ending, or it \
+             is 16 shares deep, and a share it made would cover nothing (formats §4, decisions P415)",
+            me.seat
+        )));
     }
     let caps = draft_caps(draft)?;
     let on = if listing(draft) {

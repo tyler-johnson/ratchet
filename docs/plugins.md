@@ -134,7 +134,9 @@ checks a share at plan time and again at signing, in the same order (P368):
 2. The body meets the kind's schema, opt-in fields included (section 10).
 3. The signer holds the capability action the kind `requires`, as `refine` for an intent.
 4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
-5. For a share, the signer's grant may share; then, for one listing obligations, kernel version 3 or more is in force,
+5. For a share, the signer's grant may share, as the kernel reads it: its may-share flag is set, it has no
+   `max-events` ending, and it is fewer than 16 shares from its seat, or a share it made would cover nothing (formats
+   §4, P415); then, for one listing obligations, kernel version 3 or more is in force,
    under which they bind, that version is one this build implements (P360), and its `caps` name one commons, on which
    its obligations are defined, never several or every one (P356): a capability with no commons names every one, beside
    others too (formats §4, P368), and one with no `caps` at all names no commons and is refused for that, here, before

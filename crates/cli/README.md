@@ -813,8 +813,8 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     comes only from a definition touching the change; and a share's definitions are read as it is planned. After round
     4 (P409 to P416): what a key's shares carry is read off their paths, the newest is the one admitted last, never
     the one claimed last, a cut or ended share counts for nothing, each refusal names a remedy that works, and a
-    member's sync says when an agent's key is stuck; and `prove` anchors a landed decision at its landing report. A
-    member's own work still runs under no share (gap 37).
+    member's sync says when an agent's key is stuck; `prove` anchors a landed decision at its landing report; and a
+    share may sign a share only where the kernel lets it. A member's own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the

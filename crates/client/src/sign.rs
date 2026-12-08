@@ -20,7 +20,7 @@ pub struct Me {
     pub seat: String,
     /// What the grant may do.
     pub caps: Vec<CapInfo>,
-    /// Whether it may share.
+    /// Whether it may make shares, as the kernel reads its grant (P415).
     pub may_share: bool,
     /// For a share: how many events it may sign, and has.
     pub budget: Option<(u64, u64)>,
@@ -78,7 +78,9 @@ impl Me {
             grant,
             seat: state.who(&grant),
             caps: share.caps.iter().map(CapInfo::of).collect(),
-            may_share: share.may_share,
+            // The kernel's test: a share with a `max-events` ending, or 16 deep, may not share further,
+            // whatever its may-share flag says, and one it made would cover nothing (formats §4, P415).
+            may_share: state.ledger.may_make_shares(&grant),
             budget: share.max_events().map(|m| (m, newest.used)),
             key,
         })

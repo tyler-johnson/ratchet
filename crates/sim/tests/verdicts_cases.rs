@@ -3835,3 +3835,35 @@ fn a_summarys_landed_revision_is_its_landing_reports() {
     assert_eq!(s.landed, Some((block, Some("rev-c1".to_string()))));
     assert_eq!(s.json()["landed"]["revision"], "rev-c1");
 }
+
+/// A849 (B5 of K1's fourth round): "the signer's grant may share" is the kernel's test, not the flag alone.
+/// A share whose may-share flag is set but which ends after some events may not share further (formats §4):
+/// a share it makes isn't covered, and the grant it makes isn't sound. The client read the flag alone, so
+/// its share draft step let such a signer draft a share that would cover nothing; it now reads the kernel's
+/// test, and so refuses it as it refuses a seat that may not share (P415).
+#[test]
+fn a_share_ending_after_some_events_may_not_share_whatever_its_flag() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let flagged = |key: u64, max: Option<i64>| {
+        sim::share(&Signer::new(key).public(), everything(), true, max)
+    };
+    let ending = g.sign(a, "share", flagged(4400, Some(5)), &[]).unwrap();
+    g.keys.insert(ending, 4400);
+    let open = g.sign(a, "share", flagged(4401, None), &[]).unwrap();
+    g.keys.insert(open, 4401);
+    // The kernel: what the ending share makes covers nothing; what the open one makes is sound.
+    let below = g.share_listing(ending, 4402, false, None).unwrap();
+    let fine = g.share_listing(open, 4403, false, None).unwrap();
+    assert!(!g.ledger.grant(&below).unwrap().sound);
+    assert!(g.ledger.grant(&fine).unwrap().sound);
+    assert!(!g.ledger.may_make_shares(&ending) && g.ledger.may_make_shares(&open));
+    let state = client_state(&g, &[1, 2, 3], &[ending, open, below, fine]);
+    let me = |key: u64| {
+        client::sign::Me::find(&state, Box::new(PublicOnly(Signer::new(key).public()))).unwrap()
+    };
+    let (e, o) = (me(4400), me(4401));
+    assert_eq!((e.grant, o.grant), (ending, open));
+    assert!(!e.may_share, "its flag is set, but it ends after 5 events");
+    assert!(o.may_share);
+}
