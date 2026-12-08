@@ -39,6 +39,9 @@ git, cargo and gh extensions work.
 
 ## Install
 
+Each release has every binary built for Linux (x86-64 and arm64, glibc 2.35 or later) and macOS (Apple silicon), as
+`ratchet-<tag>-<target>.tar.gz` with its SHA-256: unpack it and put the binaries on the `PATH`. From source:
+
 ```
 cargo install --path crates/cli          # ratchet
 cargo install --path plugins/git         # ratchet-git: needed for any git commons
