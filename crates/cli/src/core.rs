@@ -976,14 +976,19 @@ impl<'a> Core<'a> {
         }
         // A share's own refusals (P368) come after every draft's capability, so a seat that may not make the
         // whole is told what it lacks first, as before shares listed checks.
+        let mut notes = Vec::new();
         for p in &plan {
             if let Planned::Intent(kind, draft) = p
                 && kind == "share"
             {
-                share_refusal(&state, &me, draft).map_err(|e| {
+                let (_, beside) = share_refusal(&state, &me, draft).map_err(|e| {
                     Error::new(format!("refused `{plugin}`'s draft of `share`: {}", e.0))
                 })?;
+                notes.extend(beside);
             }
+        }
+        for note in notes {
+            self.say(note)?;
         }
         drop(state);
         let label = {
@@ -1573,7 +1578,7 @@ fn intent_body(
             Ok((body, kept, Vec::new()))
         }
         "share" => {
-            let on = share_refusal(state, me, draft)?;
+            let (on, _) = share_refusal(state, me, draft)?;
             let key = client::keys::parse_public(
                 s("key").ok_or_else(|| Error::new("a share draft names a key"))?,
             )?;
@@ -1627,8 +1632,10 @@ fn listing(draft: &Json) -> bool {
 /// Refuses a share draft, at plan time and again at signing, at the first check that fails, in one order
 /// (plugins §5, P368): the signer may share; for one listing obligations, version 3 or more is in force
 /// (P288, O102), this build implements it (P360), and its capabilities name one commons (P356); then it
-/// names some capability at all. Gives the commons its obligations are defined on, for one listing them.
-fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<Option<String>> {
+/// names some capability at all; then its key holds no other
+/// share with events left that lists a check this one doesn't (P399). Gives the commons its obligations
+/// are defined on, for one listing them, and what to say of the key's other shares that stay beside it.
+fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>, Vec<String>)> {
     if !me.may_share {
         return Err(Error::new(format!("`{}` may not share", me.seat)));
     }
@@ -1642,7 +1649,58 @@ fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<Option<String>>
     if caps.is_empty() {
         return Err(Error::new("a share draft names its capabilities"));
     }
-    Ok(on)
+    let beside = key_beside(state, draft, on.as_deref())?;
+    Ok((on, beside))
+}
+
+/// One key under several shares carries only the list of the share it signs under, and the client signs
+/// only under a key's newest share (P399). So a new share for a key that holds another with events left,
+/// listing a check this one doesn't, is refused: the key's work would go under this one, the newest,
+/// without that check, as a second `intent ready` for one agent key did (R3-1 of K1's third round). One
+/// that lists every check the other does is signed, and what it leaves beside it is said: the older share
+/// stays live, and an agent could still sign under it, which a member's sync says.
+fn key_beside(state: &State, draft: &Json, on: Option<&str>) -> Result<Vec<String>> {
+    let Some(text) = draft.get("key").and_then(Json::as_str) else {
+        return Ok(Vec::new());
+    };
+    let key = client::keys::parse_public(text)?;
+    let lists: BTreeSet<Digest> = match on {
+        Some(on) => share_obligations(on, draft)?
+            .0
+            .into_iter()
+            .filter_map(kernel::Obligation::read)
+            .map(|o| o.id)
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    let view = state.view()?;
+    let mut notes = Vec::new();
+    for other in state.key_shares(&view, &key).iter().filter(|s| s.left()) {
+        if !other.lists.is_subset(&lists) {
+            return Err(Error::new(format!(
+                "the key holds share {}, with events left, listing check(s) this share doesn't: the client \
+                 signs only under a key's newest share, so the work it is doing would go under this one and \
+                 carry none of them. One key works one intent at a time: let that share run out, or give this \
+                 work a key of its own (decisions P399)",
+                hex::short(&other.id)
+            )));
+        }
+        if other.lists.len() < lists.len() {
+            notes.push(format!(
+                "note: the key's share {} stays live, {}, listing {} of this share's {} check(s): the \
+                 client signs only under this one, the newest, and never falls back to it, and a member's \
+                 sync says when a proposal is under it (decisions P399)",
+                hex::short(&other.id),
+                other.max.map_or_else(
+                    || "with no end".to_string(),
+                    |m| format!("with {} event(s) left", m.saturating_sub(other.used))
+                ),
+                other.lists.len(),
+                lists.len()
+            ));
+        }
+    }
+    Ok(notes)
 }
 
 /// The one commons a share's capabilities name, on which its obligations are defined (P356). A share

@@ -476,6 +476,55 @@ pub fn unbound(p: &mut Plugin, summary: &Json) -> Result<Option<(Json, Vec<Unbou
     Ok((!out.is_empty()).then_some((found.intent, out)))
 }
 
+/// Another intent's checks that bind a proposal nothing because it was signed under another share of the
+/// same key ([`key_unbound`], P399).
+pub struct KeyUnbound {
+    /// The other share, by id.
+    pub share: String,
+    /// The intent it was made for.
+    pub intent: Json,
+    /// Its criteria that bind the proposal nothing.
+    pub checks: Vec<Json>,
+}
+
+/// For a proposal under a share, each other share of the same key it might have been meant for, newer
+/// than its own or with events left (the summary's `key_shares`), whose intent has checks that bind it
+/// nothing: one key under several shares carries only the list of the share it signs under (P399).
+pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
+    let others: Vec<String> = summary
+        .get("key_shares")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let on = judged(summary);
+    let commons = s(summary, "/commons").to_string();
+    let mut out = Vec::new();
+    for share in others {
+        let Some(found) = share_checks(p, &share)? else {
+            continue;
+        };
+        let mut checks = Vec::new();
+        for c in found.listed.into_iter().chain(found.unlisted) {
+            if !on.contains(&obligation_id(p, &commons, &c)?.as_str()) {
+                checks.push(c);
+            }
+        }
+        if !checks.is_empty() {
+            out.push(KeyUnbound {
+                share,
+                intent: found.intent,
+                checks,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The id of the obligation a criterion becomes, from the core, which owns the encoding.
 pub fn obligation_id(p: &mut Plugin, commons: &str, criterion: &Json) -> Result<String> {
     let def = definition(criterion);

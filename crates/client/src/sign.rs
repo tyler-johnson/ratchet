@@ -7,7 +7,7 @@ use crate::state::State;
 use crate::{Error, Result, hex};
 use kernel::cbor::{self, Value};
 use kernel::event::MAX_SEEN;
-use kernel::{Body, Digest, Event, Level};
+use kernel::{Body, Digest, Event};
 use std::collections::BTreeSet;
 
 /// Who signs: a key, the grant it signs under, and the seat whose voice that is.
@@ -27,7 +27,8 @@ pub struct Me {
 }
 
 impl Me {
-    /// The grant a key holds: its seat, or else the newest full share made for it that has events left.
+    /// The grant a key holds: its seat, or else the newest full share made for it, where it has events left
+    /// and no other share of the key with events left lists a check it doesn't (P399).
     pub fn find(state: &State, key: Box<dyn KeyHolder>) -> Result<Me> {
         let public = key.public()?;
         let seats = state.charter.seat_by_key(&public);
@@ -51,37 +52,48 @@ impl Me {
             }
         }
         let view = state.view()?;
-        let mut best: Option<(i64, Digest, &kernel::Share)> = None;
-        for l in &state.events {
-            if let Body::Share(s) = &l.event.body
-                && s.key == public
-                && view.level(&l.id) == Some(Level::Full)
-            {
-                let used = state
-                    .events
-                    .iter()
-                    .filter(|e| e.event.under == l.id)
-                    .count() as u64;
-                if s.max_events().is_some_and(|m| used >= m) {
-                    continue;
-                }
-                if best.as_ref().is_none_or(|(t, _, _)| l.time >= *t) {
-                    best = Some((l.time, l.id, s));
-                }
-            }
-        }
-        let Some((_, grant, share)) = best else {
+        // The newest full share made for the key, and never an older one: one key can hold several, and
+        // a proposal carries only the list of the share it is signed under, so falling back to an older
+        // share, or signing beside one with events left that lists a check the newest doesn't, would put
+        // the work under a share without its intent's checks (P399).
+        let shares = state.key_shares(&view, &public);
+        let Some(newest) = shares.last() else {
             return Err(Error::new(format!(
                 "key `{}` ({}) holds no seat in this ledger, and no grant with events left",
                 key.name(),
                 key.public_text()?
             )));
         };
-        let used = state
-            .events
+        if !newest.left() {
+            return Err(Error::new(format!(
+                "key `{}` ({}) holds no seat in this ledger, and its newest share, {}, has no events left: \
+                 the client signs under no older share, which may not list the checks the newest does. A \
+                 member makes the key a new share, as `ratchet intent ready` does (decisions P399)",
+                key.name(),
+                key.public_text()?,
+                hex::short(&newest.id)
+            )));
+        }
+        if let Some(other) = shares
             .iter()
-            .filter(|e| e.event.under == grant)
-            .count() as u64;
+            .find(|s| s.id != newest.id && s.left() && !s.lists.is_subset(&newest.lists))
+        {
+            return Err(Error::new(format!(
+                "key `{}` ({}) holds share {}, with events left, listing check(s) its newest share, {}, \
+                 doesn't: a proposal carries only the list of the share it is signed under, so the client \
+                 signs under neither. A member lets one run out, or gives each intent a key of its own \
+                 (decisions P399)",
+                key.name(),
+                key.public_text()?,
+                hex::short(&other.id),
+                hex::short(&newest.id)
+            )));
+        }
+        let grant = newest.id;
+        let Some(Body::Share(share)) = state.event(&grant).map(|l| &l.event.body) else {
+            return Err(Error::new("a key's share isn't one here"));
+        };
+        let used = newest.used;
         Ok(Me {
             grant,
             seat: state.who(&grant),
