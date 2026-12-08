@@ -381,3 +381,48 @@ fn two_landings_racing_both_land_one_onto_the_other() {
     let out = t.dev_a.ok(&t.a, &["observe", &main]);
     assert!(out.contains("nothing new"), "{out}");
 }
+
+#[test]
+fn a_branch_behind_the_head_is_proposed_on_the_block_it_descends_from_and_merges_matched() {
+    let t = team("");
+    git(&t.a, &["checkout", "--quiet", "main"]);
+    let old = git(&t.a, &["rev-parse", "main"]);
+    let (pa, _) = t.propose_branch("pa", "pa/a.txt");
+    open_up(&t, "pa", &pa, Some("pa/*"));
+    t.dev_a.ok(&t.a, &["land", &pa]);
+
+    // Cut from main before pa landed, and never rebased: proposed on that block, not refused.
+    git(&t.a, &["checkout", "--quiet", "-B", "late", &old]);
+    write(&t.a.join("late/c.txt"), "content\n");
+    git(&t.a, &["add", "."]);
+    git(&t.a, &["commit", "--quiet", "-m", "add late/c.txt"]);
+    let out = t.dev_a.ok(&t.a, &["propose"]);
+    assert!(out.contains("1 file(s)"), "only its own file: {out}");
+    assert!(out.contains("on the block 1 below the head"), "{out}");
+    let pl = common::id_after(&out, "proposed ");
+    // Proposing it again finds the same proposal.
+    let again = t.dev_a.ok(&t.a, &["propose"]);
+    assert!(again.contains("already proposes"), "{again}");
+    git(&t.a, &["push", "--quiet", "origin", "late"]);
+    t.dev_a.ok(&t.a, &["sync"]);
+    open_up(&t, "late", &pl, Some("late/*"));
+    let status = t.dev_a.ok(&t.a, &["status", &pl]);
+    assert!(status.contains("it can land on the moved head"), "{status}");
+
+    // Merged on the host, as GitHub does, then observed: named, onto the moved head, and matched.
+    git(&t.a, &["checkout", "--quiet", "main"]);
+    git(&t.a, &["fetch", "--quiet", "origin", "main"]);
+    git(&t.a, &["reset", "--quiet", "--hard", "origin/main"]);
+    git(
+        &t.a,
+        &["merge", "--quiet", "--no-ff", "-m", "merge late", "late"],
+    );
+    git(&t.a, &["push", "--quiet", "origin", "main"]);
+    let out = t.dev_a.ok(&t.a, &["observe", "main"]);
+    assert!(
+        out.contains("onto a head that moved since its base"),
+        "{out}"
+    );
+    let (_, statuses) = kernel_says(&t.a, &pl);
+    assert_eq!(statuses, ["uncertified", "matched", "matched"]);
+}

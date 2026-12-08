@@ -463,20 +463,35 @@ fn domain(p: &mut Plugin) -> Result<Json> {
                 .commit(&rev)?
                 .ok_or_else(|| Error::new(format!("`{rev}` isn't a commit here")))?;
             let mut text = String::new();
+            let mut base = None;
             if let Some(head) = s("head")
                 && git.has_object(&head)?
             {
-                if !git.is_ancestor(&head, &commit)? {
-                    return Err(Error::new(format!(
-                        "{} doesn't descend from {}, the head of `{commons}`: rebase onto it, then propose",
+                // The newest block the commit descends from: the head, or for a branch that hasn't
+                // caught up, an earlier block. `bases` is the chain's revisions, newest first.
+                let bases: Vec<String> = params
+                    .get("bases")
+                    .and_then(Json::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Json::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let found = newest_ancestor(&git, &commit, &head, &bases)?.ok_or_else(|| {
+                    Error::new(format!(
+                        "{} doesn't descend from {}, the head of `{commons}`, or any block before it: \
+                         rebase onto it, then propose",
                         short(&commit),
                         short(&head)
-                    )));
-                }
+                    ))
+                })?;
                 text.push_str(
-                    &git.run(&["log", "--format=%B", &format!("{head}..{commit}")])
+                    &git.run(&["log", "--format=%B", &format!("{found}..{commit}")])
                         .unwrap_or_default(),
                 );
+                base = Some(found);
             }
             let named = if rev == "HEAD" {
                 git.current_branch()?
@@ -508,9 +523,10 @@ fn domain(p: &mut Plugin) -> Result<Json> {
             if let (Some(b), Some(o)) = (&named, context.as_object_mut()) {
                 o.insert("branch".into(), json!(b));
             }
-            Ok(
-                json!({ "revision": commit, "context": context, "issues": issue_keys(&text, &prefixes) }),
-            )
+            Ok(json!({
+                "revision": commit, "base": base, "context": context,
+                "issues": issue_keys(&text, &prefixes),
+            }))
         }
         "checkout" => {
             let rev = s("revision").unwrap_or_default();
@@ -626,6 +642,29 @@ fn getrandom_fill(buf: &mut [u8]) {
     for (i, b) in buf.iter_mut().enumerate() {
         *b = seed.to_le_bytes().get(i % 16).copied().unwrap_or(0);
     }
+}
+
+/// The newest of the head and then `bases` (newest first) that `commit` descends from, if any is here.
+fn newest_ancestor(
+    git: &Git,
+    commit: &str,
+    head: &str,
+    bases: &[String],
+) -> Result<Option<String>> {
+    // Histories that share nothing with the head share nothing with a block before it either.
+    if !git.ok(&["merge-base", head, commit])? {
+        return Ok(None);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for rev in std::iter::once(head).chain(bases.iter().map(String::as_str)) {
+        if !seen.insert(rev) || !git.has_object(rev)? {
+            continue;
+        }
+        if git.is_ancestor(rev, commit)? {
+            return Ok(Some(rev.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 fn short(c: &str) -> &str {
