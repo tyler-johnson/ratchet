@@ -543,11 +543,10 @@ impl<'a> Core<'a> {
                         .caps_of(&l.event.under)
                         .iter()
                         .any(|c| c.holds(action, &commons));
-                // A share's own list: the ids of the obligations its proposals carry (kernel version 3).
+                // For a share, the ids of the obligations its proposals carry: those every share on its
+                // grant's path lists, from the seat down, as the kernel reads them (kernel version 3, P409).
                 let obligations: Vec<String> = match &l.event.body {
-                    kernel::Body::Share(s) => {
-                        s.obligations.iter().map(|o| hex::digest(&o.id)).collect()
-                    }
+                    kernel::Body::Share(_) => state.carries(&id).iter().map(hex::digest).collect(),
                     _ => Vec::new(),
                 };
                 Ok(json!({
@@ -1632,9 +1631,9 @@ fn listing(draft: &Json) -> bool {
 /// Refuses a share draft, at plan time and again at signing, at the first check that fails, in one order
 /// (plugins §5, P368): the signer may share; for one listing obligations, version 3 or more is in force
 /// (P288, O102), this build implements it (P360), its capabilities name one commons (P356), and each
-/// definition it lists reads (P402); then it names some capability at all; then its key holds no other
-/// share with events left that lists a check this one doesn't (P399). Gives the commons its obligations
-/// are defined on, for one listing them, and what to say of the key's other shares that stay beside it.
+/// definition it lists reads (P402); then it names some capability at all; then its key holds no live
+/// share with events left carrying a check this one's path wouldn't (P413). Gives the commons its
+/// obligations are defined on, for one listing them, and what to say of the key's other shares beside it.
 fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>, Vec<String>)> {
     if !me.may_share {
         return Err(Error::new(format!("`{}` may not share", me.seat)));
@@ -1652,56 +1651,74 @@ fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>
     if caps.is_empty() {
         return Err(Error::new("a share draft names its capabilities"));
     }
-    let beside = key_beside(state, draft, on.as_deref())?;
+    let beside = key_beside(state, me, draft, on.as_deref())?;
     Ok((on, beside))
 }
 
-/// One key under several shares carries only the list of the share it signs under, and the client signs
-/// only under a key's newest share (P399). So a new share for a key that holds another with events left,
-/// listing a check this one doesn't, is refused: the key's work would go under this one, the newest,
-/// without that check, as a second `intent ready` for one agent key did (R3-1 of K1's third round). One
-/// that lists every check the other does is signed, and what it leaves beside it is said: the older share
-/// stays live, and an agent could still sign under it, which a member's sync says.
-fn key_beside(state: &State, draft: &Json, on: Option<&str>) -> Result<Vec<String>> {
+/// A proposal carries the checks on its own share's path and no other share's, and the client signs only
+/// under a key's newest live share (P412). A new share names the frontier its signer holds, so it is the
+/// key's newest wherever it is admitted. So a share draft for a key holding a live share with events left
+/// that carries a check this one's path wouldn't, the signer's path's checks and the draft's own, is refused:
+/// the key's work would go under this one without that check, as a second `intent ready` for one agent key
+/// did (R3-1 of K1's third round), or a share made under a seat beside a sub-share whose parent listed it
+/// would (R4-1 of the fourth). One that carries every such check is signed, and what it leaves beside it is
+/// said: an older share with events left stays live, and the key's newest, run out carrying checks this one
+/// won't, is passed by, so work left for its intent carries none of them (P413).
+fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<Vec<String>> {
     let Some(text) = draft.get("key").and_then(Json::as_str) else {
         return Ok(Vec::new());
     };
     let key = client::keys::parse_public(text)?;
-    let lists: BTreeSet<Digest> = match on {
-        Some(on) => share_obligations(on, draft)?
-            .0
-            .into_iter()
-            .filter_map(kernel::Obligation::read)
-            .map(|o| o.id)
-            .collect(),
-        None => BTreeSet::new(),
-    };
+    let mut carries: BTreeSet<Digest> = state.carries(&me.grant);
+    if let Some(on) = on {
+        let listed = share_obligations(on, draft)?.0;
+        carries.extend(
+            listed
+                .into_iter()
+                .filter_map(kernel::Obligation::read)
+                .map(|o| o.id),
+        );
+    }
     let view = state.view()?;
+    let beside = state.beside(&view, &key, &carries);
+    if let Some((other, missing)) = beside.blocks.first() {
+        return Err(Error::new(format!(
+            "the key holds share {}, {}, carrying check(s) {} this share wouldn't: the client signs only \
+             under a key's newest live share, which this one would be, so the work the key is doing would go \
+             under it and carry none of them. One key works one intent at a time: give this work a key of \
+             its own; or let that share run out first, or revoke it, by an `unshare` this client doesn't \
+             sign; or carry them in this share too, listing the same definitions, as making that share's \
+             intent ready again does (decisions P399, P413, O123)",
+            hex::short(&other.id),
+            other.budget(),
+            missing
+                .iter()
+                .map(hex::short)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let mut notes = Vec::new();
-    for other in state.key_shares(&view, &key).iter().filter(|s| s.left()) {
-        if !other.lists.is_subset(&lists) {
-            return Err(Error::new(format!(
-                "the key holds share {}, with events left, listing check(s) this share doesn't: the client \
-                 signs only under a key's newest share, so the work it is doing would go under this one and \
-                 carry none of them. One key works one intent at a time: let that share run out, or give this \
-                 work a key of its own (decisions P399)",
-                hex::short(&other.id)
-            )));
-        }
-        if other.lists.len() < lists.len() {
-            notes.push(format!(
-                "note: the key's share {} stays live, {}, listing {} of this share's {} check(s): the \
-                 client signs only under this one, the newest, and never falls back to it, and a member's \
-                 sync says when a proposal is under it (decisions P399)",
-                hex::short(&other.id),
-                other.max.map_or_else(
-                    || "with no end".to_string(),
-                    |m| format!("with {} event(s) left", m.saturating_sub(other.used))
-                ),
-                other.lists.len(),
-                lists.len()
-            ));
-        }
+    if let Some((newest, missing)) = &beside.ran_out {
+        notes.push(format!(
+            "note: the key's newest share, {}, has run out carrying check(s) {} this share won't: the \
+             key's work goes under this share from now on and carries none of them, so work left for that \
+             share's intent needs a new share carrying them, and a member's sync says when a proposal is \
+             under this one (decisions P413, P414)",
+            hex::short(&newest.id),
+            missing.iter().map(hex::short).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    for other in &beside.stays {
+        notes.push(format!(
+            "note: the key's share {} stays live, {}, carrying {} of this share's {} check(s): the client \
+             signs only under this one, the newest, and never falls back to it, and a member's sync says \
+             when a proposal is under it (decisions P399, P412)",
+            hex::short(&other.id),
+            other.budget(),
+            other.carries.len(),
+            carries.len()
+        ));
     }
     Ok(notes)
 }

@@ -37,7 +37,7 @@ pub struct Added {
     pub obligation: kernel::Obligation,
 }
 
-/// A share made for a key, full where it was read ([`State::key_shares`]).
+/// A live share made for a key ([`State::key_shares`]).
 #[derive(Clone, Debug)]
 pub struct KeyShare {
     /// The share's event id.
@@ -46,8 +46,10 @@ pub struct KeyShare {
     pub used: u64,
     /// How many it may sign, where it ends after some.
     pub max: Option<u64>,
-    /// The ids of the obligations it lists.
-    pub lists: BTreeSet<Digest>,
+    /// The ids of the obligations it carries: those every share on its grant's path lists, from the seat
+    /// down, as the kernel reads them. A proposal made under it carries all of these, and no other share's
+    /// (judging §2, P409).
+    pub carries: BTreeSet<Digest>,
 }
 
 impl KeyShare {
@@ -55,6 +57,107 @@ impl KeyShare {
     pub fn left(&self) -> bool {
         self.max.is_none_or(|m| self.used < m)
     }
+
+    /// How it reads beside its id: `with no end`, or `with 3 event(s) left`.
+    pub fn budget(&self) -> String {
+        self.max.map_or_else(
+            || "with no end".to_string(),
+            |m| format!("with {} event(s) left", m.saturating_sub(self.used)),
+        )
+    }
+}
+
+/// Which of a key's shares the client signs under ([`State::key_choice`], P412): its newest live share, by
+/// admission, where that share has events left and no other live share with events left carries a check it
+/// doesn't. It never falls back to an older share.
+#[derive(Clone, Debug)]
+pub enum KeyChoice {
+    /// The key holds no live share.
+    None,
+    /// The newest live share, which the client signs under.
+    Signs(KeyShare),
+    /// The newest live share has run out, so the client signs under none: the key's older live shares with
+    /// events left stay unused.
+    RunOut {
+        /// The newest live share.
+        newest: KeyShare,
+        /// The older live shares with events left.
+        left: Vec<KeyShare>,
+    },
+    /// Other live shares with events left carry checks the newest doesn't, so the client signs under none.
+    Sheds {
+        /// The newest live share.
+        newest: KeyShare,
+        /// Each share in the way, with the checks it carries that the newest doesn't.
+        beside: Vec<(KeyShare, BTreeSet<Digest>)>,
+    },
+}
+
+impl KeyChoice {
+    /// Why the client signs nothing for the key, and what a member can do, beginning with `who`: none where
+    /// it signs, or where the key holds no live share.
+    pub fn refusal(&self, who: &str) -> Option<String> {
+        match self {
+            KeyChoice::None | KeyChoice::Signs(_) => None,
+            KeyChoice::RunOut { newest, left } => Some(format!(
+                "{who} holds no seat in this ledger, and its newest live share, {}, has no events left: the \
+                 client signs under no older share, which may not carry the checks the newest does{}. A \
+                 member makes the key a new share, which is then its newest, as `ratchet intent ready` does \
+                 (decisions P399, P412)",
+                hex::short(&newest.id),
+                if left.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", so share(s) {} stay unused though they have events left",
+                        shorts(left.iter().map(|s| &s.id))
+                    )
+                }
+            )),
+            KeyChoice::Sheds { newest, beside } => {
+                let missing: BTreeSet<&Digest> = beside.iter().flat_map(|(_, m)| m).collect();
+                let them = shorts(beside.iter().map(|(s, _)| &s.id));
+                let newest = hex::short(&newest.id);
+                Some(format!(
+                    "{who} holds share(s) {them}, with events left, carrying check(s) {} its newest live \
+                     share, {newest}, doesn't: a proposal carries the checks on its own share's path and no \
+                     other share's, so the client signs under none of them. A member makes the key a new \
+                     share carrying every check its live shares with events left carry, which is then its \
+                     newest; or revokes {them}, leaving {newest} to sign under; or revokes {newest} and gives \
+                     its intent a key of its own. This client signs no `unshare` (decisions P399, P412, O123)",
+                    shorts(missing.into_iter()),
+                ))
+            }
+        }
+    }
+
+    /// Whether the key is stuck: the client signs nothing for it, though a live share of it has events left.
+    pub fn stuck(&self) -> bool {
+        match self {
+            KeyChoice::None | KeyChoice::Signs(_) => false,
+            KeyChoice::RunOut { left, .. } => !left.is_empty(),
+            KeyChoice::Sheds { .. } => true,
+        }
+    }
+}
+
+/// What a new share for a key, carrying some checks on its path, leaves beside it ([`State::beside`], P413).
+#[derive(Clone, Debug, Default)]
+pub struct Beside {
+    /// The key's live shares with events left carrying checks the new one wouldn't, with those checks: each
+    /// refuses it.
+    pub blocks: Vec<(KeyShare, BTreeSet<Digest>)>,
+    /// The key's live shares with events left carrying fewer checks, all of them the new one's: each stays
+    /// live, and the client won't sign under it once the new one is the newest.
+    pub stays: Vec<KeyShare>,
+    /// The key's newest live share, where it has run out carrying checks the new one wouldn't, with those
+    /// checks: the key's work goes under the new one from now on and carries none of them.
+    pub ran_out: Option<(KeyShare, BTreeSet<Digest>)>,
+}
+
+/// Short ids, joined.
+fn shorts<'a>(ids: impl Iterator<Item = &'a Digest>) -> String {
+    ids.map(hex::short).collect::<Vec<_>>().join(", ")
 }
 
 /// One event, as read.
@@ -322,33 +425,119 @@ impl State {
             .is_some_and(|l| matches!(l.event.body, Body::Share(_)))
     }
 
-    /// The shares made for a key that are full on a view's line, oldest first by claimed time, then
-    /// admission: each with what it lists and whether it has events left. One key may hold several, and a
-    /// proposal carries only the list of the share it is signed under, so the client signs only under the
-    /// newest, never falling back to an older one, and only where no other with events left lists a check
-    /// it doesn't (P399).
+    /// Where an event is in the order this client admits what it holds ([`State::events`]): each event after
+    /// everything it names, in the passes a load makes over the events sorted by claimed time and id, and
+    /// the same whether the state was loaded or advanced.
+    pub fn admitted_at(&self, id: &Digest) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    /// The live shares made for a key on a view's line, oldest first by admission: each full there and live
+    /// as the kernel reads it ([`View::live`]: sound, and no grant on its path cut or ended, by a revocation,
+    /// a charter block or a block ending), with what it carries and how many events it signed. A share that
+    /// is cut, or under a grant that is, is neither signed under nor in the way (P411). Admission, never
+    /// claimed time alone, orders them ([`State::admitted_at`]): an event is admitted only after everything
+    /// it names, and a share the client signs names the frontier it holds, so a share made after its signer
+    /// held another is after it on every client that holds both, whatever either claims. Claimed time, which
+    /// the signer chooses and the kernel never reads, orders only shares neither of whose signers held the
+    /// other (P410).
     pub fn key_shares(&self, view: &View, key: &kernel::PublicKey) -> Vec<KeyShare> {
-        let mut out: Vec<(i64, usize, KeyShare)> = Vec::new();
-        for (n, l) in self.events.iter().enumerate() {
+        let mut out: Vec<KeyShare> = Vec::new();
+        for l in &self.events {
             if let Body::Share(s) = &l.event.body
                 && s.key == *key
                 && view.level(&l.id) == Some(kernel::Level::Full)
+                && view.live(&l.id)
             {
                 let used = self.events.iter().filter(|e| e.event.under == l.id).count() as u64;
-                out.push((
-                    l.time,
-                    n,
-                    KeyShare {
-                        id: l.id,
-                        used,
-                        max: s.max_events(),
-                        lists: s.obligations.iter().map(|o| o.id).collect(),
-                    },
-                ));
+                out.push(KeyShare {
+                    id: l.id,
+                    used,
+                    max: s.max_events(),
+                    carries: self.carries(&l.id),
+                });
             }
         }
-        out.sort_by_key(|(time, n, _)| (*time, *n));
-        out.into_iter().map(|(_, _, s)| s).collect()
+        out
+    }
+
+    /// The ids of the obligations a proposal under a grant carries: those every share on its path lists, from
+    /// the seat down, as the kernel reads them (judging §2, P409). None for a seat.
+    pub fn carries(&self, grant: &Digest) -> BTreeSet<Digest> {
+        self.ledger
+            .grant(grant)
+            .map(|g| g.obligations.iter().map(|o| o.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// Which of a key's shares the client signs under (P412): its newest live share, by admission. Where
+    /// that share has run out it signs under none, never an older one; and where another live share with
+    /// events left carries a check the newest doesn't, under none either, since the key's work under the
+    /// newest would carry none of it. "Run out" is said first.
+    pub fn key_choice(&self, view: &View, key: &kernel::PublicKey) -> KeyChoice {
+        let mut shares = self.key_shares(view, key);
+        let Some(newest) = shares.pop() else {
+            return KeyChoice::None;
+        };
+        if !newest.left() {
+            let left = shares.into_iter().filter(KeyShare::left).collect();
+            return KeyChoice::RunOut { newest, left };
+        }
+        let beside: Vec<(KeyShare, BTreeSet<Digest>)> = shares
+            .into_iter()
+            .filter(KeyShare::left)
+            .filter_map(|s| {
+                let missing: BTreeSet<Digest> =
+                    s.carries.difference(&newest.carries).copied().collect();
+                (!missing.is_empty()).then_some((s, missing))
+            })
+            .collect();
+        if beside.is_empty() {
+            KeyChoice::Signs(newest)
+        } else {
+            KeyChoice::Sheds { newest, beside }
+        }
+    }
+
+    /// What a new share for a key would leave beside it, carrying these checks on its path (P413). It names
+    /// the frontier its signer holds, so it is the key's newest live share wherever what it names is held.
+    pub fn beside(
+        &self,
+        view: &View,
+        key: &kernel::PublicKey,
+        carries: &BTreeSet<Digest>,
+    ) -> Beside {
+        let shares = self.key_shares(view, key);
+        let mut out = Beside::default();
+        if let Some(newest) = shares.last().filter(|s| !s.left()) {
+            let missing: BTreeSet<Digest> = newest.carries.difference(carries).copied().collect();
+            if !missing.is_empty() {
+                out.ran_out = Some((newest.clone(), missing));
+            }
+        }
+        for s in shares.into_iter().filter(KeyShare::left) {
+            let missing: BTreeSet<Digest> = s.carries.difference(carries).copied().collect();
+            if !missing.is_empty() {
+                out.blocks.push((s, missing));
+            } else if s.carries.len() < carries.len() {
+                out.stays.push(s);
+            }
+        }
+        out
+    }
+
+    /// The keys holding a share and no seat, as agents' keys do, each once.
+    pub fn share_keys(&self) -> Vec<kernel::PublicKey> {
+        let mut out: Vec<kernel::PublicKey> = Vec::new();
+        for l in &self.events {
+            if let Body::Share(s) = &l.event.body
+                && !out.contains(&s.key)
+                && self.charter.seat_by_key(&s.key).is_empty()
+            {
+                out.push(s.key);
+            }
+        }
+        out
     }
 
     /// Content kept by digest.

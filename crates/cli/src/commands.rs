@@ -1919,6 +1919,9 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
                 "synced with {remote}: {after_n} stored item(s), {} new here",
                 after_n.saturating_sub(before_n)
             ))?;
+            for note in stuck_keys(&core)? {
+                core.say(note)?;
+            }
             let pushed = !a.has("pull-only");
             let sent = pushed && after_n != theirs_n;
             let synced = json!({
@@ -1932,6 +1935,28 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             core.fire(before, None, Some(synced))
         }
     }
+}
+
+/// For a sync: each agent's key the client would sign nothing for, though a live share of it has events
+/// left, with the share in the way and what a member can do (P414, I4 of K1's fourth round). A key whose
+/// shares have all run out is done, not stuck, and nothing is said of it.
+fn stuck_keys(core: &Core) -> Result<Vec<String>> {
+    let state = core.load()?;
+    let Ok(view) = state.view() else {
+        return Ok(Vec::new());
+    };
+    let mut notes = Vec::new();
+    for key in state.share_keys() {
+        let choice = state.key_choice(&view, &key);
+        if !choice.stuck() {
+            continue;
+        }
+        let who = format!("agent key {}", client::keys::public_text(&key));
+        if let Some(why) = choice.refusal(&who) {
+            notes.push(format!("note: {why}"));
+        }
+    }
+    Ok(notes)
 }
 
 /// For `ratchet plugins`: what each plugin a repository can run says of itself.

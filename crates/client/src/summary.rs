@@ -26,6 +26,19 @@ pub struct Ev {
     pub detail: Option<String>,
 }
 
+/// Another live share of a proposal's key ([`Summary::key_shares`], P414): admitted after the proposal's
+/// share, or with events left, or the one the key signed under before it, where that one has run out.
+pub struct OtherShare {
+    /// The share's event id.
+    pub id: Digest,
+    /// Whether it has events left.
+    pub left: bool,
+    /// Whether it was admitted after the proposal's share.
+    pub newer: bool,
+    /// The obligations its path carries that the proposal's share's path doesn't, by id.
+    pub sheds: BTreeSet<Digest>,
+}
+
 /// An obligation, as a summary shows it.
 pub struct Ob {
     /// Its name in the charter, or the name the event that added it gave, or its short id.
@@ -70,10 +83,9 @@ pub struct Summary {
     pub context: serde_json::Value,
     /// Where the author works under a share a seat made for it, as an agent: the share.
     pub share: Option<Digest>,
-    /// Where it is under a share: the key's other full shares that it might have been meant for, each newer
-    /// than its share or with events left. Each lists what it lists, and the proposal carries none of it
-    /// (P399).
-    pub key_shares: Vec<Digest>,
+    /// Where it is under a share: the key's other live shares that it might have been meant for (P414). Each
+    /// carries its own path's checks, and the proposal carries none of those its own share's path doesn't.
+    pub key_shares: Vec<OtherShare>,
     /// Whether a share's list binds it where the states shown were made: under version 3 there, where it
     /// landed or at the head (P365). Where it doesn't, a share's listed checks bind nothing (P367).
     pub shares_bind: bool,
@@ -244,18 +256,32 @@ fn outcome(o: Outcome) -> &'static str {
     }
 }
 
-/// A share's key's other full shares a proposal under it might have been meant for: each newer than the
-/// share, or with events left (P399). None for a seat.
-fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<Digest> {
+/// A share's key's other live shares a proposal under it might have been meant for (P414): each admitted
+/// after the share, or with events left, or the one the key signed under before it, where that one has run
+/// out, so the key's work went under this share once it had (I2 of K1's fourth round). None for a seat.
+fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<OtherShare> {
     let Some(Body::Share(share)) = state.event(grant).map(|l| &l.event.body) else {
         return Vec::new();
     };
+    let mine = state.carries(grant);
+    let at = state.admitted_at(grant);
     let all = state.key_shares(view, &share.key);
-    let at = all.iter().position(|s| s.id == *grant);
-    all.iter()
-        .enumerate()
-        .filter(|(n, s)| s.id != *grant && (at.is_none_or(|at| *n > at) || s.left()))
-        .map(|(_, s)| s.id)
+    let before = all
+        .iter()
+        .filter(|s| s.id != *grant && state.admitted_at(&s.id) < at)
+        .next_back()
+        .map(|s| s.id);
+    all.into_iter()
+        .filter(|s| s.id != *grant)
+        .filter_map(|s| {
+            let newer = state.admitted_at(&s.id) > at;
+            (newer || s.left() || Some(s.id) == before).then(|| OtherShare {
+                id: s.id,
+                left: s.left(),
+                newer,
+                sheds: s.carries.difference(&mine).copied().collect(),
+            })
+        })
         .collect()
 }
 
@@ -808,7 +834,10 @@ impl Summary {
             "commons": self.commons,
             "author": self.author,
             "share": self.share.as_ref().map(hex::digest),
-            "key_shares": self.key_shares.iter().map(hex::digest).collect::<Vec<_>>(),
+            "key_shares": self.key_shares.iter().map(|o| serde_json::json!({
+                "share": hex::digest(&o.id), "left": o.left, "newer": o.newer,
+                "sheds": o.sheds.iter().map(hex::digest).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "shares_bind": self.shares_bind,
             "revision": self.revision,
             "context": self.context,

@@ -964,29 +964,55 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
             ))?;
         }
     }
-    // One key under several shares carries only the list of the share it signs under: a proposal under
-    // one share that another intent's share for the same key, newer or with events left, has checks for
-    // carries none of them, and nobody should read that intent as checked (P399).
+    // A proposal carries the checks on its own share's path and no other share's: a proposal under one
+    // share whose key holds another live share it might have been meant for, newer, with events left, or
+    // the one the key signed under before, run out, carries none of that share's checks its own share's
+    // path lacks, and nobody should read that share's intent as checked (P399, P414).
     for other in criteria::key_unbound(p, &summary)? {
-        let issue = s(&other.intent, "/body/issue");
         let fresh: Vec<&Json> = other
             .checks
             .iter()
             .filter(|c| !said.iter().any(|d| d == s(c, "/id")))
             .collect();
-        if fresh.is_empty() {
+        if fresh.is_empty() && other.others.is_empty() {
             continue;
         }
         said.extend(fresh.iter().map(|c| s(c, "/id").to_string()));
-        let ids: Vec<&str> = fresh.iter().map(|c| s(c, "/body/id")).collect();
+        let mut ids: Vec<String> = fresh.iter().map(|c| s(c, "/body/id").to_string()).collect();
+        ids.extend(
+            other
+                .others
+                .iter()
+                .map(|d| format!("obligation {}", d.get(2..12).unwrap_or(d))),
+        );
+        let theirs = other.share.get(2..12).unwrap_or("").to_string();
+        let mine = s(&summary, "/share").get(2..12).unwrap_or("").to_string();
+        let (whose, see) = match &other.intent {
+            Some(intent) => {
+                let issue = s(intent, "/body/issue");
+                (
+                    format!("{issue}'s"),
+                    format!(". See `ratchet intent show {issue}`"),
+                )
+            }
+            None => (format!("share {theirs}'s"), String::new()),
+        };
+        let why = if other.left || other.newer {
+            format!(
+                "it is under share {mine}, and its key holds {whose} share {theirs} too, whose checks bind \
+                 only what is signed under it (decisions P399, P414)"
+            )
+        } else {
+            format!(
+                "it is under share {mine}, and its key's share before it, {whose} share {theirs}, has run out \
+                 carrying them, so the key's work goes under {mine} and carries none of them: work left for \
+                 that intent needs a new share carrying them (decisions P413, P414)"
+            )
+        };
         p.say(format!(
-            "flow: {} is bound to none of {issue}'s check(s) {}: it is under share {}, and its key holds \
-             {issue}'s share {} too, whose checks bind only what is signed under it (decisions P399). See \
-             `ratchet intent show {issue}`",
+            "flow: {} is bound to none of {whose} check(s) {}: {why}{see}",
             s(&summary, "/short"),
             ids.join(", "),
-            s(&summary, "/share").get(2..12).unwrap_or(""),
-            other.share.get(2..12).unwrap_or(""),
         ))?;
     }
     let bound = adopt::bind(p, &summary, true)?;
