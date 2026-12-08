@@ -3188,3 +3188,40 @@ fn a_landing_beside_a_lower_report_naming_nothing_keeps_its_version_past_a_lacki
     }
     assert!(done, "no salt put the report naming nothing lowest");
 }
+
+/// A836: an `obligation` event binds a proposal only where its definition's region touches the change
+/// (judging §2, P285), so one whose region misses it binds nothing and gets no name, as a share's list
+/// doesn't; one that touches it is named (P366, P401).
+#[test]
+fn an_obligation_event_off_the_change_gives_no_name() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, other) = (g.seat("a"), g.seat("b"));
+    let off = fields([
+        (0, b("main")),
+        (1, b("x")),
+        (2, b("y")),
+        (3, list(vec![b("test")])),
+    ]);
+    let (t, x) = (id_of(&test_az(false)), id_of(&off));
+    let p = g.propose(other, &[("c", 1)], &[]);
+    let mut made = vec![p];
+    for (def, name) in [(test_az(false), "tango"), (off, "xray")] {
+        let id = id_of(&def);
+        let o = g.add(a, "obligation", fields([(0, p.value()), (1, def)]), &[p]);
+        let n = g.add(a, "ratchet.name", naming(&id, name, &o), &[o]);
+        made.extend([o, n]);
+    }
+    let states = g.view().judge(&p).unwrap().states;
+    assert!(
+        states.contains_key(&t) && !states.contains_key(&x),
+        "X binds nothing"
+    );
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let names = state.names_on(&p);
+    assert_eq!(names.get(&t).map(|(n, _)| n.as_str()), Some("tango"));
+    assert!(
+        !names.contains_key(&x),
+        "no name for what binds nothing: {:?}",
+        names.get(&x)
+    );
+}

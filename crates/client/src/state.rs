@@ -742,9 +742,10 @@ impl State {
     /// never their product (P358). A name counts only for the event that wrote the definition into what
     /// binds the proposal, from that event's signer (P324, P359, P364): a `ratchet.name` whose `for` names
     /// the event. The events, in order: each share on the grant's path whose list holds the definition,
-    /// nearest the seat first, where that list binds it (under version 3 where the states shown were made,
-    /// touching its change: P365); then every `obligation` event that added it and still binds, in
-    /// admission order (P366). The first event with a name gives it; of one event's names, the first.
+    /// nearest the seat first, where that list binds it (under 3 or later where the states shown were made,
+    /// touching its change: P365); then every `obligation` event that added it, still binds and touches its
+    /// change, in admission order (P366, P401). The first event with a name gives it; of one event's names,
+    /// the first.
     pub fn names_on(&self, p: &Digest) -> BTreeMap<Digest, (String, String)> {
         let Some((proposal, grant)) = self.proposal(p) else {
             return BTreeMap::new();
@@ -754,14 +755,16 @@ impl State {
         let mut add = |ob: Digest, event: Digest, by: Digest| {
             wrote.entry(ob).or_default().push((event, by));
         };
+        // A definition binds a proposal only where it touches its change (judging §2, P285), so one whose
+        // region misses it gets no name from a share or an `obligation` event (P366, P401).
+        let touches = |d: &kernel::Obligation| {
+            d.region.commons == proposal.commons
+                && proposal
+                    .change
+                    .iter()
+                    .any(|(n, ..)| d.region.names.contains(n))
+        };
         if self.view().is_ok_and(|v| self.shares_bind_on(&v, p)) {
-            let touches = |d: &kernel::Obligation| {
-                d.region.commons == proposal.commons
-                    && proposal
-                        .change
-                        .iter()
-                        .any(|(n, ..)| d.region.names.contains(n))
-            };
             let path = self
                 .ledger
                 .grant(&grant)
@@ -777,7 +780,11 @@ impl State {
                 }
             }
         }
-        for a in self.adding(p) {
+        for a in self
+            .adding(p)
+            .into_iter()
+            .filter(|a| touches(&a.obligation))
+        {
             add(a.obligation.id, a.event, a.grant);
         }
         // Each name event read against the definitions, never the definitions against the names.
