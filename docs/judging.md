@@ -1,6 +1,6 @@
 # Judging
 
-Status: draft 27. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
+Status: draft 28. Proposed as normative, and built in `crates/kernel`, drafts 7 to 16 included: bare, the blocks below
 are read by their bare statuses and the charter line is read bare too, a commons only a ruling added has no chain, every
 event is read as it was made, and what read what a charter ruling changed is unknown (section 4, P116); and unknown is
 exact, so every checker gives one answer: evidence known bare is read on the bare line, unknown evidence makes a state
@@ -66,6 +66,9 @@ reach that only reaches an `obligation` event cites it, as blocks §4 says of ev
 it (P371, A803). A share's list binds under 3 and every later version, each being 3 with more (section 2, P372). And
 a landed decision keeps its bare landing's states where its landing with rulings is held for a version a kernel lacks
 (section 7, P363, A800).
+Draft 28 is draft 27 after a third round, and changes no rule: a share's list is named as binding under 3 or later in
+section 2's table and charter sentence and section 7's table, as P372 says, and on an unknown bare line beside a half
+with rulings held for a version a kernel lacks, the bare half lists none (section 4, P406, P408).
 Obligations,
 evidence, rulings and the rule language: how the kernel judges
 a change. It replaces "Decisions, for now" in [blocks](blocks.md) §8 and the number in `rule/<commons>`. The model is
@@ -133,7 +136,7 @@ An obligation is a definition. Its id is the digest of the definition, so a chec
 | `oblige/<name>` in the charter | Every proposal in its region. Its `reads` must name commons the charter has |
 | A proposal's own list | That proposal, wherever their regions are. A standing one on the proposal's own commons, other than the charter, also binds every proposal in its region once the proposal is carried out |
 | An `obligation` event, under a grant of `oblige` on its region | The proposal it names, if that proposal changes a name in its region. Or, standing and naming none, every proposal in its region, those in flight included |
-| A share's list, under version 3 | Every proposal made under that share, or under a share below it, that changes a name in its region, from admission. Never standing |
+| A share's list, under version 3 or later | Every proposal made under that share, or under a share below it, that changes a name in its region, from admission. Never standing |
 
 > **An obligation on a proposal is one that applied anywhere from where the proposal was made to where it is judged.**
 
@@ -147,7 +150,7 @@ An obligation is a definition. Its id is the digest of the definition, so a chec
   reach as made, as that reach has them (section 7, P265).
 - **Nothing a key adds binds the charter.** An `obligation` event on the charter isn't an event, and a proposal's
   standing obligation on the charter binds only that proposal. The charter's obligations are its `oblige/` entries,
-  each proposal's own list and, under version 3, the lists of the shares it was made under, which bind only it. A key that should be able to stop charter changes gets a veto in the rule.
+  each proposal's own list and, under version 3 or later, the lists of the shares it was made under, which bind only it. A key that should be able to stop charter changes gets a veto in the rule.
 - An `obligation` event names a proposal or is standing, not both. It binds at level closing or full, since it can
   only close.
 - **Carried out, for standing obligations,** means named: once a block on the chain is matched, the standing
@@ -523,7 +526,9 @@ out, everywhere: in the judgment, in the blocks below it, and in the charter lin
     fixed (above, A243). So a decision's bare side there is a landing so fixed, or unknown, and never judged where it
     stands (Q70). A bare judgment there lists exactly the obligations its half with rulings lists, each unknown, and
     says nothing of any other, whether it would bind bare included: where no version can be made with rulings, it lists
-    none (A231, P149). A bare state none is a value only where the line is known.
+    none (A231, P149). Where that half is held for a version a kernel lacks ([verdicts](verdicts.md) §2, P355), it
+    lists nothing to copy, so the bare judgment lists none too, and the decision is unknown bare (P406). A bare state
+    none is a value only where the line is known.
   - Verdicts' currency and acts follow ([verdicts](verdicts.md) §4, §6).
 - **Why unknown.** Draft 8 kept each later event's version as it was made and asked whether it carried to the bare line:
   a review made on the charter as it stood never carried to the bare charter, so every later change was out of force
@@ -699,7 +704,7 @@ binds every proposal in flight across it, as an `oblige/` entry does, and nobody
 | `rule/<commons>` | Every entry, all holding; one absent closes | A rule is a condition on the outcome. Its change must not be dodged by not reading it (P251) |
 | `oblige/` | Every entry binds (section 2) | As before |
 | `lifted/` | Frees only if in force at every block of the span (section 2) | As before |
-| A share's list (version 3) | Not read on the span: it is on the proposal from admission, through its grant's path (section 2) | It belongs to the proposal, as its own list does, so no charter block adds or removes it, and the span's rules bind beside it as before (P287) |
+| A share's list (version 3 or later) | Not read on the span: it is on the proposal from admission, through its grant's path (section 2) | It belongs to the proposal, as its own list does, so no charter block adds or removes it, and the span's rules bind beside it as before (P287) |
 | `kernel` | The version in force where it is judged; at the pin, the synced set's, beside the report's own judgment under its own | A version says how to judge, not what must hold. Both judgments must open, so an old version gains a lagging orderer nothing (P252) |
 | `seat/`, `ended/`, `order` | As cuts ([blocks](blocks.md) §4) and liveness where made and where judged (section 6) | A left-out ending is a cut in any reach that holds it, and who may vote reads both ends of the span already |
 | `root/`, vouches, sponsorships | The graph where it is judged; the electorate of `share-of` also from the roots where it was made (section 6) | Counting reads the reach. At the pin, the synced set's graph: a root removed in a left-out block counts for nothing there (A623) |

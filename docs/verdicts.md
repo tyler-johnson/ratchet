@@ -1,6 +1,6 @@
 # Verdicts
 
-Status: draft 32. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
+Status: draft 33. Proposed as normative, and built in `crates/kernel`, drafts 12 to 21 included: a block's bare status,
 which judging §4 reads below every bare result; the bare charter line: the version, the rule, the block judged and the
 re-judgment at a pin, bare (sections 2, 4 and 6); an act's bare answer (section 6); a verdict judged by what a charter
 ruling changed is unknown bare, and so is what rests on it (section 4, judging §4), exactly: a verdict onto a block the
@@ -53,6 +53,10 @@ the bare states its bare landing was made with, as one not yet carried out has e
 version a kernel lacks judges nothing and leaves the other side as it is (section 2, P363); and the judgments a first pin
 under a version a kernel lacks makes are named: version 2's, the synced judgment of each first report and the judgment
 with the blocks below as final, each under its own set's version (section 2, P370).
+Draft 33 is draft 32 after a third round, and changes no rule: a first report naming a proposal of its commons whose
+change isn't the block's is judged, held under a version a kernel lacks, as section 2's table and proofs §6 have it,
+not unjudged as a report naming no proposal is (section 6, P404); and a held block below that doesn't name the
+proposal changes nothing a lacking kernel answers (section 2, P405).
 Verdicts, certificates, the `certified` term, acts and `uncertified`: how several judges stand between an orderer and a
 landing. It answers [blocks](blocks.md) §8, "what a charter block reaches is its maker's choice", and settles the first
 item of [judging](judging.md) §8. The model is `research/verdicts/model.py`, on top of the judging model, which it
@@ -177,13 +181,18 @@ commons, which no verdict binds (section 10).
   a side whose landing is held for a version a kernel lacks judges nothing, and the other side is kept, so a proposal
   carried out with rulings past a block held there, and bare by one it can judge, has its bare landing's states, and
   where it stands is closed with them (P363, A800). Only where both sides are held does it judge none.
+- **A held block below that doesn't name the proposal,** one landing another proposal for the same change or one
+  whose proposal's own list holds a standing definition touching the change, is read as held where a judgment reads it
+  as a block below, as one naming the proposal is: that judgment is held too, so a kernel lacking a version never
+  answers open or matched through it where one implementing the version answers closed (held is all or nothing,
+  [proofs](proofs.md) §6, A169; P405).
 - **A kernel that lacks the version in force holds,** as for an event with a missing reference, and brands nobody:
 
 | Under a version it lacks | It |
 | --- | --- |
 | A charter block naming a proposal | Holds it. Its validity needs a judgment |
 | A checkpoint | Admits it. It needs none |
-| A report on another commons | Admits it, since validity needs no judgment, and gives the block the status **held** until it can judge. A held block carries nothing out |
+| A report on another commons | Admits it, since validity needs no judgment, and gives the block the status **held** until it can judge, a first report naming a proposal of its commons whose change isn't the block's included: that report is judged as any other (section 6, P404). A held block carries nothing out |
 | A verdict | Admits it, with its truth unknown. It counts for nothing there, and is never shown false |
 | Any decision | Judges none |
 | A block's first pin, made under it (the version in force before the pin) | Makes the judgments version 2's pin makes (section 6) that it can: of each first report, the synced judgment and the judgment with the blocks below as final, each under the version of its own set, so the block is unmatched or unknown as they and its reports make it, a pin only closing. Where they would make it matched, it is **held** instead: no text says what that version's pins judge, and they may judge more (P350, P370, A777). Each side reads its own version before the pin: bare, the version in force bare there, so a pin held with rulings can match bare (A777) |
@@ -490,8 +499,12 @@ Presets, as illustrations:
   depended on it. An act whose block is unmatched at its pin happened, without a certificate under the charter it left
   out.
 - **`held` before the pin** combines as at the pin: unmatched first, then held. A report that names no proposal, or one
-  of another commons, needs no judgment and is never held. Before the pin, holding is decided by the version in force
-  in the report's own reach.
+  of another commons, needs no judgment and is never held. A first report naming a proposal of its own commons whose
+  change isn't the block's is judged as any first report naming a proposal of that commons is, in its own reach and
+  at the block's first pin (section 2, P370); its change makes it unmatched where those judgments are made, and under
+  a version a kernel lacks they aren't, so it is held there, as section 2's table says, and a proof needs the versions
+  of both ([proofs](proofs.md) §6, P404). Before the pin, holding is decided by the version in force in the
+  report's own reach.
 - **Landed states stay** (judging §7): a proposal carried out by a block naming it keeps the judgment its charter block,
   or its lowest first report naming it, was made with, counted without that block's maker. One carried out by another's
   block is judged on its base, nobody apart.
