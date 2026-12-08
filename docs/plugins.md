@@ -134,15 +134,16 @@ checks a share at plan time and again at signing, in the same order (P368):
 2. The body meets the kind's schema, opt-in fields included (section 10).
 3. The signer holds the capability action the kind `requires`, as `refine` for an intent.
 4. A source signs only the kinds its `[source]` table lists, and nothing the kernel knows.
-5. For a share, the signer's seat may share; then, for one listing obligations, kernel version 3 or more is in force,
+5. For a share, the signer's grant may share; then, for one listing obligations, kernel version 3 or more is in force,
    under which they bind, that version is one this build implements (P360), and its `caps` name one commons, on which
    its obligations are defined, never several or every one (P356): a capability with no commons names every one, beside
-   others too (formats §4, P368), and each obligation it lists reads as formats §8's, which no draft field can make
-   standing (P402); then it names some capability; then, where its key holds another share with events left, that share
-   lists no check this one doesn't. One key may hold several shares, and a proposal carries only the list of the share
-   it is signed under, so a second share for an agent's key that dropped the first's checks would let the agent's work
-   shed them. One that lists every check the older shares do is signed, and the core says which stay live beside it
-   (P399).
+   others too (formats §4, P368), and one with no `caps` at all names no commons and is refused for that, here, before
+   the next check could refuse it for naming no capability (P407); and each obligation it lists reads as formats §8's,
+   which no draft field can make standing (P402); then it names some capability; then, where its key holds another share
+   with events left, that share lists no check this one doesn't. One key may hold several shares, and a proposal carries
+   only the list of the share it is signed under, so a second share for an agent's key that dropped the first's checks
+   would let the agent's work shed them. One that lists every check the older shares do is signed, and the core says
+   which stay live beside it (P399).
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
