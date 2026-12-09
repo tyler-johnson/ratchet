@@ -1932,9 +1932,11 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     }
 }
 
-/// `ratchet unshare <share> [--honor all|own|none]`: revokes a share from now on (formats §4, P420). The
-/// signer's grant must be above it, on its path from its seat, as the kernel reads it; refused where the
-/// kernel would admit the `unshare` and end nothing ([`State::unshare_honoring`]). By default it honors the
+/// `ratchet unshare <share> [--honor all|own|none]`: revokes a share from now on (formats §4, P420). It is
+/// signed under the user's key's live grant above the share, on its path from its seat, as the kernel reads
+/// it, the one nearest the seat where the key holds several, whichever grant the key signs other work under
+/// (P427); refused where the key holds none, as the kernel would admit the `unshare` and end nothing
+/// ([`State::unshare_honoring`]). By default it honors the
 /// last event of each chain under the share and below it, so what was signed there stands, and nothing signed
 /// after it counts; that is refused where its body would be past what the kernel reads, naming `--honor own`,
 /// the share's own chain alone, and `--honor none`, nothing (P423). A member frees a stuck key with it, or
@@ -1948,8 +1950,27 @@ fn unshare(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         .take()
         .ok_or_else(|| Error::new("unshare which share? Give its id"))?;
     let state = core.load()?;
-    let me = core.me(&state)?;
     let share = state.event_by_prefix(&given)?;
+    let key = core.user_key()?;
+    let public = key.public()?;
+    let view = state.view()?;
+    // Each of the key's live grants above the share may revoke it, not only the one it signs other work
+    // under, its newest share (R6-5 of K1's sixth round).
+    let me = match state.grants_above(&view, &public, &share)?.first() {
+        Some(grant) => Me::under(&state, key, *grant)?,
+        None => {
+            let who = core
+                .me(&state)
+                .map_or_else(|_| format!("key `{}`", key.name()), |m| m.label(&state));
+            return Err(Error::new(format!(
+                "{who} isn't above share {}, and holds no live grant that is: only a grant on its path, the seat \
+                 that made it or a share between, may revoke it, and an `unshare` by any other would be admitted \
+                 and end nothing (formats §4, decisions P393, P420, P427)",
+                hex::short(&share)
+            )));
+        }
+    };
+    drop(view);
     let (_, chains) = state.unshare_honoring(&me.grant, &share, honor)?;
     let label = me.label(&state);
     let short = hex::short(&share);

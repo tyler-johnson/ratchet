@@ -72,10 +72,49 @@ impl Me {
                 return Err(Error::new(refused.refusal(&who).unwrap_or(who)));
             }
         };
-        let grant = newest.id;
+        Me::under(state, key, newest.id)
+    }
+
+    /// The key signing under a grant it holds: one of its seats, or a share made for it, as `ratchet unshare`
+    /// signs under whichever of the key's live grants is above the share it revokes (P427). Refused where the
+    /// grant isn't one here or isn't the key's.
+    pub fn under(state: &State, key: Box<dyn KeyHolder>, grant: Digest) -> Result<Me> {
+        let public = key.public()?;
+        if let Some(seat) = state.charter.seat(&grant) {
+            if seat.key != public {
+                return Err(Error::new(format!(
+                    "key `{}` doesn't hold seat `{}`",
+                    key.name(),
+                    seat.name
+                )));
+            }
+            return Ok(Me {
+                grant: seat.id,
+                seat: seat.name.clone(),
+                caps: seat.caps.clone(),
+                may_share: seat.may_share,
+                budget: None,
+                key,
+            });
+        }
         let Some(Body::Share(share)) = state.event(&grant).map(|l| &l.event.body) else {
-            return Err(Error::new("a key's share isn't one here"));
+            return Err(Error::new(format!(
+                "{} is no grant here",
+                hex::short(&grant)
+            )));
         };
+        if share.key != public {
+            return Err(Error::new(format!(
+                "key `{}` doesn't hold share {}",
+                key.name(),
+                hex::short(&grant)
+            )));
+        }
+        let used = state
+            .events
+            .iter()
+            .filter(|l| l.event.under == grant)
+            .count() as u64;
         Ok(Me {
             grant,
             seat: state.who(&grant),
@@ -83,7 +122,7 @@ impl Me {
             // The kernel's test: a share with a `max-events` ending, or 16 deep, may not share further,
             // whatever its may-share flag says, and one it made would cover nothing (formats §4, P415).
             may_share: state.ledger.may_make_shares(&grant),
-            budget: share.max_events().map(|m| (m, newest.used)),
+            budget: share.max_events().map(|m| (m, used)),
             key,
         })
     }

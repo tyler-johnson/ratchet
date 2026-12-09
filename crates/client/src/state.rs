@@ -900,19 +900,7 @@ impl State {
         honor: Honor,
     ) -> Result<(Value, usize)> {
         let short = hex::short(share);
-        if !self.is_share(share) {
-            return Err(Error::new(format!(
-                "{short} isn't a share here: an `unshare` of it would be admitted and end nothing (formats §4, \
-                 decisions P393, P420)"
-            )));
-        }
-        let Some(grant) = self.ledger.grant(share).filter(|g| g.sound) else {
-            return Err(Error::new(format!(
-                "share {short} isn't sound, so no grant is above it and an `unshare` of it would end nothing \
-                 (formats §4, decisions P393, P420)"
-            )));
-        };
-        let above = grant.path.split_last().map_or(&[][..], |(_, above)| above);
+        let above = self.above(share)?;
         if !above.contains(by) {
             return Err(Error::new(format!(
                 "{} isn't above share {short}: only a grant on its path, the seat that made it or a share \
@@ -965,6 +953,46 @@ impl State {
             )));
         }
         Ok((body, last.len()))
+    }
+
+    /// The grants above a share, on its path from its seat to it, the share itself left out, seat first: those
+    /// whose `unshare` of it the kernel reads as a cut (formats §4). Refused where none could be: where the
+    /// event isn't a share here, an `unshare` of it being admitted and ending nothing (P393); and where the
+    /// share isn't sound, so it is no valid share and nothing under it is covered (formats §4, blocks §4), as
+    /// the kernel reads no grant above it (P420, O126).
+    pub fn above(&self, share: &Digest) -> Result<Vec<Digest>> {
+        let short = hex::short(share);
+        if !self.is_share(share) {
+            return Err(Error::new(format!(
+                "{short} isn't a share here: an `unshare` of it would be admitted and end nothing (formats §4, \
+                 decisions P393, P420)"
+            )));
+        }
+        let Some(grant) = self.ledger.grant(share).filter(|g| g.sound) else {
+            return Err(Error::new(format!(
+                "share {short} isn't sound, so it is no valid share, nothing under it is covered, and an \
+                 `unshare` of it would end nothing (formats §4, blocks §4, decisions P420)"
+            )));
+        };
+        Ok(grant
+            .path
+            .split_last()
+            .map_or_else(Vec::new, |(_, above)| above.to_vec()))
+    }
+
+    /// The live grants a key holds above a share, its seat or shares made for it on the share's path, seat
+    /// first: the grants its holder may revoke the share under (P420, P427). Refused as [`State::above`] is.
+    pub fn grants_above(
+        &self,
+        view: &View,
+        key: &kernel::PublicKey,
+        share: &Digest,
+    ) -> Result<Vec<Digest>> {
+        Ok(self
+            .above(share)?
+            .into_iter()
+            .filter(|g| self.ledger.grant(g).is_some_and(|x| x.key == *key) && view.live(g))
+            .collect())
     }
 
     /// The keys holding a share and no seat, as agents' keys do, each once.
