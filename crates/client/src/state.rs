@@ -27,6 +27,10 @@ pub const REVISION: &str = "ratchet.revision";
 /// from that grant, for that event ([`State::name_of`], P364), so nobody else can rename a check.
 pub const NAME: &str = "ratchet.name";
 
+/// The kinds that record an intent for a share, its body's `share` naming it: `ratchet-flow`'s `intent`. Of
+/// a key's newest shares, those whose makers recorded different intents for them differ (P425, P431).
+pub const INTENTS: &[&str] = &["intent"];
+
 /// An obligation an `obligation` event added to a proposal.
 pub struct Added {
     /// The `obligation` event.
@@ -833,9 +837,9 @@ impl State {
 
     /// What differs between shares carrying the same checks, each a phrase, none where they are the same
     /// share in every respect but their ids and paths (P425): their capabilities, their `max-events` or block
-    /// endings, whether they may share, the seat whose voice they are, and the records of kinds the kernel
-    /// doesn't know that their makers signed naming them, as an intent, each read with the share's own id
-    /// left out.
+    /// endings, whether they may share, the seat whose voice they are, and the intents their makers recorded
+    /// for them, each an event of a kind in [`INTENTS`] whose body's `share` names the share, read with the
+    /// share's own id left out (P431).
     pub fn shares_differ(&self, shares: &[Digest]) -> Vec<&'static str> {
         let grants: Vec<Granted> = shares.iter().filter_map(|d| self.ledger.grant(d)).collect();
         let records: Vec<BTreeSet<(String, String)>> =
@@ -870,8 +874,10 @@ impl State {
         out
     }
 
-    /// The events of kinds the kernel doesn't know that a share's maker signed naming it, as an intent or a
-    /// check's name: each kind and body, its text with the share's id written `$share`.
+    /// The records of an intent that a share's maker signed naming it: events of a kind that records one
+    /// ([`INTENTS`]) whose body's `share` is the share's id, never an event that names it only by its
+    /// references, as the maker's next event does through `prev`. Each kind and body, its text with the
+    /// share's id written `$share` (P425, P431).
     fn records_naming(&self, share: &Digest) -> BTreeSet<(String, String)> {
         let Some(maker) = self.event(share).map(|l| l.event.under) else {
             return BTreeSet::new();
@@ -879,12 +885,13 @@ impl State {
         let id = hex::digest(share);
         self.events
             .iter()
-            .filter(|l| l.event.under == maker && l.event.refs().contains(share))
+            .filter(|l| l.event.under == maker && INTENTS.contains(&l.event.kind.as_str()))
             .filter_map(|l| match &l.event.body {
-                Body::Unknown(v) => Some((
-                    l.event.kind.clone(),
-                    json::to_json(v).to_string().replace(&id, "$share"),
-                )),
+                Body::Unknown(v) => {
+                    let body = json::to_json(v);
+                    (body.get("share").and_then(Json::as_str) == Some(id.as_str()))
+                        .then(|| (l.event.kind.clone(), body.to_string().replace(&id, "$share")))
+                }
                 _ => None,
             })
             .collect()
