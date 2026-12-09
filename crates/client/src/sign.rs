@@ -27,8 +27,9 @@ pub struct Me {
 }
 
 impl Me {
-    /// The grant a key holds: its seat, or else its newest live share by admission, where that share has
-    /// events left and no other live share of the key with events left carries a check it doesn't (P412).
+    /// The grant a key holds: its seat, or else its newest live share, the one no other live share of the key
+    /// names, where that share has events left and no other live share of the key with events left carries a
+    /// check it doesn't; of several newest, the one carrying every check the others do (P412, P418).
     pub fn find(state: &State, key: Box<dyn KeyHolder>) -> Result<Me> {
         let public = key.public()?;
         let seats = state.charter.seat_by_key(&public);
@@ -151,7 +152,8 @@ impl<'a> Signer<'a> {
         })
     }
 
-    /// Signs the next event. It says it has seen the frontier of what is held, and `also`.
+    /// Signs the next event. It says it has seen the frontier of what is held, and `also`; a share, every
+    /// live share of its key too, kept through `seen`'s cap of 64 (P419).
     pub fn sign(&mut self, kind: &str, body: Value, also: &[Digest]) -> Result<Digest> {
         if let Some((max, used)) = self.me.budget
             && used + self.made.len() as u64 >= max
@@ -162,6 +164,14 @@ impl<'a> Signer<'a> {
         }
         let mut seen: BTreeSet<Digest> = self.state.frontier().into_iter().collect();
         seen.extend(also.iter().copied());
+        // A share names every live share of its key, so it is after each wherever it is admitted, and the key's
+        // newest where none is made beside it (P418, P419).
+        let shares = if kind == "share" {
+            self.key_shares(&body)
+        } else {
+            Vec::new()
+        };
+        seen.extend(shares.iter().map(|s| s.id));
         for (id, _) in &self.made {
             seen.remove(id);
         }
@@ -172,14 +182,41 @@ impl<'a> Signer<'a> {
                     .event(id)
                     .is_none_or(|l| l.event.under != self.me.grant)
         });
-        let mut seen: Vec<Digest> = seen.into_iter().collect();
         if seen.len() > MAX_SEEN {
-            // The newest matter most: what was seen last is what a landing must reach.
+            // The key's live shares go through the cap: all of them, or else the newest, which name the rest,
+            // or else nothing is signed.
+            let mut kept: BTreeSet<Digest> = shares
+                .iter()
+                .map(|s| s.id)
+                .filter(|id| seen.contains(id))
+                .collect();
+            if kept.len() > MAX_SEEN {
+                kept = self
+                    .state
+                    .newest(&shares)
+                    .iter()
+                    .map(|s| s.id)
+                    .filter(|id| seen.contains(id))
+                    .collect();
+            }
+            if kept.len() > MAX_SEEN {
+                return Err(Error::new(format!(
+                    "the key this share is for holds {} live shares made beside one another, none naming another, \
+                     more than the {MAX_SEEN} events an event may name (formats §3): a share signed now would be \
+                     beside some of them, never after them all. A member revokes some of them first \
+                     (decisions P419)",
+                    kept.len()
+                )));
+            }
+            // Then the newest of the rest: what was seen last is what a landing must reach.
             let time = |id: &Digest| self.state.event(id).map_or(i64::MAX, |l| l.time);
-            seen.sort_by_key(|id| std::cmp::Reverse(time(id)));
-            seen.truncate(MAX_SEEN);
-            seen.sort();
+            let mut rest: Vec<Digest> = seen.difference(&kept).copied().collect();
+            rest.sort_by_key(|id| std::cmp::Reverse(time(id)));
+            rest.truncate(MAX_SEEN.saturating_sub(kept.len()));
+            seen = kept;
+            seen.extend(rest);
         }
+        let seen: Vec<Digest> = seen.into_iter().collect();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
@@ -201,5 +238,26 @@ impl<'a> Signer<'a> {
         self.prev = Some(id);
         self.seq += 1;
         Ok(id)
+    }
+
+    /// The live shares of the key a share's body is for, on the state's one line: none where the body names
+    /// no key this kernel reads, or the line can't be read.
+    fn key_shares(&self, body: &Value) -> Vec<crate::state::KeyShare> {
+        let Value::Map(map) = body else {
+            return Vec::new();
+        };
+        let key = match map.clone().take(0) {
+            Some(Value::Array(k)) => match k.as_slice() {
+                [Value::Int(alg), Value::Bytes(public)] => {
+                    kernel::PublicKey::from_parts(*alg, public)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let (Some(key), Ok(view)) = (key, self.state.view()) else {
+            return Vec::new();
+        };
+        self.state.key_shares(&view, &key)
     }
 }
