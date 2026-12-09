@@ -658,13 +658,15 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// What these events, a key's shares, name of one another, read in one walk (P418): the events from the
-    /// lowest of them in admission order to the highest, each once, each reading what everything it names
-    /// reaches. Events are in admission order, each after everything it names, so nothing below the lowest is
-    /// walked: what is sought is at or after it. Every event held here is walked through, a cut one, one under
-    /// a share that isn't sound, or one of a kind that is no share; a seat names nothing. Its cost is one pass
-    /// over that span, each event's references times the shares over 64, never one walk per pair (R6-2 of K1's
-    /// sixth round).
+    /// What these events, a key's shares, name of one another (P418, P432), read in two walks over their own
+    /// ancestry: back from the shares at once over what each names, and what that names, to collect the events
+    /// they reach at or after the lowest of them in admission order; then through those events once, in
+    /// admission order, each reading what everything it names reaches. Events are in admission order, each
+    /// after everything it names, so nothing below the lowest share is walked, and nothing that none of the
+    /// shares names: never the span between them that they don't reach, as the other keys' events of a sync
+    /// are (R7-3 of K1's seventh round). Every event held here is walked through, a cut one, one under a share
+    /// that isn't sound, or one of a kind that is no share; a seat names nothing. Its cost is that ancestry's
+    /// references, times the shares over 64, never one walk per pair (R6-2 of its sixth round).
     pub fn reach(&self, ids: &[Digest]) -> Reach {
         let mut bit: BTreeMap<Digest, usize> = BTreeMap::new();
         for d in ids {
@@ -674,18 +676,30 @@ impl State {
         }
         let words = bit.len().div_ceil(64);
         let at: Vec<usize> = bit.keys().filter_map(|d| self.admitted_at(d)).collect();
-        let (Some(&floor), Some(&top)) = (at.iter().min(), at.iter().max()) else {
+        let Some(&floor) = at.iter().min() else {
             return Reach::default();
         };
-        // What each event from the floor reaches of the shares, by bit; none where it reaches none of them.
-        let mut memo: Vec<Option<Vec<u64>>> = Vec::new();
-        for l in self.events.get(floor..=top).unwrap_or_default() {
+        // The shares' ancestry at or after the floor, by admission place.
+        let mut held: BTreeSet<usize> = BTreeSet::new();
+        let mut stack: Vec<usize> = at.clone();
+        while let Some(j) = stack.pop() {
+            if j < floor || !held.insert(j) {
+                continue;
+            }
+            if let Some(l) = self.events.get(j) {
+                stack.extend(l.event.refs().iter().filter_map(|r| self.admitted_at(r)));
+            }
+        }
+        let held: Vec<usize> = held.into_iter().collect();
+        // What each of those events reaches of the shares, by bit; none where it reaches none of them.
+        let mut memo: Vec<Option<Vec<u64>>> = Vec::with_capacity(held.len());
+        for &j in &held {
             let mut bits: Option<Vec<u64>> = None;
-            for r in l.event.refs() {
+            for r in self.events.get(j).map(|l| l.event.refs()).unwrap_or_default() {
                 let through = self
                     .admitted_at(&r)
-                    .and_then(|j| j.checked_sub(floor))
-                    .and_then(|j| memo.get(j))
+                    .and_then(|k| held.binary_search(&k).ok())
+                    .and_then(|k| memo.get(k))
                     .and_then(Option::as_ref);
                 let own = bit.get(&r);
                 if through.is_none() && own.is_none() {
@@ -705,7 +719,7 @@ impl State {
         for (d, n) in &bit {
             let found = self
                 .admitted_at(d)
-                .and_then(|j| j.checked_sub(floor))
+                .and_then(|j| held.binary_search(&j).ok())
                 .and_then(|j| memo.get(j))
                 .and_then(Option::clone);
             if let (Some(slot), Some(found)) = (names.get_mut(*n), found) {
