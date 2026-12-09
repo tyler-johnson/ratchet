@@ -534,17 +534,22 @@ fn a_review_is_one_round_a_question_a_reply_and_a_suggestion_a_mechanical_round(
     assert!(err.contains("--cause is some of"), "{err}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_teams_classifier_decides_a_question_and_a_round_when_unsure() {
-    let t = Team::new(|s| {
+    let Some(py) = common::python() else {
+        eprintln!("no Python 3 here: the classifier's stand-in needs it");
+        return;
+    };
+    let t = Team::new(move |s| {
         let s = s.replace(
             "[plugins]\ngit = \"\"\n",
             "[plugins]\ngit = \"\"\nreview = \"\"\n",
         );
+        // A question when a line begins with "how".
         format!(
             "{s}\n[github.signals]\nquiet = 0\n[github.signals.comments]\nquestions = []\n\
-             classify = [\"sh\", \"-c\", \"grep -qi '^how' && echo question || echo change\"]\n"
+             classify = [\"{py}\", \"-c\", \"import sys; print('question' if any(l.lower().startswith('how') \
+             for l in sys.stdin) else 'change')\"]\n"
         )
     });
     let (_, sha) = t.propose_branch("feat", "feat.txt");

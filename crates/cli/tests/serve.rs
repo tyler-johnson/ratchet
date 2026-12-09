@@ -514,7 +514,8 @@ fn a_restarted_peer_is_back_at_once_and_one_clone_runs_one_daemon() {
 
 // ---- the tailnet
 
-fn fake_tailscale(root: &Path) -> PathBuf {
+/// A stand-in for `tailscale`, which prints a tailnet's status; none without Python 3.
+fn fake_tailscale(root: &Path) -> Option<PathBuf> {
     let status = json!({
         "Self": { "HostName": "self", "TailscaleIPs": ["127.0.0.1"], "Online": true },
         "Peer": {
@@ -524,20 +525,13 @@ fn fake_tailscale(root: &Path) -> PathBuf {
     });
     let file = root.join("tailnet.json");
     std::fs::write(&file, status.to_string()).unwrap();
-    let script = root.join("fake-tailscale");
-    std::fs::write(&script, format!("#!/bin/sh\ncat '{}'\n", file.display())).unwrap();
-    chmod(&script);
-    script
+    let file = file.to_string_lossy().replace('\\', "/");
+    common::python_program(
+        root,
+        "fake-tailscale",
+        &format!("import sys\nsys.stdout.write(open('{file}').read())\n"),
+    )
 }
-
-#[cfg(unix)]
-fn chmod(p: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-#[cfg(not(unix))]
-fn chmod(_: &Path) {}
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -554,7 +548,10 @@ fn peers_are_found_on_the_tailnet_by_tag() {
         format!("{s}\n[serve]\nport = {port}\ndiscover = \"tailscale\"\ntag = \"tag:ratchet\"\n")
     });
     let (a, b) = (&t.a, &t.b);
-    let ts = fake_tailscale(t.root.path());
+    let Some(ts) = fake_tailscale(t.root.path()) else {
+        eprintln!("no Python 3 here: the tailnet's stand-in needs it");
+        return;
+    };
     let ts = ts.to_str().unwrap();
     let dev_a = t.dev_a.with("RATCHET_TAILSCALE", ts);
     let dev_b = t.dev_b.with("RATCHET_TAILSCALE", ts);
@@ -615,21 +612,34 @@ fn the_daemon_syncs_the_remote_every_so_often() {
     stop(&t.dev_a, a, ha);
 }
 
+/// A stand-in for `ratchet` as the daemon's work slots start it: it writes down its start, with its
+/// process and arguments, and a second later its end.
+const FAKE_RATCHET: &str = "import os, sys, time
+
+def note(line):
+    with open('@LOG@', 'a', newline='') as f:
+        f.write(line + '\\n')
+
+settle = os.environ.get('RATCHET_WORK_SETTLE', '')
+note('start %d settle=%s %s' % (os.getpid(), settle, ' '.join(sys.argv[1:])))
+time.sleep(1)
+note('end %d' % os.getpid())
+";
+
 #[test]
 fn work_slots_start_runs_one_at_a_time_per_slot() {
     let t = Team::new(|s| s);
     let a = &t.a;
     let log = t.root.path().join("runs.log");
-    let script = t.root.path().join("fake-ratchet");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\necho \"start $$ settle=$RATCHET_WORK_SETTLE $*\" >> '{0}'\nsleep 1\necho \"end $$\" >> '{0}'\n",
-            log.display()
-        ),
-    )
-    .unwrap();
-    chmod(&script);
+    let log_s = log.to_string_lossy().replace('\\', "/");
+    let Some(script) = common::python_program(
+        t.root.path(),
+        "fake-ratchet",
+        &FAKE_RATCHET.replace("@LOG@", &log_s),
+    ) else {
+        eprintln!("no Python 3 here: the work slots' stand-in needs it");
+        return;
+    };
     let who = t.dev_a.with("RATCHET_SELF", script.to_str().unwrap());
     let h = start(
         &who,
