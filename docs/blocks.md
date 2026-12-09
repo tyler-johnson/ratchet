@@ -98,7 +98,8 @@ This replaces the levels in formats section 4.
 **Cuts.** A cut on a grant is a revocation of it, the ending of its seat, an `ended/` entry for it, or an ending
 by block. A cut **drops** every event done under its grant, or under any grant below it, that it doesn't honor.
 A cut never drops the charter block that makes it. Running past `max-events` isn't a cut: such an event isn't
-covered.
+covered. Every event signed under a grant counts toward its `max-events`, by its `seq` on the grant's chain: its
+proposals, its `ratchet.name` and `obligation` events, and the shares it makes (decisions P438).
 
 **Honoring** an event on a chain honors those before it on that chain, and the share events on its path up to the
 seat, so that honored work has something to stand on.
