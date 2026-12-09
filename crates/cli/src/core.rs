@@ -234,13 +234,13 @@ impl<'a> Core<'a> {
             .env
             .vars
             .iter()
-            .filter(|(k, _)| !hidden.contains(*k))
+            .filter(|(k, _)| !hidden.iter().any(|h| client::same_var(h, k)))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         // A key in this process's environment can be read by any process of the same user, so a
         // plugin that would run someone else's code must know: it refuses to.
         let in_env = self.pick.env.is_some() || self.ctx.env.var("RATCHET_KEY").is_some();
-        env.remove("RATCHET_SIGNING_KEY_IN_ENV");
+        env.retain(|k, _| !client::same_var(k, "RATCHET_SIGNING_KEY_IN_ENV"));
         if in_env {
             env.insert("RATCHET_SIGNING_KEY_IN_ENV".into(), "1".into());
         }

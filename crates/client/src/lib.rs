@@ -82,9 +82,24 @@ pub struct Env {
 impl Env {
     /// A variable, if set and not empty.
     pub fn var(&self, name: &str) -> Option<&str> {
-        self.vars
-            .get(name)
-            .map(String::as_str)
-            .filter(|v| !v.is_empty())
+        var_in(&self.vars, name)
     }
+}
+
+/// Whether two names are one variable's. Windows ignores their case, and a process there sees each name
+/// as it was set: the search path is usually `Path`.
+pub fn same_var(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// A variable of `vars`, if set and not empty: by its name as written, else, on Windows, in any case.
+pub fn var_in<'a>(vars: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    vars.get(name)
+        .or_else(|| vars.iter().find(|(k, _)| same_var(k, name)).map(|(_, v)| v))
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
 }

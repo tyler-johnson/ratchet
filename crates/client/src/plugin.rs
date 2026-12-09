@@ -83,10 +83,7 @@ impl Plugin<'_> {
 
     /// An environment variable, if set and not empty.
     pub fn var(&self, name: &str) -> Option<&str> {
-        self.env
-            .get(name)
-            .map(String::as_str)
-            .filter(|v| !v.is_empty())
+        crate::var_in(&self.env, name)
     }
 
     /// Writes a line for the user.

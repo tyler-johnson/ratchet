@@ -147,7 +147,7 @@ pub fn found(program: &str, env: &BTreeMap<String, String>) -> bool {
     if program.contains(std::path::MAIN_SEPARATOR) || program.contains('/') {
         return Path::new(program).is_file();
     }
-    let path = env.get("PATH").cloned().unwrap_or_default();
+    let path = client::var_in(env, "PATH").unwrap_or_default();
     std::env::split_paths(&path).any(|dir| {
         let p = dir.join(program);
         p.is_file() || (cfg!(windows) && dir.join(format!("{program}.exe")).is_file())
