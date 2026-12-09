@@ -69,6 +69,34 @@ pub fn sync(store: &dyn Store, remote: &str) -> Result<Option<String>> {
     )))
 }
 
+/// Refuses events the kernel wouldn't admit on the state they were signed on, before anything is written or
+/// pushed: each is offered, in order, to a copy of the state's ledger, as the next load would (P423). So the
+/// client never says signed what isn't an event, as an `unshare` whose body is past 64 KiB (formats §3).
+fn admissible(state: &State, made: &[(Digest, Vec<u8>)]) -> Result<()> {
+    let mut trial = state.ledger.clone();
+    for (id, wire) in made {
+        if let Err(r) = trial.admit(wire) {
+            // Read off the bytes, since an event the kernel refuses may not read as one.
+            let kind = kernel::Event::open(wire)
+                .and_then(|(body, _)| match kernel::cbor::decode(&body) {
+                    Ok(kernel::cbor::Value::Map(mut m)) => match m.take(1) {
+                        Some(kernel::cbor::Value::Text(k)) => Some(k),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .unwrap_or_else(|| "event".to_string());
+            return Err(Error::new(format!(
+                "nothing was signed: the kernel would refuse the {kind} {}, {}, on the ledger it was signed \
+                 on, so it would never count; nothing is written or pushed (decisions P423)",
+                crate::hex::short(id),
+                crate::state::refusal(&r)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Signs what `make` drafts on the store's current state and writes it, pushing it if asked. `make`
 /// may run more than once, each time on a newer state; it returns content to keep by digest.
 pub fn publish<F>(store: &dyn Store, me: &Me, to: &Target, make: F) -> Result<Vec<Digest>>
@@ -109,6 +137,7 @@ where
         if signer.made.is_empty() {
             return Ok(Vec::new());
         }
+        admissible(state, &signer.made)?;
         let mut listing = state.listing.clone();
         for (id, wire) in &signer.made {
             store::add(store, &mut listing, store::event_path(id), wire)?;

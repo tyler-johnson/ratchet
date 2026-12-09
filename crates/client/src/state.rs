@@ -185,6 +185,35 @@ pub struct Beside {
     pub gone: Option<(KeyShare, BTreeSet<Digest>)>,
 }
 
+/// What an `unshare` the client signs honors on the chains under the share (P420, P423). A cut drops every
+/// event under its grant, or under any grant below it, that it doesn't honor, and honoring an event honors
+/// those before it on its chain and the shares on its path (blocks §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Honor {
+    /// The last event of each chain under the share and under every share below it: what was signed stands,
+    /// and nothing signed after counts. The default; refused where the body would be past 64 KiB.
+    All,
+    /// The last event of the share's own chain alone: what the share's key signed stands, the shares it made
+    /// among it, and every event signed under a share below it is dropped, as for a misused key.
+    Own,
+    /// Nothing: every event signed under the share or below it is dropped, as for a stolen key.
+    None,
+}
+
+impl Honor {
+    /// `all`, `own` or `none`.
+    pub fn parse(text: &str) -> Result<Honor> {
+        match text {
+            "all" => Ok(Honor::All),
+            "own" => Ok(Honor::Own),
+            "none" => Ok(Honor::None),
+            other => Err(Error::new(format!(
+                "--honor takes all, own or none, not `{other}`"
+            ))),
+        }
+    }
+}
+
 /// Short ids, joined.
 fn shorts<'a>(ids: impl Iterator<Item = &'a Digest>) -> String {
     ids.map(hex::short).collect::<Vec<_>>().join(", ")
@@ -244,7 +273,7 @@ const LACKS: &str = "held: it refers to events this store lacks";
 const NEVER_HELD: &str = "held: it refers to the ledger id as an event, which no event is";
 
 /// The kernel's refusal, said.
-fn refusal(r: &Refused) -> String {
+pub(crate) fn refusal(r: &Refused) -> String {
     match r {
         Refused::NotAnEvent(why) => format!("not an event: {why:?}"),
         Refused::Held(v) => format!("held for kernel version {v}"),
@@ -653,12 +682,26 @@ impl State {
         out
     }
 
-    /// An `unshare` of a share by a grant, as this client signs one (P420), and how many chains it honors.
-    /// It is refused exactly where the kernel would admit it and end nothing (formats §4, P393): where the
-    /// event isn't a share here, where the share isn't sound, and where `by` isn't above it, on its path from
-    /// its seat to it, the share itself not included. It honors the last event of each chain under the share
-    /// and under every share below it, so what was signed there stands and nothing signed after it counts.
+    /// An `unshare` of a share by a grant honoring every chain under it ([`Honor::All`]), as this client signs
+    /// one by default (P420): [`State::unshare_honoring`].
     pub fn unshare(&self, by: &Digest, share: &Digest) -> Result<(Value, usize)> {
+        self.unshare_honoring(by, share, Honor::All)
+    }
+
+    /// An `unshare` of a share by a grant, as this client signs one (P420, P423), and how many chains it
+    /// honors. It is refused exactly where the kernel would admit it and end nothing (formats §4, P393): where
+    /// the event isn't a share here, where the share isn't sound, and where `by` isn't above it, on its path
+    /// from its seat to it, the share itself not included. With [`Honor::All`] it honors the last event of
+    /// each chain under the share and under every share below it, so what was signed there stands and nothing
+    /// signed after it counts; where that body would be past the 64 KiB the kernel reads of one (formats §3),
+    /// the kernel would refuse it and cut nothing, so it is refused, naming [`Honor::Own`], which honors the
+    /// share's own chain alone, and [`Honor::None`], which honors nothing; each always fits.
+    pub fn unshare_honoring(
+        &self,
+        by: &Digest,
+        share: &Digest,
+        honor: Honor,
+    ) -> Result<(Value, usize)> {
         let short = hex::short(share);
         if !self.is_share(share) {
             return Err(Error::new(format!(
@@ -681,11 +724,17 @@ impl State {
                 self.who(by)
             )));
         }
-        // The share and every share below it, each after its parent in admission order.
-        let mut below: BTreeSet<Digest> = [*share].into_iter().collect();
-        for l in &self.events {
-            if matches!(l.event.body, Body::Share(_)) && below.contains(&l.event.under) {
-                below.insert(l.id);
+        // The share and every share below it, each after its parent in admission order; or the share alone,
+        // or nothing.
+        let mut below: BTreeSet<Digest> = BTreeSet::new();
+        if honor != Honor::None {
+            below.insert(*share);
+        }
+        if honor == Honor::All {
+            for l in &self.events {
+                if matches!(l.event.body, Body::Share(_)) && below.contains(&l.event.under) {
+                    below.insert(l.id);
+                }
             }
         }
         // The last event of each chain; of two at its top, the lower id.
@@ -705,6 +754,19 @@ impl State {
             honor.insert(chain.value(), event.value());
         }
         let body = crate::constitution::fields([(0, share.value()), (1, Value::Map(honor))]);
+        let size = cbor::encode(&body).len();
+        if size > kernel::event::MAX_BODY {
+            return Err(Error::new(format!(
+                "an `unshare` of share {short} honoring the last event of each of the {} chains under it and \
+                 below it is {size} bytes, past the {} bytes the kernel reads of a body (formats §3): the kernel would \
+                 refuse it and cut nothing, so nothing is signed. Honor less: `ratchet unshare {short} --honor \
+                 own` honors the share's own chain alone, so what was signed under the shares below it is \
+                 dropped, and `--honor none` honors nothing, dropping what was signed under the share too \
+                 (decisions P420, P423)",
+                last.len(),
+                kernel::event::MAX_BODY,
+            )));
+        }
         Ok((body, last.len()))
     }
 
