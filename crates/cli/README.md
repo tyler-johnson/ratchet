@@ -91,7 +91,7 @@ file, and a sync reads it as signing does. Outside a ledger, `key seat` and `key
 for a key held in your config sets it to your seat before the share is published, and where publishing fails takes
 it back only if nothing has written the line or relied on it since; otherwise it says the seat stays set, naming
 `ratchet key seat --unset`. The file is written under a lock,
-to a file renamed into place; one that can't be read, as UTF-16 or a directory in its place, is an error naming it,
+to a file renamed into place, each name TOML-escaped so a line written by hand reads back the same; one that can't be read, as UTF-16 or a directory in its place, is an error naming it,
 never read as naming no seat, and a key named twice on a ledger signs nothing until `key seat` rewrites its lines
 (decisions P439, P446 to P448).
 
