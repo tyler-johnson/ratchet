@@ -815,11 +815,18 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     4 (P409 to P417): what a key's shares carry is read off their paths, the newest is the one admitted last, never
     the one claimed last, a cut or ended share counts for nothing, each refusal names a remedy that works, and a
     member's sync says when an agent's key is stuck; `prove` anchors a landed decision at its landing report; and a
-    share may sign a share only where the kernel lets it. After round 5 (P418 and on): a key's newest share is the one
+    share may sign a share only where the kernel lets it. After round 5 (P418 to P422): a key's newest share is the one
     no other of its live shares names, and of several made beside one another, the one carrying the others' checks,
     so no claimed time chooses; a share names every live share of its key through `seen`'s cap; `ratchet
     unshare` revokes a share in a key's way, the first remedy each refusal names where it frees the key; and each newest
-    share that was cut is noted as one run out is. A member's own
+    share that was cut is noted as one run out is. After round 6 (P423 to P428): an `unshare` fits in a body or is
+    refused naming `--honor own`, and is signed under a grant above the share; what a key's shares name is read in one
+    walk; of several newest, none is taken where one run out carries more or where they differ in anything P425
+    lists; and a share names its key's newest cut shares. After round 7 (P429 to P438): a cut share never blocks a
+    key's new share, and the rest of `seen` comes from the frontier; only an intent naming a share records it; reach
+    walks only the shares' own ancestry; capabilities compare as a set; a sync names only the checks nothing bound;
+    each refusal names only remedies that free the key; a draft notes every older share it leaves live; and newest
+    shares under different seats split the key. A member's own
     work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding

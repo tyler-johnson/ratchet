@@ -411,13 +411,14 @@ landing. Each step names who signs.
    share, the one no other live share of the key names, never by the time a share claims, and never an older one (P410,
    P411). Of several newest, made beside one another, it takes the one with events left carrying every check the others
    carry, where those with events left are under one seat, and refuses where they are under several, whatever they
-   carry, so no share takes a key from the seat that made another (P437), where none does, where one that has run out carries a check none with events left does, or where
-   several carry the same checks and differ in anything else, as their capabilities, endings, seat or intent; the
-   lowest id chooses only among shares the same in every respect (P418, P425). Where that share has run
-   out, or another live share of the key with events left carries a check it doesn't, it refuses to sign, since a
-   proposal carries the checks on its own share's path and no other share's (P409); the refusal names the share in the
-   way and what a member can do, first revoking it with `ratchet unshare` where that frees the key, and a member's sync
-   says the key is stuck until one does (P412, P414, P420). It refuses a
+   carry, so no share takes a key from the seat that made another (P437), where none does, where one that has run out
+   carries a check none with events left does, or where several carry the same checks and differ in their capabilities,
+   as a set, their `max-events` or block endings, whether they may share, the seat whose voice they are, or the intent
+   their makers recorded for them, a closed list; the lowest id chooses only among shares the same in every respect
+   (P418, P425). Where that share has run out, or another live share of the key with events left carries a check it
+   doesn't, it refuses to sign, since a proposal carries the checks on its own share's path and no other share's
+   (P409); the refusal names the share in the way and what a member can do, first revoking it with `ratchet unshare`
+   where that frees the key, and a member's sync says the key is stuck until one does (P412, P414, P420). It refuses a
    change outside its names before signing, and links the proposal to its revision. The share lists each criterion's
    obligation (kernel version 3 or later), so the proposal, and every revision the agent proposes, carries them from
    admission, with nobody signing anything after it exists. An intent made ready before checks went into shares has a
