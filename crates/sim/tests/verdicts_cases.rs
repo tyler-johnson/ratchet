@@ -5340,3 +5340,52 @@ fn past_64_of_a_keys_shares_a_share_names_the_frontier_after_the_newest() {
         seen.len()
     );
 }
+
+// ---- K1's seventh round: a record of a share is an intent whose body names it (R7-2)
+
+/// A875 (R7-2 of K1's seventh round, ported, and the compare's r72-prev probe): two newest shares of one key,
+/// the same in every respect, S from seat a and T from a's sub-share P. A record naming a share was any
+/// event of a kind the kernel doesn't know that the maker signed with the share among its references, and
+/// `prev` is one: so a's next event after S, an unrelated note or a `ratchet.name`, split the key on "what
+/// their makers recorded naming them". Now a record is an `intent` (`ratchet-flow`'s kind) whose body's
+/// `share` names the share: the note and the name split nothing, and an intent naming S does, whether or not
+/// it references S (P425, P429).
+#[test]
+fn only_an_intent_naming_a_share_in_its_body_records_it() {
+    let world = |extra: &str| {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let key = 7900;
+        let p = g.share_listing(a, 7001, true, None).unwrap();
+        let s = g.share_to(a, key, 20, None);
+        let t = g.share_to(p, key, 20, None);
+        let mut made = vec![p, s, t];
+        match extra {
+            "note" => made.push(g.add(a, "x.revision", fields([(0, b("unrelated"))]), &[])),
+            "name" => {
+                let ob = id_of(&test_az(false));
+                made.push(g.add(a, "ratchet.name", naming(&ob, "alpha", &s), &[]));
+            }
+            "intent" => made.push(g.add(a, "intent", intent_for("ENG-9", &s), &[])),
+            "intent, later" => {
+                // A proposal next, a kind the kernel knows, so the intent after it references no share.
+                made.push(g.propose(a, &[("c", 1)], &[]));
+                made.push(g.add(a, "intent", intent_for("ENG-9", &s), &[]));
+            }
+            _ => {}
+        }
+        (signs_under(&g, &made, key), s.min(t))
+    };
+    for extra in ["nothing", "note", "name"] {
+        let (found, low) = world(extra);
+        assert_eq!(found, Ok(low), "{extra} after S: the lower id");
+    }
+    for extra in ["intent", "intent, later"] {
+        let (found, _) = world(extra);
+        let err = found.unwrap_err();
+        assert!(
+            err.contains("differ in what their makers recorded naming them, as an intent"),
+            "{extra}: {err}"
+        );
+    }
+}
