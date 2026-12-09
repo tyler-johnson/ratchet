@@ -346,31 +346,183 @@ pub fn load(env: &Env, pick: &Pick) -> Result<Box<dyn KeyHolder>> {
     from_text(env, &text, &chosen)
 }
 
-/// The file naming the seat each key speaks for on this machine (P439): `seats.toml` in the config
-/// directory, one line per key, its public key to a seat's name:
+/// The file naming the seat each key speaks for on each ledger, on this machine (P439, P446): `seats.toml`
+/// in the config directory, a table for each ledger, by its genesis id in full hex, each line in it a key's
+/// public half to the name of one of that ledger's seats:
 ///
 /// ```toml
+/// [ledger.01ab...]
 /// "ed25519:..." = "dev/a"
 /// ```
 ///
-/// The ledger names no seat for a key, so this is the key's own, local: where it names one, the client signs
-/// the key's work only under its shares from that seat, never another's, and a sync notes another seat's.
+/// A seat's name is its ledger's own, so a setting is read only on its ledger: there, the client signs the
+/// key's work only under its shares from that seat, never another's, and a sync notes another seat's.
 pub fn seats_path(env: &Env) -> Result<PathBuf> {
     Ok(config_dir(env)?.join("seats.toml"))
 }
 
-/// Every key's seat on this machine, by public key's text ([`seats_path`]); none where the file is missing.
-pub fn seats(env: &Env) -> Result<std::collections::BTreeMap<String, String>> {
-    let path = seats_path(env)?;
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(std::collections::BTreeMap::new());
+/// One line of the seats file: a key's seat on a ledger, and the line's number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SeatLine {
+    ledger: kernel::Digest,
+    key: String,
+    seat: String,
+    line: usize,
+}
+
+/// The seats file, as read ([`seats`]): each line naming a key's seat on a ledger.
+#[derive(Clone, Debug, Default)]
+pub struct Seats {
+    path: PathBuf,
+    lines: Vec<SeatLine>,
+}
+
+impl Seats {
+    /// Whether it names no seat for any key.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// Where it is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The seat a key speaks for on a ledger, by name; none where no line names one. Refused where two lines
+    /// name one, even the same: which was meant isn't known, and `ratchet key seat` rewrites the key's lines
+    /// (P448).
+    pub fn get(&self, ledger: &kernel::Digest, key: &PublicKey) -> Result<Option<String>> {
+        let text = public_text(key);
+        let mine: Vec<&SeatLine> = self
+            .lines
+            .iter()
+            .filter(|l| l.ledger == *ledger && l.key == text)
+            .collect();
+        match mine.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.seat.clone())),
+            [first, second, ..] => Err(Error::new(format!(
+                "{} names key {text}'s seat on this ledger twice, on lines {} and {}: the client signs nothing \
+                 for the key until one line does. `ratchet key seat <seat>`, or `ratchet key seat --unset`, in \
+                 this ledger's repository rewrites the key's lines (decisions P448)",
+                self.path.display(),
+                first.line,
+                second.line
+            ))),
+        }
+    }
+}
+
+/// The seats file ([`seats_path`]), read: empty where there is none. Any other error reading it names the
+/// file, as does a line that isn't a ledger's table or a key's seat, a key that isn't one, and the earlier
+/// form, by key alone; so a file that can't be read is never read as naming no seat (P448).
+pub fn seats(env: &Env) -> Result<Seats> {
+    read_seats(&seats_path(env)?)
+}
+
+fn read_seats(path: &Path) -> Result<Seats> {
+    let shown = path.display();
+    let mut tries = 0u32;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Seats {
+                    path: path.to_path_buf(),
+                    lines: Vec::new(),
+                });
+            }
+            Err(_) if path.is_dir() => {
+                return Err(Error::new(format!(
+                    "{shown} is a directory, where the seats file goes: the client signs nothing for a key \
+                     while it can't read the seat it speaks for. Remove the directory, then set each key's seat \
+                     with `ratchet key seat <seat>` (decisions P448)"
+                )));
+            }
+            // A writer renaming a new file into place, on systems whose rename can hold the name a moment.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 20 => {
+                tries = tries.saturating_add(1);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => {
+                return Err(Error::new(format!(
+                    "can't read {shown}: {e}. The client signs nothing for a key while it can't read the seat \
+                     it speaks for: make the file readable, or remove it and set each key's seat again with \
+                     `ratchet key seat <seat>` (decisions P448)"
+                )));
+            }
+        }
     };
-    toml::from_str(&text).map_err(|e| {
+    let text = String::from_utf8(bytes).map_err(|_| {
         Error::new(format!(
-            "{} isn't a seats file, each line a key's public half to a seat's name: {e}",
+            "{shown} isn't UTF-8 text (an editor, or PowerShell's `Out-File`, may have written it as UTF-16): \
+             write it as UTF-8, or remove it and set each key's seat again with `ratchet key seat <seat>` \
+             (decisions P448)"
+        ))
+    })?;
+    Ok(Seats {
+        path: path.to_path_buf(),
+        lines: parse_seats(path, &text)?,
+    })
+}
+
+/// The seats file's lines: comments and blank lines skipped, a `[ledger.<id>]` header starting each ledger's
+/// table, and each line in one a key's public half, in any form [`parse_public`] reads, to a seat's name.
+fn parse_seats(path: &Path, text: &str) -> Result<Vec<SeatLine>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let bad = |n: usize, why: &str| {
+        Error::new(format!(
+            "{}, line {n}, isn't a line of the seats file: {why}. Each ledger's table starts `[ledger.<its genesis \
+             id>]`, and each line in it is a key's public half to a seat's name, as `\"ed25519:...\" = \"dev/a\"`; \
+             `ratchet key seat` writes it (decisions P446, P448)",
             path.display()
         ))
-    })
+    };
+    let mut ledger: Option<kernel::Digest> = None;
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let n = i.saturating_add(1);
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let table: toml::Table = toml::from_str(line).map_err(|e| bad(n, e.message()))?;
+        if line.starts_with('[') {
+            let id = match table.get("ledger") {
+                Some(toml::Value::Table(t)) if table.len() == 1 => match t.iter().collect::<Vec<_>>().as_slice() {
+                    [(id, toml::Value::Table(empty))] if empty.is_empty() => id.to_string(),
+                    _ => return Err(bad(n, "a header names one ledger, `[ledger.<id>]`")),
+                },
+                _ => return Err(bad(n, "a header names one ledger, `[ledger.<id>]`")),
+            };
+            ledger = Some(
+                hex::parse_digest(&id)
+                    .ok_or_else(|| bad(n, &format!("`{id}` isn't a ledger's genesis id in full hex")))?,
+            );
+            continue;
+        }
+        let (key, seat) = match table.iter().collect::<Vec<_>>().as_slice() {
+            [(key, toml::Value::String(seat))] => ((*key).clone(), seat.clone()),
+            _ => return Err(bad(n, "a line names one key's seat, as text")),
+        };
+        let Some(ledger) = ledger else {
+            return Err(Error::new(format!(
+                "{} names seats by key alone, in the earlier form (line {n}), but a seat's name belongs to its \
+                 ledger: each key's seat is now set on a ledger, in the ledger's repository. Remove the file, \
+                 then in each ledger's repository set each key's seat again with `ratchet key seat <seat>` \
+                 (`--name N` or `--public P` for another key than the command's) (decisions P446)",
+                path.display()
+            )));
+        };
+        let key = parse_public(&key).map_err(|e| bad(n, &e.0))?;
+        out.push(SeatLine {
+            ledger,
+            key: public_text(&key),
+            seat,
+            line: n,
+        });
+    }
+    Ok(out)
 }
 
 /// Where a key's seat is set: `RATCHET_SEAT`, for the key a command signs with, or the seats file.
@@ -382,46 +534,111 @@ pub enum SeatFrom {
     File(PathBuf),
 }
 
-/// The seat a key speaks for on this machine, by name, and where that is set (P439): for the key a command
-/// signs with (`own`), `RATCHET_SEAT` where set; else the seats file's line for it. None where neither names
-/// one.
-pub fn seat_of(env: &Env, key: &PublicKey, own: bool) -> Result<Option<(String, SeatFrom)>> {
+/// The seat a key speaks for on a ledger, on this machine, by name, and where that is set (P439, P446,
+/// P447): for the key a command signs with (`own`), `RATCHET_SEAT` where set, which names it on whichever
+/// ledger the command runs in; else the seats file's line for the key on the ledger. None where neither
+/// names one.
+pub fn seat_of(
+    env: &Env,
+    ledger: &kernel::Digest,
+    key: &PublicKey,
+    own: bool,
+) -> Result<Option<(String, SeatFrom)>> {
     if own && let Some(seat) = env.var("RATCHET_SEAT") {
         return Ok(Some((seat.to_string(), SeatFrom::Env)));
     }
-    let text = public_text(key);
-    Ok(seats(env)?
-        .remove(&text)
-        .map(|seat| (seat, SeatFrom::File(seats_path(env).unwrap_or_default()))))
+    let seats = seats(env)?;
+    Ok(seats
+        .get(ledger, key)?
+        .map(|seat| (seat, SeatFrom::File(seats.path.clone()))))
 }
 
-/// Names the seat a key speaks for in the seats file, or with none, takes its line out. The file's path.
-pub fn set_seat(env: &Env, key: &PublicKey, seat: Option<&str>) -> Result<PathBuf> {
+/// Names the seat a key speaks for on a ledger in the seats file, or with none, takes its lines out, every
+/// one of them, so a key named twice is repaired. The file's path. Written under a lock, `seats.toml.lock`
+/// beside it, to a file then renamed into place, so writers at once lose nothing and a reader never finds a
+/// key set before read as unset (P448).
+pub fn set_seat(
+    env: &Env,
+    ledger: &kernel::Digest,
+    key: &PublicKey,
+    seat: Option<&str>,
+) -> Result<PathBuf> {
+    if let Some(name) = seat
+        && (name.is_empty() || name.chars().any(|c| c.is_control() || c == '"' || c == '\\'))
+    {
+        return Err(Error::new(format!("`{name}` isn't a seat's name")));
+    }
     let path = seats_path(env)?;
-    let mut all = seats(env)?;
-    let text = public_text(key);
-    match seat {
-        Some(name) => {
-            if name.is_empty() || name.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
-                return Err(Error::new(format!("`{name}` isn't a seat's name")));
+    let dir = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir)?;
+    let lock_path = dir.join("seats.toml.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| Error::new(format!("can't open {}: {e}", lock_path.display())))?;
+    let started = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock)
+                if started.elapsed() < std::time::Duration::from_secs(30) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            all.insert(text, name.to_string());
-        }
-        None => {
-            all.remove(&text);
+            Err(e) => {
+                return Err(Error::new(format!(
+                    "can't lock {}: {e}; another ratchet may be writing the seats file",
+                    lock_path.display()
+                )));
+            }
         }
     }
+    let mut all = read_seats(&path)?.lines;
+    let text = public_text(key);
+    all.retain(|l| !(l.ledger == *ledger && l.key == text));
+    if let Some(name) = seat {
+        all.push(SeatLine {
+            ledger: *ledger,
+            key: text,
+            seat: name.to_string(),
+            line: 0,
+        });
+    }
+    all.sort_by(|x, y| (x.ledger, &x.key).cmp(&(y.ledger, &y.key)));
     let mut out = String::from(
-        "# The seat each key speaks for on this machine (decisions P439): the client signs a key's work only\n\
-         # under its shares from that seat, never another seat's. `ratchet key seat` sets and shows it.\n",
+        "# The seat each key speaks for on this machine, on each ledger (decisions P439, P446): on a ledger, the\n\
+         # client signs a key's work only under its shares from that seat, never another seat's. `ratchet key\n\
+         # seat`, run in the ledger's repository, sets and shows it.\n",
     );
-    for (k, v) in &all {
-        out.push_str(&format!("\"{k}\" = \"{v}\"\n"));
+    let mut at: Option<kernel::Digest> = None;
+    for l in &all {
+        if at != Some(l.ledger) {
+            out.push_str(&format!("\n[ledger.{}]\n", hex::digest(&l.ledger)));
+            at = Some(l.ledger);
+        }
+        out.push_str(&format!("\"{}\" = \"{}\"\n", l.key, l.seat));
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("seats.toml.tmp");
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| Error::new(format!("can't write {}: {e}", tmp.display())))?;
+        f.write_all(out.as_bytes())?;
+        f.sync_all()?;
     }
-    std::fs::write(&path, out)?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        Error::new(format!(
+            "can't move {} into place as {}: {e}",
+            tmp.display(),
+            path.display()
+        ))
+    })?;
+    drop(lock);
     Ok(path)
 }
 

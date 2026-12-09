@@ -1,0 +1,330 @@
+//! The seat a key speaks for, end to end (P439, P446 to P448): the setting belongs to a ledger and a key,
+//! `RATCHET_SEAT` names it wherever the key signs or a sync reads it, the seats file reads as people write
+//! it and loses nothing to writers at once, and readying never fails after its share is published.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests"
+)]
+
+mod common;
+
+use common::{Team, Who};
+
+fn with_flow(s: String) -> String {
+    s.replace(
+        "[plugins]\ngit = \"\"\n",
+        "[plugins]\ngit = \"\"\nflow = \"\"\n",
+    )
+}
+
+/// `intent ready <issue> --agent <key>`, pushed, with `events` events and a criterion.
+fn ready_args<'a>(issue: &'a str, key: &'a str, events: &'a str) -> Vec<&'a str> {
+    vec![
+        "--push",
+        "origin",
+        "intent",
+        "ready",
+        issue,
+        "--agent",
+        key,
+        "--names",
+        "*",
+        "--events",
+        events,
+        "--criteria",
+        "Logging in works",
+    ]
+}
+
+/// A commit on a branch of its own in a team's first clone, proposed by `who` and pushed: the proposal's
+/// id, or the refusal.
+fn tries(t: &Team, who: &Who, branch: &str, file: &str) -> Result<String, String> {
+    let a = &t.a;
+    common::git(a, &["checkout", "--quiet", "-B", branch, "main"]);
+    common::write(&a.join(file), &format!("{branch}\n"));
+    common::git(a, &["add", "."]);
+    common::git(a, &["commit", "--quiet", "-m", &format!("change {file}")]);
+    let out = who.run(a, &["--push", "origin", "propose"]);
+    common::git(a, &["checkout", "--quiet", "main"]);
+    let out = out?;
+    common::git(a, &["push", "--quiet", "origin", branch]);
+    Ok(common::id_after(&out, "proposed "))
+}
+
+fn cut(s: &str) -> String {
+    s.chars().take(500).collect()
+}
+
+/// The ledger of a team's first clone, as the seats file names it: its genesis id in full hex.
+fn ledger_of(t: &Team) -> String {
+    let state = client::state::State::load(&client::store::GitRefs::open(&t.a), None).unwrap();
+    client::hex::digest(&state.lid())
+}
+
+/// The agent's key made ready by dev/a for ENG-9, and by dev/b, synced, for ENG-10, so it holds a share
+/// from each seat: unset, it is split by seat.
+fn both_seats(t: &Team) -> (Who, String) {
+    let (agent, key) = t.extra["agent"].clone();
+    t.dev_a.ok(&t.a, &ready_args("ENG-9", &key, "20"));
+    t.dev_b.ok(&t.b, &["sync"]);
+    t.dev_b.ok(&t.b, &ready_args("ENG-10", &key, "20"));
+    t.dev_a.ok(&t.a, &["sync"]);
+    (agent, key)
+}
+
+/// R9-3 of K1's ninth round, ported (P446): the seats file named a seat by name for a key on every ledger,
+/// where a seat's name is its ledger's own. Set to dev/a for team one, the agent's key signed nothing on team
+/// two, and once team two's dev/a, another member's key, made it a share, its work there went under that
+/// share, though nobody on team two had set anything. Now the setting is the ledger's and the key's: on team
+/// two the key names no seat, signs under dev/b's share, its only one, and once team two's dev/a makes it a
+/// share is split by seat until someone on team two sets it; team one's setting stays. Outside a ledger,
+/// `key seat` and `key new --seat` refuse, saying why, and make nothing.
+#[test]
+fn a_seat_setting_belongs_to_the_ledger_it_was_made_on() {
+    let t1 = Team::new(with_flow);
+    let t2 = Team::new(with_flow);
+    let (agent, key) = t1.extra["agent"].clone();
+    t1.dev_a.ok(&t1.a, &ready_args("ENG-9", &key, "20"));
+    let set = agent.ok(&t1.a, &["key", "seat", "dev/a"]);
+    assert!(set.contains("speaks for seat `dev/a`"), "{set}");
+    assert!(tries(&t1, &agent, "one", "src/one.txt").is_ok());
+    let unset = agent.ok(&t2.a, &["key", "seat"]);
+    assert!(unset.contains("names no seat"), "team two's ledger has no setting: {unset}");
+    t2.dev_b.ok(&t2.b, &["sync"]);
+    t2.dev_b.ok(&t2.b, &ready_args("ENG-9", &key, "20"));
+    let before = tries(&t2, &agent, "two", "src/two.txt");
+    assert!(before.is_ok(), "on team two, under dev/b's share: {before:?}");
+    t2.dev_a.ok(&t2.a, &["sync"]);
+    t2.dev_a.ok(&t2.a, &ready_args("ENG-10", &key, "20"));
+    let after = tries(&t2, &agent, "three", "src/three.txt").unwrap_err();
+    assert!(
+        after.contains("`ratchet key seat") && !after.contains("speaks for seat `dev/a`"),
+        "split by seat on team two, where nothing is set: {}",
+        cut(&after)
+    );
+    agent.ok(&t2.a, &["key", "seat", "dev/b"]);
+    assert!(tries(&t2, &agent, "four", "src/four.txt").is_ok());
+    let one = agent.ok(&t1.a, &["key", "seat"]);
+    let two = agent.ok(&t2.a, &["key", "seat"]);
+    assert!(one.contains("speaks for seat `dev/a`"), "{one}");
+    assert!(two.contains("speaks for seat `dev/b`"), "{two}");
+    // Outside a ledger.
+    let r = t1.root.path();
+    let outside = agent.fails(r, &["key", "seat", "dev/a"]);
+    assert!(outside.contains("ledger"), "{outside}");
+    let fresh = t1.dev_a.fails(r, &["key", "new", "--name", "bot", "--seat", "dev/a"]);
+    assert!(fresh.contains("ledger"), "{fresh}");
+    assert!(
+        !t1.dev_a.config.join("keys").join("bot.key").exists(),
+        "no key is made where its seat can't be set"
+    );
+    let nowhere = agent.fails(&t1.a, &["key", "seat", "dev/z"]);
+    assert!(nowhere.contains("no seat") && nowhere.contains("dev/a"), "{nowhere}");
+}
+
+/// R9-4 of K1's ninth round, ported (P447): sync read the seats file alone, so on the agent's machine, where
+/// only `RATCHET_SEAT` named its key's seat, the agent signed under dev/a's share while its own sync said the
+/// key was split by seat and never noted dev/b's share. Now a sync reads `RATCHET_SEAT` for the key it signs
+/// with as signing does: no split.
+#[test]
+fn ratchet_seat_names_the_seat_a_sync_reads_as_signing_does() {
+    let t = Team::new(with_flow);
+    let (agent, _) = both_seats(&t);
+    let by_env = agent.with("RATCHET_SEAT", "dev/a");
+    let p = tries(&t, &by_env, "env", "src/login.txt");
+    assert!(p.is_ok(), "RATCHET_SEAT=dev/a signs under dev/a's share: {p:?}");
+    let synced = by_env.ok(&t.a, &["sync"]);
+    assert!(
+        !synced.contains("`ratchet key seat") && !synced.contains("split by seat"),
+        "the sync reads the key as dev/a's: {}",
+        cut(&synced)
+    );
+}
+
+/// R9-8 of K1's ninth round, ported (P448): the seats file as people write it. Each form is the agent's file,
+/// with dev/a's and dev/b's shares for its key, so unset is split by seat. Plain, CRLF with a comment, a
+/// UTF-8 byte-order mark and the key's hex in capitals read as dev/a, and the agent signs; UTF-16 (as
+/// PowerShell 5's `Out-File` writes), a directory in its place and draft 9's flat form are errors naming the
+/// file, never unset; a key named twice is an error for signing, which `key seat <seat>` and `key seat
+/// --unset` repair by rewriting that key's entries.
+#[test]
+fn a_seats_file_reads_as_people_write_it() {
+    let t = Team::new(with_flow);
+    let (agent, key) = both_seats(&t);
+    let lid = ledger_of(&t);
+    let path = agent.config.join("seats.toml");
+    let line = format!("\"{key}\" = \"dev/a\"");
+    let head = format!("[ledger.{lid}]");
+    let upper = format!(
+        "{head}\n\"ed25519:{}\" = \"dev/a\"\n",
+        key.trim_start_matches("ed25519:").to_uppercase()
+    );
+    let utf16: Vec<u8> = [0xFFu8, 0xFE]
+        .into_iter()
+        .chain(format!("{head}\r\n{line}\r\n").encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let reads: Vec<(&str, Vec<u8>)> = vec![
+        ("plain", format!("{head}\n{line}\n").into_bytes()),
+        ("crlf", format!("# mine\r\n{head}\r\n{line}\r\n").into_bytes()),
+        ("bom", format!("\u{feff}{head}\n{line}\n").into_bytes()),
+        ("upper", upper.into_bytes()),
+    ];
+    for (n, (name, bytes)) in reads.iter().enumerate() {
+        std::fs::write(&path, bytes).unwrap();
+        let shown = agent.run(&t.a, &["key", "seat"]);
+        let p = tries(&t, &agent, &format!("form-{n}"), &format!("src/f{n}.txt"));
+        eprintln!("{name}: {}\n  propose {}", cut(&format!("{shown:?}")), cut(&format!("{p:?}")));
+        assert!(
+            shown.as_ref().is_ok_and(|s| s.contains("speaks for seat `dev/a`")),
+            "{name}: {shown:?}"
+        );
+        assert!(p.is_ok(), "{name}: {p:?}");
+    }
+    let unread: Vec<(&str, Vec<u8>)> = vec![
+        ("utf16", utf16),
+        ("flat", format!("{line}\n").into_bytes()),
+    ];
+    for (n, (name, bytes)) in unread.iter().enumerate() {
+        std::fs::write(&path, bytes).unwrap();
+        let shown = agent.fails(&t.a, &["key", "seat"]);
+        let p = tries(&t, &agent, &format!("bad-{n}"), &format!("src/b{n}.txt")).unwrap_err();
+        eprintln!("{name}: {}\n  propose {}", cut(&shown), cut(&p));
+        assert!(shown.contains("seats.toml"), "{name}: {shown}");
+        assert!(p.contains("seats.toml"), "{name}: {p}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    let shown = agent.fails(&t.a, &["key", "seat"]);
+    let p = tries(&t, &agent, "dir", "src/dir.txt").unwrap_err();
+    assert!(shown.contains("seats.toml") && p.contains("seats.toml"), "{shown}\n{p}");
+    std::fs::remove_dir(&path).unwrap();
+    // A key twice: an error for signing, repaired by setting it, or by unsetting it.
+    for fix in [&["key", "seat", "dev/a"][..], &["key", "seat", "--unset"][..]] {
+        std::fs::write(&path, format!("{head}\n{line}\n\"{key}\" = \"dev/b\"\n")).unwrap();
+        let p = tries(&t, &agent, "twice", "src/twice.txt").unwrap_err();
+        assert!(p.contains("twice") && p.contains("seats.toml"), "{p}");
+        let fixed = agent.ok(&t.a, fix);
+        eprintln!("twice, then {fix:?}: {}", cut(&fixed));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.matches(key.as_str()).count() <= 1, "{text}");
+        let p = tries(&t, &agent, "fixed", "src/fixed.txt");
+        if fix.contains(&"--unset") {
+            assert!(p.is_err_and(|e| e.contains("`ratchet key seat")), "unset, split by seat");
+        } else {
+            assert!(p.is_ok(), "{p:?}");
+        }
+    }
+}
+
+/// R9-8's race, ported (P448): the seats file was read, changed and written whole, with no lock and no
+/// rename, so eight writers at once, each setting its own key, lost 140 of 160 lines, and a reader of a key
+/// set before saw it unset in 14 of 800 reads. Now each write is made under a lock, to a file renamed into
+/// place: no line is lost, and no read sees the set key unset.
+#[test]
+fn eight_writers_at_once_lose_no_seat_and_no_reader_sees_one_unset() {
+    let t = Team::new(with_flow);
+    let root = t.root.path();
+    let who = Who::new(root, "racer");
+    let keys: Vec<String> = (0..8)
+        .map(|i| Who::new(root, &format!("k{i}")).new_key(root))
+        .collect();
+    let fixed = Who::new(root, "fixed").new_key(root);
+    who.ok(&t.a, &["key", "seat", "dev/a", "--public", &fixed]);
+    let rounds = std::env::var("SEAT_RACE_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6usize);
+    let (mut lost, mut unset, mut reads, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    for _ in 0..rounds {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(keys.len() + 1));
+        let mut hands = Vec::new();
+        for k in &keys {
+            let (who, k, barrier, dir) = (who.clone(), k.clone(), barrier.clone(), t.a.clone());
+            hands.push(std::thread::spawn(move || {
+                barrier.wait();
+                who.run(&dir, &["key", "seat", "dev/b", "--public", &k]).is_ok()
+            }));
+        }
+        let (reader, dir, f, b2) = (who.clone(), t.a.clone(), fixed.clone(), barrier.clone());
+        let read = std::thread::spawn(move || {
+            b2.wait();
+            let mut out = (0usize, 0usize, 0usize);
+            for _ in 0..16 {
+                match reader.run(&dir, &["key", "seat", "--public", &f]) {
+                    Ok(s) => {
+                        out.0 += 1;
+                        if !s.contains("speaks for seat `dev/a`") {
+                            out.1 += 1;
+                        }
+                    }
+                    Err(_) => out.2 += 1,
+                }
+            }
+            out
+        });
+        let wrote = hands
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| !ok)
+            .count();
+        let (r, u, e) = read.join().unwrap();
+        reads += r;
+        unset += u;
+        failed += e + wrote;
+        let text = std::fs::read_to_string(who.config.join("seats.toml")).unwrap_or_default();
+        lost += keys.iter().filter(|k| !text.contains(k.as_str())).count();
+        for k in &keys {
+            who.ok(&t.a, &["key", "seat", "--unset", "--public", k]);
+        }
+    }
+    eprintln!("{rounds} rounds: lines lost {lost}; reads {reads}, unset {unset}; commands failed {failed}");
+    assert_eq!((lost, unset, failed), (0, 0, 0));
+}
+
+/// R9-8's readying, ported (P448): readying set the key's seat after its share was published, so where the
+/// seats file couldn't be written (here a directory in its place) the command failed after the share was
+/// signed and pushed. Now readying sets the seat before it publishes; where it can't, it publishes and notes
+/// why, naming the command that sets it.
+#[test]
+fn readying_never_fails_after_its_share_is_published() {
+    let t = Team::new(with_flow);
+    let (a, r) = (&t.a, t.root.path());
+    let made = t.dev_a.ok(r, &["key", "new", "--name", "bot"]);
+    let bot = made
+        .lines()
+        .find_map(|l| l.strip_prefix("public key: "))
+        .unwrap()
+        .trim()
+        .to_string();
+    std::fs::create_dir_all(t.dev_a.config.join("seats.toml")).unwrap();
+    let out = t.dev_a.run(a, &ready_args("ENG-9", &bot, "20"));
+    let state = client::state::State::load(&client::store::GitRefs::open(a), None).unwrap();
+    let view = state.view().unwrap();
+    let held = state
+        .key_shares(&view, &client::keys::parse_public(&bot).unwrap())
+        .len();
+    eprintln!("readying: {}\nthe key's live shares after: {held}", cut(&format!("{out:?}")));
+    assert_eq!(held, 1);
+    let out = out.unwrap();
+    assert!(
+        out.contains("seats.toml") && out.contains("ratchet key seat dev/a --name bot"),
+        "{out}"
+    );
+    // Set where it can be: before publishing.
+    std::fs::remove_dir(t.dev_a.config.join("seats.toml")).unwrap();
+    let made = t.dev_a.ok(r, &["key", "new", "--name", "bot2"]);
+    let bot2 = made
+        .lines()
+        .find_map(|l| l.strip_prefix("public key: "))
+        .unwrap()
+        .trim()
+        .to_string();
+    let out = t.dev_a.ok(a, &ready_args("ENG-10", &bot2, "20"));
+    let set = out.find("speaks for seat `dev/a`").unwrap_or(usize::MAX);
+    let signing = out.find("signing share").unwrap_or(0);
+    assert!(set < signing, "the seat is set before the share is signed: {out}");
+}
