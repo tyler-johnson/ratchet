@@ -312,11 +312,13 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> (Vec<OtherShare>, b
         .collect::<BTreeSet<Digest>>()
         .len()
         > 1;
+    // The shares that name the proposal's share, read in one walk up from it, never a row each (P456).
+    let namers = reach.namers(grant);
     let shown = all
         .into_iter()
         .filter_map(|s| {
             let same_seat = same(&s);
-            let newer = same_seat && reach.names(&s.id, grant);
+            let newer = same_seat && namers.contains(&s.id);
             let beside =
                 same_seat && !newer && !before.contains(&s.id) && !reach.names(grant, &s.id);
             let shown = if s.live {

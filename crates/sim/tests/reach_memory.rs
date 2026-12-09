@@ -253,67 +253,135 @@ fn every_choice(state: &client::state::State) -> usize {
         .count()
 }
 
-/// R9-1's world: a griefer's `may_share` share Q under seat b makes `k` keys a share each on its chain, each
-/// naming the last. The state, and the bytes loading it left held.
-fn chain_of_keys(k: usize) -> (client::state::State, usize, usize) {
-    let mut g = Group::new();
-    let b = g.seat("b");
-    let q = g.share(b, 7021, true, &[]);
-    let mut made = vec![q];
-    for i in 0..k {
-        made.push(g.share(q, 1_000_000 + i as u64, false, &[]));
-    }
-    let base = NOW.load(Relaxed);
-    let state = client_state(&g, &made);
-    let held = NOW.load(Relaxed).saturating_sub(base);
-    (state, held, made.len())
+/// The sizes a reach bound is measured at, from `REACH_K` (as `REACH_K=40000`): 5,000 to 40,000 shares by
+/// default, each twice the last.
+fn sizes() -> Vec<usize> {
+    std::env::var("REACH_K")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_else(|| vec![5_000, 10_000, 20_000, 40_000])
 }
 
-/// R9-1 of K1's ninth round, ported (P440, P445): one reach over every key's shares kept, for each share, a
-/// bit for every share of every key, so a sync over K keys' shares held K * K / 8 bytes: 72 MB at 20,000
-/// keys of a share each, beside a state of 81 MB, and 244 MB at 40,000, more than the state's 163 MB, one
-/// `may_share` share's events making it so. Now each share's bits are kept over its own key's shares alone,
-/// so the reach holds about the sum of each key's shares squared, and what a sync's choice over every key
-/// holds at most stays a small part of the state it reads, growing as the shares do (`REACH_K` sets the sizes,
-/// as `REACH_K=40000`).
+/// What a sync's choice over every key holds at most, for a world of `made`: the bytes, and the state's own.
+fn measure(label: &str, k: usize, g: &Group, made: &[Digest]) -> (usize, usize, usize) {
+    let base = NOW.load(Relaxed);
+    let state = client_state(g, made);
+    let held = NOW.load(Relaxed).saturating_sub(base);
+    let t = std::time::Instant::now();
+    let (stuck, bytes) = peak(|| every_choice(&state));
+    let secs = t.elapsed().as_secs_f64();
+    eprintln!(
+        "{label}: {k} shares, {} events: the state holds {:.1} MB; every key's choice at once held {:.2} MB more \
+         at most ({:.3} of the state), {secs:.2}s, {stuck} stuck; K x K bits would be {:.1} MB",
+        made.len(),
+        held as f64 / 1e6,
+        bytes as f64 / 1e6,
+        bytes as f64 / held as f64,
+        (k * k) as f64 / 8e6,
+    );
+    (k, bytes, held)
+}
+
+/// P456's bound on what a sync's choice holds: at most half what the state holds, at every size, and growing
+/// about as the shares do, at most 2.5 times for each doubling of them, never as their square.
+fn bounded(label: &str, rows: &[(usize, usize, usize)]) {
+    for (k, bytes, held) in rows {
+        assert!(
+            *bytes * 2 <= *held,
+            "{label}: at {k} shares the sync's choice held {bytes} bytes, more than half the state's {held}"
+        );
+    }
+    for pair in rows.windows(2) {
+        let ((k0, b0, _), (k1, b1, _)) = (pair[0], pair[1]);
+        let grew = b1 as f64 / b0.max(1) as f64;
+        let more = k1 as f64 / k0 as f64;
+        eprintln!("{label}: {k0} to {k1} shares, memory grew {grew:.2}x for {more:.1}x the shares");
+        assert!(
+            grew <= 1.25 * more,
+            "{label}: from {k0} to {k1} shares the sync's memory grew {grew:.2}x for {more:.1}x the shares"
+        );
+    }
+}
+
+/// R9-1 of K1's ninth round, ported (P440, P445, P456): one reach over every key's shares kept, for each
+/// share, a bit for every share of every key, so a sync over K keys' shares held K * K / 8 bytes: 72 MB at
+/// 20,000 keys of a share each, beside a state of 81 MB, and 244 MB at 40,000, more than the state's 163 MB,
+/// one `may_share` share's events making it so. Now no share's names of the others are kept at all, but a
+/// bit a share for whether another of its key's names it, and what a sync's choice over every key holds at
+/// most stays a small part of the state it reads, growing as the shares do.
 #[test]
 fn a_syncs_reach_holds_each_keys_shares_squared_not_every_shares() {
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let sizes: Vec<usize> = std::env::var("REACH_K")
-        .ok()
-        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
-        .unwrap_or_else(|| vec![2_500, 5_000, 10_000, 20_000]);
     let mut rows = Vec::new();
-    for k in sizes {
-        let (state, held, events) = chain_of_keys(k);
-        let t = std::time::Instant::now();
-        let (stuck, bytes) = peak(|| every_choice(&state));
-        let secs = t.elapsed().as_secs_f64();
-        eprintln!(
-            "{k} keys, a share each, {events} events: the state holds {:.1} MB; every key's choice at once held \
-             {:.1} MB more at most ({:.2} of the state), {secs:.2}s, {stuck} stuck; K x K bits would be {:.1} MB",
-            held as f64 / 1e6,
-            bytes as f64 / 1e6,
-            bytes as f64 / held as f64,
-            (k * k) as f64 / 8e6,
-        );
-        rows.push((k, bytes, held));
+    for k in sizes() {
+        let mut g = Group::new();
+        let b = g.seat("b");
+        let q = g.share(b, 7021, true, &[]);
+        let mut made = vec![q];
+        for i in 0..k {
+            made.push(g.share(q, 1_000_000 + i as u64, false, &[]));
+        }
+        rows.push(measure("keys a share each", k, &g, &made));
     }
-    for (k, bytes, held) in &rows {
-        assert!(
-            *bytes * 2 <= *held,
-            "at {k} keys the sync's choice held {bytes} bytes, more than half the state's {held}"
-        );
+    bounded("keys a share each", &rows);
+}
+
+/// R10-1 of K1's tenth round, ported (P456): P445 kept each share's names among its own key's shares, so a
+/// griefer's `may_share` share Q under seat b making ONE key K shares on its chain, each naming the last, for
+/// the same K events, made that key's names K x K bits: 63.8 MB at 20,000 shares, 0.78 of the state, and
+/// 227 MB at 40,000, 1.39 of it, growing 25.3 times for 8 times the shares. Now the sync holds a bit a share
+/// for whether another of the key's names it, and no share's names of the others.
+#[test]
+fn a_sync_over_one_key_with_many_shares_holds_about_a_bit_a_share() {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut rows = Vec::new();
+    for k in sizes() {
+        let mut g = Group::new();
+        let b = g.seat("b");
+        let q = g.share(b, 7021, true, &[]);
+        let mut made = vec![q];
+        for _ in 0..k {
+            made.push(g.share(q, 5_000_000, false, &[]));
+        }
+        rows.push(measure("one key", k, &g, &made));
     }
-    let (k0, b0, _) = rows[0];
-    let (k1, b1, _) = rows[rows.len() - 1];
-    let ratio = b1 as f64 / b0.max(1) as f64;
-    let linear = k1 as f64 / k0 as f64;
-    eprintln!("memory grew {ratio:.1}x for {linear:.1}x the shares");
-    assert!(
-        ratio <= 1.5 * linear,
-        "the sync's memory grew {ratio:.1}x for {linear:.1}x the shares"
-    );
+    bounded("one key", &rows);
+}
+
+/// R10-1 of K1's tenth round, ported (P456): R9-1's shape, K keys a share each on Q's chain, plus sweepers
+/// naming the K shares 63 at a time (about K/62 events) and one late share for a fresh key naming the
+/// sweepers' tops, kept every share's bits alive until the sweepers were read, each as wide as every key's
+/// shares: 73.6 MB at 20,000 shares, 0.88 of the state, and 247 MB at 40,000, 1.47 of it. Now nothing is kept
+/// of what an event reaches where no key has two shares, and what is kept is a bit a share.
+#[test]
+fn a_sync_over_late_names_holds_about_a_bit_a_share() {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut rows = Vec::new();
+    for k in sizes() {
+        let mut g = Group::new();
+        let b = g.seat("b");
+        let q = g.share(b, 7021, true, &[]);
+        let mut made = vec![q];
+        let mut shares = Vec::new();
+        for i in 0..k {
+            let s = g.share(q, 1_000_000 + i as u64, false, &[]);
+            made.push(s);
+            shares.push(s);
+        }
+        let mut level = shares;
+        while level.len() > 63 {
+            let mut next = Vec::new();
+            for chunk in level.chunks(63) {
+                let w = g.add(b, "x.sweep", int(0), chunk);
+                made.push(w);
+                next.push(w);
+            }
+            level = next;
+        }
+        made.push(g.share(q, 3_000_000, false, &level));
+        rows.push(measure("late names", k, &g, &made));
+    }
+    bounded("late names", &rows);
 }
 
 /// R9-1's late names, kept as a bound (P440, P445): what an event reaches is kept until the last event
