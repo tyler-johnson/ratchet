@@ -5023,3 +5023,60 @@ fn what_a_share_leaves_behind_is_the_same_whatever_a_cut_one_claims() {
         "claimed behind and ahead, the summary lists C and no later draft notes it again"
     );
 }
+
+/// A870 (R6-5 of K1's sixth round, as an assertion): key M holds P, a `may_share` share under a (another
+/// tool's), and P made T for an agent's key; M also holds Q, a's newer share naming P. The client signs M's
+/// work under Q, its newest, which isn't above T, so M's `unshare` of T was refused, though the kernel cuts T
+/// for one by P. Now the client finds each of M's live grants above T, P alone here, and signs under it: the
+/// kernel admits it and cuts T. A grant of M's that is cut is passed over, and with none above, it refuses
+/// (P420, P427).
+#[test]
+fn a_share_between_whose_key_holds_a_newer_share_revokes_under_the_one_above() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let m = 7800;
+    let p = g.share_listing(a, m, true, None).unwrap();
+    let target = g.share_to(p, 7801, 20, None);
+    let work = g.propose(target, &[("c", 1)], &[]);
+    let public = Signer::new(m).public();
+    let q = g.add(
+        a,
+        "share",
+        sim::share(&public, everything(), true, None),
+        &[p],
+    );
+    g.keys.insert(q, m);
+    let made = [p, target, work, q];
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let me = client::sign::Me::find(&state, Box::new(SimKey(m))).unwrap();
+    assert_eq!(me.grant, q, "M signs other work under Q, its newest");
+    assert!(state.unshare(&q, &target).is_err(), "Q isn't above T");
+    assert_eq!(
+        state.grants_above(&view, &public, &target).unwrap(),
+        vec![p],
+        "P is"
+    );
+    let by_p = client::sign::Me::under(&state, Box::new(SimKey(m)), p).unwrap();
+    let (body, _) = state.unshare(&by_p.grant, &target).unwrap();
+    let mut signer = client::sign::Signer::new(&state, &by_p).unwrap();
+    signer.sign("unshare", body, &[target]).unwrap();
+    let wire = signer.made[0].1.clone();
+    drop(signer);
+    drop(view);
+    drop(state);
+    let cut = g.ledger.admit(&wire).unwrap();
+    assert_eq!(g.ledger.event(&cut).unwrap().under, p, "signed under P");
+    assert!(!g.view().live(&target), "the kernel cuts T");
+    // With P revoked by a, M holds no live grant above T, and none is offered.
+    let p_cut = g.revoke(a, p, &[p]);
+    let state = client_state(&g, &[1, 2, 3], &[p, target, work, q, cut, p_cut]);
+    let view = state.view().unwrap();
+    assert!(
+        state
+            .grants_above(&view, &public, &target)
+            .unwrap()
+            .is_empty(),
+        "a cut grant is passed over"
+    );
+}

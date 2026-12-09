@@ -1111,3 +1111,121 @@ fn a_plugins_draft_the_kernel_would_refuse_is_never_said_signed() {
     );
     assert_eq!(state.events.len(), held, "not the criterion either");
 }
+
+/// A870 end to end (R6-5 of K1's sixth round, P427): the agent's key holds P, a `may_share` share member a
+/// made it (another tool's), and P made T for another key; a then made the agent's key Q, naming P, which is
+/// its newest, not above T. `ratchet unshare T` by the agent was refused, as the client signed only under Q;
+/// now it signs under P, the key's live grant above T, and the kernel cuts T.
+#[test]
+fn an_unshare_is_signed_under_whichever_of_the_keys_grants_is_above_the_share() {
+    use kernel::cbor::Value;
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (agent, agent_key) = t.extra["agent"].clone();
+    t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20", None));
+    let state = loaded(&t);
+    let ready = state
+        .events
+        .iter()
+        .find(|l| matches!(l.event.body, kernel::Body::Share(_)))
+        .unwrap()
+        .id;
+    let (body, _) = kernel::Event::open(state.ledger.wire(&ready).unwrap()).unwrap();
+    let Value::Map(mut m) = kernel::cbor::decode(&body).unwrap() else {
+        panic!()
+    };
+    let Some(Value::Array(content)) = m.take(6) else {
+        panic!()
+    };
+    let Some(Value::Map(mut content)) = content.into_iter().nth(1) else {
+        panic!()
+    };
+    let caps = content.take(1).unwrap();
+    let key_a = client::keys::Key::parse(&t.dev_a.key_text(), "a").unwrap();
+    let key_m = client::keys::Key::parse(&agent.key_text(), "agent").unwrap();
+    let me = client::sign::Me::find(
+        &state,
+        Box::new(client::keys::Key::parse(&t.dev_a.key_text(), "a").unwrap()),
+    )
+    .unwrap();
+    let top = state
+        .events
+        .iter()
+        .filter(|l| l.event.under == me.grant)
+        .max_by_key(|l| l.event.seq)
+        .map(|l| (l.id, l.event.seq as i64))
+        .unwrap();
+    let lid = state.lid();
+    drop(state);
+    let time = common::ledger::now_ms() - 1_000_000;
+    let (top, seq) = top;
+    let (p, i1) = signed_raw(
+        lid,
+        &key_a,
+        "share",
+        me.grant,
+        seq + 1,
+        Some(top),
+        raw_share(&key_m, &caps, true),
+        time,
+    );
+    let other = client::keys::Key::generate("t").unwrap();
+    let (target, i2) = signed_raw(
+        lid,
+        &key_m,
+        "share",
+        p,
+        0,
+        None,
+        raw_share(&other, &caps, false),
+        time + 1,
+    );
+    let (q, i3) = signed_raw(
+        lid,
+        &key_a,
+        "share",
+        me.grant,
+        seq + 2,
+        Some(p),
+        raw_share(&key_m, &caps, true),
+        time + 2,
+    );
+    common::ledger::write_items(a, &[i1, i2, i3]);
+    let state = loaded(&t);
+    assert!(state.view().unwrap().live(&target), "T is live");
+    let found = client::sign::Me::find(
+        &state,
+        Box::new(client::keys::Key::parse(&agent.key_text(), "agent").unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        found.grant, q,
+        "the agent's key signs other work under Q, its newest"
+    );
+    drop(state);
+    let short = client::hex::short(&target);
+    let out = agent.run(a, &["--push", "origin", "unshare", &short]);
+    let state = loaded(&t);
+    let view = state.view().unwrap();
+    let signed = state
+        .events
+        .iter()
+        .find(|l| matches!(l.event.body, kernel::Body::Unshare(_)))
+        .map(|l| l.event.under);
+    eprintln!(
+        "`ratchet unshare` by the agent's key: {}; signed under {:?}; T live after: {}",
+        match &out {
+            Ok(o) => o.lines().last().unwrap_or("").to_string(),
+            Err(e) => format!("refused: {}", e.chars().take(200).collect::<String>()),
+        },
+        signed.map(|d| client::hex::short(&d)),
+        view.live(&target)
+    );
+    let out = out.unwrap();
+    assert!(
+        out.contains(&format!("(share {})", client::hex::short(&p)))
+            && signed == Some(p)
+            && !view.live(&target),
+        "{out}"
+    );
+}
