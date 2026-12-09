@@ -88,7 +88,9 @@ and `--name N` or `--public P` names another key than the command's:
 
 `RATCHET_SEAT=<seat>` names it for the key a command signs with, on whichever ledger the command runs in, over the
 file, and a sync reads it as signing does. Outside a ledger, `key seat` and `key new --seat` refuse. Readying a share
-for a key held in your config sets it to your seat before the share is published. The file is written under a lock,
+for a key held in your config sets it to your seat before the share is published, and where publishing fails takes
+it back only if nothing has written the line or relied on it since; otherwise it says the seat stays set, naming
+`ratchet key seat --unset`. The file is written under a lock,
 to a file renamed into place; one that can't be read, as UTF-16 or a directory in its place, is an error naming it,
 never read as naming no seat, and a key named twice on a ledger signs nothing until `key seat` rewrites its lines
 (decisions P439, P446 to P448).
