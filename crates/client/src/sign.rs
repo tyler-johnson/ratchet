@@ -154,7 +154,8 @@ impl<'a> Signer<'a> {
     }
 
     /// Signs the next event. It says it has seen the frontier of what is held, and `also`; a share, every
-    /// live share of its key too, kept through `seen`'s cap of 64 (P419).
+    /// live share of its key too, and the newest of the shares the key has held where they were cut, kept
+    /// through `seen`'s cap of 64 (P419, P426).
     pub fn sign(&mut self, kind: &str, body: Value, also: &[Digest]) -> Result<Digest> {
         if let Some((max, used)) = self.me.budget
             && used + self.made.len() as u64 >= max
@@ -166,7 +167,8 @@ impl<'a> Signer<'a> {
         let mut seen: BTreeSet<Digest> = self.state.frontier().into_iter().collect();
         seen.extend(also.iter().copied());
         // A share names every live share of its key, so it is after each wherever it is admitted, and the key's
-        // newest where none is made beside it (P418, P419).
+        // newest where none is made beside it (P418, P419); and the key's newest that were cut, so what it
+        // leaves behind is read from what it names, never from claimed time (P421, P426).
         let shares = if kind == "share" {
             self.key_shares(&body)
         } else {
@@ -184,7 +186,7 @@ impl<'a> Signer<'a> {
                     .is_none_or(|l| l.event.under != self.me.grant)
         });
         if seen.len() > MAX_SEEN {
-            // The key's live shares go through the cap: all of them, or else the newest, which name the rest,
+            // The key's shares named go through the cap: all of them, or else the newest, which name the rest,
             // or else nothing is signed.
             let mut kept: BTreeSet<Digest> = shares
                 .iter()
@@ -201,12 +203,21 @@ impl<'a> Signer<'a> {
                     .collect();
             }
             if kept.len() > MAX_SEEN {
+                let cut = shares
+                    .iter()
+                    .filter(|s| !s.live && kept.contains(&s.id))
+                    .count();
                 return Err(Error::new(format!(
-                    "the key this share is for holds {} live shares made beside one another, none naming another, \
+                    "the key this share is for holds {} live shares made beside one another, none naming another{}, \
                      more than the {MAX_SEEN} events an event may name (formats §3): a share signed now would be \
                      beside some of them, never after them all. A member revokes some of them first, with \
-                     `ratchet unshare` (decisions P419, P420)",
-                    kept.len()
+                     `ratchet unshare` (decisions P419, P420, P426)",
+                    kept.len().saturating_sub(cut),
+                    if cut == 0 {
+                        String::new()
+                    } else {
+                        format!(", and {cut} newest cut one(s) it names too")
+                    }
                 )));
             }
             // Then the newest of the rest: what was seen last is what a landing must reach.
@@ -241,8 +252,10 @@ impl<'a> Signer<'a> {
         Ok(id)
     }
 
-    /// The live shares of the key a share's body is for, on the state's one line: none where the body names
-    /// no key this kernel reads, or the line can't be read.
+    /// The shares of the key a share's body is for that it names, on the state's one line: every live one,
+    /// and the newest of all it has held where they aren't live, cut by an `unshare`, a charter's `ended/`
+    /// entry or a block ending (P419, P426). None where the body names no key this kernel reads, or the line
+    /// can't be read.
     fn key_shares(&self, body: &Value) -> Vec<crate::state::KeyShare> {
         let Value::Map(map) = body else {
             return Vec::new();
@@ -259,6 +272,15 @@ impl<'a> Signer<'a> {
         let (Some(key), Ok(view)) = (key, self.state.view()) else {
             return Vec::new();
         };
-        self.state.key_shares(&view, &key)
+        let ever = self.state.key_shares_ever(&view, &key);
+        let cut: Vec<crate::state::KeyShare> = self
+            .state
+            .newest(&ever)
+            .into_iter()
+            .filter(|s| !s.live)
+            .collect();
+        let mut out: Vec<crate::state::KeyShare> = ever.into_iter().filter(|s| s.live).collect();
+        out.extend(cut);
+        out
     }
 }

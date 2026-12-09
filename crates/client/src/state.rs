@@ -846,9 +846,10 @@ impl State {
     }
 
     /// What a new share for a key would leave beside it, carrying these checks on its path (P413). The client
-    /// names every live share of the key in a share it signs (P419), so it is after each one its signer holds,
-    /// and the key's newest where none is made beside it. What the key's work leaves behind is read from the
-    /// newest of every share it has held, so a newest share cut or ended is noted as one run out is (P421).
+    /// names every live share of the key in a share it signs, and the newest that were cut (P419, P426), so it
+    /// is after each one its signer holds, and the key's newest where none is made beside it. What the key's
+    /// work leaves behind is read from the newest of every share it has held, so each newest share that was
+    /// cut is noted as one run out is (P421).
     pub fn beside(
         &self,
         view: &View,
