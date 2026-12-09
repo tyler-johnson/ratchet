@@ -5622,3 +5622,119 @@ fn a_shares_capabilities_are_compared_as_a_set() {
     let err = found.unwrap_err();
     assert!(err.contains("differ in their capabilities"), "{err}");
 }
+
+// ---- K1's seventh round: each split refusal names only what frees the key (REMEDY3)
+
+/// V: CI's check over main's `a` to `e`.
+fn ci_ae() -> Value {
+    fields([
+        (0, b("main")),
+        (1, b("a")),
+        (2, b("e")),
+        (3, list(vec![b("ci")])),
+    ])
+}
+
+/// A879 (REMEDY3 of K1's seventh-round compare, its split3-revoke-one and split4-revoke-one probes): three
+/// newest shares of one key, one from each of seats a, b and c, made beside one another: listing T, U and V,
+/// a split at P425's step 3; and each listing T, a split by seat. Both refusals named "revokes one and gives
+/// its intent a key of its own", which with three leaves two newest, still split. Now they name revoking all
+/// but one, and a new share carrying every check the key's live shares with events left carry, and each named
+/// remedy frees the key: revoking one doesn't, revoking two does, and a's new share does. Where an older share
+/// named only by one tip would come up beside another kept alone, the refusal names keeping that tip alone;
+/// and where revoking a newest share in the way of older ones would leave them split, it no longer names
+/// that (P412, P418, P435).
+#[test]
+fn each_split_refusal_names_only_remedies_that_free_the_key() {
+    let key = 7740;
+    let public = Signer::new(key).public();
+    for lists in [
+        [vec![test_az(false)], vec![review_b()], vec![ci_ae()]],
+        [vec![test_az(false)], vec![test_az(false)], vec![test_az(false)]],
+    ] {
+        let world = || {
+            let mut g = obliging3();
+            let seats = [g.seat("a"), g.seat("b"), g.seat("c")];
+            let tips: Vec<Digest> = seats
+                .iter()
+                .zip(&lists)
+                .map(|(s, l)| g.share_to(*s, key, 5, Some(l.clone())))
+                .collect();
+            (g, seats, tips)
+        };
+        let (g, _, tips) = world();
+        let err = signs_under(&g, &tips, key).unwrap_err();
+        assert!(
+            err.contains("revokes all but one of them with `ratchet unshare`, keeping any one")
+                && err.contains("carrying every check its live shares with events left carry")
+                && !err.contains("revokes one and gives"),
+            "{err}"
+        );
+        let (mut g, seats, tips) = world();
+        let mut made = tips.clone();
+        made.push(g.revoke(seats[0], tips[0], &[]));
+        assert!(signs_under(&g, &made, key).is_err(), "revoking one of three leaves a split");
+        made.push(g.revoke(seats[1], tips[1], &[]));
+        assert_eq!(signs_under(&g, &made, key), Ok(tips[2]), "revoking all but one");
+        let (mut g, seats, tips) = world();
+        let mut all: Vec<Value> = lists.iter().flatten().cloned().collect();
+        all.dedup();
+        let body = sim::share_obliging(&public, everything(), false, Some(20), all);
+        let (n, _) = client_signs(&mut g, &tips, seats[0], 100, "share", body).unwrap();
+        let mut made = tips.clone();
+        made.push(n);
+        assert_eq!(signs_under(&g, &made, key), Ok(n), "a new share carrying them all");
+    }
+    // An older share O listing R, named only by B, listing R too, beside A listing T: kept alone, A would be
+    // beside O, so the refusal names keeping B, and only that frees the key.
+    let world = || {
+        let mut g = obliging3();
+        let (a, b, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+        let o = g.share_to(c, key, 5, Some(vec![review_b()]));
+        let bs = g.share_seeing(b, key, Some(5), Some(vec![review_b()]), &[o]);
+        let at = g.share_to(a, key, 5, Some(vec![test_az(false)]));
+        (g, a, b, vec![o, bs, at])
+    };
+    let (g, _, _, made) = world();
+    let err = signs_under(&g, &made, key).unwrap_err();
+    assert!(
+        err.contains(&format!(
+            "revokes all but one of them with `ratchet unshare`, keeping {}, which",
+            client::hex::short(&made[1])
+        )),
+        "{err}"
+    );
+    let (mut g, _, b, mut made) = world();
+    let (bs, at) = (made[1], made[2]);
+    made.push(g.revoke(b, bs, &[]));
+    assert!(signs_under(&g, &made, key).is_err(), "keeping A leaves O beside it");
+    let (mut g, a, _, mut made) = world();
+    made.push(g.revoke(a, at, &[]));
+    assert_eq!(signs_under(&g, &made, key), Ok(bs), "keeping B");
+    // A newest share N listing nothing names S1 listing T and S2 listing R, made beside each other: revoking
+    // N leaves them split, so the refusal no longer names it; revoking S1 and S2 frees the key.
+    let world = || {
+        let mut g = obliging3();
+        let (a, b, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+        let s1 = g.share_to(b, key, 5, Some(vec![test_az(false)]));
+        let s2 = g.share_to(c, key, 5, Some(vec![review_b()]));
+        let n = g.share_seeing(a, key, Some(5), None, &[s1, s2]);
+        (g, a, vec![s1, s2, n])
+    };
+    let (g, _, made) = world();
+    let err = signs_under(&g, &made, key).unwrap_err();
+    let n = client::hex::short(&made[2]);
+    assert!(
+        err.contains(&format!("leaving {n} to sign under")) && !err.contains(&format!("or revokes {n}")),
+        "{err}"
+    );
+    let (mut g, a, mut made) = world();
+    let (s1, s2, n) = (made[0], made[1], made[2]);
+    made.push(g.revoke(a, n, &[]));
+    assert!(signs_under(&g, &made, key).is_err(), "revoking N leaves S1 and S2 split");
+    let (mut g, _, mut made) = world();
+    let (b, c) = (g.seat("b"), g.seat("c"));
+    made.push(g.revoke(b, s1, &[]));
+    made.push(g.revoke(c, s2, &[]));
+    assert_eq!(signs_under(&g, &made, key), Ok(n), "revoking those in the way");
+}

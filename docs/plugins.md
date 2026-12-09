@@ -429,7 +429,8 @@ landing. Each step names who signs.
    P434). A share for another intent of the key is refused while a live
    share of the key with events left carries a check the new one wouldn't: one key works one intent at a time, and
    where two members made it ready for two at once, before either synced, a member revokes one with `ratchet
-   unshare`, which frees it (P420); one after the key's newest share has run out or was cut is signed, saying what the
+   unshare`, which frees it (P420), and where more did, all but one, as the refusal names the ones to keep (P435); one
+   after the key's newest share has run out or was cut is signed, saying what the
    key's work no longer carries (P413, P421). CI
    and `intent check` run only the checks among the proposal's judged obligations, those that bind it: a listed check
    binds nothing where the version isn't 3 or later where it was judged (as after a charter block moved it down), or

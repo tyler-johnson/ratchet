@@ -111,6 +111,9 @@ pub enum KeyChoice {
         /// How many newest live shares the key holds, none naming another: past 64, a new share can't name
         /// them all (P419, P429).
         wide: usize,
+        /// Of `tips`, those the client would sign under were the rest revoked: the shares only the rest name
+        /// come up as newest beside it, so not every one does (P435).
+        keep: Vec<Digest>,
     },
     /// Other live shares with events left carry checks the newest doesn't, so the client signs under none.
     Sheds {
@@ -118,6 +121,9 @@ pub enum KeyChoice {
         newest: KeyShare,
         /// Each share in the way, with the checks it carries that the newest doesn't.
         beside: Vec<(KeyShare, BTreeSet<Digest>)>,
+        /// Whether the client would sign under one of the others were the newest revoked: where that leaves
+        /// several newest that differ, it wouldn't (P435).
+        alone: bool,
     },
 }
 
@@ -147,40 +153,60 @@ impl KeyChoice {
                 tips,
                 differs,
                 wide,
-            } if !differs.is_empty() => {
+                keep,
+            } => {
                 let them = shorts(tips.iter().map(|(s, _)| &s.id));
+                let why = if differs.is_empty() {
+                    let lacks: Vec<String> = tips
+                        .iter()
+                        .map(|(s, m)| format!("{} lacks {}", hex::short(&s.id), shorts(m.iter())))
+                        .collect();
+                    format!(
+                        "none of them carries every check the others with events left carry ({}): a proposal \
+                         carries the checks on its own share's path and no other share's, and the time a share \
+                         claims never chooses among them",
+                        lacks.join("; ")
+                    )
+                } else {
+                    format!(
+                        "carry the same checks but differ in {}: the share signed under decides what the key may \
+                         do and which intent and \
+                         voice its work counts as, and neither the time a share claims nor its id chooses that",
+                        and_list(differs)
+                    )
+                };
+                // Revoking all but one names only the ones kept that would then be signed under (P435).
+                let revoke = if keep.is_empty() {
+                    String::new()
+                } else {
+                    let kept = if keep.len() == tips.len() {
+                        "any one".to_string()
+                    } else if let [one] = keep.as_slice() {
+                        hex::short(one)
+                    } else {
+                        format!("one of {}", shorts(keep.iter()))
+                    };
+                    format!(
+                        "revokes all but one of them with `ratchet unshare`, keeping {kept}, which is then its \
+                         newest to sign under, and gives each revoked one's intent a key of its own where its work \
+                         goes on (P412); or "
+                    )
+                };
                 Some(format!(
                     "{who} holds no seat in this ledger, and its newest live shares, {them}, were made beside one \
-                     another, none naming another, and carry the same checks but differ in {}: the share signed \
-                     under decides what the key may do and which intent and voice its work counts as, and neither \
-                     the time a share claims nor its id chooses that, so the client signs under none. A member \
-                     revokes all but one of them with `ratchet unshare`, leaving that one its newest (P412); or \
-                     {}makes the key a new share, which names them and so is then its newest; or revokes one and \
-                     gives its intent a key of its own (decisions P418, P420, P425, P429)",
-                    and_list(differs),
+                     another, none naming another, and {why}, so the client signs under none. A \
+                     member {revoke}{}makes the key a new share carrying every check its live shares with events \
+                     left carry, \
+                     which names them all and so is then its newest (decisions P412, P418, P420, P425, P429, \
+                     P435)",
                     once_named(*wide),
                 ))
             }
-            KeyChoice::Split { tips, wide, .. } => {
-                let them = shorts(tips.iter().map(|(s, _)| &s.id));
-                let lacks: Vec<String> = tips
-                    .iter()
-                    .map(|(s, m)| format!("{} lacks {}", hex::short(&s.id), shorts(m.iter())))
-                    .collect();
-                Some(format!(
-                    "{who} holds no seat in this ledger, and its newest live shares, {them}, were made beside one \
-                     another, none naming another, and none of them carries every check the others with events \
-                     left carry ({}): a proposal carries the checks on its own share's path and no other share's, \
-                     and the time a share claims never chooses among them, so the client signs under none. A \
-                     member revokes all but one of them with `ratchet unshare`, leaving that one its newest (P412); or \
-                     {}makes the key a new share carrying every check they carry, which names them and so is then \
-                     its newest; or revokes one and gives its intent a key of its own (decisions P412, P418, P420, \
-                     P429)",
-                    lacks.join("; "),
-                    once_named(*wide),
-                ))
-            }
-            KeyChoice::Sheds { newest, beside } => {
+            KeyChoice::Sheds {
+                newest,
+                beside,
+                alone,
+            } => {
                 let missing: BTreeSet<&Digest> = beside.iter().flat_map(|(_, m)| m).collect();
                 let them = shorts(beside.iter().map(|(s, _)| &s.id));
                 let newest = hex::short(&newest.id);
@@ -189,9 +215,14 @@ impl KeyChoice {
                      share, {newest}, doesn't: a proposal carries the checks on its own share's path and no \
                      other share's, so the client signs under none of them. A member revokes {them}, leaving \
                      {newest} to sign under, with `ratchet unshare`; or makes the key a new share carrying every \
-                     check its live shares with events left carry, which is then its newest; or revokes {newest} \
-                     and gives its intent a key of its own (decisions P399, P412, P420)",
+                     check its live shares with events left carry, which is then its newest{} (decisions P399, \
+                     P412, P420, P435)",
                     shorts(missing.into_iter()),
+                    if *alone {
+                        format!("; or revokes {newest} and gives its intent a key of its own")
+                    } else {
+                        String::new()
+                    },
                 ))
             }
         }
@@ -755,7 +786,26 @@ impl State {
     /// events left carries a check it doesn't, under none either, since the key's work under it would carry
     /// none of it. No value a signer chooses, a claimed time or an id, decides.
     pub fn key_choice(&self, view: &View, key: &kernel::PublicKey) -> KeyChoice {
-        let shares = self.key_shares(view, key);
+        self.choice_among(self.key_shares(view, key), true)
+    }
+
+    /// [`State::key_choice`] among these live shares of one key. With `remedies`, a refusal's remedies of
+    /// revoking are each tried, by the same choice among the shares they would leave, so it names only those
+    /// that free the key (P435).
+    fn choice_among(&self, shares: Vec<KeyShare>, remedies: bool) -> KeyChoice {
+        let freed = |without: &dyn Fn(&KeyShare) -> bool| {
+            let rest: Vec<KeyShare> = shares.iter().filter(|s| !without(s)).cloned().collect();
+            matches!(self.choice_among(rest, false), KeyChoice::Signs(_))
+        };
+        let keeping = |tips: &[(KeyShare, BTreeSet<Digest>)]| -> Vec<Digest> {
+            if !remedies {
+                return Vec::new();
+            }
+            tips.iter()
+                .map(|(s, _)| s.id)
+                .filter(|k| freed(&|s| s.id != *k && tips.iter().any(|(t, _)| t.id == s.id)))
+                .collect()
+        };
         let tips = self.newest(&shares);
         let wide = tips.len();
         let newest = match tips.as_slice() {
@@ -801,10 +851,12 @@ impl State {
                             .map(|s| (s.clone(), union.difference(&s.carries).copied().collect()))
                             .collect();
                         tips.sort_by_key(|(s, _)| s.id);
+                        let keep = keeping(&tips);
                         return KeyChoice::Split {
                             tips,
                             differs: Vec::new(),
                             wide,
+                            keep,
                         };
                     }
                     let ids: Vec<Digest> = full.iter().map(|s| s.id).collect();
@@ -816,10 +868,12 @@ impl State {
                             .map(|s| (s.clone(), BTreeSet::new()))
                             .collect();
                         tips.sort_by_key(|(s, _)| s.id);
+                        let keep = keeping(&tips);
                         return KeyChoice::Split {
                             tips,
                             differs,
                             wide,
+                            keep,
                         };
                     }
                     match full.into_iter().min_by_key(|s| s.id) {
@@ -829,7 +883,7 @@ impl State {
                 }
             }
         };
-        let others = shares.into_iter().filter(|s| s.id != newest.id);
+        let others = shares.iter().filter(|s| s.id != newest.id).cloned();
         if !newest.left() {
             let left = others.filter(KeyShare::left).collect();
             return KeyChoice::RunOut { newest, left, wide };
@@ -845,7 +899,12 @@ impl State {
         if beside.is_empty() {
             KeyChoice::Signs(newest)
         } else {
-            KeyChoice::Sheds { newest, beside }
+            let alone = remedies && freed(&|s| s.id == newest.id);
+            KeyChoice::Sheds {
+                newest,
+                beside,
+                alone,
+            }
         }
     }
 
