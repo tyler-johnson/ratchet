@@ -4102,7 +4102,8 @@ fn of_several_newest_shares_the_one_carrying_every_other_check_is_signed_under()
     let err = found.unwrap_err();
     assert!(
         err.contains("differ in the seat whose voice they are")
-            && err.contains(&format!("{} lacks", client::hex::short(&sa))),
+            && err.contains(&format!("{} lacks", client::hex::short(&sa)))
+            && !err.contains(&format!("{} lacks", client::hex::short(&sb))),
         "b's carries every check a's does, under another seat: split (P437): {err}"
     );
     // Under one seat, a's own and through a's `may_share` share M, the one carrying every check (P418).
