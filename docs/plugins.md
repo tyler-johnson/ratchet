@@ -414,9 +414,10 @@ landing. Each step names who signs.
    share, the one no other live share of the key under the same seat names, never by the time a share claims, and never
    an older one (P410, P411, P439). Where the agent's machine names the seat its key speaks for (`ratchet key seat
    <seat>`, or `RATCHET_SEAT`; readying a share for a key held in the member's config sets it to the member's seat, and
-   `ratchet key new --seat` sets it for a new key, each on the ledger the command runs in, P446), only that seat's shares are read, another seat's is never signed
-   under, and where the machine names the key's seat, the first command in a clone that sees such a share notes it once (P449). Of several newest, made beside
-   one another, it refuses, in P425's order: where every one has run out; where one that has run out carries a check
+   `ratchet key new --seat` sets it for a new key, each on the ledger the command runs in, P446), only that seat's
+   shares are read, another seat's is never signed under, and where the machine names the key's seat, the first command
+   in a clone that sees such a share notes it once (P449). Of several newest, made beside one another, it refuses, in
+   P425's order: where every one has run out; where one that has run out carries a check
    none with events left does; where none with events left carries every check the others with events left carry;
    where those with events left are under several seats, whatever they carry and whichever names which, so no share
    takes a key from the seat that made another, its refusal naming the seat setting first (P437, P439); and where
@@ -427,12 +428,15 @@ landing. Each step names who signs.
    with events left carries a check it doesn't, it refuses to sign, since a proposal carries the checks on its own
    share's path and no other share's (P409); the refusal names the share in the way and what a member can do, first
    revoking it with `ratchet unshare`, which always frees the key, and a member's sync says the key is stuck until one
-   does (P412, P414, P420, P444). It refuses a
-   change outside its names before signing, and links the proposal to its revision. The share lists each criterion's
-   obligation (kernel version 3 or later), so the proposal, and every revision the agent proposes, carries them from
-   admission, with nobody signing anything after it exists. An intent made ready before checks went into shares has a
-   share listing none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says
-   when an agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357).
+   does (P412, P414, P420, P444). Where the newest has run out and the key's newest shares are under several seats,
+   the refusal names the seat setting first, and a new share only once it is set, as only then does one free the
+   key; keeping a tip names the share the client then signs under, and a plan past 16 ids names every one (P451).
+   It refuses a change outside its names before signing, and links the proposal to its revision. The share lists each
+   criterion's obligation (kernel version 3 or later), so the proposal, and every revision the agent proposes, carries
+   them from admission, with nobody signing anything after it exists.
+   An intent made ready before checks went into shares has a share listing none: `ratchet intent show` lists its
+   checks marked not on the share and says why, a member's sync says when an agent's proposal is bound to none of them,
+   and CI runs each an `obligation` event put on the proposal (P357).
    Making it ready again leaves the old share live: the client signs only under the newest, and a member's sync says
    when a proposal is bound to none of the checks of another share of its key that it might have been meant for: a
    live one newer than its own, beside it or with events left, or each newest before its own, run out or cut, whose

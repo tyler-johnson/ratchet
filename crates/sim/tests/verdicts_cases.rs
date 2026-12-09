@@ -6374,3 +6374,619 @@ fn choice_as(
     let seat = seat.map(|n| state.seat_named(n).unwrap());
     state.key_choice_as(view, key, seat.as_ref())
 }
+
+/// A test's count of something, by name.
+fn bump(c: &mut BTreeMap<&'static str, usize>, k: &'static str) {
+    *c.entry(k).or_insert(0) += 1;
+}
+
+/// A number from the environment, or this default.
+fn env_or(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// A copy of a group, to sign more on without touching it.
+fn fork(g: &Group) -> Group {
+    Group {
+        ledger: g.ledger.clone(),
+        keys: g.keys.clone(),
+        tips: g.tips.clone(),
+        time: g.time,
+        entries: g.entries.clone(),
+    }
+}
+
+/// A share body for a key with these obligations, or none.
+fn share_body(key: u64, max: Option<i64>, obl: &Option<Vec<Value>>, may_share: bool) -> Value {
+    let public = Signer::new(key).public();
+    match obl {
+        Some(list) => sim::share_obliging(&public, everything(), may_share, max, list.clone()),
+        None => sim::share(&public, everything(), may_share, max),
+    }
+}
+
+/// Every event `from` reaches over `Event::refs`, by a plain depth-first walk with no floor.
+fn plain_walk(state: &client::state::State, from: &Digest) -> std::collections::BTreeSet<Digest> {
+    let mut stack: Vec<Digest> = state
+        .event(from)
+        .map(|l| l.event.refs().into_iter().collect())
+        .unwrap_or_default();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(d) = stack.pop() {
+        if seen.insert(d)
+            && let Some(l) = state.event(&d)
+        {
+            stack.extend(l.event.refs());
+        }
+    }
+    seen
+}
+
+/// A random world of K1's ninth round: seats a, b and c, sub-makers with `may_share` under them, three
+/// victim keys with shares from any maker (raw or signed by a seat's real client), naming random earlier
+/// events, at random claimed times, with budgets, events signed under them, revocations of shares and of
+/// sub-makers, and filler.
+struct SeatWorld {
+    g: Group,
+    made: Vec<Digest>,
+    victims: Vec<u64>,
+}
+
+fn seat_world(seed: u64, steps: usize) -> SeatWorld {
+    let mut rng = Xorshift(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    for _ in 0..4 {
+        rng.next();
+    }
+    let mut g = obliging3();
+    let seats = [g.seat("a"), g.seat("b"), g.seat("c")];
+    let seat_keys = [100u64, 101, 102];
+    let pool = [test_az(false), review_b()];
+    let victims: Vec<u64> = vec![8_100, 8_101, 8_102];
+    let mut made: Vec<Digest> = Vec::new();
+    let mut makers: Vec<(Digest, usize)> = seats.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+    let mut subs: Vec<(Digest, usize)> = Vec::new();
+    let mut vshares: Vec<(Digest, usize)> = Vec::new();
+    let mut n_sub = 0u64;
+    for step in 0..steps {
+        if rng.below(4) == 0 {
+            g.time = rng.below(4000) as i64 - 2000;
+        }
+        let mut seen: Vec<Digest> = Vec::new();
+        for _ in 0..rng.below(4) {
+            if !made.is_empty() {
+                seen.push(made[rng.below(made.len())]);
+            }
+        }
+        seen.sort();
+        seen.dedup();
+        let obl = match rng.below(4) {
+            0 => None,
+            1 => Some(vec![pool[0].clone()]),
+            2 => Some(vec![pool[1].clone()]),
+            _ => Some(pool.to_vec()),
+        };
+        let max = match rng.below(3) {
+            0 => None,
+            n => Some(n as i64 + rng.below(2) as i64),
+        };
+        match rng.below(12) {
+            0..=3 => {
+                let (by, seat) = makers[rng.below(makers.len())];
+                let key = victims[rng.below(victims.len())];
+                if let Ok(s) = g.sign(by, "share", share_body(key, max, &obl, false), &seen) {
+                    g.keys.insert(s, key);
+                    made.push(s);
+                    vshares.push((s, seat));
+                }
+            }
+            4 if n_sub < 6 => {
+                let (by, seat) = makers[rng.below(makers.len())];
+                let sub_obl = if rng.below(3) == 0 { obl } else { None };
+                let k = 70_000 + n_sub;
+                n_sub += 1;
+                if let Ok(m) = g.sign(by, "share", share_body(k, None, &sub_obl, true), &seen) {
+                    g.keys.insert(m, k);
+                    made.push(m);
+                    makers.push((m, seat));
+                    subs.push((m, seat));
+                }
+            }
+            5 | 6 => {
+                let i = rng.below(3);
+                let key = victims[rng.below(victims.len())];
+                if let Ok((s, _)) = client_signs(
+                    &mut g,
+                    &made,
+                    seats[i],
+                    seat_keys[i],
+                    "share",
+                    share_body(key, max, &obl, false),
+                ) {
+                    g.keys.insert(s, key);
+                    made.push(s);
+                    vshares.push((s, i));
+                }
+            }
+            7 if !vshares.is_empty() => {
+                let (s, _) = vshares[rng.below(vshares.len())];
+                if let Ok(e) = g.sign(s, "x.filler", int(step as i64), &seen) {
+                    made.push(e);
+                }
+            }
+            8 if !vshares.is_empty() && rng.below(2) == 0 => {
+                let (s, seat) = vshares[rng.below(vshares.len())];
+                if let Ok(u) = g.sign(seats[seat], "unshare", sim::unshare(&s, &[]), &seen) {
+                    made.push(u);
+                }
+            }
+            9 if !subs.is_empty() && rng.below(3) == 0 => {
+                let (m, seat) = subs[rng.below(subs.len())];
+                if let Ok(u) = g.sign(seats[seat], "unshare", sim::unshare(&m, &[]), &seen) {
+                    made.push(u);
+                }
+            }
+            _ => {
+                let (by, _) = makers[rng.below(makers.len())];
+                if let Ok(e) = g.sign(by, "x.filler", int(step as i64), &seen) {
+                    made.push(e);
+                }
+            }
+        }
+    }
+    SeatWorld { g, made, victims }
+}
+
+/// What the client would do were these shares revoked, each by its seat: the key's choice.
+fn after_revoking(
+    w: &SeatWorld,
+    revoke: &[(Digest, Digest)],
+    key: &kernel::PublicKey,
+    setting: Option<Digest>,
+) -> client::state::KeyChoice {
+    let mut g = fork(&w.g);
+    let mut made = w.made.clone();
+    for (share, seat) in revoke {
+        if let Ok(u) = g.sign(*seat, "unshare", sim::unshare(share, &[]), &[]) {
+            made.push(u);
+        }
+    }
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    state.key_choice_as(&view, key, setting.as_ref())
+}
+
+/// R9-7 of K1's ninth round, with its differential ported (P435, P439, P440, P441, P451): on random ledgers
+/// with three seats, sub-makers, three victim keys and sub-makers' own keys, (1) `shares_ever_of` of every key
+/// at once is each key's alone; (2) `key_choices` of every key at once, under each seat setting and a random
+/// mix, is each key's `key_choice_as` alone; (3) one reach over every key's live shares names exactly what a
+/// plain walk does, across keys too; (4) each key's newest by seat is the plain walk's; (5) each split
+/// refusal's `keep` is exactly the tips that, the other tips revoked by their seats, leave the key signed, and
+/// the refusal names the share the client then signs under: the tip kept, or, where revoking the rest brings
+/// up an older share only they named, that share, "the client then signs under" it; each `alone` of a sheds
+/// refusal is what revoking the newest does, and revoking the shares in the way always leaves the newest
+/// signed (D37); and (6) a new share from the seat, carrying every check its live shares with events left
+/// carry, frees every one-seat refusal (P418, P444). Draft 9 said "keeping K, which is then its newest to sign
+/// under" where the client then signed under an older share O: 11 of 2,165 keep tries in 200 worlds, 6 of them in the first 120.
+#[test]
+fn choices_agree_with_a_plain_walk_and_with_revoking_for_real() {
+    let worlds = env_or("SEAT_WORLDS", 120);
+    let first = env_or("SEAT_SEED", 1) as u64;
+    let pool: BTreeMap<Digest, Value> = [test_az(false), review_b()]
+        .into_iter()
+        .map(|v| (id_of(&v), v))
+        .collect();
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut bad: Vec<String> = Vec::new();
+    for world in 0..worlds as u64 {
+        let seed = first + world;
+        let w = seat_world(seed, 60 + (seed as usize * 7) % 140);
+        let state = client_state(&w.g, &[1, 2, 3], &w.made);
+        let view = state.view().unwrap();
+        let seats = [w.g.seat("a"), w.g.seat("b"), w.g.seat("c")];
+        let keys = state.share_keys();
+        bump(&mut counts, "worlds");
+        // (1)
+        let ever = state.shares_ever_of(&view, &keys);
+        for (k, b) in keys.iter().zip(&ever) {
+            if format!("{:?}", state.key_shares_ever(&view, k)) != format!("{b:?}") {
+                bad.push(format!("seed {seed}: shares_ever_of differs for a key"));
+            }
+        }
+        // (2)
+        let mut settings: Vec<Vec<Option<Digest>>> = [None, Some(seats[0]), Some(seats[1]), Some(seats[2])]
+            .iter()
+            .map(|s| vec![*s; keys.len()])
+            .collect();
+        let mut mix = Xorshift(seed | 1);
+        settings.push(
+            (0..keys.len())
+                .map(|_| match mix.below(4) {
+                    0 => None,
+                    n => Some(seats[n - 1]),
+                })
+                .collect(),
+        );
+        for set in &settings {
+            let ks: Vec<(kernel::PublicKey, Option<Digest>)> =
+                keys.iter().copied().zip(set.iter().copied()).collect();
+            let all = state.key_choices(&view, &ks);
+            for ((k, s), c) in ks.iter().zip(&all) {
+                bump(&mut counts, "choices compared");
+                let one = state.key_choice_as(&view, k, s.as_ref());
+                if format!("{one:?}") != format!("{c:?}") {
+                    bad.push(format!("seed {seed}: key_choices differs from key_choice_as"));
+                }
+            }
+        }
+        // (3), (4)
+        let live: Vec<Vec<client::state::KeyShare>> = ever
+            .iter()
+            .map(|e| e.iter().filter(|s| s.live).cloned().collect())
+            .collect();
+        let ids: Vec<Digest> = live.iter().flatten().map(|s| s.id).collect();
+        let reach = state.reach(&ids);
+        let plain: BTreeMap<Digest, std::collections::BTreeSet<Digest>> =
+            ids.iter().map(|d| (*d, plain_walk(&state, d))).collect();
+        for x in &ids {
+            for y in &ids {
+                bump(&mut counts, "pairs");
+                if reach.names(x, y) != (x != y && plain[x].contains(y)) {
+                    bad.push(format!(
+                        "seed {seed}: names({}, {}) differs",
+                        client::hex::short(x),
+                        client::hex::short(y)
+                    ));
+                }
+            }
+        }
+        for shares in &live {
+            let got: Vec<Digest> = reach.newest_by_seat(shares).iter().map(|s| s.id).collect();
+            let want: Vec<Digest> = shares
+                .iter()
+                .filter(|s| {
+                    !shares
+                        .iter()
+                        .any(|t| t.id != s.id && t.seat == s.seat && plain[&t.id].contains(&s.id))
+                })
+                .map(|s| s.id)
+                .collect();
+            if got != want {
+                bad.push(format!("seed {seed}: newest_by_seat differs"));
+            }
+        }
+        // (5), (6): the victim keys, under each setting.
+        for key in &w.victims {
+            let public = Signer::new(*key).public();
+            for setting in [None, Some(seats[0]), Some(seats[1]), Some(seats[2])] {
+                let choice = state.key_choice_as(&view, &public, setting.as_ref());
+                let mine: Vec<client::state::KeyShare> = state
+                    .key_shares(&view, &public)
+                    .into_iter()
+                    .filter(|s| setting.is_none_or(|x| s.seat == x))
+                    .collect();
+                let union: std::collections::BTreeSet<Digest> = mine
+                    .iter()
+                    .filter(|s| s.left())
+                    .flat_map(|s| s.carries.iter().copied())
+                    .collect();
+                let mut remedy_seat: Option<Digest> = None;
+                match &choice {
+                    client::state::KeyChoice::Split {
+                        tips, keep, seats: sn, ..
+                    } => {
+                        bump(&mut counts, "splits");
+                        if sn.is_empty() {
+                            remedy_seat = tips.first().map(|(s, _)| s.seat);
+                        }
+                        let said = choice.refusal("the key").unwrap_or_default();
+                        for (k, _) in tips {
+                            let others: Vec<(Digest, Digest)> = tips
+                                .iter()
+                                .filter(|(t, _)| t.id != k.id)
+                                .map(|(t, _)| (t.id, t.seat))
+                                .collect();
+                            let after = after_revoking(&w, &others, &public, setting);
+                            bump(&mut counts, "keep tries");
+                            let signed = match &after {
+                                client::state::KeyChoice::Signs(s) => Some(s.id),
+                                _ => None,
+                            };
+                            if keep.contains(&k.id) != signed.is_some() {
+                                bad.push(format!(
+                                    "seed {seed}: keep {} is {} but revoking the rest {}",
+                                    client::hex::short(&k.id),
+                                    keep.contains(&k.id),
+                                    if signed.is_some() { "signs" } else { "doesn't sign" }
+                                ));
+                            }
+                            if let Some(o) = signed
+                                && o != k.id
+                            {
+                                bump(&mut counts, "kept tip signs under an older share");
+                                let named =
+                                    said.contains(&format!("the client then signs under {}", client::hex::short(&o)));
+                                if !named {
+                                    let at = said.find("keeping").unwrap_or(0);
+                                    bad.push(format!(
+                                        "seed {seed}: keeping {} signs under {}, which the refusal doesn't name: \
+                                         ...{}",
+                                        client::hex::short(&k.id),
+                                        client::hex::short(&o),
+                                        said.get(at..).unwrap_or("").chars().take(300).collect::<String>()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    client::state::KeyChoice::Sheds { newest, beside, alone } => {
+                        bump(&mut counts, "sheds");
+                        remedy_seat = Some(newest.seat);
+                        let after = after_revoking(&w, &[(newest.id, newest.seat)], &public, setting);
+                        if matches!(after, client::state::KeyChoice::Signs(_)) != *alone {
+                            bad.push(format!("seed {seed}: sheds alone {alone} differs from revoking"));
+                        }
+                        let way: Vec<(Digest, Digest)> = beside.iter().map(|(s, _)| (s.id, s.seat)).collect();
+                        let after = after_revoking(&w, &way, &public, setting);
+                        if !matches!(&after, client::state::KeyChoice::Signs(s) if s.id == newest.id) {
+                            bad.push(format!("seed {seed}: revoking the shares in the way leaves {after:?} (D37)"));
+                        }
+                    }
+                    client::state::KeyChoice::RunOut {
+                        newest, left, seats: sn, ..
+                    } => {
+                        bump(&mut counts, "run out");
+                        if sn.is_empty() && !left.is_empty() {
+                            remedy_seat = Some(newest.seat);
+                        }
+                    }
+                    _ => {}
+                }
+                // (6) a new share from the seat carrying every check, signed by its real client.
+                if let Some(seat) = remedy_seat
+                    && setting.is_none_or(|x| x == seat)
+                {
+                    let list: Vec<Value> = union.iter().filter_map(|d| pool.get(d).cloned()).collect();
+                    if list.len() != union.len() {
+                        continue;
+                    }
+                    let obl = if list.is_empty() { None } else { Some(list) };
+                    let mut g = fork(&w.g);
+                    let mut made = w.made.clone();
+                    let sk = g.keys[&seat];
+                    match client_signs(&mut g, &made, seat, sk, "share", share_body(*key, Some(5), &obl, false)) {
+                        Ok((n, _)) => {
+                            g.keys.insert(n, *key);
+                            made.push(n);
+                            let st = client_state(&g, &[1, 2, 3], &made);
+                            let v = st.view().unwrap();
+                            let after = st.key_choice_as(&v, &public, setting.as_ref());
+                            bump(&mut counts, "new-share remedies");
+                            // Unset, another seat's live shares with events left still split it (P439).
+                            let other_left = setting.is_none()
+                                && st.key_shares(&v, &public).iter().any(|s| s.seat != seat && s.left());
+                            if !matches!(&after, client::state::KeyChoice::Signs(s) if s.id == n) {
+                                if other_left {
+                                    bump(&mut counts, "new share leaves it split by seat (P439)");
+                                } else {
+                                    bad.push(format!("seed {seed}: a new share carrying every check leaves {after:?}"));
+                                }
+                            }
+                        }
+                        Err(e) => bad.push(format!("seed {seed}: the remedy share was refused: {e}")),
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{counts:?}");
+    for b in bad.iter().take(30) {
+        eprintln!("{b}");
+    }
+    assert!(bad.is_empty(), "{} disagreements", bad.len());
+}
+
+/// R9-9's wide world under seat a (P442, P451): a griefer's `may_share` share Q under a makes `tips`
+/// sub-makers P_i; each P_i makes the key `older(i)` shares on its chain, then a tip T_i after them, so T_i
+/// names them; some tips also name an older share of another P, so that older share is named by two; some
+/// shares are named by fresh makers' shares beside, each only by one tip. A few P's are revoked by Q, cutting
+/// their shares. Seat b adds three shares beside.
+fn wide_world(
+    seed: u64,
+    tips: usize,
+    older: impl Fn(&mut Xorshift) -> usize,
+    beside: usize,
+) -> (Group, Vec<Digest>) {
+    let mut rng = Xorshift(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 7900;
+    let l = g.share_to(a, key, 20, None);
+    let q = g.share_listing(a, 7001, true, None).unwrap();
+    let mut made = vec![l, q];
+    let mut olders: Vec<Digest> = Vec::new();
+    let mut n = 0u64;
+    for i in 0..tips {
+        let p = g.share_listing(q, 74_000 + i as u64, true, None).unwrap();
+        made.push(p);
+        for _ in 0..older(&mut rng) {
+            let u = g.share_seeing(p, key, Some(20), None, &[l]);
+            made.push(u);
+            olders.push(u);
+        }
+        let mut seen: Vec<Digest> = Vec::new();
+        if !olders.is_empty() && rng.below(4) == 0 {
+            seen.push(olders[rng.below(olders.len())]);
+        }
+        for _ in 0..beside {
+            let m = g.share_listing(q, 76_000 + n, true, None).unwrap();
+            n += 1;
+            let u = g.share_seeing(m, key, Some(20), None, &[l]);
+            made.extend([m, u]);
+            seen.push(u);
+        }
+        seen.sort();
+        seen.dedup();
+        let t = g.share_seeing(p, key, Some(20), None, &seen);
+        made.push(t);
+        if rng.below(20) == 0 {
+            made.push(g.revoke(q, p, &[]));
+        }
+    }
+    for _ in 0..3 {
+        made.push(g.share_seeing(b_, key, Some(20), None, &[]));
+    }
+    (g, made)
+}
+
+/// The plan for key 7900's shares under seat a, and how many newest they are.
+fn plan_at(g: &Group, made: &[Digest]) -> (client::state::Room, usize) {
+    let state = client_state(g, &[1, 2, 3], made);
+    let view = state.view().unwrap();
+    let a = g.seat("a");
+    let live: Vec<client::state::KeyShare> = state
+        .key_shares(&view, &Signer::new(7900).public())
+        .into_iter()
+        .filter(|s| s.seat == a)
+        .collect();
+    let ids: Vec<Digest> = live.iter().map(|s| s.id).collect();
+    let reach = state.reach(&ids);
+    (reach.room(&live), reach.newest_by_seat(&live).len())
+}
+
+/// R9-9 of K1's ninth round, ported (P442, P451): past 16 ids, the plan a refusal named listed 16 and "N
+/// more", so a member revoking what it was told and asking again freed the key in two rounds, and the cut
+/// could split a tip from the older shares only it names (world 10's newest rose from 66 to 70 on the way).
+/// Now the refusal names every id of the plan, the first 16 in the sentence and the rest on lines of their
+/// own; on random wide worlds, revoking exactly the shares of the key the refusal names frees the key in one
+/// pass, and they are the plan.
+#[test]
+fn revoking_exactly_what_a_wide_refusal_names_frees_the_key_in_one_pass() {
+    let worlds = env_or("WIDE_WORLDS", 12);
+    let mut bad = Vec::new();
+    let mut long = 0usize;
+    for w in 0..worlds as u64 {
+        let (tips, beside, deep) = match w % 4 {
+            0 => (65 + (w as usize % 7), 0, 3),
+            1 => (66, 0, 12),
+            2 => (66, 10, 0),
+            _ => (70 + (w as usize % 5), 2, 4),
+        };
+        let (g, made) = wide_world(w + 1, tips, |r| r.below(deep + 1), beside);
+        let (room, wide) = plan_at(&g, &made);
+        if wide <= 64 {
+            continue;
+        }
+        if room.revoke.len() > 16 {
+            long += 1;
+        }
+        let refused = match seat_a_signs(&g, &made, "share", share_body(7900, Some(20), &None, false)) {
+            Ok(_) => {
+                bad.push(format!("world {w}: {wide} newest, and a share was signed"));
+                continue;
+            }
+            Err(e) => e,
+        };
+        // The key's shares whose ids the refusal names: exactly what is revoked.
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let named: Vec<Digest> = state
+            .key_shares(&view, &Signer::new(7900).public())
+            .into_iter()
+            .map(|s| s.id)
+            .filter(|id| refused.contains(&client::hex::short(id)))
+            .collect();
+        let plan: std::collections::BTreeSet<Digest> = room.revoke.iter().copied().collect();
+        let got: std::collections::BTreeSet<Digest> = named.iter().copied().collect();
+        if got != plan {
+            bad.push(format!(
+                "world {w}: the refusal names {} of the plan's {} ids, and {} others",
+                got.intersection(&plan).count(),
+                plan.len(),
+                got.difference(&plan).count()
+            ));
+        }
+        let mut g2 = fork(&g);
+        let mut made2 = made.clone();
+        let a = g.seat("a");
+        for id in &named {
+            made2.push(g2.revoke(a, *id, &[]));
+        }
+        let freed = seat_a_signs(&g2, &made2, "share", share_body(7900, Some(20), &None, false));
+        eprintln!(
+            "world {w}: {wide} newest; the plan {} ids ({} newest); the refusal names {}; revoking them: {}",
+            room.revoke.len(),
+            room.newest,
+            named.len(),
+            if freed.is_ok() { "signed" } else { "refused" }
+        );
+        if let Err(e) = freed {
+            bad.push(format!(
+                "world {w}: revoking what the refusal names leaves it refused: {}",
+                e.chars().take(200).collect::<String>()
+            ));
+        }
+    }
+    for b in &bad {
+        eprintln!("{b}");
+    }
+    assert!(long > 0, "some plan is past 16 ids");
+    assert!(bad.is_empty(), "{} disagreements", bad.len());
+}
+
+/// R9-6 of K1's ninth round (P418, P444's D35, P451), and D40 of the round's blind build: a run-out refusal under several seats named "makes the
+/// key a new share carrying every check" first, before the seat setting, where with two seats only b's new
+/// share frees the key, handing it to b, and with three neither a's nor b's does. Seat a's H lists T and ends
+/// after 1 event, which it signed; seat b's G lists nothing, with events left; with three seats, c's K too.
+/// Unset, the refusal names the seat setting first and a new share only once the setting is set; with the
+/// setting at each seat, a new share from that seat carrying T, signed by its real client, is what the key
+/// signs under, so what the refusal says once the setting is set is true.
+#[test]
+fn a_run_out_refusal_under_several_seats_names_the_setting_first() {
+    let t = test_az(false);
+    for three in [false, true] {
+        let mut g = obliging3();
+        let (a, b_, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+        let key = 7930;
+        let h = g.share_to(a, key, 1, Some(vec![t.clone()]));
+        let used = g.propose(h, &[("c", 1)], &[]);
+        let gb = g.share_to(b_, key, 20, None);
+        let mut made = vec![h, used, gb];
+        if three {
+            made.push(g.share_to(c, key, 20, None));
+        }
+        let err = signs_under(&g, &made, key).unwrap_err();
+        eprintln!("{} seats, unset: {err}", if three { 3 } else { 2 });
+        let setting = err.find("`ratchet key seat").unwrap_or(usize::MAX);
+        let new_share = err.find("new share").unwrap_or(usize::MAX);
+        assert!(setting < usize::MAX, "names the seat setting: {err}");
+        assert!(
+            setting < new_share,
+            "the setting comes before any new share: {err}"
+        );
+        assert!(
+            !err.contains("A member makes the key a new share"),
+            "names no new share with the setting unset: {err}"
+        );
+        let seats: &[(&str, Digest, u64)] = if three {
+            &[("a", a, 100), ("b", b_, 101), ("c", c, 102)]
+        } else {
+            &[("a", a, 100), ("b", b_, 101)]
+        };
+        for (name, seat, sk) in seats {
+            let mut g2 = fork(&g);
+            let mut made2 = made.clone();
+            let body = share_body(key, Some(20), &Some(vec![t.clone()]), false);
+            let (n, _) = client_signs(&mut g2, &made2, *seat, *sk, "share", body).unwrap();
+            g2.keys.insert(n, key);
+            made2.push(n);
+            assert_eq!(
+                signs_under_as(&g2, &made2, key, Some(name)),
+                Ok(n),
+                "set to {name}, the key signs under {name}'s new share"
+            );
+        }
+    }
+}

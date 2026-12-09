@@ -296,9 +296,10 @@ impl<'a> Signer<'a> {
                      another, more than the {MAX_SEEN} events an event may name (formats §3): a share signed \
                      now would be beside some of them, never after them all. A member revokes {}; or a \
                      grant above them, which cuts each; a cut share never counts toward the {MAX_SEEN} \
-                     (decisions P419, P420, P426, P429, P442)",
+                     (decisions P419, P420, P426, P429, P442, P451){}",
                     newest.len(),
                     room.words(),
+                    room.rest(),
                 )));
             }
             let shares: BTreeSet<Digest> = live.iter().chain(&cut).map(|s| s.id).collect();
