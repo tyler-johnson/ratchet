@@ -30,10 +30,11 @@ compares every outcome; `proofs_cases.rs` covers what the model can't express.
 
 Those vectors are version 1's: the models that made them judged every version as version 1 does. `vectors/v2` holds
 version 2's (rules carried forward, [decisions](../docs/decisions.md) P250 to P279), written by the same scripts since that
-design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json`,
+design, `python3 research/judging/dump.py 110 1 vectors/v2/judging.json vectors/v2/judging-answers.json --no-stale`,
 `python3 research/verdicts/dump.py 60 1 vectors/v2/verdicts.json vectors/v2/verdicts-answers.json` and
 `python3 research/proofs/dump.py 30 1 vectors/v2/proofs.json vectors/v2/proofs-answers.json`; each world says
-the rules it was judged under (`judging`), and the same tests read them under that version.
+the rules it was judged under (`judging`), and the same tests read them under that version. The judging dump now also writes stale worlds, where orderers fall behind a charter change
+(P250), after the others; `--no-stale` leaves them out, as these were made.
 
 `vectors/events.json` comes from `cargo run -p sim --bin vectors`. Larger sets are made the same way and passed with
 `WORLDS` and `ANSWERS`, as in `WORLDS=w.json ANSWERS=a.json cargo test --release --test verdicts`.

@@ -1,4 +1,5 @@
 """Worlds as JSON, and what the judging model says of them. Usage: dump.py <worlds> <seed> <worlds file> [answers file]
+[--no-stale], which leaves the stale worlds out, as the committed vectors were made.
 The worlds are the hand-built scenarios of sim.py, then <worlds> random ones grown by sim.World with lies and things that
 aren't events, then <worlds> of sim.charter_world, which land charter changes through waivers and set-asides, so the bare
 line differs and some bare values are unknown, then <worlds>/4 stale worlds, sim.py's, where orderers fall behind a charter
@@ -183,8 +184,9 @@ def scenarios():
     sim.Book=Book; held=sim.scenarios(); sim.Book=Book.__mro__[1]
     return held,[(b.m,b.rec.ev,b.m.gen) for b in BOOKS]
 if __name__=='__main__':
+    STALE='--no-stale' not in sys.argv; sys.argv=[a for a in sys.argv if a!='--no-stale']
     held,books=scenarios()
-    worlds=[(m,ev,g,random.Random(i)) for i,(m,ev,g) in enumerate(books)]+[world(int(sys.argv[2])*1000003+i) for i in range(int(sys.argv[1]))]+[charter(int(sys.argv[2])*7481+i) for i in range(int(sys.argv[1]))]+[stale(int(sys.argv[2])*100019+i) for i in range(int(sys.argv[1])//4)]
+    worlds=[(m,ev,g,random.Random(i)) for i,(m,ev,g) in enumerate(books)]+[world(int(sys.argv[2])*1000003+i) for i in range(int(sys.argv[1]))]+[charter(int(sys.argv[2])*7481+i) for i in range(int(sys.argv[1]))]+[stale(int(sys.argv[2])*100019+i) for i in range(int(sys.argv[1])//4 if STALE else 0)]
     W=[dict(export(m,ev,g),scenario=i<len(books)) for i,(m,ev,g,_) in enumerate(worlds)]
     A=[answers(m,r) for m,_,_,r in worlds]
     obs={i:dict(D(d)) for i,d in DEFS.items()}
