@@ -207,7 +207,11 @@ impl KeyChoice {
                 },
                 if *wide > MAX_SEEN { ", P442" } else { "" },
                 if seats.is_empty() { "" } else { ", P439, P451" },
-                if seats.is_empty() { room.rest() } else { String::new() },
+                if seats.is_empty() {
+                    room.rest()
+                } else {
+                    String::new()
+                },
             )),
             KeyChoice::Split {
                 tips,
@@ -288,8 +292,16 @@ impl KeyChoice {
                      which names them all and so is then its newest (decisions P412, P418, P420, P425, P429, \
                      P435{}){}",
                     once_named(*wide, room),
-                    if *wide > MAX_SEEN { ", P442, P451" } else { ", P451" },
-                    if *wide > MAX_SEEN { room.rest() } else { String::new() },
+                    if *wide > MAX_SEEN {
+                        ", P442, P451"
+                    } else {
+                        ", P451"
+                    },
+                    if *wide > MAX_SEEN {
+                        room.rest()
+                    } else {
+                        String::new()
+                    },
                 ))
             }
             KeyChoice::Sheds {
@@ -563,7 +575,10 @@ impl Reach {
     /// The references of the event at a place in the ancestry walked, by place there.
     fn refs_of(&self, j: usize) -> impl Iterator<Item = usize> + '_ {
         let start = self.from.get(j).map_or(0, |x| *x as usize);
-        let end = self.from.get(j.saturating_add(1)).map_or(0, |x| *x as usize);
+        let end = self
+            .from
+            .get(j.saturating_add(1))
+            .map_or(0, |x| *x as usize);
         self.to
             .get(start..end)
             .unwrap_or_default()
@@ -865,13 +880,17 @@ impl Reach {
                 }
             }
             // Costs only rise as newest shares go, so one popped at its cost is the cheapest.
-            let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, Digest, usize)>> = tips
-                .iter()
-                .enumerate()
-                .map(|(t, s)| {
-                    std::cmp::Reverse((only.get(t).copied().unwrap_or(0).saturating_add(1), s.id, t))
-                })
-                .collect();
+            let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, Digest, usize)>> =
+                tips.iter()
+                    .enumerate()
+                    .map(|(t, s)| {
+                        std::cmp::Reverse((
+                            only.get(t).copied().unwrap_or(0).saturating_add(1),
+                            s.id,
+                            t,
+                        ))
+                    })
+                    .collect();
             // The rows read ahead: for a newest share, the older ones it names, a bit each.
             let mut ahead: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
             let mut done = 0usize;
@@ -896,10 +915,15 @@ impl Reach {
                     );
                     let want_bits: Vec<(usize, usize)> = want
                         .iter()
-                        .filter_map(|x| tips.get(*x).and_then(|s| self.bit.get(&s.id)).map(|b| (*x, *b)))
+                        .filter_map(|x| {
+                            tips.get(*x)
+                                .and_then(|s| self.bit.get(&s.id))
+                                .map(|b| (*x, *b))
+                        })
                         .collect();
                     let bits: Vec<usize> = want_bits.iter().map(|w| w.1).collect();
-                    let mut rows: Vec<Vec<u64>> = vec![vec![0; older.len().div_ceil(64)]; bits.len()];
+                    let mut rows: Vec<Vec<u64>> =
+                        vec![vec![0; older.len().div_ceil(64)]; bits.len()];
                     self.rows(&bits, &mut |i, named| {
                         if let Some(&o) = older_at.get(&named)
                             && let Some(row) = rows.get_mut(i)
@@ -914,7 +938,10 @@ impl Reach {
                         ahead.insert(x, row);
                     }
                 }
-                let named: Vec<usize> = ahead.remove(&t).map(|r| ones(&r).collect()).unwrap_or_default();
+                let named: Vec<usize> = ahead
+                    .remove(&t)
+                    .map(|r| ones(&r).collect())
+                    .unwrap_or_default();
                 out.revoke.push(id);
                 out.newest = out.newest.saturating_add(1);
                 done = done.saturating_add(1);
@@ -950,10 +977,7 @@ impl Reach {
     /// Of these shares, those no other of them names, in the order given, whatever their seats (P418).
     pub fn newest(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
         let refs: Vec<&KeyShare> = shares.iter().collect();
-        self.unnamed(&refs, false)
-            .into_iter()
-            .cloned()
-            .collect()
+        self.unnamed(&refs, false).into_iter().cloned().collect()
     }
 
     /// Of these shares, those no other of them names, under the same seat where `by_seat`, in the order
@@ -1764,7 +1788,12 @@ impl State {
                             return Vec::new();
                         }
                         of.iter()
-                            .map(|s| ((*s).clone(), union.difference(&s.carries).copied().collect()))
+                            .map(|s| {
+                                (
+                                    (*s).clone(),
+                                    union.difference(&s.carries).copied().collect(),
+                                )
+                            })
                             .collect()
                     };
                     // Newest shares under different seats, whatever they carry: the one signed under decides
@@ -1996,7 +2025,10 @@ impl State {
     /// references, as the maker's next event does through `prev`. Each kind and body, its text with the
     /// share's id written `$share` (P425, P431).
     /// For each of these shares, read in one pass over the events.
-    fn records_of(&self, shares: &BTreeSet<Digest>) -> BTreeMap<Digest, BTreeSet<(String, String)>> {
+    fn records_of(
+        &self,
+        shares: &BTreeSet<Digest>,
+    ) -> BTreeMap<Digest, BTreeSet<(String, String)>> {
         let by_text: BTreeMap<String, (Digest, Digest)> = shares
             .iter()
             .filter_map(|d| self.event(d).map(|l| (hex::digest(d), (*d, l.event.under))))
@@ -2017,10 +2049,9 @@ impl State {
                 && let Some((share, maker)) = by_text.get(id)
                 && l.event.under == *maker
             {
-                out.entry(*share).or_default().insert((
-                    l.event.kind.clone(),
-                    body.to_string().replace(id, "$share"),
-                ));
+                out.entry(*share)
+                    .or_default()
+                    .insert((l.event.kind.clone(), body.to_string().replace(id, "$share")));
             }
         }
         out

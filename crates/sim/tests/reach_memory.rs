@@ -174,7 +174,12 @@ impl Group {
     fn share(&mut self, under: Digest, key: u64, may_share: bool, seen: &[Digest]) -> Digest {
         let public = Signer::new(key).public();
         let max = (!may_share).then_some(20);
-        let id = self.add(under, "share", sim::share(&public, everything(), may_share, max), seen);
+        let id = self.add(
+            under,
+            "share",
+            sim::share(&public, everything(), may_share, max),
+            seen,
+        );
         self.keys.insert(id, key);
         id
     }
@@ -311,7 +316,9 @@ fn bounded(label: &str, rows: &[(usize, usize, usize)]) {
 /// most stays a small part of the state it reads, growing as the shares do.
 #[test]
 fn a_syncs_reach_holds_each_keys_shares_squared_not_every_shares() {
-    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut rows = Vec::new();
     for k in sizes() {
         let mut g = Group::new();
@@ -333,7 +340,9 @@ fn a_syncs_reach_holds_each_keys_shares_squared_not_every_shares() {
 /// for whether another of the key's names it, and no share's names of the others.
 #[test]
 fn a_sync_over_one_key_with_many_shares_holds_about_a_bit_a_share() {
-    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut rows = Vec::new();
     for k in sizes() {
         let mut g = Group::new();
@@ -355,7 +364,9 @@ fn a_sync_over_one_key_with_many_shares_holds_about_a_bit_a_share() {
 /// of what an event reaches where no key has two shares, and what is kept is a bit a share.
 #[test]
 fn a_sync_over_late_names_holds_about_a_bit_a_share() {
-    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut rows = Vec::new();
     for k in sizes() {
         let mut g = Group::new();
@@ -391,7 +402,9 @@ fn a_sync_over_late_names_holds_about_a_bit_a_share() {
 /// K x N bits, and a small cost per event read.
 #[test]
 fn a_reach_over_late_names_holds_at_most_a_bit_per_share_and_event() {
-    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let k = env("REACH_FREE_K", 1_000);
     let n = env("REACH_FREE_N", 48_000);
     let mut g = Group::new();

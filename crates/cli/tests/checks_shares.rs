@@ -1515,7 +1515,9 @@ fn an_agent_key_speaks_for_the_seat_it_was_set_up_for() {
     t.dev_a.ok(a, &["sync"]);
     let status = t.dev_a.ok(a, &["status", &p]);
     assert!(
-        status.contains("obligation C1") && status.contains("obligation C2") && status.contains("dev/a"),
+        status.contains("obligation C1")
+            && status.contains("obligation C2")
+            && status.contains("dev/a"),
         "the fix goes under ENG-9's share, dev/a's voice: {status}"
     );
     agent.ok(a, &["key", "seat", "--unset"]);
@@ -1616,6 +1618,8 @@ fn an_unshare_under_another_seats_setting_names_the_seat_its_grant_is_under() {
             && !refused.contains("holds no live grant that is"),
         "{refused}"
     );
-    let signed = agent.with("RATCHET_SEAT", "dev/a").run(a, &["unshare", &short]);
+    let signed = agent
+        .with("RATCHET_SEAT", "dev/a")
+        .run(a, &["unshare", &short]);
     assert!(signed.is_ok(), "set to dev/a: {signed:?}");
 }
