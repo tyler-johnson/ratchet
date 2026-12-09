@@ -5126,3 +5126,162 @@ fn a_new_share_notes_each_newest_share_it_leaves_behind() {
         "b's, run out and cut, is said to be cut"
     );
 }
+
+// ---- K1's seventh round: cut shares never block a share (R7-1, D22)
+
+/// Seat a's client (key 100) signs `kind` with `body`, holding `made`, through the real client: the event's
+/// id, or the client's refusal. Nothing is admitted to the group's ledger.
+fn seat_a_signs(g: &Group, made: &[Digest], kind: &str, body: Value) -> Result<Digest, String> {
+    let state = client_state(g, &[1, 2, 3], made);
+    let me = client::sign::Me::find(&state, Box::new(SimKey(100))).map_err(|e| e.0)?;
+    let mut signer = client::sign::Signer::new(&state, &me).map_err(|e| e.0)?;
+    signer.sign(kind, body, &[]).map_err(|e| e.0)
+}
+
+/// R7-1's world: a griefer's `may_share` share Q under seat a makes `n` sub-makers P_i on its chain, and each
+/// P_i makes the victim's key a share T_i naming the victim's live share L, as a client would, and nothing of
+/// the other T's, so T_1..T_n are made beside one another, each after L. T_i ends after `max(i)` events.
+/// The group, every event made, L, Q and the T's.
+fn griefed(n: u64, max: impl Fn(u64) -> i64) -> (Group, Vec<Digest>, Digest, Digest, Vec<Digest>) {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let victim = 7700;
+    let l = g.share_to(a, victim, 20, None);
+    let q = g.share_listing(a, 7000, true, None).unwrap();
+    let mut made = vec![l, q];
+    let mut makers = Vec::new();
+    for i in 0..n {
+        let p = g.share_listing(q, 71_000 + i, true, None).unwrap();
+        makers.push(p);
+        made.push(p);
+    }
+    let mut tips = Vec::new();
+    for (i, p) in makers.iter().enumerate() {
+        let t = g.share_seeing(*p, victim, Some(max(i as u64)), None, &[l]);
+        tips.push(t);
+        made.push(t);
+    }
+    (g, made, l, q, tips)
+}
+
+/// A share for R7-1's victim key listing nothing.
+fn victims_share() -> Value {
+    sim::share(&Signer::new(7700).public(), everything(), false, Some(20))
+}
+
+/// A872 (R7-1 of K1's seventh round, and D22 of its blind build, ported): a share the client signs named the
+/// key's newest cut shares and counted them toward the refusal for more than 64 newest. A cut never drops
+/// the share event, so once a key held more than 64 newest made beside one another, revoking them, the
+/// remedy the refusal named, moved each from live to cut and left the count where it was: no share for the
+/// key was ever signed again. Now only the live newest count, and cut ones are named as room allows. For 64
+/// and 65 tips, each remedy a member has: revoking every tip; the griefer cutting its own; cutting Q with
+/// `--honor all`, `own` or `none`. Each frees the key (P419, P426, P429).
+#[test]
+fn revoking_newest_shares_past_64_frees_the_key() {
+    use client::state::Honor;
+    let mut rows = Vec::new();
+    for (n, remedy) in [
+        (64u64, "revoke every tip"),
+        (65, "revoke every tip"),
+        (65, "griefer cuts its own tips"),
+        (65, "cut Q, --honor all"),
+        (65, "cut Q, --honor own"),
+        (65, "cut Q, --honor none"),
+    ] {
+        let (mut g, mut made, _, q, tips) = griefed(n, |_| 20);
+        let a = g.seat("a");
+        match remedy {
+            "revoke every tip" => {
+                for t in &tips {
+                    made.push(g.revoke(a, *t, &[]));
+                }
+            }
+            "griefer cuts its own tips" => {
+                for t in &tips {
+                    made.push(g.revoke(q, *t, &[]));
+                }
+            }
+            _ => {
+                let honor = match remedy {
+                    "cut Q, --honor all" => Honor::All,
+                    "cut Q, --honor own" => Honor::Own,
+                    _ => Honor::None,
+                };
+                let state = client_state(&g, &[1, 2, 3], &made);
+                let (body, _) = state.unshare_honoring(&a, &q, honor).unwrap();
+                drop(state);
+                made.push(g.add(a, "unshare", body, &[]));
+            }
+        }
+        let after = seat_a_signs(&g, &made, "share", victims_share());
+        eprintln!(
+            "{n} tips, {remedy}: a's new share is {}",
+            match &after {
+                Ok(id) => format!("signed {}", client::hex::short(id)),
+                Err(e) => format!("refused: {}", e.chars().take(300).collect::<String>()),
+            }
+        );
+        rows.push(after.is_ok());
+    }
+    assert_eq!(rows, vec![true; 6], "after a remedy, a member's new share for the key is signed");
+}
+
+/// A872 (R7-1, the refusal's own remedy): 65 newest live shares, refused, and the refusal says how many to
+/// revoke; a member revokes one, then two, and the share is signed each time, the cut ones never counted.
+#[test]
+fn revoking_as_many_newest_shares_as_the_refusal_says_frees_the_key() {
+    let (mut g, mut made, _, _, tips) = griefed(65, |_| 20);
+    let a = g.seat("a");
+    let mut said = Vec::new();
+    for k in 0..=2usize {
+        if k > 0 {
+            made.push(g.revoke(a, tips[k - 1], &[]));
+        }
+        let r = seat_a_signs(&g, &made, "share", victims_share());
+        eprintln!(
+            "{k} revoked: {}",
+            match &r {
+                Ok(id) => format!("signed {}", client::hex::short(id)),
+                Err(e) => format!("refused: {e}"),
+            }
+        );
+        if k == 0 {
+            let err = r.clone().unwrap_err();
+            assert!(
+                err.contains("holds 65 live shares made beside one another")
+                    && err.contains("revokes at least 1 of them first")
+                    && !err.contains("cut one"),
+                "{err}"
+            );
+        }
+        said.push(r.is_ok());
+    }
+    assert_eq!(said, vec![false, true, true], "revoking one of 65 frees the key");
+}
+
+/// A873 (D22's second form, from K1's seventh-round compare): a key split among 65 newest live shares, here
+/// by their endings. The split refusal named making the key a new share, which names them all, but a share
+/// can name only 64, so that share was refused too. Now the refusal names it only once it could be signed:
+/// a member first revokes at least one, and then a new share is signed and is the key's newest (P412, P419,
+/// P429).
+#[test]
+fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
+    let (mut g, mut made, _, _, tips) = griefed(65, |i| 20 + (i % 2) as i64);
+    let a = g.seat("a");
+    let victim = 7700;
+    let err = signs_under(&g, &made, victim).unwrap_err();
+    assert!(
+        err.contains("differ in their `max-events` endings")
+            && err.contains("revokes at least 1 of them")
+            && !err.contains("or makes the key a new share, which names them and so is then its newest"),
+        "{err}"
+    );
+    assert!(
+        seat_a_signs(&g, &made, "share", victims_share()).is_err(),
+        "a new share beside 65 newest is refused"
+    );
+    made.push(g.revoke(a, tips[0], &[]));
+    let (n, _) = client_signs(&mut g, &made, a, 100, "share", victims_share()).unwrap();
+    made.push(n);
+    assert_eq!(signs_under(&g, &made, victim), Ok(n), "the new share is the key's newest");
+}

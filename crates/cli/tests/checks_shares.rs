@@ -1232,3 +1232,126 @@ fn an_unshare_is_signed_under_whichever_of_the_keys_grants_is_above_the_share() 
         "{out}"
     );
 }
+
+/// R7-1 of K1's seventh round's world, through the command line: member a makes the agent's key ready for
+/// ENG-9; a's seat makes G, a `may_share` share (another tool's), whose holder makes 65 sub-makers on its
+/// chain, each making the agent's key a share, so the 65 are made beside one another. G and the 65 tips.
+fn sixty_five_tips(t: &Team) -> (kernel::Digest, Vec<kernel::Digest>) {
+    use kernel::cbor::Value;
+    let (_, agent_key) = t.extra["agent"].clone();
+    t.dev_a
+        .ok(&t.a, &ready_args("ENG-9", &agent_key, "20", None));
+    let state = loaded(t);
+    let share = state
+        .events
+        .iter()
+        .find(|l| matches!(l.event.body, kernel::Body::Share(_)))
+        .unwrap()
+        .id;
+    let (body, _) = kernel::Event::open(state.ledger.wire(&share).unwrap()).unwrap();
+    let Value::Map(mut m) = kernel::cbor::decode(&body).unwrap() else {
+        panic!()
+    };
+    let Some(Value::Array(content)) = m.take(6) else {
+        panic!()
+    };
+    let Some(Value::Map(mut content)) = content.into_iter().nth(1) else {
+        panic!()
+    };
+    let caps = content.take(1).unwrap();
+    let key_a = client::keys::Key::parse(&t.dev_a.key_text(), "a").unwrap();
+    let me = client::sign::Me::find(
+        &state,
+        Box::new(client::keys::Key::parse(&t.dev_a.key_text(), "a").unwrap()),
+    )
+    .unwrap();
+    let top = state
+        .events
+        .iter()
+        .filter(|l| l.event.under == me.grant)
+        .max_by_key(|l| l.event.seq);
+    let (seq, prev) = (top.map_or(0, |l| l.event.seq as i64 + 1), top.map(|l| l.id));
+    let lid = state.lid();
+    drop(state);
+    let mut time = common::ledger::now_ms() - 1_000_000;
+    let g_key = client::keys::Key::generate("g").unwrap();
+    let (g, item) = signed_raw(
+        lid,
+        &key_a,
+        "share",
+        me.grant,
+        seq,
+        prev,
+        raw_share(&g_key, &caps, true),
+        time,
+    );
+    let mut items = vec![item];
+    let mut g_prev = None;
+    let mut makers = Vec::new();
+    for i in 0..65i64 {
+        time += 1;
+        let p_key = client::keys::Key::generate("p").unwrap();
+        let (p, item) = signed_raw(
+            lid,
+            &g_key,
+            "share",
+            g,
+            i,
+            g_prev,
+            raw_share(&p_key, &caps, true),
+            time,
+        );
+        g_prev = Some(p);
+        items.push(item);
+        makers.push((p, p_key));
+    }
+    let agent = client::keys::parse_public(&agent_key).unwrap();
+    let body = client::constitution::fields([
+        (0, agent.value()),
+        (1, caps.clone()),
+        (2, Value::Bool(false)),
+    ]);
+    let mut tips = Vec::new();
+    for (p, p_key) in &makers {
+        time += 1;
+        let (tip, item) = signed_raw(lid, p_key, "share", *p, 0, None, body.clone(), time);
+        items.push(item);
+        tips.push(tip);
+    }
+    common::ledger::write_items(&t.a, &items);
+    (g, tips)
+}
+
+/// A872 end to end (R7-1 of K1's seventh round, ported): with 65 newest shares for the agent's key, a's
+/// `intent ready` is refused, saying to revoke at least one. Revoking every tip, and then G, left it refused,
+/// the cut ones counted toward the 64; only `--honor own` on G freed it. Now revoking one frees it, and so
+/// does revoking the rest, and G (P412, P419, P426, P429).
+#[test]
+fn revoking_the_tips_in_a_keys_way_lets_a_member_ready_it_again() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (_, agent_key) = t.extra["agent"].clone();
+    let (g, tips) = sixty_five_tips(&t);
+    let ready = || {
+        t.dev_a
+            .run(a, &ready_args("ENG-9", &agent_key, "20", None))
+    };
+    let err = ready().unwrap_err();
+    assert!(
+        err.contains("holds 65 live shares made beside one another")
+            && err.contains("revokes at least 1 of them first"),
+        "{err}"
+    );
+    t.dev_a.ok(a, &["unshare", &client::hex::short(&tips[0])]);
+    let one = ready();
+    for tip in &tips[1..] {
+        t.dev_a.ok(a, &["unshare", &client::hex::short(tip)]);
+    }
+    let all = ready();
+    t.dev_a.ok(a, &["unshare", &client::hex::short(&g)]);
+    let after_g = ready();
+    assert!(
+        one.is_ok() && all.is_ok() && after_g.is_ok(),
+        "one revoked: {one:?}\nevery tip revoked: {all:?}\nG revoked: {after_g:?}"
+    );
+}
