@@ -356,7 +356,7 @@ pub fn load(env: &Env, pick: &Pick) -> Result<Box<dyn KeyHolder>> {
 /// ```
 ///
 /// A seat's name is its ledger's own, so a setting is read only on its ledger: there, the client signs the
-/// key's work only under its shares from that seat, never another's, and a sync notes another seat's.
+/// key's work only under its shares from that seat, never another's, and notes another seat's once (P449).
 pub fn seats_path(env: &Env) -> Result<PathBuf> {
     Ok(config_dir(env)?.join("seats.toml"))
 }
