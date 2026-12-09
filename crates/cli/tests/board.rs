@@ -374,6 +374,9 @@ fn the_page_and_its_reads_are_served_from_loopback_to_its_own_origin() {
     let (t, _) = board_team("");
     let (s, token, dir) = start(&t.dev_a, &t.a, true);
     assert!(s.url().starts_with("http://127.0.0.1:"));
+    // The token file's mode is a Unix permission.
+    #[cfg(not(unix))]
+    let _ = dir;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
