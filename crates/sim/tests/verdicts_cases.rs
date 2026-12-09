@@ -7734,3 +7734,46 @@ fn another_seats_cut_shares_claimed_ahead_never_push_out_a_third_seats() {
         "with {bad:?} of c's cut shares, N leaves C out"
     );
 }
+
+/// GONESEAT of K1's tenth-round compare (seed 1, world 26; P439, P455, P462): the summary read the newest of
+/// the shares a proposal's share names across seats, so a seat's share run out, named by another seat's,
+/// wasn't shown, though a share supersedes only its own seat's shares by naming them. Seat a's X0 for the key
+/// ends after one event, which it signed; seat c's X1, listing T, names X0; seat b's X2, listing T, names X1,
+/// and the key's proposal goes under X2. The summary shows X1, with events left, and X0, seat a's newest of
+/// the shares X2 names, run out: each another seat's, never newer nor beside.
+#[test]
+fn a_summary_shows_the_newest_named_share_of_each_seat() {
+    let mut g = obliging3();
+    let (a, b_, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let key = 7960;
+    let t = test_az(false);
+    let x0 = g.share_to(a, key, 1, None);
+    let used = g.propose(x0, &[("c", 1)], &[]);
+    let x1 = g.share_seeing(c, key, Some(20), Some(vec![t.clone()]), &[x0, used]);
+    let x2 = g.share_seeing(b_, key, Some(20), Some(vec![t]), &[x1]);
+    let p = g.propose(x2, &[("b", 1)], &[]);
+    let made = vec![x0, used, x1, x2, p];
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    let shown: Vec<(Digest, bool, bool, bool, bool, bool)> = s
+        .key_shares
+        .iter()
+        .map(|o| (o.id, o.same_seat, o.live, o.left, o.newer, o.beside))
+        .collect();
+    eprintln!(
+        "the summary's other shares: {shown:?}; X0 {}, X1 {}",
+        client::hex::short(&x0),
+        client::hex::short(&x1)
+    );
+    assert!(
+        shown.contains(&(x1, false, true, true, false, false)),
+        "X1, seat c's, with events left: {shown:?}"
+    );
+    assert!(
+        shown.contains(&(x0, false, true, false, false, false)),
+        "X0, seat a's newest of the shares X2 names, run out, though seat c's X1 names it: {shown:?}"
+    );
+    assert_eq!(shown.len(), 2, "nothing else: {shown:?}");
+}
