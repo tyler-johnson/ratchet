@@ -1,8 +1,8 @@
 name: Release
 
 # A tag `v*` makes a draft release and attaches every binary, built for each platform, as
-# `ratchet-<tag>-<target>.tar.gz` with its SHA-256: whoever pushed the tag reads it over and publishes it. Started by
-# hand from the Actions tab, it only builds, so a platform's build can be checked before a tag.
+# `ratchet-<tag>-<target>.tar.gz` (`.zip` for Windows) with its SHA-256: whoever pushed the tag reads it over and
+# publishes it. Started by hand from the Actions tab, it only builds, so a platform's build can be checked before a tag.
 on:
   push:
     tags: ["v*"]
@@ -44,6 +44,10 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: .exe
+            archive: zip
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -57,18 +61,26 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe }}
+          FORMAT: ${{ matrix.archive || 'tar.gz' }}
         run: |
           set -euo pipefail
           name="ratchet-${GITHUB_REF_NAME//\//-}-$TARGET"
           mkdir "$name"
-          for bin in target/release/ratchet target/release/ratchet-*; do
+          for bin in "target/release/ratchet$EXE" target/release/ratchet-*"$EXE"; do
             if [ -f "$bin" ] && [ -x "$bin" ]; then cp "$bin" "$name/"; fi
           done
           cp LICENSE README.md "$name/"
           ls "$name"
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-          echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"
+          if [ "$FORMAT" = zip ]; then
+            # Git Bash on a Windows runner has no zip; PowerShell makes the archive, and sha256sum sums it.
+            pwsh -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'"
+            sha256sum "$name.zip" > "$name.zip.sha256"
+          else
+            tar czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+          echo "archive=$name.$FORMAT" >> "$GITHUB_OUTPUT"
       - name: Attach to the draft release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
