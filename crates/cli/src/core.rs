@@ -236,10 +236,9 @@ impl<'a> Core<'a> {
         let Ok(view) = state.view() else {
             return Ok(Vec::new());
         };
-        // A seats file that can't be read is noted by the stuck keys' notes (P448).
-        let Ok(settings) = self.seats_for(&state, &state.share_keys()) else {
-            return Ok(Vec::new());
-        };
+        // A seats file that can't be read is noted by the stuck keys' notes (P448); the key `RATCHET_SEAT`
+        // names a seat for is still read (P463).
+        let (settings, _) = self.seats_for(&state, &state.share_keys());
         let set: Vec<(kernel::PublicKey, Digest)> = settings
             .into_iter()
             .filter_map(|(key, seat)| seat.ok().flatten().map(|seat| (key, seat)))
@@ -385,27 +384,32 @@ impl<'a> Core<'a> {
 
     /// [`Core::seat_for`] for each of these keys, as a sync reads them, the seats file read once and each
     /// seat's name looked up once: each key with the seat it speaks for on this ledger, none, or why its
-    /// setting names no seat. `RATCHET_SEAT` names the seat of the key this command signs with, as it does
-    /// for its signing (P447). Refused where the seats file can't be read (P448).
+    /// setting names no seat. `RATCHET_SEAT` names the seat of the key this command signs with, read before
+    /// the file, as it is for its signing (P447). Where the seats file can't be read, why, once, and only the
+    /// key `RATCHET_SEAT` names a seat for is read: no other key's setting is read as naming no seat (P448,
+    /// P463).
     pub(crate) fn seats_for(
         &self,
         state: &State,
         keys: &[kernel::PublicKey],
-    ) -> Result<Vec<(kernel::PublicKey, SeatSetting)>> {
+    ) -> (Vec<(kernel::PublicKey, SeatSetting)>, Option<String>) {
         let ledger = state.lid();
-        let file = keys::seats(&self.ctx.env)?;
+        let file = keys::seats(&self.ctx.env);
         let by_env = self.ctx.env.var("RATCHET_SEAT").map(str::to_string);
         let own = match by_env {
             Some(_) => self.user_key().and_then(|k| k.public()).ok(),
             None => None,
         };
         let mut named: BTreeMap<String, Option<Digest>> = BTreeMap::new();
-        Ok(keys
+        let settings = keys
             .iter()
-            .map(|key| {
-                let name = match (&by_env, own == Some(*key)) {
-                    (Some(seat), true) => Ok(Some(seat.clone())),
-                    _ => file.get(&ledger, key).map_err(|e| e.0),
+            .filter_map(|key| {
+                // The variable first, as signing reads it, so a file that can't be read stops none of it
+                // (ENVFILE of K1's tenth-round compare, P463).
+                let name = match (&by_env, own == Some(*key), &file) {
+                    (Some(seat), true, _) => Ok(Some(seat.clone())),
+                    (_, _, Ok(file)) => file.get(&ledger, key).map_err(|e| e.0),
+                    (_, _, Err(_)) => return None,
                 };
                 let seat = name.and_then(|name| match name {
                     None => Ok(None),
@@ -422,9 +426,10 @@ impl<'a> Core<'a> {
                         })
                     }
                 });
-                (*key, seat)
+                Some((*key, seat))
             })
-            .collect())
+            .collect();
+        (settings, file.err().map(|e| e.0))
     }
 
     pub(crate) fn commons(&self, a: &Args) -> String {

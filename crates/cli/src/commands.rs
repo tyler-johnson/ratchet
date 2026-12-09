@@ -2206,11 +2206,12 @@ fn stuck_keys(core: &Core) -> Result<Vec<String>> {
     // Where this machine names the seat a key speaks for, its choice there (P439); every key's read together,
     // in one pass and one reach (P440).
     let mut keys = Vec::new();
-    let settings = match core.seats_for(&state, &state.share_keys()) {
-        Ok(settings) => settings,
-        // The seats file can't be read: no key's choice is read as unset (P448).
-        Err(why) => return Ok(vec![format!("note: {why}")]),
-    };
+    // The seats file can't be read: it is noted once, and no key's choice is read as unset, the key
+    // `RATCHET_SEAT` names a seat for being read under it, as its signing is (P448, P463).
+    let (settings, unread) = core.seats_for(&state, &state.share_keys());
+    if let Some(why) = unread {
+        notes.push(format!("note: {why}"));
+    }
     for (key, seat) in settings {
         match seat {
             Ok(seat) => keys.push((key, seat)),

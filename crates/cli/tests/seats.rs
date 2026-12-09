@@ -831,3 +831,44 @@ fn a_members_sync_reads_each_seats_newest_share_before_a_proposals() {
         "the sync says what dev/a's share, run out, leaves behind: {synced}"
     );
 }
+
+/// ENVFILE of K1's tenth-round compare (seed 1, world 2; P447, P448, P463): `RATCHET_SEAT` named the seat the
+/// agent's key signed under without the seats file being read, but a sync read the file first, so with a bad
+/// line in it the sync noted the file and read no key's choice, the variable's key included. The agent's file
+/// has a bad line and names dev/a for its key; `RATCHET_SEAT=dev/b`. Now the sync notes the file and reads the
+/// key's choice under dev/b, noting dev/a's share as one it doesn't speak for, and saying nothing of a split;
+/// the agent signs under dev/b's share, as before. Without the variable the sync notes the file alone, and
+/// signing refuses, naming it.
+#[test]
+fn ratchet_seat_is_read_at_a_sync_over_a_seats_file_that_cant_be_read() {
+    let t = Team::new(with_flow);
+    let (agent, key) = both_seats(&t);
+    let lid = ledger_of(&t);
+    let path = agent.config.join("seats.toml");
+    std::fs::write(
+        &path,
+        format!("[ledger.{lid}]\n\"{key}\" = \"dev/a\"\nthis is no seat's line\n"),
+    )
+    .unwrap();
+    let plain = agent.ok(&t.a, &["sync"]);
+    eprintln!("unset: {}", cut(&plain));
+    assert!(
+        plain.contains("seats.toml") && !noted(&plain),
+        "the file noted, and no key's choice read: {plain}"
+    );
+    let refused = tries(&t, &agent, "unset", "src/unset.txt").unwrap_err();
+    assert!(refused.contains("seats.toml"), "{}", cut(&refused));
+    let by_env = agent.with("RATCHET_SEAT", "dev/b");
+    let synced = by_env.ok(&t.a, &["sync"]);
+    eprintln!("RATCHET_SEAT=dev/b: {}", cut(&synced));
+    assert!(
+        synced.contains("seats.toml"),
+        "the file is still noted: {synced}"
+    );
+    assert!(
+        noted(&synced) && synced.contains("from seat dev/a") && !synced.contains("split by seat"),
+        "the key's choice read under dev/b, dev/a's share noted: {synced}"
+    );
+    let p = tries(&t, &by_env, "env", "src/env.txt");
+    assert!(p.is_ok(), "RATCHET_SEAT=dev/b signs: {p:?}");
+}
