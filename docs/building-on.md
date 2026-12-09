@@ -26,6 +26,16 @@ Anything can be built by defining event types and reading the kernel's state. Ou
 - **Keep names and conversation out of the ledger.** Keys are enough, and what's erasable should be.
 - **Isolate anything that runs someone else's proposal.**
 - **Attested time** is evidence from keys the constitution trusts for it.
+- **Make a repeated correction a check.** A note in a guide asks. An obligation whose command runs a lint
+  rule or a test makes it so. A finding that keeps coming back belongs in the charter, not in prose.
+- **Show reviewers what the evidence saw.** Once the checks are good, the screenshots, recordings and
+  traces a check left are what a person rules on. Name them by digest in the evidence.
+- **Earn every review you drop.** A rule can let evidence alone land a change where nothing sensitive
+  changes. Do it only where the obligations are real, and only by decision.
+- **Don't automate a loop you don't trust.** Running agents unattended multiplies whatever the
+  obligations let through.
+- **Count what comes back.** A landing reverted later is one a gate let through. Count reverts by the
+  rule they landed under before you loosen a rule.
 
 ## Choosing manifest names
 

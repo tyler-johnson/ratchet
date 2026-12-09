@@ -29,6 +29,10 @@ comes from signed events, not from anyone's say-so:
 - **No server.** Each machine holds a full copy of the record, in the repository's own git objects. Machines sync
   with each other directly, and through any git remote.
 
+Most of what makes agents' work trustworthy is checks a team writes: types, lint rules, tests, checks of a running
+app, models. Ratchet doesn't write them. It records that each one ran, on which commit and under whose key, and lets
+the team decide in its charter where those results are enough and where a person must still rule.
+
 The kernel knows keys, grants, evidence and decisions, and nothing about what the work is. Software is the first
 domain built on it.
 

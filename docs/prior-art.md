@@ -17,6 +17,7 @@ came from a summary of it: check it before depending on it.
 | [OpenSSH security keys](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.u2f) | A signature that covers a user-present flag | No user-verified flag defined on that page |
 | [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and [attestation](https://developer.android.com/privacy-and-security/security-key-attestation) | P-256 in StrongBox, and a certificate chain others can verify | Needs a revocation list. Not established that attestation covers user authentication |
 | [SOPS](https://github.com/getsops/sops) with age | Newcomers propose a key and existing holders admit it | Any holder can admit anyone. Grants decryption, where ours grants the right to sign |
+| [All Code Is Slop (Except Mine)](https://ai.engineer/talks/O_zcc6Xl12g-all-code-is-slop-except-mine), Lauren Tan, 2026 (checked December 9) | Prose last: a correction becomes a lint rule, or an API that can't be misused. Reviewers read verification artifacts. The revert rate (about 0.5% at roughly 11,000 pull requests a month) as the measure | A talk, not a protocol. It enforces what code looks like, not who decided. Which pull requests may merge themselves isn't recorded anywhere a reader can check |
 
 ## Not checked yet
 

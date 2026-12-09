@@ -613,6 +613,7 @@ Presets, as illustrations:
 | Maintainer | `any[met, by(owner, approve)]` |
 | Council | `all[met, count(approve, council/, 3), none(veto, council/, subjects)]` |
 | Open | `all[met, share-of(approve, *, 2, 3), none(veto, stewards/)]`, with roots confirmed as the group grows |
+| Evidence | `all[met, none(veto, dev/*), changes("src/payments/", "src/payments0", count(approve, dev/*, 1, author))]`: evidence alone lands a change outside `src/payments/`, and one inside it also needs an approval. `met` holds with no obligations, so this preset is only as strong as the standing ones |
 
 ## 7. Decisions and what exists
 
