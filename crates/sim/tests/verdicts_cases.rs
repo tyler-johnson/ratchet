@@ -3422,11 +3422,14 @@ fn a_share_claimed_far_ahead_is_newest_only_until_a_share_made_after_it() {
     h.time = i64::MAX / 4;
     let far = h.share_to(b_, key, 1, Some(vec![test_az(false)]));
     h.time = 2_000;
-    // Neither names the other, and both carry T: the lower id, whatever either claims (P418).
-    assert_eq!(
-        signs_under(&h, &[own, far], key),
-        Ok(own.min(far)),
-        "both are K's newest"
+    // Neither names the other, and both carry T, but they differ in their endings and whose voice they are:
+    // neither, whatever either claims (P418, P425).
+    let split = signs_under(&h, &[own, far], key).unwrap_err();
+    assert!(
+        split.contains(
+            "carry the same checks but differ in their `max-events` endings and the seat"
+        ) && split.contains("P425"),
+        "both are K's newest: {split}"
     );
     let used = h.propose(far, &[("c", 1)], &[]);
     // The member's share, signed holding K's event: it names it, as the client's frontier does.
@@ -4054,11 +4057,13 @@ fn a_concurrent_share_claimed_behind_never_wins_the_tie() {
 }
 
 /// A855: K's newest shares are those no other of K's live shares names. Of several, none naming another,
-/// the client signs under the one with events left carrying every check the others with events left carry:
-/// a's share listing T beside b's listing T and R, made apart, is passed over for b's; of two carrying the
-/// same, the lower id; one beside a share that has run out, the one with events left; and where every one
-/// has run out, it is the lower id that has, and nothing is signed. Where none carries the others' checks,
-/// a's listing T and b's listing R, it signs under none, naming each and what it lacks (P418).
+/// the client signs under the one with events left carrying every check the others carry: a's share listing
+/// T beside b's listing T and R, made apart, is passed over for b's; of two carrying the same, made by two
+/// members, neither, since the one signed under decides whose voice the work is (P425); beside a share that
+/// has run out carrying less, the one with events left; beside one run out carrying R, which it lacks,
+/// neither, refused as run out (P425); and where every one has run out, it is the lower id that has, and
+/// nothing is signed. Where none carries the others' checks, a's listing T and b's listing R, it signs under
+/// none, naming each and what it lacks (P418).
 #[test]
 fn of_several_newest_shares_the_one_carrying_every_other_check_is_signed_under() {
     let (t, r) = (test_az(false), review_b());
@@ -4079,10 +4084,30 @@ fn of_several_newest_shares_the_one_carrying_every_other_check_is_signed_under()
     };
     let (found, _, sb) = world(vec![t.clone()], vec![t.clone(), r.clone()], 20, 20);
     assert_eq!(found, Ok(sb), "b's carries every check a's does");
-    let (found, sa, sb) = world(vec![t.clone()], vec![t.clone()], 20, 20);
-    assert_eq!(found, Ok(sa.min(sb)), "the same checks: the lower id");
-    let (found, _, sb) = world(vec![t.clone(), r.clone()], vec![t.clone()], 1, 20);
-    assert_eq!(found, Ok(sb), "a's has run out: b's, with events left");
+    // The same checks, made by two members: whichever is signed under decides whose voice the work is, so
+    // neither (P425).
+    let (found, _, _) = world(vec![t.clone()], vec![t.clone()], 20, 20);
+    let err = found.unwrap_err();
+    assert!(
+        err.contains("differ in the seat whose voice they are"),
+        "{err}"
+    );
+    // a's has run out carrying R, which b's, with events left, doesn't: run out, never b's (P425).
+    let (found, sa, _) = world(vec![t.clone(), r.clone()], vec![t.clone()], 1, 20);
+    let err = found.unwrap_err();
+    assert!(
+        err.contains(&format!(
+            "newest live share, {}, has no events left",
+            client::hex::short(&sa)
+        )),
+        "{err}"
+    );
+    let (found, _, sb) = world(vec![t.clone()], vec![t.clone(), r.clone()], 1, 20);
+    assert_eq!(
+        found,
+        Ok(sb),
+        "a's has run out carrying less: b's, with events left"
+    );
     let (found, sa, sb) = world(vec![t.clone()], vec![t.clone()], 1, 1);
     let err = found.unwrap_err();
     let low = client::hex::short(&sa.min(sb));
@@ -4801,5 +4826,128 @@ fn every_summary_of_many_shares_for_one_key_costs_about_as_many_reads() {
     assert!(
         worst <= 10.0,
         "every summary costs {worst:.0} times as many reads of the key's shares"
+    );
+}
+
+/// A867 (R6-3 of K1's sixth round, as an assertion): one key, a's share A listing T with one event, and b's
+/// share B listing nothing. While A has its event, the key signs under A. Once A has used it, the client
+/// signed under B where B was made beside A, carrying no T with nothing said, and refused as run out only
+/// where A named B. Now it refuses as run out, naming A, whatever the naming order, and a member's sync says
+/// the key is stuck: B has events left (P399, P412, P425).
+#[test]
+fn a_run_out_newest_share_carrying_more_is_never_passed_over_for_one_beside_it() {
+    let t = test_az(false);
+    for b_beside in [true, false] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let key = 7600;
+        let (sa, sb) = if b_beside {
+            let sa = g.share_to(a, key, 1, Some(vec![t.clone()]));
+            let sb = g.share_to(b_, key, 20, None);
+            (sa, sb)
+        } else {
+            let sb = g.share_to(b_, key, 20, None);
+            let sa = g.share_seeing(a, key, Some(1), Some(vec![t.clone()]), &[sb]);
+            (sa, sb)
+        };
+        assert_eq!(signs_under(&g, &[sa, sb], key), Ok(sa), "A, with its event");
+        let work = g.propose(sa, &[("c", 1)], &[]);
+        let made = [sa, sb, work];
+        let after = signs_under(&g, &made, key);
+        let err = after.unwrap_err();
+        assert!(
+            err.contains(&format!(
+                "newest live share, {}, has no events left",
+                client::hex::short(&sa)
+            )) && err.contains(&format!("share(s) {} stay unused", client::hex::short(&sb))),
+            "B beside A: {b_beside}: {err}"
+        );
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        assert!(
+            state.key_choice(&view, &Signer::new(key).public()).stuck(),
+            "stuck, so a member's sync says so"
+        );
+    }
+}
+
+/// An `intent`-like record a share's maker signs naming it, as `ratchet-flow`'s intent does.
+fn intent_for(issue: &str, share: &Digest) -> Value {
+    let mut m = kernel::cbor::Map::new();
+    let text = |s: &str| Value::Text(s.into());
+    m.insert(text("issue"), text(issue));
+    m.insert(text("share"), text(&client::hex::digest(share)));
+    Value::Map(m)
+}
+
+/// A868 (R6-4 of K1's sixth round, as an assertion): two newest shares carrying the same checks (none),
+/// made beside one another, one narrowed to `approve` alone. The client took the lower id whatever either
+/// may do, so where the narrow one was lower the key couldn't propose, `stuck()` was false and sync said
+/// nothing, and a griefer grinds its share's id to be the lower. Now it refuses as split, naming what
+/// differs, and the key is stuck. Shares that are the same in every respect, made under one seat through
+/// two of its shares, still go to the lower id; once their makers' intents differ, they split too
+/// (P418, P425).
+#[test]
+fn newest_shares_carrying_the_same_checks_split_where_they_differ_in_anything_else() {
+    for salt in 1..=4i64 {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let key = 7700;
+        let public = Signer::new(key).public();
+        let narrow = g.add(
+            a,
+            "share",
+            sim::share(
+                &public,
+                vec![sim::cap(("approve", "approve\0"), ("", ""))],
+                false,
+                Some(20 + salt),
+            ),
+            &[],
+        );
+        g.keys.insert(narrow, key);
+        let wide = g.share_to(b_, key, 20, None);
+        let made = [narrow, wide];
+        let err = signs_under(&g, &made, key).unwrap_err();
+        assert!(
+            err.contains("carry the same checks but differ in their capabilities, their `max-events` endings and the seat whose voice they are")
+                && err.contains(&client::hex::short(&narrow.min(wide)))
+                && err.contains(&client::hex::short(&narrow.max(wide)))
+                && err.contains("P425"),
+            "{err}"
+        );
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        assert!(state.key_choice(&view, &public).stuck(), "stuck");
+    }
+    // The same share in every respect, under one seat through two of its shares: the lower id.
+    let world = |issues: Option<(&str, &str)>| {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let key = 7710;
+        let p1 = g.share_listing(a, 7711, true, None).unwrap();
+        let p2 = g.share_listing(a, 7712, true, None).unwrap();
+        let s1 = g.share_to(p1, key, 20, None);
+        let s2 = g.share_to(p2, key, 20, None);
+        let mut made = vec![p1, p2, s1, s2];
+        if let Some((one, two)) = issues {
+            made.push(g.add(p1, "intent", intent_for(one, &s1), &[s1]));
+            made.push(g.add(p2, "intent", intent_for(two, &s2), &[s2]));
+        }
+        (signs_under(&g, &made, key), s1.min(s2))
+    };
+    let (found, low) = world(None);
+    assert_eq!(found, Ok(low), "interchangeable: the lower id");
+    let (found, low) = world(Some(("ENG-9", "ENG-9")));
+    assert_eq!(
+        found,
+        Ok(low),
+        "the same intent, each naming its own share: the lower id"
+    );
+    let (found, _) = world(Some(("ENG-9", "ENG-10")));
+    let err = found.unwrap_err();
+    assert!(
+        err.contains("differ in what their makers recorded naming them, as an intent"),
+        "{err}"
     );
 }
