@@ -130,6 +130,9 @@ pub enum KeyChoice {
         /// Of `tips`, those the client would sign under were the rest revoked: the shares only the rest name
         /// come up as newest beside it, so not every one does (P435).
         keep: Vec<Digest>,
+        /// For each of `keep`, the share the client then signs under: the tip kept, or an older share only
+        /// the revoked tips named, which comes up as newest above the tip (P451).
+        signs: Vec<(Digest, Digest)>,
         /// Where those with events left are under several seats, their names: no seat's share supersedes
         /// another's by naming it, so a new share frees nothing, and the key frees only where its seat is set,
         /// or the other seats revoke theirs (P439).
@@ -162,7 +165,7 @@ impl KeyChoice {
             } => Some(format!(
                 "{who} holds no seat in this ledger, and its newest live share, {}, has no events left: the \
                  client signs under no other share, older or made beside it, which may not carry the checks it \
-                 does{}. {}{} (decisions P399, P412, P425, P429{}{})",
+                 does{}. {}{} (decisions P399, P412, P425, P429{}{}){}",
                 hex::short(&newest.id),
                 if left.is_empty() {
                     String::new()
@@ -172,23 +175,39 @@ impl KeyChoice {
                         shorts(left.iter().map(|s| &s.id))
                     )
                 },
-                first_revoke(*wide, room),
+                if seats.is_empty() {
+                    first_revoke(*wide, room)
+                } else {
+                    String::new()
+                },
                 if seats.is_empty() {
                     "makes the key a new share, which names its shares and so is then its newest, as `ratchet \
                      intent ready` does"
                         .to_string()
                 } else {
+                    // Under several seats, with the setting unset, no seat's new share frees the key: it
+                    // supersedes only its own seat's shares, and the others' stay newest beside it (P451). What
+                    // to revoke first past 64 is the set seat's plan alone, which the refusal then names.
                     format!(
-                        "makes the key a new share carrying every check its newest shares and its live shares \
-                         with events left carry: its newest are under seats {}, and a share supersedes only its \
-                         own seat's shares by naming them. Or, on the machine that runs the key, `ratchet key \
+                        "Its newest shares are under seats {}: on the machine that runs the key, `ratchet key \
                          seat <seat>` names the seat it speaks for, and the client then signs only under that \
-                         seat's shares",
-                        and_list(&seats.iter().map(String::as_str).collect::<Vec<_>>())
+                         seat's shares. Once it is set, where the client still signs under none, a member of \
+                         that seat makes the key a new share carrying every check that seat's newest shares \
+                         and its live shares with events left carry, which names them and so is then its \
+                         newest{}. A share supersedes only its own seat's shares by naming them, so while the \
+                         setting is unset no seat's new share frees the key",
+                        and_list(&seats.iter().map(String::as_str).collect::<Vec<_>>()),
+                        if *wide > MAX_SEEN {
+                            ", once what the client then names to revoke first, where that seat's newest are \
+                             more than the 64 a share can name, is revoked"
+                        } else {
+                            ""
+                        },
                     )
                 },
                 if *wide > MAX_SEEN { ", P442" } else { "" },
-                if seats.is_empty() { "" } else { ", P439" },
+                if seats.is_empty() { "" } else { ", P439, P451" },
+                if seats.is_empty() { room.rest() } else { String::new() },
             )),
             KeyChoice::Split {
                 tips,
@@ -196,6 +215,7 @@ impl KeyChoice {
                 wide,
                 room,
                 keep,
+                signs,
                 seats,
             } => {
                 let them = shorts(tips.iter().map(|(s, _)| &s.id));
@@ -236,13 +256,7 @@ impl KeyChoice {
                         format!(
                             "; or the seats revoke all but one of them, each its own with `ratchet unshare`, \
                              keeping {}",
-                            if keep.len() == tips.len() {
-                                "any one".to_string()
-                            } else if let [one] = keep.as_slice() {
-                                hex::short(one)
-                            } else {
-                                format!("one of {}", shorts(keep.iter()))
-                            }
+                            kept_words(tips.len(), signs)
                         )
                     };
                     return Some(format!(
@@ -255,21 +269,15 @@ impl KeyChoice {
                         and_list(&seats.iter().map(String::as_str).collect::<Vec<_>>()),
                     ));
                 }
-                // Revoking all but one names only the ones kept that would then be signed under (P435).
+                // Revoking all but one names only the ones kept that would then be signed under, and what the
+                // client then signs under (P435, P451).
                 let revoke = if keep.is_empty() {
                     String::new()
                 } else {
-                    let kept = if keep.len() == tips.len() {
-                        "any one".to_string()
-                    } else if let [one] = keep.as_slice() {
-                        hex::short(one)
-                    } else {
-                        format!("one of {}", shorts(keep.iter()))
-                    };
                     format!(
-                        "revokes all but one of them with `ratchet unshare`, keeping {kept}, which is then its \
-                         newest to sign under, and gives each revoked one's intent a key of its own where its work \
-                         goes on (P412); or "
+                        "revokes all but one of them with `ratchet unshare`, keeping {}, and gives each revoked \
+                         one's intent a key of its own where its work goes on (P412); or ",
+                        kept_words(tips.len(), signs)
                     )
                 };
                 Some(format!(
@@ -278,9 +286,10 @@ impl KeyChoice {
                      member {revoke}{}makes the key a new share carrying every check its live shares with events \
                      left carry, \
                      which names them all and so is then its newest (decisions P412, P418, P420, P425, P429, \
-                     P435{})",
+                     P435{}){}",
                     once_named(*wide, room),
-                    if *wide > MAX_SEEN { ", P442" } else { "" },
+                    if *wide > MAX_SEEN { ", P442, P451" } else { ", P451" },
+                    if *wide > MAX_SEEN { room.rest() } else { String::new() },
                 ))
             }
             KeyChoice::Sheds {
@@ -401,13 +410,19 @@ pub struct Room {
 }
 
 impl Room {
-    /// The plan, said after "revokes": how many, how many of them newest, and their ids, at most 16.
+    /// The plan, said after "revokes": how many, how many of them newest, and their ids in the plan's order,
+    /// each newest share as the plan takes it followed by the older ones only it names; past 16, the first
+    /// 16, the rest said by [`Room::rest`] at the end of the message, so every id is named and revoking
+    /// exactly them frees the key in one pass (P451).
     pub fn words(&self) -> String {
         let n = self.revoke.len();
         let older = n.saturating_sub(self.newest);
-        let mut ids = shorts(self.revoke.iter().take(16));
-        if n > 16 {
-            ids.push_str(&format!(", and {} more", n.saturating_sub(16)));
+        let mut ids = shorts(self.revoke.iter().take(PLAN_INLINE));
+        if n > PLAN_INLINE {
+            ids.push_str(&format!(
+                ", and the {} listed after this message",
+                n.saturating_sub(PLAN_INLINE)
+            ));
         }
         format!(
             "{n} of them first with `ratchet unshare`, {} of the newest{}: {ids}",
@@ -421,6 +436,68 @@ impl Room {
                 )
             },
         )
+    }
+
+    /// The plan's ids past the first 16, after the message they end: a line saying what they are, then one
+    /// id a line, in the plan's order. Empty where the plan is 16 or fewer.
+    pub fn rest(&self) -> String {
+        let more: Vec<String> = self
+            .revoke
+            .iter()
+            .skip(PLAN_INLINE)
+            .map(|id| format!("\n  {}", hex::short(id)))
+            .collect();
+        if more.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\nthe plan's other {} share(s) to revoke, in its order:{}",
+            more.len(),
+            more.concat()
+        )
+    }
+}
+
+/// How many of a plan's ids a refusal names in its sentence; the rest go on lines of their own (P451).
+const PLAN_INLINE: usize = 16;
+
+/// The tips kept, said after "keeping" (P435, P451): each the client would sign under were the rest revoked,
+/// with the share it then signs under where that is not the tip but an older share only the revoked tips
+/// named, which comes up as newest above it.
+fn kept_words(tips: usize, signs: &[(Digest, Digest)]) -> String {
+    let older = |(k, o): &(Digest, Digest)| {
+        format!(
+            "{}; the client then signs under {}, the older share only the revoked tips named",
+            hex::short(k),
+            hex::short(o)
+        )
+    };
+    let all_self = signs.iter().all(|(k, o)| k == o);
+    match signs {
+        [] => String::new(),
+        [one] if one.0 == one.1 => format!("{}, which is then its newest to sign under", hex::short(&one.0)),
+        [one] => older(one),
+        _ if all_self && signs.len() == tips => "any one, which is then its newest to sign under".to_string(),
+        _ if all_self => format!(
+            "one of {}, which is then its newest to sign under",
+            shorts(signs.iter().map(|(k, _)| k))
+        ),
+        _ => format!(
+            "one of {}",
+            signs
+                .iter()
+                .map(|(k, o)| if k == o {
+                    hex::short(k)
+                } else {
+                    format!(
+                        "{} (the client then signs under {}, the older share only the revoked tips named)",
+                        hex::short(k),
+                        hex::short(o)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -632,6 +709,7 @@ impl Reach {
 /// at most 64 (formats §3), so past that a member revokes some first, as `room` plans, each cut one never
 /// counting (P419, P429, P442). Before "makes the key a new share".
 fn first_revoke(wide: usize, room: &Room) -> String {
+    // The plan's ids past 16 go after the message, by `Room::rest` (P451).
     if wide > MAX_SEEN && !room.revoke.is_empty() {
         format!(
             "With {wide} newest, more than the {MAX_SEEN} a share can name (formats §3), a member revokes {}, \
@@ -1363,7 +1441,7 @@ impl State {
                                  seats: Vec<String>| {
                         let mut tips = tips;
                         tips.sort_by_key(|(s, _)| s.id);
-                        let keep = match shares {
+                        let signs = match shares {
                             Some(all) => {
                                 let list: Vec<&KeyShare> = tips.iter().map(|(s, _)| s).collect();
                                 self.keeping(among, all, &list)
@@ -1375,7 +1453,8 @@ impl State {
                             differs,
                             wide,
                             room: room(),
-                            keep,
+                            keep: signs.iter().map(|(k, _)| *k).collect(),
+                            signs,
                             seats,
                         }
                     };
@@ -1476,8 +1555,14 @@ impl State {
     /// kept, and of the shares not in the list, those none of the others under its seat names, unless the tip
     /// kept, under that seat, names it. So each try is read off one reach and one OR of what the shares not in
     /// the list name, never a reach of its own, and the list is looked up in a set (R8-2 of K1's eighth round,
-    /// P441).
-    fn keeping(&self, among: &Among<'_>, all: &[&KeyShare], list: &[&KeyShare]) -> Vec<Digest> {
+    /// P441). Each with the share the client then signs under: the tip, or an older share only the rest of
+    /// the list named (P451).
+    fn keeping(
+        &self,
+        among: &Among<'_>,
+        all: &[&KeyShare],
+        list: &[&KeyShare],
+    ) -> Vec<(Digest, Digest)> {
         let listed: BTreeSet<Digest> = list.iter().map(|s| s.id).collect();
         let rest: Vec<&KeyShare> = all
             .iter()
@@ -1488,7 +1573,7 @@ impl State {
         let rest_left = left_union(rest.iter().copied());
         list.iter()
             .copied()
-            .filter(|&k| {
+            .filter_map(|k| {
                 let mut tips: Vec<&KeyShare> = vec![k];
                 tips.extend(
                     up.iter()
@@ -1499,9 +1584,11 @@ impl State {
                 if k.left() {
                     left.extend(k.carries.iter().copied());
                 }
-                matches!(self.choose(among, None, tips, &left), KeyChoice::Signs(_))
+                match self.choose(among, None, tips, &left) {
+                    KeyChoice::Signs(s) => Some((k.id, s.id)),
+                    _ => None,
+                }
             })
-            .map(|s| s.id)
             .collect()
     }
 
