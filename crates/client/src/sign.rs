@@ -203,8 +203,8 @@ impl<'a> Signer<'a> {
                 return Err(Error::new(format!(
                     "the key this share is for holds {} live shares made beside one another, none naming another, \
                      more than the {MAX_SEEN} events an event may name (formats §3): a share signed now would be \
-                     beside some of them, never after them all. A member revokes some of them first \
-                     (decisions P419)",
+                     beside some of them, never after them all. A member revokes some of them first, with \
+                     `ratchet unshare` (decisions P419, P420)",
                     kept.len()
                 )));
             }

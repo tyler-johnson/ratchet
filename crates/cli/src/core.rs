@@ -1690,9 +1690,9 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
             "the key holds share {}, {}, carrying check(s) {} this share wouldn't: the client signs only \
              under a key's newest live share, which this one, naming every live share of the key, would be, so the work the key is doing would go \
              under it and carry none of them. One key works one intent at a time: give this work a key of \
-             its own; or let that share run out first, or revoke it, by an `unshare` this client doesn't \
-             sign; or carry them in this share too, listing the same definitions, as making that share's \
-             intent ready again does (decisions P399, P413, O123)",
+             its own; or let that share run out first, or revoke it, with `ratchet unshare` by a member above \
+             it; or carry them in this share too, listing the same definitions, as making that share's \
+             intent ready again does (decisions P399, P413, P420)",
             hex::short(&other.id),
             other.budget(),
             missing

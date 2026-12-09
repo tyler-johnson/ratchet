@@ -38,6 +38,7 @@ Core commands:
   prove <proposal> [--out F]               write a proof of the decision that proof::Checker accepts
   check-proof <file> [--ledger ID]         check a proof without the ledger
   sync [<remote>] [--pull-only]            fetch the remote's events, join them, push
+  unshare <share>                          revoke a share from now on, by a grant above it, honoring what it signed
   plugins [list]                           the plugins this repository can run, with their protocol version
   plugins new <name> --lang python|typescript|rust   write a working plugin to start from
   intake serve --source S --listen ADDR --secret-env VAR   receive signed pushes for a source
@@ -77,6 +78,7 @@ const CORE: &[&str] = &[
     "prove",
     "check-proof",
     "sync",
+    "unshare",
     "plugins",
     "intake",
     "serve",
@@ -156,6 +158,7 @@ pub(crate) fn run_status(raw: &[String], ctx: &mut Ctx) -> Result<u8> {
         "prove" => prove(ctx, a),
         "check-proof" => check_proof(ctx, a),
         "sync" => sync(ctx, a),
+        "unshare" => unshare(ctx, a),
         "plugins" => crate::scaffold::plugins(ctx, a),
         "intake" => crate::intake::run(ctx, a),
         "serve" => crate::serve::run(ctx, a),
@@ -1927,6 +1930,50 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             core.fire(before, None, Some(synced))
         }
     }
+}
+
+/// `ratchet unshare <share>`: revokes a share from now on (formats §4, P420). The signer's grant must be above
+/// it, on its path from its seat, as the kernel reads it; refused where the kernel would admit the `unshare`
+/// and end nothing ([`State::unshare`]). It honors the last event of each chain under the share and below it,
+/// so what was signed there stands, and nothing signed after it counts. A member frees a stuck key with it, or
+/// takes a share out of a key's way (P412, P413).
+fn unshare(ctx: &mut Ctx, mut a: Args) -> Result<()> {
+    a.only(&[])?;
+    let mut core = Core::open(ctx, &a)?;
+    core.pull_for_push()?;
+    let given = a
+        .take()
+        .ok_or_else(|| Error::new("unshare which share? Give its id"))?;
+    let state = core.load()?;
+    let me = core.me(&state)?;
+    let share = state.event_by_prefix(&given)?;
+    let (_, chains) = state.unshare(&me.grant, &share)?;
+    let label = me.label(&state);
+    let short = hex::short(&share);
+    let live = state.view().is_ok_and(|v| v.live(&share));
+    drop(state);
+    if !live {
+        core.say(format!(
+            "note: share {short} is cut or ended already, or isn't live on this line; this is another cut"
+        ))?;
+    }
+    core.say(format!(
+        "signing unshare as {label}: share {short}, honoring the last event of each of {chains} chain(s) under \
+         it and below it, so what they signed stands and nothing signed after counts (decisions P420)"
+    ))?;
+    let before = core.snapshot();
+    let to = core.target();
+    let ids = core.publish(&me, &to, |state, signer| {
+        let (body, _) = state.unshare(&me.grant, &share)?;
+        signer.sign("unshare", body, &[share])?;
+        Ok(Vec::new())
+    })?;
+    core.fire(before, None, None)?;
+    core.say(format!(
+        "unshare {} of share {short} by {}",
+        ids.first().map(hex::short).unwrap_or_default(),
+        me.seat
+    ))
 }
 
 /// For a sync: each agent's key the client would sign nothing for, though a live share of it has events
