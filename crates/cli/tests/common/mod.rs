@@ -432,6 +432,36 @@ pub fn python() -> Option<String> {
     None
 }
 
+/// A stand-in for a program the code under test starts by its path alone (`RATCHET_SELF`,
+/// `RATCHET_TAILSCALE`): `script` in Python 3, at `<dir>/<name>.py`, behind a program that runs it with
+/// its arguments. A shell script on Unix; a `.cmd` file on Windows, which starts no script without an
+/// extension it knows. None without Python 3.
+pub fn python_program(dir: &Path, name: &str, script: &str) -> Option<PathBuf> {
+    let py = python()?;
+    let source = dir.join(format!("{name}.py"));
+    write(&source, script);
+    #[cfg(windows)]
+    {
+        let program = dir.join(format!("{name}.cmd"));
+        write(
+            &program,
+            &format!("@\"{py}\" \"{}\" %*\r\n", source.display()),
+        );
+        Some(program)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join(name);
+        write(
+            &program,
+            &format!("#!/bin/sh\nexec '{py}' '{}' \"$@\"\n", source.display()),
+        );
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(program)
+    }
+}
+
 /// The repository's root, for paths to the example and the SDKs.
 pub fn repo_root() -> PathBuf {
     // Not canonicalized: on Windows that gives a verbatim path, which other programs misread.

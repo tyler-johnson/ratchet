@@ -15,7 +15,8 @@ mod common;
 
 use common::{Team, Who, python, write};
 
-const RECORD: &str = "import sys\nopen(sys.argv[1], 'a').write(' '.join(sys.argv[2:]) + '\\n')\n";
+const RECORD: &str =
+    "import sys\nopen(sys.argv[1], 'a', newline='').write(' '.join(sys.argv[2:]) + '\\n')\n";
 
 #[test]
 fn machines_take_what_they_may_and_agree_on_who_holds_it() {

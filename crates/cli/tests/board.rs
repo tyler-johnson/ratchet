@@ -576,30 +576,32 @@ fn a_core_action_is_signed_by_the_boards_own_person_with_every_rule() {
 
 // ---- the daemon
 
-#[cfg(unix)]
 #[test]
 fn the_daemon_serves_the_board_with_serve_board() {
-    use std::os::unix::fs::PermissionsExt;
     let (t, _) = board_team("");
     let a = &t.a;
     // The daemon composes and acts through `ratchet` processes; here a stand-in that answers
     // `board data` and writes down anything else.
     let ran = t.root.path().join("ran.log");
-    let script = t.root.path().join("fake-ratchet");
     let board = json!({ "generated": 1, "refresh": 2, "actions": true, "viewer": { "seat": "dev/a" },
         "people": ["dev/a"], "notes": [], "panels": [
             { "id": "x.p", "plugin": "x", "type": "list", "title": "P", "items": [
                 { "title": "one", "people": [], "actions": [{ "action": "go", "values": {} }] }],
               "actions": { "go": { "id": "go", "label": "Go", "command": ["x", "go"], "args": {} } } } ] });
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\ncase \"$*\" in *'board data --json'*) echo '{board}' ;; *) echo \"$*\" >> '{}' ;; esac\n",
-            ran.display()
+    let ran_s = ran.to_string_lossy().replace('\\', "/");
+    let Some(script) = common::python_program(
+        t.root.path(),
+        "fake-ratchet",
+        &format!(
+            "import sys\nargs = ' '.join(sys.argv[1:])\n\
+             if 'board data --json' in args:\n    print({board:?})\n\
+             else:\n    open('{ran_s}', 'a', newline='').write(args + '\\n')\n",
+            board = board.to_string()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ) else {
+        eprintln!("no Python 3 here: the daemon's stand-in needs it");
+        return;
+    };
     let who = t.dev_a.with("RATCHET_SELF", script.to_str().unwrap());
     let h = {
         let (who, dir) = (who.clone(), a.clone());
