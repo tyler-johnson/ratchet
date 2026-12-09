@@ -21,6 +21,7 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 | `review grant --agent <key> [--events N]` | A member's share for a reviewer agent: `oblige` on the commons and nothing else |
 | `finding add <proposal> --severity S --summary T [--verdict V] [--blocking \| --no-block] [--path P] [--lines L] [--site P:L ...] [--category C] [--reviewer R] [--claim TEXT] [--repro CMD] [--decision F]` | Signs a finding; a confirmed high or critical, or one marked `--blocking`, also adds an obligation named like it. Refused when the signer is the proposal's own voice, unless `--own` |
 | `finding list [<proposal>] [--json]` | The findings on a line of work, with each blocking one's state on its latest proposal |
+| `finding recurring [--json]` | The finding categories review keeps catching: each with `[review] recurring_min` (3) or more findings on two or more lines of work, landed ones included, refuted findings left out, with its latest finding. It decides nothing |
 | `finding decide <F> fix\|defer\|wontfix [--reason T] [--rule T [--applies-to P,Q]] [--proposal P]` | The author's decision on a finding that doesn't block, once: refused from anyone but the line's voice, on a blocking finding, and without a reason for `defer` and `wontfix`; deciding again says what was decided |
 | `finding repro [<proposal>]` | With `[review] repro = true`, on a seat that gives `repro` evidence: runs each open blocking finding's reproduction, if `[review] repro_programs` allows its program, first on the proposal it was found on, where it must fail, then on the latest, and signs that result. Refused where the signing key is in the environment |
 | `review done <proposal> --scope S [--reviewers a,b] [--cost C] [--cause a,b] [--pass P] [--then Q] [--asks F1,F2] [--misses N] [--decisions F1,F2]` | Records the round: with which pass it was (`brief`, `second`), the pass due next on the same proposal, the findings it puts to the author, and how many were on code unchanged since the line's first round. Refused on the signer's own voice's work; such a round wouldn't count anyway |
@@ -29,6 +30,7 @@ grant holds `oblige` and nothing else, so its judgment never clears anything.
 | Hook `status-changed` | Binds a new proposal to each blocking finding still open on the one before it, when the signer may |
 | Query `repros` | For `{ proposal }`, with `[review] repro = true`: what `finding repro` would run there, each finding's obligation, the revision it was found on and the command; `ratchet-github` runs two jobs for each |
 | Query `findings` | For `{ proposal }`: every finding on its line of work, with its state on the line's latest proposal, and the line's rounds; `ratchet-github`'s brief is rendered from it |
+| Query `recurring` | What `finding recurring` lists: `{ recurring: [{ category, findings, lines, latest }] }`; the board's Recurring findings panel shows it |
 
 **A line of work** is the proposals made under one share, or else by one author from one branch. A finding's
 obligation asks, by digest, the finding's own id, so every proposal of the line it binds gets the same definition,
@@ -44,6 +46,12 @@ decides effort, never acceptance: the kernel still needs evidence valid for the 
 from a reproduction that failed on the proposal it was found on: one that never reproduced shows nothing. Its
 arguments are plain words, never options, and the program must be on `[review] repro_programs`. A reproduction
 names a test in the author's tree, so the author can still change what it runs: turn it on where that's acceptable.
+
+**Findings that recur** ([decisions](../../docs/decisions.md) O130). A category found again and again across lines of
+work is one review keeps catching by hand. A lint rule or a test that an obligation runs would catch it before review,
+so `finding recurring` lists such categories, and the board shows them. It changes nothing: making one an obligation
+is `[obligation.<name>]` in `ratchet.toml` and `ratchet charter propose`, decided like any other charter change.
+Findings with no `category` aren't grouped.
 
 **Re-binding** doesn't depend on the order of a line of work: a new proposal is bound to every blocking finding of
 its line that no proposal of the line has met or waived.

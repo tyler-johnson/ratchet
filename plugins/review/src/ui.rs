@@ -1,5 +1,6 @@
 //! The board's panels (`docs/plugins.md`, "Writing a board panel"): the findings on each open line of
-//! work, with what each needs, and the review queue with the size of each line's next round.
+//! work, with what each needs, the categories that keep recurring, and the review queue with the size
+//! of each line's next round.
 
 use crate::{blocking, finding_state, findings_of, line_of, queue, s};
 use client::Result;
@@ -118,6 +119,21 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
         }
         queue_rows.push(row);
     }
+    let recurring_rows: Vec<Json> = crate::recurring::categories(p)?
+        .iter()
+        .map(|r| {
+            json!({
+                "title": s(r, "/category"),
+                "detail": format!("latest {} on {}: {}", s(r, "/latest/finding"),
+                                  s(r, "/latest/proposal"), s(r, "/latest/summary")),
+                "tone": "person",
+                "fields": [
+                    { "label": "findings", "value": r.get("findings").cloned().unwrap_or(Json::Null) },
+                    { "label": "lines of work", "value": r.get("lines").cloned().unwrap_or(Json::Null) },
+                ],
+            })
+        })
+        .collect();
     Ok(json!({ "panels": [
         {
             "id": "findings", "type": "table", "title": "Findings", "order": 20,
@@ -129,6 +145,11 @@ pub fn panels(p: &mut Plugin) -> Result<Json> {
                 { "id": "summary", "title": "Summary" }, { "id": "by", "title": "By" },
             ],
             "items": rows,
+        },
+        {
+            "id": "recurring", "type": "list", "title": "Recurring findings", "order": 22,
+            "about": "categories review keeps finding across lines of work; a lint rule or test an obligation runs would catch them before review",
+            "empty": "no category recurs", "items": recurring_rows,
         },
         {
             "id": "queue", "type": "list", "title": "Review queue", "order": 25,

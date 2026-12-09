@@ -147,6 +147,7 @@ fn panels_come_from_the_core_and_plugins_checked_in_order() {
             "fakeui.things",
             "ratchet.lines",
             "review.findings",
+            "review.recurring",
             "review.queue",
             "ratchet.machines",
             "ratchet.history"
