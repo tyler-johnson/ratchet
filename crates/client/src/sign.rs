@@ -278,22 +278,26 @@ impl<'a> Signer<'a> {
             let shares: BTreeSet<Digest> = live.iter().chain(&cut).map(|s| s.id).collect();
             let mut kept: BTreeSet<Digest> = shares.intersection(&seen).copied().collect();
             if kept.len() > MAX_SEEN {
-                kept = self
-                    .state
-                    .newest(&live)
+                let ids: Vec<Digest> = live.iter().map(|s| s.id).collect();
+                let reach = self.state.reach(&ids);
+                kept = reach
+                    .newest_by_seat(&live)
                     .iter()
                     .map(|s| s.id)
                     .filter(|id| seen.contains(id))
                     .collect();
                 if kept.len() > MAX_SEEN {
-                    let over = kept.len() - MAX_SEEN;
+                    // What to revoke, planned as a remedy is tried: a newest share revoked brings up the older
+                    // ones only it names, so each goes with it (R8-3 of K1's eighth round, P442).
+                    let room = reach.room(&live);
                     return Err(Error::new(format!(
                         "the key this share is for holds {} live shares made beside one another, none naming \
                          another, more than the {MAX_SEEN} events an event may name (formats §3): a share signed \
-                         now would be beside some of them, never after them all. A member revokes at least \
-                         {over} of them first, with `ratchet unshare`, or a grant above them, which cuts each; \
-                         a cut share never counts toward the {MAX_SEEN} (decisions P419, P420, P426, P429)",
+                         now would be beside some of them, never after them all. A member revokes {}; or a \
+                         grant above them, which cuts each; a cut share never counts toward the {MAX_SEEN} \
+                         (decisions P419, P420, P426, P429, P442)",
                         kept.len(),
+                        room.words(),
                     )));
                 }
                 let mut gone: Vec<Digest> = cut
