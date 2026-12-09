@@ -758,3 +758,76 @@ fn a_torn_line_in_noted_shares_notes_a_share_once() {
     assert!(first && !second && !third, "noted {first} {second} {third}");
     assert!(text.starts_with(&format!("{torn}\n")), "{text}");
 }
+
+/// A third member seat, dev/c, beside dev/a and dev/b, held by the key the template had no seat for (`src`).
+fn with_dev_c(s: String) -> String {
+    let at = "[[seat]]\nname = \"ci\"\n";
+    assert!(s.contains(at), "the template's CI seat");
+    with_flow(s).replace(
+        at,
+        &format!(
+            "[[seat]]\nname = \"dev/c\"\nkey = \"@SRC@\"\nmay_share = true\ncaps = [\"propose main\", \
+             \"rule/approve main\", \"refine main\", \"oblige main\"]\n\n{at}"
+        ),
+    )
+}
+
+/// GONESEAT of K1's tenth-round compare (seed 1, world 87; P439, P455, P462): the summary read the newest of
+/// the shares a proposal's share names across seats, so a seat's share run out, named by another seat's,
+/// wasn't shown, and a member's sync never said the proposal was bound to none of its checks. dev/a readies
+/// ENG-10 for the agent key with C1 and C2 and two events, which the agent's proposal signs; dev/c readies
+/// ENG-11 for it with two events, which the agent's next proposal signs; dev/b readies ENG-12 for it, and the
+/// agent proposes under that share. dev/b's sync says the proposal is bound to none of ENG-10's C1 and C2, its
+/// share having run out: dev/a's newest of the shares dev/b's names, though dev/c's names it.
+#[test]
+fn a_members_sync_reads_each_seats_newest_share_before_a_proposals() {
+    let t = Team::new(with_dev_c);
+    let (a, b) = (&t.a, &t.b);
+    let (agent, agent_key) = t.extra["agent"].clone();
+    let dev_c = t.extra["src"].0.clone();
+    let d = t.root.path().join("d");
+    common::git(t.root.path(), &["clone", "--quiet", "remote.git", "d"]);
+    common::git(&d, &["remote", "set-url", "origin", "../remote.git"]);
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let mut ten = ready_args("ENG-10", &agent_key, "2");
+    ten.extend(["--checks", checks.to_str().unwrap()]);
+    t.dev_a.ok(a, &ten);
+    let first = tries(&t, &agent, "under-eng-10", "src/one.txt");
+    assert!(first.is_ok(), "under ENG-10's share: {first:?}");
+    dev_c.ok(&d, &["sync"]);
+    let eleven = dev_c.ok(&d, &ready_args("ENG-11", &agent_key, "2"));
+    eprintln!("dev/c readies ENG-11: {}", cut(&eleven));
+    let second = tries(
+        &t,
+        &agent.with("RATCHET_SEAT", "dev/c"),
+        "under-eng-11",
+        "src/two.txt",
+    );
+    assert!(second.is_ok(), "under ENG-11's share: {second:?}");
+    let more = tries(
+        &t,
+        &agent.with("RATCHET_SEAT", "dev/c"),
+        "more-eng-11",
+        "src/three.txt",
+    );
+    assert!(more.is_err(), "ENG-11's share has run out: {more:?}");
+    t.dev_b.ok(b, &["sync"]);
+    let twelve = t.dev_b.ok(b, &ready_args("ENG-12", &agent_key, "20"));
+    eprintln!("dev/b readies ENG-12: {}", cut(&twelve));
+    let p = tries(
+        &t,
+        &agent.with("RATCHET_SEAT", "dev/b"),
+        "under-eng-12",
+        "src/login.txt",
+    )
+    .unwrap();
+    let synced = t.dev_b.ok(b, &["sync"]);
+    let flow: Vec<&str> = synced.lines().filter(|l| l.starts_with("flow:")).collect();
+    eprintln!("dev/b's sync after the agent's proposal {p}: {flow:#?}");
+    assert!(
+        synced.contains("is bound to none of ENG-10's check(s) C1, C2")
+            && synced.contains("has run out"),
+        "the sync says what dev/a's share, run out, leaves behind: {synced}"
+    );
+}

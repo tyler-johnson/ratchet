@@ -2074,7 +2074,9 @@ impl State {
         let ever = self.key_shares_ever(view, key);
         let mut out = Beside::default();
         // Every seat's newest that ran out or was cut, by what anything names, as the client names each cut
-        // one: what the key's work leaves behind, whichever seat's share it was (P421, P426).
+        // one: what the key's work leaves behind, whichever seat's share it was (P421, P426). Read across seats,
+        // unlike a summary's (P462): once a share names another seat's cut one, the draft has noted it, and no
+        // later draft notes it again (B58).
         let ids: Vec<Digest> = ever.iter().map(|s| s.id).collect();
         for newest in self
             .reach(&ids)

@@ -272,9 +272,9 @@ fn outcome(o: Outcome) -> &'static str {
 }
 
 /// A share's key's other shares a proposal under it might have been meant for (P414, P421): each live one
-/// newer than the share, by what it names, or made beside it, or with events left; and the newest of those
-/// the share names, where it has run out or is cut, so the key's work went under this share once it had (I2
-/// of K1's fourth round, R5-4 of its fifth). None for a seat.
+/// newer than the share, by what it names, or made beside it, or with events left; and each seat's newest of
+/// those the share names, where it has run out or is cut, so the key's work went under this share once it had
+/// (I2 of K1's fourth round, R5-4 of its fifth, P462). None for a seat.
 fn key_shares(state: &State, view: &View, grant: &Digest) -> (Vec<OtherShare>, bool) {
     let Some(Body::Share(share)) = state.event(grant).map(|l| &l.event.body) else {
         return (Vec::new(), false);
@@ -295,14 +295,19 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> (Vec<OtherShare>, b
         .cloned()
         .collect();
     let before: BTreeSet<Digest> = reach.newest(&older).into_iter().map(|s| s.id).collect();
-    // What the key's work leaves behind is read from the newest of every seat's shares (P421, P426, B58), so
-    // the newest of every seat's that the share names, run out or cut, is shown too, with its seat (P455).
+    // Each seat's newest of the shares the share names, run out or cut, is shown too, with its seat (P455): read
+    // per seat, as a share supersedes only its own seat's by naming them, so another seat's share naming one
+    // never hides it (GONESEAT of K1's tenth-round compare, P439, P462).
     let named: Vec<KeyShare> = all
         .iter()
         .filter(|s| reach.names(grant, &s.id))
         .cloned()
         .collect();
-    let gone: BTreeSet<Digest> = reach.newest(&named).into_iter().map(|s| s.id).collect();
+    let gone: BTreeSet<Digest> = reach
+        .newest_by_seat(&named)
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
     let live: Vec<KeyShare> = ever.iter().filter(|s| s.live).cloned().collect();
     let split = reach
         .newest_by_seat(&live)
