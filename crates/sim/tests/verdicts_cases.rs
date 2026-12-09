@@ -5583,6 +5583,63 @@ impl Xorshift {
     }
 }
 
+/// R8-2 of K1's eighth round (ported as a ratio): a split refusal tries each revoking remedy (P435), and each
+/// try read a fresh reach of the shares it would leave, the key's old share L among them, which every
+/// griefer's share names, so each spanned the ledger: with 256 tips a key's choice cost 272 reaches, with
+/// 1,500 1,029. Now each try is read off the one reach the choice made, a share being newest where no
+/// share left under its seat names it: with 256 and 1,500 tips, a key's choice costs at most 10 reaches
+/// (P435, P441).
+#[test]
+fn a_split_keys_choice_costs_about_one_reach_however_many_tips() {
+    let filler = 10_000usize;
+    for n in [256u64, 1500] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let victim = 7700;
+        let l = g.share_to(a, victim, 20, None);
+        let q = g.share_listing(b_, 7000, true, None).unwrap();
+        let mut made = vec![l, q];
+        for j in 0..filler {
+            made.push(g.add(b_, "x.filler", int(j as i64), &[]));
+        }
+        let tip = *made.last().unwrap();
+        let h = g.share_seeing(a, victim, Some(20), None, &[]);
+        made.push(h);
+        let mut makers = Vec::new();
+        for i in 0..n {
+            let p = g.share_listing(q, 71_000 + i, true, None).unwrap();
+            makers.push(p);
+            made.push(p);
+        }
+        for p in &makers {
+            made.push(g.share_seeing(*p, victim, Some(20), None, &[l, tip]));
+        }
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let public = Signer::new(victim).public();
+        let ids: Vec<Digest> = state.key_shares(&view, &public).iter().map(|s| s.id).collect();
+        let one = least_of(3, || {
+            state.reach(&ids);
+        });
+        let took = least_of(2, || {
+            state.key_choice(&view, &public);
+        });
+        let choice = state.key_choice(&view, &public);
+        eprintln!(
+            "{n} tips, {} events: one reach {one:.4}s; key_choice {took:.4}s, {:.1} reaches; stuck {}",
+            made.len(),
+            took / one.max(1e-9),
+            choice.stuck()
+        );
+        assert!(choice.stuck());
+        assert!(
+            took <= 10.0 * one,
+            "{n} tips: a key's choice costs {:.0} reaches",
+            took / one.max(1e-9)
+        );
+    }
+}
+
 /// A876 (R7-3's walk, against a plain one; the round's differential test, ported): on random ledgers with
 /// random claimed times, a key's shares from several makers, sub-shares, cuts and filler naming random
 /// earlier events, every pair's `names` and the newest of random subsets agree with a depth-first walk over

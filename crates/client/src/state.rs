@@ -397,6 +397,13 @@ impl Reach {
     /// share under one seat never supersedes another seat's by naming it, so each seat's newest are among
     /// them, whichever names which.
     pub fn newest_by_seat(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
+        let refs: Vec<&KeyShare> = shares.iter().collect();
+        self.newest_of(&refs).into_iter().cloned().collect()
+    }
+
+    /// [`Reach::newest_by_seat`] over shares held elsewhere: one OR of each seat's shares' bits, then a look
+    /// at each share's own bit.
+    fn newest_of<'s>(&self, shares: &[&'s KeyShare]) -> Vec<&'s KeyShare> {
         let words = self.bit.len().div_ceil(64);
         let mut named: BTreeMap<Digest, Vec<u64>> = BTreeMap::new();
         for s in shares {
@@ -409,13 +416,13 @@ impl Reach {
         }
         shares
             .iter()
+            .copied()
             .filter(|s| {
                 !self
                     .bit
                     .get(&s.id)
                     .is_some_and(|n| named.get(&s.seat).is_some_and(|b| has(b, *n)))
             })
-            .cloned()
             .collect()
     }
 
@@ -460,6 +467,22 @@ fn once_named(wide: usize) -> String {
         ),
         _ => String::new(),
     }
+}
+
+/// What one choice among a key's shares reads once ([`State::key_choice`]): the key's shares, the reach that
+/// read them, and the records of an intent naming each, read at the first comparison that needs them.
+struct Among<'s> {
+    all: &'s [&'s KeyShare],
+    reach: &'s Reach,
+    records: std::cell::OnceCell<BTreeMap<Digest, BTreeSet<(String, String)>>>,
+}
+
+/// Every check these shares with events left carry.
+fn left_union<'s>(shares: impl Iterator<Item = &'s KeyShare>) -> BTreeSet<Digest> {
+    shares
+        .filter(|s| s.left())
+        .flat_map(|s| s.carries.iter().copied())
+        .collect()
 }
 
 /// Phrases joined as a sentence lists them: `a`, `a and b`, `a, b and c`.
@@ -1031,162 +1054,232 @@ impl State {
             .collect()
     }
 
-    /// [`State::key_choice`] among these live shares of one key, by a reach that read them all. With
-    /// `remedies`, a refusal's remedies of revoking are each tried, by the same choice among the shares they
-    /// would leave, so it names only those that free the key (P435).
+    /// [`State::key_choice`] among these live shares of one key, by a reach that read them all. Its refusal's
+    /// remedies of revoking are each tried, by the same choice among the shares they would leave, so it names
+    /// only those that free the key (P435); each try is read off that reach, never a reach of its own (P441).
     fn choice_among(&self, shares: Vec<KeyShare>, reach: &Reach, remedies: bool) -> KeyChoice {
-        let freed = |without: &dyn Fn(&KeyShare) -> bool| {
-            let rest: Vec<KeyShare> = shares.iter().filter(|s| !without(s)).cloned().collect();
-            matches!(self.choice_among(rest, reach, false), KeyChoice::Signs(_))
+        let all: Vec<&KeyShare> = shares.iter().collect();
+        let among = Among {
+            all: &all,
+            reach,
+            records: std::cell::OnceCell::new(),
         };
-        let keeping = |tips: &[(KeyShare, BTreeSet<Digest>)]| -> Vec<Digest> {
-            if !remedies {
-                return Vec::new();
-            }
-            tips.iter()
-                .map(|(s, _)| s.id)
-                .filter(|k| freed(&|s| s.id != *k && tips.iter().any(|(t, _)| t.id == s.id)))
+        let tips = reach.newest_of(&all);
+        let left = left_union(all.iter().copied());
+        self.choose(&among, remedies.then_some(all.as_slice()), tips, &left)
+    }
+
+    /// The choice among some of a key's live shares, `tips` their newest and `left` every check those with
+    /// events left carry, as [`State::key_choice`] says. With `shares`, the shares themselves, the refusal is
+    /// built whole, each remedy tried (P435); without, only whether the client signs is read, as a try of a
+    /// remedy reads it, so nothing is listed and no remedy tried: a try costs about what its newest number,
+    /// never what the key's shares do (R8-2 of K1's eighth round, P441).
+    fn choose(
+        &self,
+        among: &Among<'_>,
+        shares: Option<&[&KeyShare]>,
+        tips: Vec<&KeyShare>,
+        left: &BTreeSet<Digest>,
+    ) -> KeyChoice {
+        let listed = |pick: &dyn Fn(&KeyShare) -> bool| -> Vec<KeyShare> {
+            shares
+                .unwrap_or_default()
+                .iter()
+                .filter(|s| pick(s))
+                .map(|s| (*s).clone())
                 .collect()
         };
-        let tips = reach.newest_by_seat(&shares);
+        let seat_names = |tips: &[&KeyShare]| {
+            if shares.is_some() {
+                self.seat_names(tips.iter().map(|s| &s.seat))
+            } else {
+                Vec::new()
+            }
+        };
         let wide = tips.len();
-        let newest = match tips.as_slice() {
+        let newest: &KeyShare = match tips.as_slice() {
             [] => return KeyChoice::None,
-            [one] => one.clone(),
+            [one] => one,
             _ => {
-                let left: Vec<&KeyShare> = tips.iter().filter(|s| s.left()).collect();
-                let union: BTreeSet<Digest> = left
-                    .iter()
-                    .flat_map(|s| s.carries.iter().copied())
-                    .collect();
-                if left.is_empty() {
-                    match tips.iter().min_by_key(|s| s.id) {
-                        Some(s) => s.clone(),
+                let with: Vec<&KeyShare> = tips.iter().copied().filter(|s| s.left()).collect();
+                let union = left_union(with.iter().copied());
+                if with.is_empty() {
+                    match tips.iter().copied().min_by_key(|s| s.id) {
+                        Some(s) => s,
                         None => return KeyChoice::None,
                     }
                 } else if let Some(out) = tips
                     .iter()
+                    .copied()
                     .filter(|s| !s.left() && !s.carries.is_subset(&union))
                     .min_by_key(|s| s.id)
                 {
                     // A newest share run out, carrying a check no newest share with events left does: the key's
                     // work under any other would carry none of it (R6-3 of K1's sixth round).
-                    let left = shares
-                        .iter()
-                        .filter(|s| s.id != out.id && s.left())
-                        .cloned()
-                        .collect();
                     return KeyChoice::RunOut {
                         newest: out.clone(),
-                        left,
+                        left: listed(&|s| s.id != out.id && s.left()),
                         wide,
-                        seats: self.seat_names(&tips),
+                        seats: seat_names(tips.as_slice()),
                     };
                 } else {
-                    let full: Vec<&KeyShare> = left
+                    let full: Vec<&KeyShare> = with
                         .iter()
                         .copied()
                         .filter(|s| s.carries == union)
                         .collect();
+                    let split = |tips: Vec<(KeyShare, BTreeSet<Digest>)>,
+                                 differs: Vec<&'static str>,
+                                 seats: Vec<String>| {
+                        let mut tips = tips;
+                        tips.sort_by_key(|(s, _)| s.id);
+                        let keep = match shares {
+                            Some(all) => {
+                                let list: Vec<&KeyShare> = tips.iter().map(|(s, _)| s).collect();
+                                self.keeping(among, all, &list)
+                            }
+                            None => Vec::new(),
+                        };
+                        KeyChoice::Split {
+                            tips,
+                            differs,
+                            wide,
+                            keep,
+                            seats,
+                        }
+                    };
+                    let lacking = |of: &[&KeyShare]| -> Vec<(KeyShare, BTreeSet<Digest>)> {
+                        if shares.is_none() {
+                            return Vec::new();
+                        }
+                        of.iter()
+                            .map(|s| ((*s).clone(), union.difference(&s.carries).copied().collect()))
+                            .collect()
+                    };
                     // Newest shares under different seats, whatever they carry: the one signed under decides
                     // whose voice the key's work is, so none is taken over another, as one carrying more
                     // would take a key from the seat that made it (D24 of K1's seventh round, P437).
-                    let seats: BTreeSet<Digest> = left.iter().map(|s| s.seat).collect();
-                    let names = self.seat_names(&left.iter().copied().cloned().collect::<Vec<_>>());
+                    let seats: BTreeSet<&Digest> = with.iter().map(|s| &s.seat).collect();
                     if seats.len() > 1 && !full.is_empty() {
-                        let ids: Vec<Digest> = left.iter().map(|s| s.id).collect();
-                        let differs = self.shares_differ(&ids);
-                        let mut tips: Vec<(KeyShare, BTreeSet<Digest>)> = left
-                            .into_iter()
-                            .map(|s| (s.clone(), union.difference(&s.carries).copied().collect()))
-                            .collect();
-                        tips.sort_by_key(|(s, _)| s.id);
-                        let keep = keeping(&tips);
-                        return KeyChoice::Split {
-                            tips,
-                            differs,
-                            wide,
-                            keep,
-                            seats: names,
+                        let differs = if shares.is_some() {
+                            let ids: Vec<Digest> = with.iter().map(|s| s.id).collect();
+                            self.differ_among(among, &ids)
+                        } else {
+                            Vec::new()
                         };
+                        return split(lacking(&with), differs, seat_names(with.as_slice()));
                     }
                     if full.is_empty() {
-                        let mut tips: Vec<(KeyShare, BTreeSet<Digest>)> = left
-                            .into_iter()
-                            .map(|s| (s.clone(), union.difference(&s.carries).copied().collect()))
-                            .collect();
-                        tips.sort_by_key(|(s, _)| s.id);
-                        let keep = keeping(&tips);
-                        return KeyChoice::Split {
-                            tips,
-                            differs: Vec::new(),
-                            wide,
-                            keep,
-                            seats: names,
-                        };
+                        return split(lacking(&with), Vec::new(), seat_names(with.as_slice()));
                     }
                     let ids: Vec<Digest> = full.iter().map(|s| s.id).collect();
-                    let differs = self.shares_differ(&ids);
+                    let differs = self.differ_among(among, &ids);
                     if !differs.is_empty() {
                         // The same checks, and another respect the one signed under would decide (R6-4).
-                        let mut tips: Vec<(KeyShare, BTreeSet<Digest>)> = full
-                            .into_iter()
-                            .map(|s| (s.clone(), BTreeSet::new()))
-                            .collect();
-                        tips.sort_by_key(|(s, _)| s.id);
-                        let keep = keeping(&tips);
-                        return KeyChoice::Split {
-                            tips,
-                            differs,
-                            wide,
-                            keep,
-                            seats: Vec::new(),
+                        let same = if shares.is_some() {
+                            full.iter()
+                                .map(|s| ((*s).clone(), BTreeSet::new()))
+                                .collect()
+                        } else {
+                            Vec::new()
                         };
+                        return split(same, differs, Vec::new());
                     }
                     match full.into_iter().min_by_key(|s| s.id) {
-                        Some(s) => s.clone(),
+                        Some(s) => s,
                         None => return KeyChoice::None,
                     }
                 }
             }
         };
-        let others = shares.iter().filter(|s| s.id != newest.id).cloned();
         if !newest.left() {
-            let left = others.filter(KeyShare::left).collect();
             return KeyChoice::RunOut {
-                newest,
-                left,
+                newest: newest.clone(),
+                left: listed(&|s| s.id != newest.id && s.left()),
                 wide,
-                seats: self.seat_names(&tips),
+                seats: seat_names(tips.as_slice()),
             };
         }
-        let beside: Vec<(KeyShare, BTreeSet<Digest>)> = others
-            .filter(KeyShare::left)
+        // No other share with events left carries a check the newest doesn't: every check they carry, its own
+        // among them, is one it carries.
+        if left.is_subset(&newest.carries) {
+            return KeyChoice::Signs(newest.clone());
+        }
+        let Some(all) = shares else {
+            return KeyChoice::Sheds {
+                newest: newest.clone(),
+                beside: Vec::new(),
+                alone: false,
+            };
+        };
+        let beside: Vec<(KeyShare, BTreeSet<Digest>)> = all
+            .iter()
+            .filter(|s| s.id != newest.id && s.left())
             .filter_map(|s| {
                 let missing: BTreeSet<Digest> =
                     s.carries.difference(&newest.carries).copied().collect();
-                (!missing.is_empty()).then_some((s, missing))
+                (!missing.is_empty()).then(|| ((*s).clone(), missing))
             })
             .collect();
-        if beside.is_empty() {
-            KeyChoice::Signs(newest)
-        } else {
-            let alone = remedies && freed(&|s| s.id == newest.id);
-            KeyChoice::Sheds {
-                newest,
-                beside,
-                alone,
-            }
+        // Revoking the newest: what is left, its newest read off the same reach.
+        let rest: Vec<&KeyShare> = all.iter().copied().filter(|s| s.id != newest.id).collect();
+        let alone = matches!(
+            self.choose(
+                among,
+                None,
+                among.reach.newest_of(&rest),
+                &left_union(rest.iter().copied()),
+            ),
+            KeyChoice::Signs(_)
+        );
+        KeyChoice::Sheds {
+            newest: newest.clone(),
+            beside,
+            alone,
         }
     }
 
-    /// The names of the seats these shares are under, where they are several; none where they are one.
-    fn seat_names(&self, shares: &[KeyShare]) -> Vec<String> {
-        let seats: BTreeSet<Digest> = shares.iter().map(|s| s.seat).collect();
+    /// Of `list`, newest shares of a split key, those the client would sign under were the rest of the list
+    /// revoked (P435). Once they are, a share is newest where no share left under its seat names it: the tip
+    /// kept, and of the shares not in the list, those none of the others under its seat names, unless the tip
+    /// kept, under that seat, names it. So each try is read off one reach and one OR of what the shares not in
+    /// the list name, never a reach of its own, and the list is looked up in a set (R8-2 of K1's eighth round,
+    /// P441).
+    fn keeping(&self, among: &Among<'_>, all: &[&KeyShare], list: &[&KeyShare]) -> Vec<Digest> {
+        let listed: BTreeSet<Digest> = list.iter().map(|s| s.id).collect();
+        let rest: Vec<&KeyShare> = all
+            .iter()
+            .copied()
+            .filter(|s| !listed.contains(&s.id))
+            .collect();
+        let up = among.reach.newest_of(&rest);
+        let rest_left = left_union(rest.iter().copied());
+        list.iter()
+            .copied()
+            .filter(|&k| {
+                let mut tips: Vec<&KeyShare> = vec![k];
+                tips.extend(
+                    up.iter()
+                        .copied()
+                        .filter(|c| !(c.seat == k.seat && among.reach.names(&k.id, &c.id))),
+                );
+                let mut left = rest_left.clone();
+                if k.left() {
+                    left.extend(k.carries.iter().copied());
+                }
+                matches!(self.choose(among, None, tips, &left), KeyChoice::Signs(_))
+            })
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// The names of these seats, where they are several; none where they are one.
+    fn seat_names<'d>(&self, seats: impl Iterator<Item = &'d Digest>) -> Vec<String> {
+        let seats: BTreeSet<&Digest> = seats.collect();
         if seats.len() < 2 {
             return Vec::new();
         }
-        let mut names: Vec<String> = seats.iter().map(|s| self.seat_text(s)).collect();
+        let mut names: Vec<String> = seats.into_iter().map(|s| self.seat_text(s)).collect();
         names.sort();
         names
     }
@@ -1198,9 +1291,32 @@ impl State {
     /// for them, each an event of a kind in [`INTENTS`] whose body's `share` names the share, read with the
     /// share's own id left out (P431).
     pub fn shares_differ(&self, shares: &[Digest]) -> Vec<&'static str> {
+        let wanted: BTreeSet<Digest> = shares.iter().copied().collect();
+        self.differ_with(shares, &self.records_of(&wanted))
+    }
+
+    /// [`State::shares_differ`] in a choice, the records of every share of the key read once, at the first
+    /// comparison that needs them (P441).
+    fn differ_among(&self, among: &Among<'_>, shares: &[Digest]) -> Vec<&'static str> {
+        let records = among.records.get_or_init(|| {
+            let ids: BTreeSet<Digest> = among.all.iter().map(|s| s.id).collect();
+            self.records_of(&ids)
+        });
+        self.differ_with(shares, records)
+    }
+
+    /// [`State::shares_differ`], with each share's records.
+    fn differ_with(
+        &self,
+        shares: &[Digest],
+        records: &BTreeMap<Digest, BTreeSet<(String, String)>>,
+    ) -> Vec<&'static str> {
         let grants: Vec<Granted> = shares.iter().filter_map(|d| self.ledger.grant(d)).collect();
-        let records: Vec<BTreeSet<(String, String)>> =
-            shares.iter().map(|d| self.records_naming(d)).collect();
+        let none = BTreeSet::new();
+        let records: Vec<&BTreeSet<(String, String)>> = shares
+            .iter()
+            .map(|d| records.get(d).unwrap_or(&none))
+            .collect();
         let apart = |same: &dyn Fn(&Granted, &Granted) -> bool| {
             grants
                 .split_first()
@@ -1233,31 +1349,39 @@ impl State {
         out
     }
 
-    /// The records of an intent that a share's maker signed naming it: events of a kind that records one
+    /// The records of an intent that each share's maker signed naming it: events of a kind that records one
     /// ([`INTENTS`]) whose body's `share` is the share's id, never an event that names it only by its
     /// references, as the maker's next event does through `prev`. Each kind and body, its text with the
     /// share's id written `$share` (P425, P431).
-    fn records_naming(&self, share: &Digest) -> BTreeSet<(String, String)> {
-        let Some(maker) = self.event(share).map(|l| l.event.under) else {
-            return BTreeSet::new();
-        };
-        let id = hex::digest(share);
-        self.events
+    /// For each of these shares, read in one pass over the events.
+    fn records_of(&self, shares: &BTreeSet<Digest>) -> BTreeMap<Digest, BTreeSet<(String, String)>> {
+        let by_text: BTreeMap<String, (Digest, Digest)> = shares
             .iter()
-            .filter(|l| l.event.under == maker && INTENTS.contains(&l.event.kind.as_str()))
-            .filter_map(|l| match &l.event.body {
-                Body::Unknown(v) => {
-                    let body = json::to_json(v);
-                    (body.get("share").and_then(Json::as_str) == Some(id.as_str())).then(|| {
-                        (
-                            l.event.kind.clone(),
-                            body.to_string().replace(&id, "$share"),
-                        )
-                    })
-                }
-                _ => None,
-            })
-            .collect()
+            .filter_map(|d| self.event(d).map(|l| (hex::digest(d), (*d, l.event.under))))
+            .collect();
+        let mut out: BTreeMap<Digest, BTreeSet<(String, String)>> = BTreeMap::new();
+        if by_text.is_empty() {
+            return out;
+        }
+        for l in &self.events {
+            if !INTENTS.contains(&l.event.kind.as_str()) {
+                continue;
+            }
+            let Body::Unknown(v) = &l.event.body else {
+                continue;
+            };
+            let body = json::to_json(v);
+            if let Some(id) = body.get("share").and_then(Json::as_str)
+                && let Some((share, maker)) = by_text.get(id)
+                && l.event.under == *maker
+            {
+                out.entry(*share).or_default().insert((
+                    l.event.kind.clone(),
+                    body.to_string().replace(id, "$share"),
+                ));
+            }
+        }
+        out
     }
 
     /// What a new share for a key under a seat would leave beside it, carrying these checks on its path
