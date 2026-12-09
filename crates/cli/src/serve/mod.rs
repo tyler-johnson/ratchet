@@ -2149,6 +2149,10 @@ impl Daemon {
                 if let Err(e) = core.fire(before, None, Some(data)) {
                     Self::say(core, format!("hooks after syncing {remote}: {e}"));
                 }
+                // A share from a seat a key here doesn't speak for, noted once in this clone (P449).
+                for note in core.other_seat_notes() {
+                    Self::say(core, note);
+                }
             }
             Ok((_, None)) => {}
             Err(e) => {

@@ -192,12 +192,132 @@ impl<'a> Core<'a> {
         publish::publish_on(&self.store, me, to, || self.load(), make)
     }
 
-    /// With `--push`, joins the remote's events first, so what was made there is found here.
-    pub(crate) fn pull_for_push(&self) -> Result<()> {
+    /// With `--push`, joins the remote's events first, so what was made there is found here, and notes a
+    /// share it brings from a seat a key here doesn't speak for (P449).
+    pub(crate) fn pull_for_push(&mut self) -> Result<()> {
         if let Some(r) = &self.push {
             publish::pull(&self.store, r)?;
+            self.note_other_seats()?;
         }
         Ok(())
+    }
+
+    /// Says [`Core::other_seat_notes`].
+    pub(crate) fn note_other_seats(&mut self) -> Result<()> {
+        for note in self.other_seat_notes() {
+            self.say(note)?;
+        }
+        Ok(())
+    }
+
+    /// Each live share for a key whose seat is set on this machine, from another seat, which the client never
+    /// signs the key's work under, noted once in this clone: by the first command of any kind that sees it,
+    /// a sync, a pull before `--push`, `ratchet land` or `ratchet serve`'s sync (P439, P449). The shares
+    /// noted are kept in the clone's local state, `<git-common-dir>/ratchet/noted-shares`, each line a
+    /// ledger's genesis id and a share's, so a restart notes none again, and a fresh clone notes each once
+    /// again. Never fails the command: where the notes can't be read or kept, it says so.
+    pub(crate) fn other_seat_notes(&self) -> Vec<String> {
+        // Nothing names a seat here: nothing is read.
+        if self.ctx.env.var("RATCHET_SEAT").is_none() && keys::seats(&self.ctx.env).is_ok_and(|f| f.is_empty())
+        {
+            return Vec::new();
+        }
+        match self.unnoted_other_seats() {
+            Ok(notes) => notes,
+            Err(e) => vec![format!(
+                "note: shares from seats a key here doesn't speak for weren't checked: {e} (decisions P449)"
+            )],
+        }
+    }
+
+    fn unnoted_other_seats(&self) -> Result<Vec<String>> {
+        let state = self.load()?;
+        let Ok(view) = state.view() else {
+            return Ok(Vec::new());
+        };
+        // A seats file that can't be read is noted by the stuck keys' notes (P448).
+        let Ok(settings) = self.seats_for(&state, &state.share_keys()) else {
+            return Ok(Vec::new());
+        };
+        let set: Vec<(kernel::PublicKey, Digest)> = settings
+            .into_iter()
+            .filter_map(|(key, seat)| seat.ok().flatten().map(|seat| (key, seat)))
+            .collect();
+        if set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let publics: Vec<kernel::PublicKey> = set.iter().map(|(k, _)| *k).collect();
+        let noted = self.noted_shares(&state)?;
+        let mut fresh = Vec::new();
+        let mut notes = Vec::new();
+        for ((key, seat), ever) in set.iter().zip(state.shares_ever_of(&view, &publics)) {
+            for s in ever.into_iter().filter(|s| s.live) {
+                if s.seat == *seat || noted.contains(&s.id) || fresh.contains(&s.id) {
+                    continue;
+                }
+                fresh.push(s.id);
+                notes.push(format!(
+                    "note: a share for agent key {}, {}, from seat {}, which it doesn't speak for: its seat \
+                     setting here names `{}`, so the client never signs its work under it, and the share never \
+                     takes the key (decisions P439, P449)",
+                    keys::public_text(key),
+                    hex::short(&s.id),
+                    state.who(&s.id),
+                    state.who(seat),
+                ));
+            }
+        }
+        if let Err(e) = self.keep_noted(&state, &fresh) {
+            notes.push(format!(
+                "note: these notes couldn't be kept, so the next command notes them again: {e} (decisions P449)"
+            ));
+        }
+        Ok(notes)
+    }
+
+    fn noted_path(&self) -> Result<std::path::PathBuf> {
+        Ok(self.store.local_dir()?.join("noted-shares"))
+    }
+
+    /// The shares of this ledger noted once already in this clone (P449).
+    fn noted_shares(&self, state: &State) -> Result<BTreeSet<Digest>> {
+        let path = self.noted_path()?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(e) => return Err(Error::new(format!("can't read {}: {e}", path.display()))),
+        };
+        let ledger = hex::digest(&state.lid());
+        Ok(text
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(at, _)| *at == ledger)
+            .filter_map(|(_, id)| hex::parse_digest(id.trim()))
+            .collect())
+    }
+
+    /// Keeps these shares as noted in this clone (P449).
+    pub(crate) fn keep_noted(&self, state: &State, ids: &[Digest]) -> Result<()> {
+        use std::io::Write as _;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let path = self.noted_path()?;
+        let fail = |e: std::io::Error| Error::new(format!("can't write {}: {e}", path.display()));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        let ledger = hex::digest(&state.lid());
+        let lines: String = ids
+            .iter()
+            .map(|id| format!("{ledger} {}\n", hex::digest(id)))
+            .collect();
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(lines.as_bytes()))
+            .map_err(fail)
     }
 
     pub(crate) fn target(&self) -> Target {
@@ -1075,6 +1195,8 @@ impl<'a> Core<'a> {
         let ledger = self.load()?.lid();
         let mut set_here: Vec<kernel::PublicKey> = Vec::new();
         let mut unset_notes: Vec<String> = Vec::new();
+        // Whether this ready notes its own share as one from a seat the key doesn't speak for (P449).
+        let mut noted_here = false;
         for p in &plan {
             if let Planned::Intent(kind, draft) = p
                 && kind == "share"
@@ -1084,11 +1206,15 @@ impl<'a> Core<'a> {
                 let held = keys::held_as(&self.ctx.env, &key);
                 let Some(name) = held.first() else {
                     match keys::seat_of(&self.ctx.env, &ledger, &key, false) {
-                        Ok(Some((seat, _))) if seat != me.seat => self.say(format!(
-                            "note: key {text} speaks for seat `{seat}` on this ledger, on this machine (its seat \
-                             setting), so its work here never goes under this share from `{}` (decisions P439)",
-                            me.seat
-                        ))?,
+                        Ok(Some((seat, _))) if seat != me.seat => {
+                            noted_here = true;
+                            self.say(format!(
+                                "note: key {text} speaks for seat `{seat}` on this ledger, on this machine (its \
+                                 seat setting), so its work here never goes under this share from `{}` \
+                                 (decisions P439)",
+                                me.seat
+                            ))?;
+                        }
                         _ => {}
                     }
                     continue;
@@ -1116,11 +1242,14 @@ impl<'a> Core<'a> {
                         }
                         Err(e) => unset_notes.push(cant(&e.0)),
                     },
-                    Ok(Some((seat, _))) if seat != me.seat => self.say(format!(
-                        "note: key {text} speaks for seat `{seat}` on this ledger, on this machine (its seat \
-                         setting), so its work here never goes under this share from `{}` (decisions P439)",
-                        me.seat
-                    ))?,
+                    Ok(Some((seat, _))) if seat != me.seat => {
+                        noted_here = true;
+                        self.say(format!(
+                            "note: key {text} speaks for seat `{seat}` on this ledger, on this machine (its seat \
+                             setting), so its work here never goes under this share from `{}` (decisions P439)",
+                            me.seat
+                        ))?;
+                    }
                     Ok(Some(_)) => {}
                     Err(e) => unset_notes.push(cant(&e.0)),
                 }
@@ -1237,12 +1366,22 @@ impl<'a> Core<'a> {
             }
             Ok(kept)
         });
-        if let Err(e) = published {
-            // Nothing was published: the seats set for it are taken back.
-            for key in &set_here {
-                let _ = keys::set_seat(&self.ctx.env, &ledger, key, None);
+        let ids = match published {
+            Ok(ids) => ids,
+            Err(e) => {
+                // Nothing was published: the seats set for it are taken back.
+                for key in &set_here {
+                    let _ = keys::set_seat(&self.ctx.env, &ledger, key, None);
+                }
+                return Err(e);
             }
-            return Err(e);
+        };
+        if noted_here {
+            // Said above: no later command notes it again.
+            let state = self.load()?;
+            if let Err(e) = self.keep_noted(&state, &ids) {
+                self.say(format!("note: {e}, so the next sync notes this share again (decisions P449)"))?;
+            }
         }
         for note in unset_notes {
             self.say(note)?;

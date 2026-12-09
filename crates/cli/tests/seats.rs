@@ -1,6 +1,7 @@
-//! The seat a key speaks for, end to end (P439, P446 to P448): the setting belongs to a ledger and a key,
+//! The seat a key speaks for, end to end (P439, P446 to P449): the setting belongs to a ledger and a key,
 //! `RATCHET_SEAT` names it wherever the key signs or a sync reads it, the seats file reads as people write
-//! it and loses nothing to writers at once, and readying never fails after its share is published.
+//! it and loses nothing to writers at once, readying never fails after its share is published, and a share
+//! from another seat is noted once in a clone, by whichever command first sees it.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -129,19 +130,27 @@ fn a_seat_setting_belongs_to_the_ledger_it_was_made_on() {
 /// R9-4 of K1's ninth round, ported (P447): sync read the seats file alone, so on the agent's machine, where
 /// only `RATCHET_SEAT` named its key's seat, the agent signed under dev/a's share while its own sync said the
 /// key was split by seat and never noted dev/b's share. Now a sync reads `RATCHET_SEAT` for the key it signs
-/// with as signing does: no split.
+/// with as signing does: no split, and dev/b's share noted once as one it doesn't speak for (P449).
 #[test]
 fn ratchet_seat_names_the_seat_a_sync_reads_as_signing_does() {
     let t = Team::new(with_flow);
     let (agent, _) = both_seats(&t);
     let by_env = agent.with("RATCHET_SEAT", "dev/a");
-    let p = tries(&t, &by_env, "env", "src/login.txt");
-    assert!(p.is_ok(), "RATCHET_SEAT=dev/a signs under dev/a's share: {p:?}");
     let synced = by_env.ok(&t.a, &["sync"]);
     assert!(
-        !synced.contains("`ratchet key seat") && !synced.contains("split by seat"),
-        "the sync reads the key as dev/a's: {}",
+        !synced.contains("`ratchet key seat")
+            && !synced.contains("split by seat")
+            && synced.contains("which it doesn't speak for"),
+        "the sync reads the key as dev/a's, and notes dev/b's share: {}",
         cut(&synced)
+    );
+    let p = tries(&t, &by_env, "env", "src/login.txt");
+    assert!(p.is_ok(), "RATCHET_SEAT=dev/a signs under dev/a's share: {p:?}");
+    let again = by_env.ok(&t.a, &["sync"]);
+    assert!(
+        !again.contains("split by seat") && !again.contains("which it doesn't speak for"),
+        "and notes it once: {}",
+        cut(&again)
     );
 }
 
@@ -327,4 +336,46 @@ fn readying_never_fails_after_its_share_is_published() {
     let set = out.find("speaks for seat `dev/a`").unwrap_or(usize::MAX);
     let signing = out.find("signing share").unwrap_or(0);
     assert!(set < signing, "the seat is set before the share is signed: {out}");
+}
+
+/// Whether a command's output notes a share from a seat the key doesn't speak for.
+fn noted(s: &str) -> bool {
+    s.contains("which it doesn't speak for")
+}
+
+/// R9-2 of K1's ninth round, ported (P449): "noted once, at the sync that brings it" never happened where
+/// another command brought the share, as every `--push` pulls first. dev/a's machine names the agent key's
+/// seat, dev/a; dev/b makes the key a share. dev/a's next command to touch the remote is a ready for another
+/// key, pushed: it notes dev/b's share. The syncs after it, each a new process, note nothing, as what was
+/// noted is kept beside the clone's store. A fresh clone of the same remote notes it once again, at its first
+/// sync, and never after.
+#[test]
+fn a_share_from_another_seat_is_noted_once_whichever_command_brings_it() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20"));
+    t.dev_a.ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
+    t.dev_b.ok(b, &["sync"]);
+    t.dev_b.ok(b, &ready_args("ENG-10", &agent_key, "20"));
+    let other = Who::new(t.root.path(), "other").new_key(t.root.path());
+    let readied = t.dev_a.ok(a, &ready_args("ENG-11", &other, "20"));
+    let first = t.dev_a.ok(a, &["sync"]);
+    let second = t.dev_a.ok(a, &["sync"]);
+    eprintln!(
+        "the ready, pushed: {}\nfirst sync after: {}\nsecond: {}",
+        cut(&readied),
+        cut(&first),
+        cut(&second)
+    );
+    assert!(noted(&readied), "noted by the push that brought it: {readied}");
+    assert!(!noted(&first) && !noted(&second), "and never again: {first}\n{second}");
+    let d = t.root.path().join("d");
+    common::git(t.root.path(), &["clone", "--quiet", "remote.git", "d"]);
+    common::git(&d, &["remote", "set-url", "origin", "../remote.git"]);
+    let fresh = t.dev_a.ok(&d, &["sync"]);
+    let again = t.dev_a.ok(&d, &["sync"]);
+    eprintln!("a fresh clone's first sync: {}\nits second: {}", cut(&fresh), cut(&again));
+    assert!(noted(&fresh), "a fresh clone notes it once again: {fresh}");
+    assert!(!noted(&again), "{again}");
 }

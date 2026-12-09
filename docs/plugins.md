@@ -415,7 +415,7 @@ landing. Each step names who signs.
    an older one (P410, P411, P439). Where the agent's machine names the seat its key speaks for (`ratchet key seat
    <seat>`, or `RATCHET_SEAT`; readying a share for a key held in the member's config sets it to the member's seat, and
    `ratchet key new --seat` sets it for a new key, each on the ledger the command runs in, P446), only that seat's shares are read, another seat's is never signed
-   under, and a member's sync whose machine names the key's seat notes such a share once. Of several newest, made beside
+   under, and where the machine names the key's seat, the first command in a clone that sees such a share notes it once (P449). Of several newest, made beside
    one another, it refuses, in P425's order: where every one has run out; where one that has run out carries a check
    none with events left does; where none with events left carries every check the others with events left carry;
    where those with events left are under several seats, whatever they carry and whichever names which, so no share

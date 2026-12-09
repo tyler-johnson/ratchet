@@ -248,7 +248,7 @@ addressed. [Plugins](../../docs/plugins.md) §12 walks the whole flow.
 | Command | Does |
 | --- | --- |
 | `key new`, `key show` | Makes an Ed25519 key file in the config directory, prints the public key; `--seat <seat>`, in a ledger's repository, names the seat the new key speaks for there, and outside one is refused, making no key (P446) |
-| `key seat [<seat> \| --unset] [--name N \| --public P]` | Shows, sets or unsets the seat a key speaks for on the ledger the command runs in, on this machine, in `<config>/seats.toml` by the ledger's genesis id and the key's public half; refused outside a ledger (`RATCHET_SEAT` names it over the file for the key a command signs with, wherever its setting is read): the client then signs only under that seat's shares there, and a sync notes another seat's share for it once (P439, P446 to P448) |
+| `key seat [<seat> \| --unset] [--name N \| --public P]` | Shows, sets or unsets the seat a key speaks for on the ledger the command runs in, on this machine, in `<config>/seats.toml` by the ledger's genesis id and the key's public half; refused outside a ledger (`RATCHET_SEAT` names it over the file for the key a command signs with, wherever its setting is read): the client then signs only under that seat's shares there, and the first command in a clone that sees another seat's share for it notes it once (P439, P446 to P449) |
 | `init --template`, `init [--new-nonce]` | Writes the default `ratchet.toml`; makes genesis and imports each commons through its domain |
 | `propose [<rev>] [--title T] [--if-missing]` | Proposes a revision against the commons' head, through its domain |
 | `approve`, `veto <p> [-m R]`, `waive <p> --obligation O`, `set-aside <event>` | Signs a ruling |

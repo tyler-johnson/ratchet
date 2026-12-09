@@ -15,7 +15,6 @@ use kernel::cbor::Value;
 use kernel::proof::{self, Checker, Outcome as Checked, Question, Said, Side};
 use kernel::{Digest, Genesis, NotGenesis, Root};
 use serde_json::{Value as Json, json};
-use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(crate) const USAGE: &str = "\
@@ -1540,6 +1539,7 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let given = a.take().ok_or_else(|| Error::new("land which proposal?"))?;
     if let Some(r) = &remote {
         publish::pull(&core.store, r)?;
+        core.note_other_seats()?;
     }
     let before = core.snapshot();
     let mut landed_as = None;
@@ -1549,6 +1549,7 @@ fn land(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             && let Some(r) = &remote
         {
             publish::pull(&core.store, r)?;
+            core.note_other_seats()?;
         }
         let state = core.load()?;
         let me = core.me(&state)?;
@@ -2034,18 +2035,6 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         None => 0,
     };
     let before = core.snapshot();
-    // The shares held before, so a share for a key from a seat it doesn't speak for is noted once, at the
-    // sync that brings it (P439).
-    let held: BTreeSet<Digest> = core
-        .load()
-        .map(|s| {
-            s.events
-                .iter()
-                .filter(|l| matches!(l.event.body, kernel::Body::Share(_)))
-                .map(|l| l.id)
-                .collect()
-        })
-        .unwrap_or_default();
     let head = if a.has("pull-only") {
         publish::pull(&core.store, &remote)?
     } else {
@@ -2062,9 +2051,7 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             for note in stuck_keys(&core)? {
                 core.say(note)?;
             }
-            for note in other_seats(&core, &held)? {
-                core.say(note)?;
-            }
+            core.note_other_seats()?;
             let pushed = !a.has("pull-only");
             let sent = pushed && after_n != theirs_n;
             let synced = json!({
@@ -2195,43 +2182,6 @@ fn stuck_keys(core: &Core) -> Result<Vec<String>> {
         let who = format!("agent key {}", client::keys::public_text(key));
         if let Some(why) = choice.refusal(&who) {
             notes.push(format!("note: {why}"));
-        }
-    }
-    Ok(notes)
-}
-
-/// For a sync: each share this sync brought for a key that speaks for a seat on this machine, from another
-/// seat, which the client never signs its work under (P439). Each is said once, at the sync that brings it.
-fn other_seats(core: &Core, held: &BTreeSet<Digest>) -> Result<Vec<String>> {
-    let state = core.load()?;
-    let Ok(view) = state.view() else {
-        return Ok(Vec::new());
-    };
-    let mut notes = Vec::new();
-    // A seats file that can't be read is noted once, by the stuck keys' notes (P448).
-    let Ok(settings) = core.seats_for(&state, &state.share_keys()) else {
-        return Ok(Vec::new());
-    };
-    let keys: Vec<(kernel::PublicKey, Digest)> = settings
-        .into_iter()
-        .filter_map(|(key, seat)| seat.ok().flatten().map(|seat| (key, seat)))
-        .collect();
-    let publics: Vec<kernel::PublicKey> = keys.iter().map(|(k, _)| *k).collect();
-    for ((key, seat), ever) in keys.iter().zip(state.shares_ever_of(&view, &publics)) {
-        let (key, seat) = (*key, *seat);
-        for s in ever.into_iter().filter(|s| s.live) {
-            if s.seat == seat || held.contains(&s.id) {
-                continue;
-            }
-            notes.push(format!(
-                "note: a share for agent key {}, {}, from seat {}, which it doesn't speak for: its seat setting \
-                 here names `{}`, so the client never signs its work under it, and the share never takes the \
-                 key (decisions P439)",
-                client::keys::public_text(&key),
-                hex::short(&s.id),
-                state.who(&s.id),
-                state.who(&seat),
-            ));
         }
     }
     Ok(notes)
