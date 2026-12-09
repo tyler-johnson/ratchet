@@ -1355,3 +1355,75 @@ fn revoking_the_tips_in_a_keys_way_lets_a_member_ready_it_again() {
         "one revoked: {one:?}\nevery tip revoked: {all:?}\nG revoked: {after_g:?}"
     );
 }
+
+/// A plugin standing in for the flow with one command, `bindone <proposal> <check>`: an `obligation` event
+/// binding the proposal to that one criterion, as a member's sync once did for each.
+fn binding_one() -> Box<InProcess> {
+    let flow = |io: &mut dyn Io, env: &BTreeMap<String, String>| {
+        client::plugin::serve(io, env, |p| match p.op() {
+            "describe" => Ok(client::plugin::describe(&describe(&["bindone"]))),
+            "command" => {
+                let (short, check) = (p.args()[0].clone(), p.args()[1].clone());
+                let summary = p.ask("status", json!({ "proposal": short }))?;
+                let proposal = summary
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let crit = p.ask("events", json!({ "kind": "criterion" }))?;
+                let drafts: Vec<serde_json::Value> = crit
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c.pointer("/body/id").and_then(serde_json::Value::as_str) == Some(&check))
+                    .take(1)
+                    .map(|c| {
+                        json!({
+                            "kind": "obligation", "proposal": proposal,
+                            "name": c.pointer("/body/id").cloned().unwrap_or_default(),
+                            "about": c.pointer("/body/about").cloned().unwrap_or_default(),
+                            "obligation": ratchet_flow::criteria::definition(c),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "drafts": drafts }))
+            }
+            _ => Ok(json!({})),
+        });
+    };
+    Box::new(
+        InProcess::new()
+            .serve("git", Arc::new(ratchet_git::serve))
+            .serve("flow", Arc::new(flow)),
+    )
+}
+
+/// A878 (SYNCBOUND of K1's seventh-round compare, seed 2's world 204): ENG-10 is made ready for the agent's
+/// key with no checks, and the agent proposes under it; then ENG-9 with C1 and C2, a newer share, and a member
+/// binds C1 to the proposal by an `obligation` event. A member's sync named C1 and C2 as checks the proposal
+/// is bound to none of, listing every check on the newer share's path without asking what bound the proposal,
+/// as it does for checks off the share; it now names only C2, which nothing bound (P414, P434).
+#[test]
+fn a_members_sync_names_only_the_checks_nothing_bound() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
+    let p = agent_tries(&t, "agent-work", "src/login.txt").unwrap();
+    t.dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "2", Some(checks)));
+    let out = t
+        .dev_a
+        .run_with(a, &["--push", "origin", "bindone", &p, "C1"], binding_one())
+        .unwrap();
+    assert!(out.contains("signing obligation C1"), "{out}");
+    let synced = t.dev_b.ok(b, &["sync"]);
+    assert!(
+        synced.contains("is bound to none of ENG-9's check(s) C2: it is under share")
+            && !synced.contains("check(s) C1"),
+        "{synced}"
+    );
+}
