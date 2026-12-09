@@ -5304,7 +5304,7 @@ fn obliging3() -> Group {
 /// c's client signs the key a share. Past 64, the key's shares named are the newest, L64, which names the
 /// rest; the client then filled `seen` from everything it held to name, the key's older shares among them,
 /// by claimed time, so it named L01 to L63 and dropped the frontier's tip N2. Now the rest is the frontier's,
-/// as P419 says: it names L64 and N2 (P419, P429).
+/// as P419 says: it names L64 and N2 (P419, P430).
 #[test]
 fn past_64_of_a_keys_shares_a_share_names_the_frontier_after_the_newest() {
     let mut g = obliging3();
@@ -5349,7 +5349,7 @@ fn past_64_of_a_keys_shares_a_share_names_the_frontier_after_the_newest() {
 /// `prev` is one: so a's next event after S, an unrelated note or a `ratchet.name`, split the key on "what
 /// their makers recorded naming them". Now a record is an `intent` (`ratchet-flow`'s kind) whose body's
 /// `share` names the share: the note and the name split nothing, and an intent naming S does, whether or not
-/// it references S (P425, P429).
+/// it references S (P425, P431).
 #[test]
 fn only_an_intent_naming_a_share_in_its_body_records_it() {
     let world = |extra: &str| {
@@ -5388,4 +5388,204 @@ fn only_an_intent_naming_a_share_in_its_body_records_it() {
             "{extra}: {err}"
         );
     }
+}
+
+// ---- K1's seventh round: reach costs what the shares name (R7-3)
+
+/// A876 (R7-3 of K1's seventh round, ported as ratios): a griefer's `may_share` share Q makes 200 keys each a
+/// share early, then each a second late, between which a long-lived CI key gets a share from member a every
+/// so often, each naming the one before, with ten proposals under it, among 20,000 events of filler. Reach
+/// walked every event from a key's lowest share to its highest, so a sync, reading every share key, walked
+/// the ledger once per key: 13.7 s of a 14.6 s sync at 52,500 events. It now walks only the shares' own
+/// ancestry above the lowest of them: a sync's reach over every key costs at most 20 passes over the
+/// ledger, and the CI key's a quarter of one, where before they cost 157 and 0.79 (P424, P432).
+#[test]
+fn a_syncs_reach_over_every_key_costs_about_what_their_shares_name() {
+    let (keys, filler, rounds) = (200u64, 20_000usize, 50usize);
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let ci = 7950;
+    let q = g.share_listing(a, 7001, true, None).unwrap();
+    let mut made = vec![q];
+    for k in 0..keys {
+        made.push(g.share_to(q, 90_000 + k, 20, None));
+    }
+    let mut shares: Vec<Digest> = Vec::new();
+    for r in 0..rounds {
+        let before: Vec<Digest> = shares.last().copied().into_iter().collect();
+        let s = g.share_seeing(a, ci, Some(20), None, &before);
+        shares.push(s);
+        made.push(s);
+        for i in 0..10 {
+            made.push(g.propose(s, &[("ci", ((r * 10 + i) % 250) as u8)], &[]));
+        }
+        for j in 0..filler / rounds {
+            made.push(g.add(b_, "x.filler", int(j as i64), &[]));
+        }
+    }
+    for k in 0..keys {
+        made.push(g.share_to(q, 90_000 + k, 20, None));
+    }
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let every: Vec<Vec<Digest>> = state
+        .share_keys()
+        .iter()
+        .map(|k| state.key_shares_ever(&view, k).iter().map(|s| s.id).collect())
+        .collect();
+    let ci_ids: Vec<Digest> = state
+        .key_shares_ever(&view, &Signer::new(ci).public())
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    let pass = least_of(5, || {
+        state.frontier();
+    });
+    let sync = least_of(2, || {
+        for ids in &every {
+            state.reach(ids);
+        }
+    });
+    let one = least_of(5, || {
+        state.reach(&ci_ids);
+    });
+    eprintln!(
+        "{} events, {} share keys: one pass {pass:.4}s; reach over every key {sync:.3}s, {:.1} passes; over \
+         the CI key's {} shares {one:.5}s, {:.2} of a pass",
+        made.len(),
+        every.len(),
+        sync / pass.max(1e-9),
+        ci_ids.len(),
+        one / pass.max(1e-9)
+    );
+    assert!(
+        sync <= 20.0 * pass && one <= 0.25 * pass,
+        "a sync's reach costs {:.0} passes, the CI key's {:.2}",
+        sync / pass.max(1e-9),
+        one / pass.max(1e-9)
+    );
+}
+
+/// A small xorshift, so the random ledgers are the same on every run.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % (n.max(1) as u64)) as usize
+    }
+}
+
+/// A876 (R7-3's walk, against a plain one; the round's differential test, ported): on random ledgers with
+/// random claimed times, a key's shares from several makers, sub-shares, cuts and filler naming random
+/// earlier events, every pair's `names` and the newest of random subsets agree with a depth-first walk over
+/// `Event::refs` (P418, P424).
+#[test]
+fn reach_agrees_with_a_plain_walk_on_random_ledgers() {
+    let mut rng = Xorshift(0x9e37_79b9_7f4a_7c15);
+    let key = 7800;
+    let public = Signer::new(key).public();
+    let (mut pairs, mut subsets) = (0usize, 0usize);
+    for world in 0..60usize {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let seats = [g.seat("a"), g.seat("b")];
+        let mut made: Vec<Digest> = Vec::new();
+        let mut makers: Vec<Digest> = seats.to_vec();
+        let mut shares: Vec<Digest> = Vec::new();
+        for step in 0..20 + rng.below(60) {
+            g.time = rng.below(500) as i64 - 250;
+            let mut seen: Vec<Digest> = Vec::new();
+            for _ in 0..rng.below(4) {
+                if !made.is_empty() {
+                    seen.push(made[rng.below(made.len())]);
+                }
+            }
+            let by = makers[rng.below(makers.len())];
+            match rng.below(6) {
+                0 | 1 => {
+                    let body = sim::share(&public, everything(), false, Some(20));
+                    if let Ok(s) = g.sign(by, "share", body, &seen) {
+                        g.keys.insert(s, key);
+                        shares.push(s);
+                        made.push(s);
+                    }
+                }
+                2 => {
+                    let k = 80_000 + (world * 1000 + step) as u64;
+                    if let Ok(m) = g.share_listing(by, k, true, None) {
+                        makers.push(m);
+                        made.push(m);
+                    }
+                }
+                3 if !shares.is_empty() => {
+                    let s = shares[rng.below(shares.len())];
+                    if let Ok(u) = g.sign(seats[0], "unshare", sim::unshare(&s, &[]), &seen) {
+                        made.push(u);
+                    }
+                }
+                _ => {
+                    if let Ok(e) = g.sign(by, "x.filler", int(step as i64), &seen) {
+                        made.push(e);
+                    }
+                }
+            }
+        }
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let ever = state.key_shares_ever(&view, &public);
+        let all: Vec<Digest> = shares
+            .iter()
+            .copied()
+            .filter(|d| state.admitted_at(d).is_some())
+            .collect();
+        let walk = |from: &Digest, to: &Digest| -> bool {
+            let mut stack: Vec<Digest> = state
+                .event(from)
+                .map(|l| l.event.refs().into_iter().collect())
+                .unwrap_or_default();
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some(d) = stack.pop() {
+                if d == *to {
+                    return true;
+                }
+                if seen.insert(d)
+                    && let Some(l) = state.event(&d)
+                {
+                    stack.extend(l.event.refs());
+                }
+            }
+            false
+        };
+        let reach = state.reach(&all);
+        for x in &all {
+            for y in &all {
+                assert_eq!(
+                    reach.names(x, y),
+                    x != y && walk(x, y),
+                    "world {world}: names({}, {})",
+                    client::hex::short(x),
+                    client::hex::short(y)
+                );
+                pairs += 1;
+            }
+        }
+        for _ in 0..8 {
+            let sub: Vec<client::state::KeyShare> =
+                ever.iter().filter(|_| rng.below(2) == 0).cloned().collect();
+            let got: Vec<Digest> = state.newest(&sub).iter().map(|s| s.id).collect();
+            let want: Vec<Digest> = sub
+                .iter()
+                .filter(|s| !sub.iter().any(|o| o.id != s.id && walk(&o.id, &s.id)))
+                .map(|s| s.id)
+                .collect();
+            assert_eq!(got, want, "world {world}: newest of a subset");
+            subsets += 1;
+        }
+    }
+    eprintln!("reach agreed with a plain walk: 60 worlds, {pairs} pairs, {subsets} subsets");
 }
