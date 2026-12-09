@@ -355,9 +355,14 @@ fn a_merge_on_github_onto_a_moved_main_lands_only_where_the_kernel_matches_it() 
         "--push",
         "origin",
     ];
-    // CI's pass named feat's own tree, so on the merged tree the decision is closed: not its landing.
+    // CI's pass named feat's own tree, so on the merged tree the decision is closed: the block names
+    // feat, whose change makes that tree, and is unmatched, not its landing.
     let out = t.ci.ok(c, &observe);
-    assert!(out.contains("naming no proposal (uncertified)"), "{out}");
+    assert!(out.contains(&format!("naming {p}")), "{out}");
+    assert!(
+        out.contains("wasn't open, so the block is unmatched"),
+        "{out}"
+    );
     assert!(!status(&t, &p).contains(": landed"));
 }
 
