@@ -828,9 +828,9 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     key's new share, and the rest of `seen` comes from the frontier; only an intent naming a share records it; reach
     walks only the shares' own ancestry; capabilities compare as a set; a sync names only the checks nothing bound;
     each refusal names only remedies that free the key; a draft notes every older share it leaves live; and newest
-    shares under different seats split the key. After round 8 (P439): a share supersedes only its own seat's shares,
-    and a key speaks for the seat its machine names (`ratchet key seat`), so no other seat's share takes it or holds
-    it. A member's own work still runs under no share (gap 37).
+    shares under different seats split the key. After round 8 (P439 to P440): a share supersedes only its own seat's
+    shares, and a key speaks for the seat its machine names (`ratchet key seat`), so no other seat's share takes it
+    or holds it; and a sync reads every key's shares in one pass and one reach. A member's own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the

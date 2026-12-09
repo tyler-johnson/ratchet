@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+/// The seat a key speaks for on this machine, none, or why its setting names no seat here (P439).
+type SeatSetting = std::result::Result<Option<Digest>, String>;
+
 /// A revision a domain found: its canonical name, root and manifest.
 pub(crate) type Found = (String, Digest, Manifest);
 
@@ -236,6 +239,38 @@ impl<'a> Core<'a> {
                 keys::public_text(key)
             ))
         })
+    }
+
+    /// [`Core::seat_for`] for each of these keys, as a sync reads them, the seats file read once and each
+    /// seat's name looked up once: each key with the seat it speaks for, none, or why its setting names no seat.
+    pub(crate) fn seats_for(
+        &self,
+        state: &State,
+        keys: &[kernel::PublicKey],
+    ) -> Result<Vec<(kernel::PublicKey, SeatSetting)>> {
+        let file = keys::seats(&self.ctx.env)?;
+        let mut named: BTreeMap<String, Option<Digest>> = BTreeMap::new();
+        Ok(keys
+            .iter()
+            .map(|key| {
+                let seat = match file.get(&keys::public_text(key)) {
+                    None => Ok(None),
+                    Some(name) => {
+                        let found = *named
+                            .entry(name.clone())
+                            .or_insert_with(|| state.seat_named(name));
+                        found.map(Some).ok_or_else(|| {
+                            format!(
+                                "key {}'s seat setting names `{name}`, which is no seat here: `ratchet key \
+                                 seat` names one of this ledger's (decisions P439)",
+                                keys::public_text(key)
+                            )
+                        })
+                    }
+                };
+                (*key, seat)
+            })
+            .collect())
     }
 
     pub(crate) fn commons(&self, a: &Args) -> String {
