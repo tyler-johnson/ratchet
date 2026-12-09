@@ -1027,15 +1027,21 @@ impl State {
     }
 
     /// What `prove` proves a landed proposal's decision from (P416): the first charter block here that pins
-    /// its landing block, where one does, since a pin fixes the block's first reports; else its landing
-    /// report, the kernel's, which reaches the proposal and what it landed with. Never the block's lowest
-    /// report, which may name another proposal and not reach this one, or reach it and read it otherwise.
-    /// None where it hasn't landed.
+    /// its landing block or one above it on the commons' chain, where one does, since a pin fixes its block
+    /// and every block below, and so the landing block's first reports; else its landing report, the
+    /// kernel's, which reaches the proposal and what it landed with. Never the block's lowest report, which
+    /// may name another proposal and not reach this one, or reach it and read it otherwise. None where it
+    /// hasn't landed.
     pub fn landed_anchor(&self, view: &View, chain: &[BlockInfo], p: &Digest) -> Option<Digest> {
         let (block, report, _) = self.landed(view, chain, p)?;
+        let at = chain.iter().position(|b| b.id == block.id);
+        let above: BTreeSet<Digest> = match at {
+            Some(at) => chain.iter().skip(at).map(|b| b.id).collect(),
+            None => [block.id].into_iter().collect(),
+        };
         let pin = self.events.iter().find(|l| match &l.event.body {
             Body::Charter(cb) => {
-                cb.pins.values().any(|pinned| *pinned == block.id) && view.level(&l.id).is_some()
+                cb.pins.values().any(|pinned| above.contains(pinned)) && view.level(&l.id).is_some()
             }
             _ => false,
         });

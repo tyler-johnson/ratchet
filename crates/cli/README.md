@@ -852,8 +852,9 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     verified (`admit_verified(wire, &Verified)`, with `Verified` made only by the kernel's own check, as
     `Event::verify(wire, &key)`, so a client can check signatures in parallel or keep a keyed record of which it
     checked); or `admit_many` that checks a batch's Ed25519 signatures together. The first ends the cost, the second
-    divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client admits
-    in the order of claimed time and path, and readers that take the first of something depend on it. Closed in the
+    divides it by the cores, the third roughly halves it. Admission order also isn't the kernel's: a client offers
+    events sorted by claimed time and path, the kernel admits each once everything it names is in, and readers that
+    take the first of something read that order; which share of a key is its newest no longer does (decisions P418). Closed in the
     kernel by kept checks (formats §3, Kept checks; decisions P290 to P298): `Ledger::admit_verified` and
     `offer_verified` take a `Verified` in place of the signature check where it is of the bytes and their grant's
     key, either a check the kernel made apart (`Verified::check`, on any thread) or a keyed record of one under the
