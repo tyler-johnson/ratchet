@@ -1427,3 +1427,26 @@ fn a_members_sync_names_only_the_checks_nothing_bound() {
         "{synced}"
     );
 }
+
+/// A880 end to end (STAYS of K1's seventh-round compare): ENG-9 is made ready with C1 and C2, then made
+/// ready again with the same checks, P399's own case. The older share, with events left and carrying the
+/// same checks, stays live; the draft said so only for one carrying strictly fewer, so here it said nothing.
+/// Now it notes it (P399, P413, P436).
+#[test]
+fn readying_an_intent_again_notes_that_its_old_share_stays_live() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    let out = t
+        .dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    assert!(
+        out.contains("stays live") && out.contains("carrying 2 of this share's 2 check(s)"),
+        "{out}"
+    );
+}

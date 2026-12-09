@@ -244,8 +244,9 @@ pub struct Beside {
     /// The key's live shares with events left carrying checks the new one wouldn't, with those checks: each
     /// refuses it.
     pub blocks: Vec<(KeyShare, BTreeSet<Digest>)>,
-    /// The key's live shares with events left carrying fewer checks, all of them the new one's: each stays
-    /// live, and the client won't sign under it once the new one is the newest.
+    /// The key's live shares with events left carrying no check the new one won't, the same checks or fewer:
+    /// each stays live, and the client won't sign under it once the new one is the newest, as where an
+    /// intent is made ready again (P399, P436).
     pub stays: Vec<KeyShare>,
     /// Each of the key's newest shares, of all it has held, that has run out or was cut, by an `unshare`, a
     /// charter's `ended/` entry or a block ending, carrying checks the new one wouldn't, with those checks, by
@@ -999,10 +1000,10 @@ impl State {
         out.gone.sort_by_key(|(s, _)| s.id);
         for s in ever.into_iter().filter(|s| s.live && s.left()) {
             let missing: BTreeSet<Digest> = s.carries.difference(carries).copied().collect();
-            if !missing.is_empty() {
-                out.blocks.push((s, missing));
-            } else if s.carries.len() < carries.len() {
+            if missing.is_empty() {
                 out.stays.push(s);
+            } else {
+                out.blocks.push((s, missing));
             }
         }
         out

@@ -5738,3 +5738,30 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
     made.push(g.revoke(c, s2, &[]));
     assert_eq!(signs_under(&g, &made, key), Ok(n), "revoking those in the way");
 }
+
+// ---- K1's seventh round: a draft notes every older share it leaves live (STAYS)
+
+/// A880 (STAYS of K1's seventh-round compare): a share draft notes each older live share of its key with
+/// events left that stays live beside it, carrying no check the draft won't. It noted only one carrying
+/// strictly fewer checks, so P399's own case, an intent made ready again with the same checks, was noted
+/// nothing. Now one carrying the same checks is noted too, and one carrying fewer still is (P399, P413, P436).
+#[test]
+fn a_share_draft_notes_each_older_share_it_leaves_live() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let key = 7780;
+    let t = test_az(false);
+    let same = g.share_to(a, key, 20, Some(vec![t.clone()]));
+    let state = client_state(&g, &[1, 2, 3], &[same]);
+    let view = state.view().unwrap();
+    let carries: std::collections::BTreeSet<Digest> = [id_of(&t)].into_iter().collect();
+    let beside = state.beside(&view, &Signer::new(key).public(), &carries);
+    let stays: Vec<Digest> = beside.stays.iter().map(|s| s.id).collect();
+    assert!(beside.blocks.is_empty(), "nothing in the way");
+    assert_eq!(stays, vec![same], "the same checks: it stays live, and is noted");
+    let wider: std::collections::BTreeSet<Digest> =
+        [id_of(&t), id_of(&review_b())].into_iter().collect();
+    let beside = state.beside(&view, &Signer::new(key).public(), &wider);
+    let stays: Vec<Digest> = beside.stays.iter().map(|s| s.id).collect();
+    assert_eq!(stays, vec![same], "fewer checks: noted, as before");
+}
