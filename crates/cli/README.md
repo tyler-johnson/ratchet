@@ -849,8 +849,13 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     shares, and a key speaks for the seat its machine names (`ratchet key seat`), so no other seat's share takes it
     or holds it; a sync reads every key's shares in one pass and one reach; a refusal's remedies are tried off that
     reach; past 64 newest the refusal names a plan whose revoking frees the key; past the cap a share names the
-    frontier before the key's older shares; and the round's blind readings are worded as the code reads them. A
-    member's own work still runs under no share (gap 37).
+    frontier before the key's older shares; and the round's blind readings are worded as the code reads them. After
+    round 9 (P445 to P454): a sync's reach keeps each share's names among its own key's shares; a key's seat setting
+    belongs to a ledger, `RATCHET_SEAT` is read wherever the setting is, and the seats file reads as people write it,
+    under a lock; another seat's share is noted once in a clone, by whichever command first sees it; a member's
+    `unshare` signs under its seat whatever its setting; each refusal names what is true of its remedy, every id of a
+    plan included; a key's other shares are read per seat; and the blind readings and the compare's are worded as the
+    code reads them. A member's own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the
