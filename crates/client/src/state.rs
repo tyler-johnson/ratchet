@@ -77,8 +77,9 @@ impl KeyShare {
 /// Which of a key's shares the client signs under ([`State::key_choice`], P412, P418, P425): its newest live
 /// share, by what each names, where that share has events left and no other live share with events left
 /// carries a check it doesn't. Of several newest, none naming another, the one with events left carrying
-/// every check the others carry, where no newest share run out carries one it doesn't and the others carrying
-/// as much are the same share in every other respect, the lowest id of those. It never falls back to an older
+/// every check the others carry, where no newest share run out carries one it doesn't, those with events left
+/// are under one seat (P437), and the others carrying as much are the same share in every other respect, the
+/// lowest id of those. It never falls back to an older
 /// share or one made beside it, and no value a signer chooses, a claimed time or an id, decides.
 #[derive(Clone, Debug)]
 pub enum KeyChoice {
@@ -100,13 +101,14 @@ pub enum KeyChoice {
         wide: usize,
     },
     /// Several newest live shares, none naming another, so the client signs under none: none of those with
-    /// events left carries every check the others with events left carry (P418); or several do, carrying the
-    /// same checks, and differ in another respect, which the one signed under would decide (P425).
+    /// events left carries every check the others with events left carry (P418); those with events left are
+    /// under different seats, whatever they carry (P437); or several carry them, carrying the same checks, and
+    /// differ in another respect, which the one signed under would decide (P425).
     Split {
         /// Each newest share with events left, with the checks the others carry that it doesn't; where they
         /// carry the same, those that do, each with none.
         tips: Vec<(KeyShare, BTreeSet<Digest>)>,
-        /// Where they carry the same checks, what differs between them.
+        /// Where they carry the same checks, or are under different seats, what differs between them (P437).
         differs: Vec<&'static str>,
         /// How many newest live shares the key holds, none naming another: past 64, a new share can't name
         /// them all (P419, P429).
@@ -156,23 +158,32 @@ impl KeyChoice {
                 keep,
             } => {
                 let them = shorts(tips.iter().map(|(s, _)| &s.id));
+                let lacks: Vec<String> = tips
+                    .iter()
+                    .filter(|(_, m)| !m.is_empty())
+                    .map(|(s, m)| format!("{} lacks {}", hex::short(&s.id), shorts(m.iter())))
+                    .collect();
                 let why = if differs.is_empty() {
-                    let lacks: Vec<String> = tips
-                        .iter()
-                        .map(|(s, m)| format!("{} lacks {}", hex::short(&s.id), shorts(m.iter())))
-                        .collect();
                     format!(
                         "none of them carries every check the others with events left carry ({}): a proposal \
                          carries the checks on its own share's path and no other share's, and the time a share \
                          claims never chooses among them",
                         lacks.join("; ")
                     )
-                } else {
+                } else if lacks.is_empty() {
                     format!(
                         "carry the same checks but differ in {}: the share signed under decides what the key may \
-                         do and which intent and \
-                         voice its work counts as, and neither the time a share claims nor its id chooses that",
+                         do and which intent and voice its work counts as, and neither the time a share claims \
+                         nor its id chooses that",
                         and_list(differs)
+                    )
+                } else {
+                    format!(
+                        "differ in {} ({}): the share signed under decides whose voice the key's work is, so one \
+                         carrying more checks never takes the key from the seat that made another (P437), and \
+                         neither the time a share claims nor its id chooses",
+                        and_list(differs),
+                        lacks.join("; ")
                     )
                 };
                 // Revoking all but one names only the ones kept that would then be signed under (P435).
@@ -727,7 +738,12 @@ impl State {
         let mut memo: Vec<Option<Vec<u64>>> = Vec::with_capacity(held.len());
         for &j in &held {
             let mut bits: Option<Vec<u64>> = None;
-            for r in self.events.get(j).map(|l| l.event.refs()).unwrap_or_default() {
+            for r in self
+                .events
+                .get(j)
+                .map(|l| l.event.refs())
+                .unwrap_or_default()
+            {
                 let through = self
                     .admitted_at(&r)
                     .and_then(|k| held.binary_search(&k).ok())
@@ -780,8 +796,10 @@ impl State {
     /// where every one has run out, as run out, naming the lowest id; where one has run out carrying a check
     /// none of those with events left carries, as run out, naming it, the lowest id of such, since signing
     /// under another would fall back from it; where none with events left carries every check the others with
-    /// events left carry, as split, naming what each lacks; and where several do, carrying the same checks,
-    /// and differ in another respect ([`State::shares_differ`]), as split, naming what differs. Otherwise it takes
+    /// events left carry, as split, naming what each lacks; where those with events left are under different
+    /// seats, as split, whatever they carry, naming the seat and what each lacks (P437); and where several
+    /// carry them, carrying the same checks, and differ in another respect ([`State::shares_differ`]), as
+    /// split, naming what differs. Otherwise it takes
     /// the one carrying them, the lowest id of several that are the same share in every respect. Then, where
     /// that one has run out it signs under none, never an older one; and where another live share with
     /// events left carries a check it doesn't, under none either, since the key's work under it would carry
@@ -846,6 +864,27 @@ impl State {
                         .copied()
                         .filter(|s| s.carries == union)
                         .collect();
+                    // Newest shares under different seats, whatever they carry: the one signed under decides
+                    // whose voice the key's work is, so none is taken over another, as one carrying more
+                    // would take a key from the seat that made it (D24 of K1's seventh round, P437).
+                    let seat = |s: &KeyShare| self.ledger.grant(&s.id).map(|g| g.seat);
+                    let seats: BTreeSet<Option<Digest>> = left.iter().map(|s| seat(s)).collect();
+                    if seats.len() > 1 && !full.is_empty() {
+                        let ids: Vec<Digest> = left.iter().map(|s| s.id).collect();
+                        let differs = self.shares_differ(&ids);
+                        let mut tips: Vec<(KeyShare, BTreeSet<Digest>)> = left
+                            .into_iter()
+                            .map(|s| (s.clone(), union.difference(&s.carries).copied().collect()))
+                            .collect();
+                        tips.sort_by_key(|(s, _)| s.id);
+                        let keep = keeping(&tips);
+                        return KeyChoice::Split {
+                            tips,
+                            differs,
+                            wide,
+                            keep,
+                        };
+                    }
                     if full.is_empty() {
                         let mut tips: Vec<(KeyShare, BTreeSet<Digest>)> = left
                             .into_iter()
@@ -966,8 +1005,12 @@ impl State {
             .filter_map(|l| match &l.event.body {
                 Body::Unknown(v) => {
                     let body = json::to_json(v);
-                    (body.get("share").and_then(Json::as_str) == Some(id.as_str()))
-                        .then(|| (l.event.kind.clone(), body.to_string().replace(&id, "$share")))
+                    (body.get("share").and_then(Json::as_str) == Some(id.as_str())).then(|| {
+                        (
+                            l.event.kind.clone(),
+                            body.to_string().replace(&id, "$share"),
+                        )
+                    })
                 }
                 _ => None,
             })

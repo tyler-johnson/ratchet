@@ -3444,9 +3444,9 @@ fn a_share_claimed_far_ahead_is_newest_only_until_a_share_made_after_it() {
 /// A841 (clock skew, R4-2's (a) across two members): member b, whose clock runs far ahead, makes K's share
 /// listing none; member a, whose clock is behind, then makes K a share listing T. Where a held b's share,
 /// a's names it and is K's newest, whatever either claims, and K signs under it. Where a didn't, neither
-/// names the other: both are newest, and K signs under a's, which carries every check b's does, where
-/// claimed time once made b's newest and refused K (A855, P418). A share a makes after holding both is
-/// K's newest (P410, P412).
+/// names the other: both are newest, where claimed time once made b's newest and refused K (A855, P418),
+/// and, made under two seats, K is split, whichever carries more (P437). A share a makes after holding both
+/// is K's newest (P410, P412).
 #[test]
 fn a_share_made_after_another_is_newer_whatever_their_clocks_claim() {
     let base = || {
@@ -3462,7 +3462,8 @@ fn a_share_made_after_another_is_newer_whatever_their_clocks_claim() {
     assert_eq!(signs_under(&g, &[ahead, behind], 4320), Ok(behind));
     let (mut g, a, ahead) = base();
     let blind = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[]);
-    assert_eq!(signs_under(&g, &[ahead, blind], 4320), Ok(blind));
+    let err = signs_under(&g, &[ahead, blind], 4320).unwrap_err();
+    assert!(err.contains("the seat whose voice they are"), "{err}");
     let after = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[ahead]);
     assert_eq!(signs_under(&g, &[ahead, blind, after], 4320), Ok(after));
 }
@@ -3974,9 +3975,9 @@ fn client_signs(
 /// signing a proposal), then makes K a share G listing nothing, claimed far behind, as b's last event.
 /// Member a's remedy H, signed by the real client after a sync, dropped G from what it named, so H wasn't
 /// after G, and K stayed stuck through two remedies. Now a share draft names every live share of its key
-/// through the cap, so each remedy names G and is K's newest. And G, made beside K's share listing T, never
-/// stopped K: of two newest shares neither naming the other, K signs under the one carrying every check the
-/// other does, whatever either claims (P418, P419).
+/// through the cap, so each remedy names G and is K's newest. G, made beside K's share listing T under
+/// another seat, splits K until then, whatever either claims, as the one signed under would decide whose
+/// voice K's work is (P418, P419, P437).
 #[test]
 fn a_remedy_made_after_a_sync_names_a_far_behind_share_past_64_tips() {
     let mut g = obliging(&[1, 2, 3], Some(3));
@@ -4023,17 +4024,24 @@ fn a_remedy_made_after_a_sync_names_a_far_behind_share_past_64_tips() {
         );
         outcomes.push((names_g, at_h > at_g, found == Ok(h)));
     }
+    let before = before.unwrap_err();
+    assert!(
+        before.contains("the seat whose voice they are")
+            && before.contains(&client::hex::short(&s1)),
+        "G beside s1 under another seat splits K: {before}"
+    );
     assert_eq!(
-        (before, outcomes),
-        (Ok(s1), vec![(true, true, true); 3]),
-        "G beside s1 should stop nothing, and each remedy should name G, be admitted after it and free K"
+        outcomes,
+        vec![(true, true, true); 3],
+        "each remedy should name G, be admitted after it and free K"
     );
 }
 
 /// A851 (R5-3 of K1's fifth round, ported): two shares of K, neither naming the other: a's H listing T,
 /// and the griefer b's G listing nothing, claimed behind an event it names, so a load's passes put it after
 /// H and the client took G as K's newest and refused K. Claimed time, which the signer chooses, no longer
-/// decides: K signs under H, the one carrying every check G does, whichever is claimed first (P418).
+/// decides: whichever is claimed first, K is split the same way, naming H and G, as they are under two
+/// seats (P418, P437).
 #[test]
 fn a_concurrent_share_claimed_behind_never_wins_the_tie() {
     for (h_at, g_at) in [(1_999_999, 9), (9, 1_999_999)] {
@@ -4048,17 +4056,25 @@ fn a_concurrent_share_claimed_behind_never_wins_the_tie() {
         g.time = g_at;
         let grief = g.share_seeing(b_, key, Some(20), None, &[x]);
         let found = signs_under(&g, &[s0, x, h, grief], key);
-        assert_eq!(
-            found,
-            Ok(h),
+        let short = client::hex::short;
+        assert!(
+            found
+                .as_ref()
+                .is_err_and(|e| e.contains("the seat whose voice they are")
+                    && e.contains(&format!(
+                        "newest live shares, {}, {}",
+                        short(&h.min(grief)),
+                        short(&h.max(grief))
+                    ))),
             "H claimed {h_at}, G claimed {g_at}: {found:?}"
         );
     }
 }
 
 /// A855: K's newest shares are those no other of K's live shares names. Of several, none naming another,
-/// the client signs under the one with events left carrying every check the others carry: a's share listing
-/// T beside b's listing T and R, made apart, is passed over for b's; of two carrying the same, made by two
+/// the client signs under the one with events left carrying every check the others carry: under one seat, a's
+/// share listing T beside one listing T and R through a's `may_share` share, made apart, is passed over for
+/// it, and under two, a's and b's, K is split by seat (P437); of two carrying the same, made by two
 /// members, neither, since the one signed under decides whose voice the work is (P425); beside a share that
 /// has run out carrying less, the one with events left; beside one run out carrying R, which it lacks,
 /// neither, refused as run out (P425); and where every one has run out, it is the lower id that has, and
@@ -4082,8 +4098,24 @@ fn of_several_newest_shares_the_one_carrying_every_other_check_is_signed_under()
         let found = signs_under(&g, &made, key);
         (found, sa, sb)
     };
-    let (found, _, sb) = world(vec![t.clone()], vec![t.clone(), r.clone()], 20, 20);
-    assert_eq!(found, Ok(sb), "b's carries every check a's does");
+    let (found, sa, sb) = world(vec![t.clone()], vec![t.clone(), r.clone()], 20, 20);
+    let err = found.unwrap_err();
+    assert!(
+        err.contains("differ in the seat whose voice they are")
+            && err.contains(&format!("{} lacks", client::hex::short(&sa))),
+        "b's carries every check a's does, under another seat: split (P437): {err}"
+    );
+    // Under one seat, a's own and through a's `may_share` share M, the one carrying every check (P418).
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let m = g.share_listing(a, 5501, true, None).unwrap();
+    let sa = g.share_to(a, 5500, 20, Some(vec![t.clone()]));
+    let sm = g.share_seeing(m, 5500, Some(20), Some(vec![t.clone(), r.clone()]), &[]);
+    assert_eq!(
+        signs_under(&g, &[m, sa, sm], 5500),
+        Ok(sm),
+        "M's carries every check a's does"
+    );
     // The same checks, made by two members: whichever is signed under decides whose voice the work is, so
     // neither (P425).
     let (found, _, _) = world(vec![t.clone()], vec![t.clone()], 20, 20);
@@ -4129,8 +4161,9 @@ fn of_several_newest_shares_the_one_carrying_every_other_check_is_signed_under()
 
 /// A856: claimed time, which each signer chooses, never decides which share K signs under. The same three
 /// shares, a's listing T, b's listing T and R, made apart from a's, and a's second listing T, after its
-/// first, are signed at claimed times from far behind to far ahead in every order; K signs under b's each
-/// time. With b's listing R alone, K is refused each time, for the same two shares (P418).
+/// first, are signed at claimed times from far behind to far ahead in every order; K is refused each time,
+/// for b's and a's second, under two seats (P437), where it signed under b's. With b's listing R alone, K is
+/// refused each time, for the same two shares (P418).
 #[test]
 fn no_claimed_time_chooses_a_keys_share() {
     let (t, r) = (test_az(false), review_b());
@@ -4173,7 +4206,7 @@ fn no_claimed_time_chooses_a_keys_share() {
         }
     }
     let want: std::collections::BTreeSet<(usize, String)> = [
-        (2, "b's".to_string()),
+        (2, "refused, naming b's and a's second: true".to_string()),
         (1, "refused, naming b's and a's second: true".to_string()),
     ]
     .into_iter()
@@ -4830,7 +4863,8 @@ fn every_summary_of_many_shares_for_one_key_costs_about_as_many_reads() {
 }
 
 /// A867 (R6-3 of K1's sixth round, as an assertion): one key, a's share A listing T with one event, and b's
-/// share B listing nothing. While A has its event, the key signs under A. Once A has used it, the client
+/// share B listing nothing. While A has its event, the key signs under A where A names B, and is split by
+/// seat where B is beside it (P437). Once A has used it, the client
 /// signed under B where B was made beside A, carrying no T with nothing said, and refused as run out only
 /// where A named B. Now it refuses as run out, naming A, whatever the naming order, and a member's sync says
 /// the key is stuck: B has events left (P399, P412, P425).
@@ -4850,7 +4884,18 @@ fn a_run_out_newest_share_carrying_more_is_never_passed_over_for_one_beside_it()
             let sa = g.share_seeing(a, key, Some(1), Some(vec![t.clone()]), &[sb]);
             (sa, sb)
         };
-        assert_eq!(signs_under(&g, &[sa, sb], key), Ok(sa), "A, with its event");
+        let first = signs_under(&g, &[sa, sb], key);
+        if b_beside {
+            // Beside one another under two seats: split, whichever carries more (P437).
+            assert!(
+                first
+                    .as_ref()
+                    .is_err_and(|e| e.contains("the seat whose voice they are")),
+                "{first:?}"
+            );
+        } else {
+            assert_eq!(first, Ok(sa), "A, with its event");
+        }
         let work = g.propose(sa, &[("c", 1)], &[]);
         let made = [sa, sb, work];
         let after = signs_under(&g, &made, key);
@@ -5223,7 +5268,11 @@ fn revoking_newest_shares_past_64_frees_the_key() {
         );
         rows.push(after.is_ok());
     }
-    assert_eq!(rows, vec![true; 6], "after a remedy, a member's new share for the key is signed");
+    assert_eq!(
+        rows,
+        vec![true; 6],
+        "after a remedy, a member's new share for the key is signed"
+    );
 }
 
 /// A872 (R7-1, the refusal's own remedy): 65 newest live shares, refused, and the refusal says how many to
@@ -5256,7 +5305,11 @@ fn revoking_as_many_newest_shares_as_the_refusal_says_frees_the_key() {
         }
         said.push(r.is_ok());
     }
-    assert_eq!(said, vec![false, true, true], "revoking one of 65 frees the key");
+    assert_eq!(
+        said,
+        vec![false, true, true],
+        "revoking one of 65 frees the key"
+    );
 }
 
 /// A873 (D22's second form, from K1's seventh-round compare): a key split among 65 newest live shares, here
@@ -5273,7 +5326,9 @@ fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
     assert!(
         err.contains("differ in their `max-events` endings")
             && err.contains("revokes at least 1 of them")
-            && !err.contains("or makes the key a new share, which names them and so is then its newest"),
+            && !err.contains(
+                "or makes the key a new share, which names them and so is then its newest"
+            ),
         "{err}"
     );
     assert!(
@@ -5283,14 +5338,22 @@ fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
     made.push(g.revoke(a, tips[0], &[]));
     let (n, _) = client_signs(&mut g, &made, a, 100, "share", victims_share()).unwrap();
     made.push(n);
-    assert_eq!(signs_under(&g, &made, victim), Ok(n), "the new share is the key's newest");
+    assert_eq!(
+        signs_under(&g, &made, victim),
+        Ok(n),
+        "the new share is the key's newest"
+    );
 }
 
 // ---- K1's seventh round: past the key's shares, `seen` is filled from the frontier (SEENFILL)
 
 /// Seats a, b and c, main under all[met, count 1], genesis listing 1 to 3 with 3 in force.
 fn obliging3() -> Group {
-    let seats = [("a", everything()), ("b", everything()), ("c", everything())];
+    let seats = [
+        ("a", everything()),
+        ("b", everything()),
+        ("c", everything()),
+    ];
     let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
     let more = vec![
         ("rule/main", encode(&met_and_one)),
@@ -5431,7 +5494,13 @@ fn a_syncs_reach_over_every_key_costs_about_what_their_shares_name() {
     let every: Vec<Vec<Digest>> = state
         .share_keys()
         .iter()
-        .map(|k| state.key_shares_ever(&view, k).iter().map(|s| s.id).collect())
+        .map(|k| {
+            state
+                .key_shares_ever(&view, k)
+                .iter()
+                .map(|s| s.id)
+                .collect()
+        })
         .collect();
     let ci_ids: Vec<Digest> = state
         .key_shares_ever(&view, &Signer::new(ci).public())
@@ -5650,7 +5719,11 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
     let public = Signer::new(key).public();
     for lists in [
         [vec![test_az(false)], vec![review_b()], vec![ci_ae()]],
-        [vec![test_az(false)], vec![test_az(false)], vec![test_az(false)]],
+        [
+            vec![test_az(false)],
+            vec![test_az(false)],
+            vec![test_az(false)],
+        ],
     ] {
         let world = || {
             let mut g = obliging3();
@@ -5673,9 +5746,16 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
         let (mut g, seats, tips) = world();
         let mut made = tips.clone();
         made.push(g.revoke(seats[0], tips[0], &[]));
-        assert!(signs_under(&g, &made, key).is_err(), "revoking one of three leaves a split");
+        assert!(
+            signs_under(&g, &made, key).is_err(),
+            "revoking one of three leaves a split"
+        );
         made.push(g.revoke(seats[1], tips[1], &[]));
-        assert_eq!(signs_under(&g, &made, key), Ok(tips[2]), "revoking all but one");
+        assert_eq!(
+            signs_under(&g, &made, key),
+            Ok(tips[2]),
+            "revoking all but one"
+        );
         let (mut g, seats, tips) = world();
         let mut all: Vec<Value> = lists.iter().flatten().cloned().collect();
         all.dedup();
@@ -5683,7 +5763,11 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
         let (n, _) = client_signs(&mut g, &tips, seats[0], 100, "share", body).unwrap();
         let mut made = tips.clone();
         made.push(n);
-        assert_eq!(signs_under(&g, &made, key), Ok(n), "a new share carrying them all");
+        assert_eq!(
+            signs_under(&g, &made, key),
+            Ok(n),
+            "a new share carrying them all"
+        );
     }
     // An older share O listing R, named only by B, listing R too, beside A listing T: kept alone, A would be
     // beside O, so the refusal names keeping B, and only that frees the key.
@@ -5707,7 +5791,10 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
     let (mut g, _, b, mut made) = world();
     let (bs, at) = (made[1], made[2]);
     made.push(g.revoke(b, bs, &[]));
-    assert!(signs_under(&g, &made, key).is_err(), "keeping A leaves O beside it");
+    assert!(
+        signs_under(&g, &made, key).is_err(),
+        "keeping A leaves O beside it"
+    );
     let (mut g, a, _, mut made) = world();
     made.push(g.revoke(a, at, &[]));
     assert_eq!(signs_under(&g, &made, key), Ok(bs), "keeping B");
@@ -5725,18 +5812,26 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
     let err = signs_under(&g, &made, key).unwrap_err();
     let n = client::hex::short(&made[2]);
     assert!(
-        err.contains(&format!("leaving {n} to sign under")) && !err.contains(&format!("or revokes {n}")),
+        err.contains(&format!("leaving {n} to sign under"))
+            && !err.contains(&format!("or revokes {n}")),
         "{err}"
     );
     let (mut g, a, mut made) = world();
     let (s1, s2, n) = (made[0], made[1], made[2]);
     made.push(g.revoke(a, n, &[]));
-    assert!(signs_under(&g, &made, key).is_err(), "revoking N leaves S1 and S2 split");
+    assert!(
+        signs_under(&g, &made, key).is_err(),
+        "revoking N leaves S1 and S2 split"
+    );
     let (mut g, _, mut made) = world();
     let (b, c) = (g.seat("b"), g.seat("c"));
     made.push(g.revoke(b, s1, &[]));
     made.push(g.revoke(c, s2, &[]));
-    assert_eq!(signs_under(&g, &made, key), Ok(n), "revoking those in the way");
+    assert_eq!(
+        signs_under(&g, &made, key),
+        Ok(n),
+        "revoking those in the way"
+    );
 }
 
 // ---- K1's seventh round: a draft notes every older share it leaves live (STAYS)
@@ -5758,10 +5853,73 @@ fn a_share_draft_notes_each_older_share_it_leaves_live() {
     let beside = state.beside(&view, &Signer::new(key).public(), &carries);
     let stays: Vec<Digest> = beside.stays.iter().map(|s| s.id).collect();
     assert!(beside.blocks.is_empty(), "nothing in the way");
-    assert_eq!(stays, vec![same], "the same checks: it stays live, and is noted");
+    assert_eq!(
+        stays,
+        vec![same],
+        "the same checks: it stays live, and is noted"
+    );
     let wider: std::collections::BTreeSet<Digest> =
         [id_of(&t), id_of(&review_b())].into_iter().collect();
     let beside = state.beside(&view, &Signer::new(key).public(), &wider);
     let stays: Vec<Digest> = beside.stays.iter().map(|s| s.id).collect();
     assert_eq!(stays, vec![same], "fewer checks: noted, as before");
+}
+
+// ---- K1's seventh round: newest shares under different seats split (D24's capture)
+
+/// A881 (D24 of K1's seventh-round blind build, its grief-capture probe): member a's seat makes a key H
+/// listing T; b's `may_share` share M, held by another key, makes it G listing T and U, beside H, naming
+/// nothing of it. The client signed under G, the one carrying every check H does, so the key spoke for seat
+/// b, and a, not above G, couldn't revoke it. Newest shares under different seats now differ in the seat
+/// whose voice they are, as P425's step 4 reads it, whatever they carry, so the key is split and stuck, and
+/// the refusal names the remedies: a's new share carrying T and U, which names both, is then the key's newest
+/// and signed under; or b revokes G, and the key signs under H (P418, P425, P437).
+#[test]
+fn a_share_beside_from_another_seat_never_takes_the_key() {
+    let key = 7760;
+    let public = Signer::new(key).public();
+    let (t, u) = (test_az(false), review_b());
+    let world = || {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let h = g.share_to(a, key, 5, Some(vec![t.clone()]));
+        let m = g.share_listing(b_, 7761, true, None).unwrap();
+        let gg = g.share_seeing(m, key, Some(3), Some(vec![t.clone(), u.clone()]), &[]);
+        (g, a, b_, h, gg, vec![h, m, gg])
+    };
+    let (g, _, _, h, gg, made) = world();
+    let err = signs_under(&g, &made, key).unwrap_err();
+    assert!(
+        err.contains("the seat whose voice they are")
+            && err.contains(&client::hex::short(&h))
+            && err.contains(&client::hex::short(&gg)),
+        "{err}"
+    );
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    assert!(
+        state.key_choice(&view, &public).stuck(),
+        "stuck, so a member's sync says so"
+    );
+    drop(view);
+    drop(state);
+    let (mut g, a, _, _, _, made) = world();
+    let body = sim::share_obliging(
+        &public,
+        everything(),
+        false,
+        Some(20),
+        vec![t.clone(), u.clone()],
+    );
+    let (n, _) = client_signs(&mut g, &made, a, 100, "share", body).unwrap();
+    let mut after = made.clone();
+    after.push(n);
+    assert_eq!(
+        signs_under(&g, &after, key),
+        Ok(n),
+        "a's new share frees the key"
+    );
+    let (mut g, _, b_, h, gg, mut made) = world();
+    made.push(g.revoke(b_, gg, &[]));
+    assert_eq!(signs_under(&g, &made, key), Ok(h), "b revokes G");
 }

@@ -410,7 +410,8 @@ landing. Each step names who signs.
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share: the key's newest live
    share, the one no other live share of the key names, never by the time a share claims, and never an older one (P410,
    P411). Of several newest, made beside one another, it takes the one with events left carrying every check the others
-   carry, and refuses where none does, where one that has run out carries a check none with events left does, or where
+   carry, where those with events left are under one seat, and refuses where they are under several, whatever they
+   carry, so no share takes a key from the seat that made another (P437), where none does, where one that has run out carries a check none with events left does, or where
    several carry the same checks and differ in anything else, as their capabilities, endings, seat or intent; the
    lowest id chooses only among shares the same in every respect (P418, P425). Where that share has run
    out, or another live share of the key with events left carries a check it doesn't, it refuses to sign, since a
