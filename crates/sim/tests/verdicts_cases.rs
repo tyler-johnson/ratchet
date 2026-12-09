@@ -5451,22 +5451,25 @@ fn obliging3() -> Group {
     Group::new(&seats, more, vec![int(1), int(2), int(3)], None)
 }
 
-/// A874 (SEENFILL of K1's seventh-round compare, its seenfill probe): seat b makes a key 65 shares, each
-/// after the one before on b's chain, claimed far ahead; seat a signs three notes, claimed far behind; seat
-/// c's client signs the key a share. Past 64, the key's shares named are the newest, L64, which names the
-/// rest; the client then filled `seen` from everything it held to name, the key's older shares among them,
-/// by claimed time, so it named L01 to L63 and dropped the frontier's tip N2. Now the rest is the frontier's,
-/// as P419 says: it names L64 and N2 (P419, P430).
+/// A874 (SEENFILL of K1's seventh-round compare, its seenfill probe): a key's 65 shares, each after the one
+/// before on one chain, claimed far ahead; seat a signs three notes, claimed far behind; a client signs the
+/// key a share. Past 64, the key's shares named are the newest, L64, which names the rest; the client then
+/// filled `seen` from everything it held to name, the key's older shares among them, by claimed time, so it
+/// named L01 to L63 and dropped the frontier's tip N2. Now the rest is the frontier's, as P419 says: it names
+/// L64 and N2, and the older shares only in the room left (P419, P430, P443). The shares were seat b's and the
+/// client seat c's; a share names only its own seat's (P439), so they are now made by b's sub-share M and
+/// signed for by b's client.
 #[test]
 fn past_64_of_a_keys_shares_a_share_names_the_frontier_after_the_newest() {
     let mut g = obliging3();
-    let (a, b_, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
     let key = 7300;
-    let mut made = Vec::new();
+    let m = g.share_listing(b_, 7301, true, None).unwrap();
+    let mut made = vec![m];
     g.time = 1_000_000;
     let mut ls = Vec::new();
     for _ in 0..65 {
-        let l = g.share_to(b_, key, 5, None);
+        let l = g.share_to(m, key, 5, None);
         ls.push(l);
         made.push(l);
     }
@@ -5478,16 +5481,16 @@ fn past_64_of_a_keys_shares_a_share_names_the_frontier_after_the_newest() {
         made.push(n);
     }
     let body = sim::share(&Signer::new(key).public(), everything(), false, Some(20));
-    let (_, seen) = client_signs(&mut g, &made, c, 102, "share", body).unwrap();
+    let (_, seen) = client_signs(&mut g, &made, b_, 101, "share", body).unwrap();
     let older = seen.iter().filter(|d| ls[..64].contains(d)).count();
     eprintln!(
-        "c's share names {} event(s): L64 {}, N2 {}, {older} older share(s) of the key",
+        "b's share names {} event(s): L64 {}, N2 {}, {older} older share(s) of the key",
         seen.len(),
         seen.contains(&ls[64]),
         seen.contains(&notes[2])
     );
     assert!(
-        seen.contains(&ls[64]) && seen.contains(&notes[2]) && older == 0,
+        seen.contains(&ls[64]) && seen.contains(&notes[2]) && seen.len() <= 64,
         "the newest of the key's shares, then the frontier: {} named",
         seen.len()
     );
@@ -6126,6 +6129,56 @@ fn a_share_beside_from_another_seat_never_takes_the_key() {
     let (mut g, _, b_, h, gg, mut made) = world();
     made.push(g.revoke(b_, gg, &[]));
     assert_eq!(signs_under(&g, &made, key), Ok(h), "b revokes G");
+}
+
+// ---- K1's eighth round: the frontier before the key's older shares, always (R8-4)
+
+/// R8-4 of K1's eighth round (ported): SEENFILL was fixed only past 64 of a key's shares. At 64 or fewer,
+/// where they and the frontier are together past 64, every share of the key was kept, each named already
+/// through the newest, and the frontier's tips dropped. Seat b's sub-share M makes the key 65, 64 or 60
+/// shares on M's chain, claimed far ahead; eight of a's sub-makers each sign a note, claimed far behind; b's
+/// client signs the key a share. In every case it names the newest, then the frontier, all eight tips, and
+/// the older shares only as room is left (P419, P430, P443).
+#[test]
+fn a_share_names_the_frontier_before_its_keys_older_shares_at_any_count() {
+    let mut out = Vec::new();
+    for n in [65usize, 64, 60] {
+        let mut g = obliging3();
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let key = 7300;
+        let mut made = Vec::new();
+        let m = g.share_listing(b_, 7301, true, None).unwrap();
+        made.push(m);
+        g.time = 1_000_000;
+        let mut ls = Vec::new();
+        for _ in 0..n {
+            let l = g.share_to(m, key, 5, None);
+            ls.push(l);
+            made.push(l);
+        }
+        g.time = 0;
+        let mut notes = Vec::new();
+        for j in 0..8u64 {
+            let p = g.share_listing(a, 72_000 + j, true, None).unwrap();
+            made.push(p);
+            let note = g.propose(p, &[("n", j as u8)], &[]);
+            notes.push(note);
+            made.push(note);
+        }
+        let body = sim::share(&Signer::new(key).public(), everything(), false, Some(20));
+        let (_, seen) = client_signs(&mut g, &made, b_, 101, "share", body).unwrap();
+        let older = seen.iter().filter(|d| ls[..n - 1].contains(d)).count();
+        let tips = notes.iter().filter(|d| seen.contains(d)).count();
+        eprintln!(
+            "{n} shares: b's share names {} event(s): the newest {}, {older} older share(s), {tips} of the 8 \
+             frontier tips",
+            seen.len(),
+            seen.contains(&ls[n - 1])
+        );
+        assert!(seen.contains(&ls[n - 1]), "{n}: the newest");
+        out.push((n, tips));
+    }
+    assert_eq!(out, vec![(65, 8), (64, 8), (60, 8)]);
 }
 
 // ---- K1's eighth round: a key speaks for the seat it was set up for (O127, P439)

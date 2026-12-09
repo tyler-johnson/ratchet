@@ -157,8 +157,9 @@ checks a share at plan time and again at signing, in the same order (P368):
    P421). Last, when the share is signed, after the plan shows each draft, it is refused where the key's newest live shares
    are alone more than the 64 events an event may name, as it would be beside some of them, and the refusal names what
    a member revokes first, a plan whose revoking frees the key, a newest share with the older ones only it names
-   (P442); cut ones never count, and are named only as room allows (P419, P428, P429). Nothing of the
-   call is written.
+   (P442); cut ones never count, and are named only as room allows (P419, P428, P429). Past 64, the share names the
+   key's newest, then its newest cut ones, then the frontier, and its older shares only in the room left (P443).
+   Nothing of the call is written.
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
