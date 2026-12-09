@@ -764,22 +764,45 @@ impl State {
     /// [`State::key_shares`] gives, and those since cut by an `unshare`, a charter's `ended/` entry or a
     /// block ending (P421).
     pub fn key_shares_ever(&self, view: &View, key: &kernel::PublicKey) -> Vec<KeyShare> {
-        let mut out: Vec<KeyShare> = Vec::new();
+        self.shares_ever_of(view, std::slice::from_ref(key))
+            .pop()
+            .unwrap_or_default()
+    }
+
+    /// [`State::key_shares_ever`] for each of these keys, in the order given, read together: one pass over
+    /// the events finds every key's shares, and one more counts the events each signed, so a sync reading
+    /// every share key reads the events twice, never once per share (R8-1 of K1's eighth round, P440).
+    pub fn shares_ever_of(&self, view: &View, keys: &[kernel::PublicKey]) -> Vec<Vec<KeyShare>> {
+        let at: BTreeMap<Vec<u8>, usize> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (cbor::encode(&k.value()), i))
+            .collect();
+        let mut out: Vec<Vec<KeyShare>> = vec![Vec::new(); keys.len()];
+        let mut place: BTreeMap<Digest, (usize, usize)> = BTreeMap::new();
         for l in &self.events {
             if let Body::Share(s) = &l.event.body
-                && s.key == *key
+                && let Some(&k) = at.get(&cbor::encode(&s.key.value()))
                 && view.level(&l.id) == Some(kernel::Level::Full)
                 && let Some(g) = self.ledger.grant(&l.id).filter(|g| g.sound)
+                && let Some(list) = out.get_mut(k)
             {
-                let used = self.events.iter().filter(|e| e.event.under == l.id).count() as u64;
-                out.push(KeyShare {
+                place.insert(l.id, (k, list.len()));
+                list.push(KeyShare {
                     id: l.id,
-                    used,
+                    used: 0,
                     max: s.max_events(),
                     carries: g.obligations.iter().map(|o| o.id).collect(),
                     live: view.live(&l.id),
                     seat: g.seat,
                 });
+            }
+        }
+        for l in &self.events {
+            if let Some(&(k, i)) = place.get(&l.event.under)
+                && let Some(s) = out.get_mut(k).and_then(|list| list.get_mut(i))
+            {
+                s.used = s.used.saturating_add(1);
             }
         }
         out
@@ -802,7 +825,9 @@ impl State {
     /// shares names: never the span between them that they don't reach, as the other keys' events of a sync
     /// are (R7-3 of K1's seventh round). Every event held here is walked through, a cut one, one under a share
     /// that isn't sound, or one of a kind that is no share; a seat names nothing. Its cost is that ancestry's
-    /// references, times the shares over 64, never one walk per pair (R6-2 of its sixth round).
+    /// references, times the shares over 64, never one walk per pair (R6-2 of its sixth round). What an event
+    /// reaches is kept only until the last event naming it is read, so a reach over every key's shares at once
+    /// holds what the walk's front needs, not a bit set per event (P440).
     pub fn reach(&self, ids: &[Digest]) -> Reach {
         let mut bit: BTreeMap<Digest, usize> = BTreeMap::new();
         for d in ids {
@@ -827,22 +852,47 @@ impl State {
             }
         }
         let held: Vec<usize> = held.into_iter().collect();
-        // What each of those events reaches of the shares, by bit; none where it reaches none of them.
-        let mut memo: Vec<Option<Vec<u64>>> = Vec::with_capacity(held.len());
-        for &j in &held {
+        // Each held event's references among the held, by place in `held`, and how many of the held name it.
+        let refs: Vec<Vec<(usize, Option<usize>)>> = held
+            .iter()
+            .map(|&j| {
+                self.events
+                    .get(j)
+                    .map(|l| l.event.refs())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|r| {
+                        let k = self
+                            .admitted_at(r)
+                            .and_then(|k| held.binary_search(&k).ok());
+                        let own = bit.get(r).copied();
+                        (k.is_some() || own.is_some()).then_some((k.unwrap_or(usize::MAX), own))
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut uses: Vec<usize> = vec![0; held.len()];
+        for (k, _) in refs.iter().flatten() {
+            if let Some(u) = uses.get_mut(*k) {
+                *u = u.saturating_add(1);
+            }
+        }
+        let shares_at: BTreeMap<usize, usize> = bit
+            .iter()
+            .filter_map(|(d, n)| {
+                self.admitted_at(d)
+                    .and_then(|j| held.binary_search(&j).ok())
+                    .map(|k| (k, *n))
+            })
+            .collect();
+        // What each of those events reaches of the shares, by bit; none where it reaches none of them, or
+        // once every event naming it has been read.
+        let mut memo: Vec<Option<Vec<u64>>> = vec![None; held.len()];
+        let mut names = vec![Vec::new(); bit.len()];
+        for (i, list) in refs.iter().enumerate() {
             let mut bits: Option<Vec<u64>> = None;
-            for r in self
-                .events
-                .get(j)
-                .map(|l| l.event.refs())
-                .unwrap_or_default()
-            {
-                let through = self
-                    .admitted_at(&r)
-                    .and_then(|k| held.binary_search(&k).ok())
-                    .and_then(|k| memo.get(k))
-                    .and_then(Option::as_ref);
-                let own = bit.get(&r);
+            for &(k, own) in list {
+                let through = memo.get(k).and_then(Option::as_ref);
                 if through.is_none() && own.is_none() {
                     continue;
                 }
@@ -850,21 +900,29 @@ impl State {
                 for (x, y) in b.iter_mut().zip(through.into_iter().flatten()) {
                     *x |= y;
                 }
-                if let Some(&n) = own {
+                if let Some(n) = own {
                     set(b, n);
                 }
             }
-            memo.push(bits);
-        }
-        let mut names = vec![Vec::new(); bit.len()];
-        for (d, n) in &bit {
-            let found = self
-                .admitted_at(d)
-                .and_then(|j| held.binary_search(&j).ok())
-                .and_then(|j| memo.get(j))
-                .and_then(Option::clone);
-            if let (Some(slot), Some(found)) = (names.get_mut(*n), found) {
-                *slot = found;
+            for &(k, _) in list {
+                if let Some(u) = uses.get_mut(k) {
+                    *u = u.saturating_sub(1);
+                    if *u == 0
+                        && let Some(m) = memo.get_mut(k)
+                    {
+                        *m = None;
+                    }
+                }
+            }
+            if let (Some(n), Some(b)) = (shares_at.get(&i), &bits)
+                && let Some(slot) = names.get_mut(*n)
+            {
+                slot.clone_from(b);
+            }
+            if uses.get(i).is_some_and(|u| *u > 0)
+                && let Some(m) = memo.get_mut(i)
+            {
+                *m = bits;
             }
         }
         Reach { bit, names }
@@ -940,20 +998,46 @@ impl State {
         key: &kernel::PublicKey,
         seat: Option<&Digest>,
     ) -> KeyChoice {
-        let mut shares = self.key_shares(view, key);
-        if let Some(seat) = seat {
-            shares.retain(|s| s.seat == *seat);
-        }
-        self.choice_among(shares, true)
+        self.key_choices(view, &[(*key, seat.copied())])
+            .pop()
+            .unwrap_or(KeyChoice::None)
     }
 
-    /// [`State::key_choice`] among these live shares of one key. With `remedies`, a refusal's remedies of
-    /// revoking are each tried, by the same choice among the shares they would leave, so it names only those
-    /// that free the key (P435).
-    fn choice_among(&self, shares: Vec<KeyShare>, remedies: bool) -> KeyChoice {
+    /// [`State::key_choice_as`] for each of these keys, each with the seat it speaks for or none, in the order
+    /// given, read together, as a sync reads every share key: their shares in one pass over the events
+    /// ([`State::shares_ever_of`]), and what they all name in one [`State::reach`], each share its own bit.
+    /// What a share names of another key's is never read. So a sync costs about one reach, never one per key,
+    /// where each key's share a client signs names the frontier and so reaches the whole ledger above the
+    /// key's oldest (R8-1 of K1's eighth round, P440).
+    pub fn key_choices(
+        &self,
+        view: &View,
+        keys: &[(kernel::PublicKey, Option<Digest>)],
+    ) -> Vec<KeyChoice> {
+        let publics: Vec<kernel::PublicKey> = keys.iter().map(|(k, _)| *k).collect();
+        let live: Vec<Vec<KeyShare>> = self
+            .shares_ever_of(view, &publics)
+            .into_iter()
+            .zip(keys)
+            .map(|(mut shares, (_, seat))| {
+                shares.retain(|s| s.live && seat.is_none_or(|x| s.seat == x));
+                shares
+            })
+            .collect();
+        let ids: Vec<Digest> = live.iter().flatten().map(|s| s.id).collect();
+        let reach = self.reach(&ids);
+        live.into_iter()
+            .map(|shares| self.choice_among(shares, &reach, true))
+            .collect()
+    }
+
+    /// [`State::key_choice`] among these live shares of one key, by a reach that read them all. With
+    /// `remedies`, a refusal's remedies of revoking are each tried, by the same choice among the shares they
+    /// would leave, so it names only those that free the key (P435).
+    fn choice_among(&self, shares: Vec<KeyShare>, reach: &Reach, remedies: bool) -> KeyChoice {
         let freed = |without: &dyn Fn(&KeyShare) -> bool| {
             let rest: Vec<KeyShare> = shares.iter().filter(|s| !without(s)).cloned().collect();
-            matches!(self.choice_among(rest, false), KeyChoice::Signs(_))
+            matches!(self.choice_among(rest, reach, false), KeyChoice::Signs(_))
         };
         let keeping = |tips: &[(KeyShare, BTreeSet<Digest>)]| -> Vec<Digest> {
             if !remedies {
@@ -964,7 +1048,7 @@ impl State {
                 .filter(|k| freed(&|s| s.id != *k && tips.iter().any(|(t, _)| t.id == s.id)))
                 .collect()
         };
-        let tips = self.newest(&shares);
+        let tips = reach.newest_by_seat(&shares);
         let wide = tips.len();
         let newest = match tips.as_slice() {
             [] => return KeyChoice::None,
@@ -1357,9 +1441,10 @@ impl State {
     /// The keys holding a share and no seat, as agents' keys do, each once.
     pub fn share_keys(&self) -> Vec<kernel::PublicKey> {
         let mut out: Vec<kernel::PublicKey> = Vec::new();
+        let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
         for l in &self.events {
             if let Body::Share(s) = &l.event.body
-                && !out.contains(&s.key)
+                && seen.insert(cbor::encode(&s.key.value()))
                 && self.charter.seat_by_key(&s.key).is_empty()
             {
                 out.push(s.key);

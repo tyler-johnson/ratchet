@@ -2123,20 +2123,20 @@ fn stuck_keys(core: &Core) -> Result<Vec<String>> {
         return Ok(Vec::new());
     };
     let mut notes = Vec::new();
-    for key in state.share_keys() {
-        // Where this machine names the seat the key speaks for, its choice there (P439).
-        let seat = match core.seat_for(&state, &key, false) {
-            Ok(seat) => seat,
-            Err(why) => {
-                notes.push(format!("note: {why}"));
-                continue;
-            }
-        };
-        let choice = state.key_choice_as(&view, &key, seat.as_ref());
+    // Where this machine names the seat a key speaks for, its choice there (P439); every key's read together,
+    // in one pass and one reach (P440).
+    let mut keys = Vec::new();
+    for (key, seat) in core.seats_for(&state, &state.share_keys())? {
+        match seat {
+            Ok(seat) => keys.push((key, seat)),
+            Err(why) => notes.push(format!("note: {why}")),
+        }
+    }
+    for ((key, _), choice) in keys.iter().zip(state.key_choices(&view, &keys)) {
         if !choice.stuck() {
             continue;
         }
-        let who = format!("agent key {}", client::keys::public_text(&key));
+        let who = format!("agent key {}", client::keys::public_text(key));
         if let Some(why) = choice.refusal(&who) {
             notes.push(format!("note: {why}"));
         }
@@ -2152,11 +2152,15 @@ fn other_seats(core: &Core, held: &BTreeSet<Digest>) -> Result<Vec<String>> {
         return Ok(Vec::new());
     };
     let mut notes = Vec::new();
-    for key in state.share_keys() {
-        let Ok(Some(seat)) = core.seat_for(&state, &key, false) else {
-            continue;
-        };
-        for s in state.key_shares(&view, &key) {
+    let keys: Vec<(kernel::PublicKey, Digest)> = core
+        .seats_for(&state, &state.share_keys())?
+        .into_iter()
+        .filter_map(|(key, seat)| seat.ok().flatten().map(|seat| (key, seat)))
+        .collect();
+    let publics: Vec<kernel::PublicKey> = keys.iter().map(|(k, _)| *k).collect();
+    for ((key, seat), ever) in keys.iter().zip(state.shares_ever_of(&view, &publics)) {
+        let (key, seat) = (*key, *seat);
+        for s in ever.into_iter().filter(|s| s.live) {
             if s.seat == seat || held.contains(&s.id) {
                 continue;
             }

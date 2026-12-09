@@ -5490,15 +5490,19 @@ fn only_an_intent_naming_a_share_in_its_body_records_it() {
 
 // ---- K1's seventh round: reach costs what the shares name (R7-3)
 
-/// A876 (R7-3 of K1's seventh round, ported as ratios): a griefer's `may_share` share Q makes 200 keys each a
-/// share early, then each a second late, between which a long-lived CI key gets a share from member a every
-/// so often, each naming the one before, with ten proposals under it, among 20,000 events of filler. Reach
-/// walked every event from a key's lowest share to its highest, so a sync, reading every share key, walked
-/// the ledger once per key: 13.7 s of a 14.6 s sync at 52,500 events. It now walks only the shares' own
-/// ancestry above the lowest of them: a sync's reach over every key costs at most 20 passes over the
-/// ledger, and the CI key's a quarter of one, where before they cost 157 and 0.79 (P424, P432).
+// ---- K1's eighth round: one reach for a sync (R8-1), none per tip (R8-2)
+
+/// A876 (R7-3 of K1's seventh round, ported as ratios), and R8-1 of its eighth round: A876's world as the
+/// client signs it: a griefer's
+/// `may_share` share Q makes 200 keys each a share early, then each a second late, between which a CI key
+/// gets 50 shares from member a, each naming the one before, among 20,000 events of filler. A876's late
+/// shares named nothing but their chain; a share the client signs names the frontier, so each key's late
+/// share reached the whole ledger above its early one, and a sync, reading each key's shares and their
+/// reach one key at a time, cost 316 passes over the ledger. Now a sync reads every key's shares and what
+/// they name in one shared pass (`State::key_choices`): at most 20 passes, and the CI key's reach alone a
+/// quarter of one (P424, P432, P440).
 #[test]
-fn a_syncs_reach_over_every_key_costs_about_what_their_shares_name() {
+fn a_syncs_choice_over_every_key_costs_about_one_pass() {
     let (keys, filler, rounds) = (200u64, 20_000usize, 50usize);
     let mut g = obliging(&[1, 2, 3], Some(3));
     let (a, b_) = (g.seat("a"), g.seat("b"));
@@ -5521,22 +5525,17 @@ fn a_syncs_reach_over_every_key_costs_about_what_their_shares_name() {
             made.push(g.add(b_, "x.filler", int(j as i64), &[]));
         }
     }
-    for k in 0..keys {
-        made.push(g.share_to(q, 90_000 + k, 20, None));
+    // Each late share as the client signs it: the first by the client itself, the rest naming what it named.
+    let body = sim::share(&Signer::new(90_000).public(), everything(), false, Some(20));
+    let (first, seen) = client_signs(&mut g, &made, q, 7001, "share", body).unwrap();
+    g.keys.insert(first, 90_000);
+    made.push(first);
+    assert!(seen.len() > 1, "the client's late share names the frontier: {}", seen.len());
+    for k in 1..keys {
+        made.push(g.share_seeing(q, 90_000 + k, Some(20), None, &seen));
     }
     let state = client_state(&g, &[1, 2, 3], &made);
     let view = state.view().unwrap();
-    let every: Vec<Vec<Digest>> = state
-        .share_keys()
-        .iter()
-        .map(|k| {
-            state
-                .key_shares_ever(&view, k)
-                .iter()
-                .map(|s| s.id)
-                .collect()
-        })
-        .collect();
     let ci_ids: Vec<Digest> = state
         .key_shares_ever(&view, &Signer::new(ci).public())
         .iter()
@@ -5545,26 +5544,25 @@ fn a_syncs_reach_over_every_key_costs_about_what_their_shares_name() {
     let pass = least_of(5, || {
         state.frontier();
     });
+    let mut stuck = 0;
     let sync = least_of(2, || {
-        for ids in &every {
-            state.reach(ids);
-        }
+        stuck = every_choice(&state, &view).iter().filter(|c| c.stuck()).count();
     });
     let one = least_of(5, || {
         state.reach(&ci_ids);
     });
     eprintln!(
-        "{} events, {} share keys: one pass {pass:.4}s; reach over every key {sync:.3}s, {:.1} passes; over \
-         the CI key's {} shares {one:.5}s, {:.2} of a pass",
+        "{} events, {} share keys: one pass {pass:.4}s; every key's choice {sync:.3}s, {:.1} passes, {stuck} \
+         stuck; the CI key's reach over {} shares {one:.5}s, {:.2} of a pass",
         made.len(),
-        every.len(),
+        state.share_keys().len(),
         sync / pass.max(1e-9),
         ci_ids.len(),
         one / pass.max(1e-9)
     );
     assert!(
         sync <= 20.0 * pass && one <= 0.25 * pass,
-        "a sync's reach costs {:.0} passes, the CI key's {:.2}",
+        "a sync's choice over every key costs {:.0} passes, the CI key's reach {:.2}",
         sync / pass.max(1e-9),
         one / pass.max(1e-9)
     );
@@ -6190,6 +6188,16 @@ fn signs_under_as(g: &Group, made: &[Digest], key: u64, seat: Option<&str>) -> R
     client::sign::Me::find_as(&state, holder, seat)
         .map(|me| me.grant)
         .map_err(|e| e.0)
+}
+
+/// What a sync reads of every share key: the choice for each, read together (P440).
+fn every_choice(
+    state: &client::state::State,
+    view: &kernel::View,
+) -> Vec<client::state::KeyChoice> {
+    let keys: Vec<(kernel::PublicKey, Option<Digest>)> =
+        state.share_keys().into_iter().map(|k| (k, None)).collect();
+    state.key_choices(view, &keys)
 }
 
 /// A key's choice where it speaks for the seat named, or for none.
