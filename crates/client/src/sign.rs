@@ -260,8 +260,13 @@ impl<'a> Signer<'a> {
                 gone.truncate(MAX_SEEN - kept.len());
                 kept.extend(gone);
             }
-            // Then the newest of the rest: what was seen last is what a landing must reach.
-            let mut rest: Vec<Digest> = seen.difference(&kept).copied().collect();
+            // Then the newest of the rest of the frontier and of `also`: what was seen last is what a landing
+            // must reach. Never the key's other shares, which those kept name (P419, P430).
+            let mut rest: Vec<Digest> = seen
+                .iter()
+                .filter(|id| !kept.contains(id) && !shares.contains(id))
+                .copied()
+                .collect();
             rest.sort_by_key(|id| std::cmp::Reverse(time(id)));
             rest.truncate(MAX_SEEN.saturating_sub(kept.len()));
             seen = kept;

@@ -5285,3 +5285,58 @@ fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
     made.push(n);
     assert_eq!(signs_under(&g, &made, victim), Ok(n), "the new share is the key's newest");
 }
+
+// ---- K1's seventh round: past the key's shares, `seen` is filled from the frontier (SEENFILL)
+
+/// Seats a, b and c, main under all[met, count 1], genesis listing 1 to 3 with 3 in force.
+fn obliging3() -> Group {
+    let seats = [("a", everything()), ("b", everything()), ("c", everything())];
+    let met_and_one = list(vec![int(0), list(vec![list(vec![int(2)]), count(1)])]);
+    let more = vec![
+        ("rule/main", encode(&met_and_one)),
+        ("kernel", encode(&int(3))),
+    ];
+    Group::new(&seats, more, vec![int(1), int(2), int(3)], None)
+}
+
+/// A874 (SEENFILL of K1's seventh-round compare, its seenfill probe): seat b makes a key 65 shares, each
+/// after the one before on b's chain, claimed far ahead; seat a signs three notes, claimed far behind; seat
+/// c's client signs the key a share. Past 64, the key's shares named are the newest, L64, which names the
+/// rest; the client then filled `seen` from everything it held to name, the key's older shares among them,
+/// by claimed time, so it named L01 to L63 and dropped the frontier's tip N2. Now the rest is the frontier's,
+/// as P419 says: it names L64 and N2 (P419, P429).
+#[test]
+fn past_64_of_a_keys_shares_a_share_names_the_frontier_after_the_newest() {
+    let mut g = obliging3();
+    let (a, b_, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
+    let key = 7300;
+    let mut made = Vec::new();
+    g.time = 1_000_000;
+    let mut ls = Vec::new();
+    for _ in 0..65 {
+        let l = g.share_to(b_, key, 5, None);
+        ls.push(l);
+        made.push(l);
+    }
+    g.time = 0;
+    let mut notes = Vec::new();
+    for i in 0..3 {
+        let n = g.add(a, "x.note", int(i), &[]);
+        notes.push(n);
+        made.push(n);
+    }
+    let body = sim::share(&Signer::new(key).public(), everything(), false, Some(20));
+    let (_, seen) = client_signs(&mut g, &made, c, 102, "share", body).unwrap();
+    let older = seen.iter().filter(|d| ls[..64].contains(d)).count();
+    eprintln!(
+        "c's share names {} event(s): L64 {}, N2 {}, {older} older share(s) of the key",
+        seen.len(),
+        seen.contains(&ls[64]),
+        seen.contains(&notes[2])
+    );
+    assert!(
+        seen.contains(&ls[64]) && seen.contains(&notes[2]) && older == 0,
+        "the newest of the key's shares, then the frontier: {} named",
+        seen.len()
+    );
+}
