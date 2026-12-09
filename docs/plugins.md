@@ -145,8 +145,9 @@ checks a share at plan time and again at signing, in the same order (P368):
    share with events left (P411), that share carries no check this one wouldn't. What a share carries is every list on
    its grant's path, from the seat down, as the kernel reads it, so this one would carry its signer's path's checks and
    its own list (P409). One key may hold several shares, and a proposal carries the checks on its own share's path and
-   no other share's; this one would be the key's newest, since it names what its signer holds (P410), so a second share
-   for an agent's key that dropped the first's checks would let the agent's work shed them. The refusal says what works:
+   no other share's; this one names every live share of the key (P419), so it is after each one its signer holds, and
+   the key's newest unless another is made beside it, by a signer holding neither (P418), so a second share for an
+   agent's key that dropped the first's checks would let the agent's work shed them. The refusal says what works:
    a key of its own for this work; letting that share run out first, or revoking it; or carrying its checks too,
    listing the same definitions, as making its intent ready again does. One that carries every check the older shares
    do is signed, and the core says which stay live beside it, and, where the key's newest share has run out carrying
@@ -402,7 +403,9 @@ landing. Each step names who signs.
    intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
    intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share: the key's newest live
-   share, by admission, never by the time a share claims, and never an older one (P410, P411). Where that share has run
+   share, the one no other live share of the key names, never by the time a share claims, and never an older one (P410,
+   P411). Of several newest, made beside one another, it takes the one with events left carrying every check the others
+   with events left carry, the lowest id where several do, and refuses where none does (P418). Where that share has run
    out, or another live share of the key with events left carries a check it doesn't, it refuses to sign, since a
    proposal carries the checks on its own share's path and no other share's (P409); the refusal names the share in the
    way and what a member can do, and a member's sync says the key is stuck until one does (P412, P414). It refuses a

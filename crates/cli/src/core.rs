@@ -1660,8 +1660,8 @@ fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>
 }
 
 /// A proposal carries the checks on its own share's path and no other share's, and the client signs only
-/// under a key's newest live share (P412). A new share names the frontier its signer holds, so it is the
-/// key's newest wherever it is admitted. So a share draft for a key holding a live share with events left
+/// under a key's newest live share (P412). A new share names every live share of its key (P419), so it is
+/// after each one its signer holds wherever it is admitted. So a share draft for a key holding a live share with events left
 /// that carries a check this one's path wouldn't, the signer's path's checks and the draft's own, is refused:
 /// the key's work would go under this one without that check, as a second `intent ready` for one agent key
 /// did (R3-1 of K1's third round), or a share made under a seat beside a sub-share whose parent listed it
@@ -1688,7 +1688,7 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
     if let Some((other, missing)) = beside.blocks.first() {
         return Err(Error::new(format!(
             "the key holds share {}, {}, carrying check(s) {} this share wouldn't: the client signs only \
-             under a key's newest live share, which this one would be, so the work the key is doing would go \
+             under a key's newest live share, which this one, naming every live share of the key, would be, so the work the key is doing would go \
              under it and carry none of them. One key works one intent at a time: give this work a key of \
              its own; or let that share run out first, or revoke it, by an `unshare` this client doesn't \
              sign; or carry them in this share too, listing the same definitions, as making that share's \
