@@ -87,14 +87,15 @@ and `--name N` or `--public P` names another key than the command's:
 ```
 
 `RATCHET_SEAT=<seat>` names it for the key a command signs with, on whichever ledger the command runs in, over the
-file, and a sync reads it as signing does. Outside a ledger, `key seat` and `key new --seat` refuse. Readying a share
-for a key held in your config sets it to your seat before the share is published, and where publishing fails takes
-it back only if nothing has written the line or relied on it since; otherwise it says the seat stays set, naming
-`ratchet key seat --unset`. The file is written under a lock, `seats.toml.lock`, tried for up to 30 s, to a file
-renamed into place, each name TOML-escaped so a line written by hand reads back the same; on Windows a program
-holding the file open makes `key seat` fail until it closes it, while reads go on. One that can't be read, as UTF-16
-or a directory in its place, is an error naming it, never read as naming no seat, and a key named twice on a ledger
-signs nothing until `key seat` rewrites its lines (decisions P439, P446 to P448, P457, P459).
+file, even one that can't be read, and a sync reads it as signing does. Outside a ledger, `key seat` and `key new
+--seat` refuse. Readying a share for a key held in your config sets it to your seat before the share is published, and
+where publishing fails takes it back only if nothing has written the line or relied on it since; otherwise it says the
+seat stays set, naming `ratchet key seat --unset`. The file is written under a lock, `seats.toml.lock`, tried for up
+to 30 s, to a file renamed into place, each name TOML-escaped so a line written by hand reads back the same; on
+Windows a program holding the file open makes `key seat` fail until it closes it, while reads go on. One that can't be
+read, as UTF-16 or a directory in its place, is an error naming it, never read as naming no seat, though
+`RATCHET_SEAT` still names its key's seat, and a key named twice on a ledger signs nothing until `key seat` rewrites
+its lines (decisions P439, P446 to P448, P457, P459, P463).
 
 A key file is readable by every process of its user. To keep the key out of everything but one process, hand it to
 the signer (`ratchet signer serve`, [below](#the-signer-ratchet-signer)) and set `RATCHET_SIGNER=default` (or
