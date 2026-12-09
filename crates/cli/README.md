@@ -39,8 +39,9 @@ git, cargo and gh extensions work.
 
 ## Install
 
-Each release has every binary built for Linux (x86-64 and arm64, glibc 2.35 or later) and macOS (Apple silicon), as
-`ratchet-<tag>-<target>.tar.gz` with its SHA-256: unpack it and put the binaries on the `PATH`. From source:
+Each release has every binary built for Linux (x86-64 and arm64, glibc 2.35 or later), macOS (Apple silicon) and
+Windows (x86-64), as `ratchet-<tag>-<target>.tar.gz`, or `.zip` for Windows, with its SHA-256: unpack it and put the
+binaries on the `PATH`. From source:
 
 ```
 cargo install --path crates/cli          # ratchet
@@ -63,7 +64,10 @@ ratchet plugins                          # what this repository can run, with ea
 
 `ratchet-<name>` on the `PATH` is found by name; `[plugins]` in `ratchet.toml` can name a path or a command instead,
 as `feedback = ["python", "plugins/ratchet_feedback.py"]`, and every plugin named there gets the hooks it asks for.
-`ratchet-git` shells out to the `git` binary. It's tested on macOS and Linux; Windows isn't supported yet.
+`ratchet-git` shells out to the `git` binary. It's tested on Linux, macOS and Windows. What Windows lacks: the signer
+([below](#the-signer-ratchet-signer)), which listens on a Unix socket; a hard link refused for the content cache
+(O121), which std can't count there; and the Unix-only tests ([Tests](#tests)), so the multiplexer, session,
+pipeline, live-check, operator and agent plugins aren't tested end to end there.
 
 ## Quick start for a team
 
@@ -1006,6 +1010,13 @@ record each request; a feedback API and the intake on localhost. No real API, re
 cargo test --release                # the whole workspace: it builds every plugin and the fake one these tests start
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
+
+CI runs them on Linux, macOS and Windows. A test's stand-in for a program is a Python 3 script, run through a shell
+script on Unix and a `.cmd` file on Windows; a test that needs one says so and passes without Python. A team in a
+test runs only the plugins it serves or names: the build's own directories, which cargo puts on a test's `PATH` on
+Windows, are taken off it. Unix only: `agents.rs`, `live.rs`, `mux.rs`, `ops.rs`, `pipeline.rs` and `session.rs`,
+whose stand-ins are shell scripts and a fake tmux; `signer.rs` and the signer's tests in `approvals.rs`, as the signer
+is; and in `serve/over_iroh.rs` the restart that checks the key file's mode, a Unix permission.
 
 | File | Covers |
 | --- | --- |

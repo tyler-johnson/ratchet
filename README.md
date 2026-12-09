@@ -74,8 +74,10 @@ Python.
 
 ## Try it
 
-You need git and the Rust toolchain that `rust-toolchain.toml` names (rustup picks it up). It's tested on macOS and
-Linux. Windows isn't supported yet: it builds, but some tests still fail there.
+You need git and the Rust toolchain that `rust-toolchain.toml` names (rustup picks it up). It's tested on Linux, macOS
+and Windows. On Windows the signer (`ratchet signer serve`) isn't there, since it listens on a Unix socket, and the
+end-to-end tests of the multiplexer, session, pipeline, live-check, operator and agent plugins run only on Unix
+([crates/cli/README.md](crates/cli/README.md#tests)).
 
 ```
 git clone https://github.com/tyler-johnson/ratchet && cd ratchet

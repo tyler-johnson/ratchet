@@ -1,0 +1,3 @@
+# Text files keep LF endings in every checkout, also where git would convert them (core.autocrlf, as on
+# Windows runners): the vectors, the embedded pages and the tests' files have the bytes they were written with.
+* text=auto eol=lf
