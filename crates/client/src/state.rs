@@ -214,6 +214,57 @@ impl Honor {
     }
 }
 
+/// What some of a key's shares name of one another, read once ([`State::reach`], P418): for each, the others
+/// it names, directly or through what it names, so it was made after them by a signer that held them.
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    /// Each share read, by its bit.
+    bit: BTreeMap<Digest, usize>,
+    /// For each bit, the bits of the shares it names.
+    names: Vec<Vec<u64>>,
+}
+
+/// Sets bit `n` of a bit set.
+fn set(bits: &mut [u64], n: usize) {
+    if let Some(word) = bits.get_mut(n / 64) {
+        *word |= 1u64.wrapping_shl((n % 64) as u32);
+    }
+}
+
+/// Whether bit `n` of a bit set is set.
+fn has(bits: &[u64], n: usize) -> bool {
+    bits.get(n / 64)
+        .is_some_and(|word| word & 1u64.wrapping_shl((n % 64) as u32) != 0)
+}
+
+impl Reach {
+    /// Whether `later` names `earlier`, directly or through what it names; false for either not read.
+    pub fn names(&self, later: &Digest, earlier: &Digest) -> bool {
+        match (self.bit.get(later), self.bit.get(earlier)) {
+            (Some(l), Some(e)) => l != e && self.names.get(*l).is_some_and(|b| has(b, *e)),
+            _ => false,
+        }
+    }
+
+    /// Of these shares, those no other of them names, in the order given (P418).
+    pub fn newest(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
+        let mut named = vec![0u64; self.bit.len().div_ceil(64)];
+        for b in shares
+            .iter()
+            .filter_map(|s| self.bit.get(&s.id).and_then(|n| self.names.get(*n)))
+        {
+            for (x, y) in named.iter_mut().zip(b) {
+                *x |= y;
+            }
+        }
+        shares
+            .iter()
+            .filter(|s| !self.bit.get(&s.id).is_some_and(|n| has(&named, *n)))
+            .cloned()
+            .collect()
+    }
+}
+
 /// Short ids, joined.
 fn shorts<'a>(ids: impl Iterator<Item = &'a Digest>) -> String {
     ids.map(hex::short).collect::<Vec<_>>().join(", ")
@@ -536,55 +587,75 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Everything these events name, directly or through what they name, themselves left out unless another
-    /// of them names one. Only events held here count; a seat names nothing. Events are in admission order,
-    /// each after everything it names, so nothing admitted before `floor` is walked: what is sought is at or
-    /// after it.
-    fn named_by(&self, from: &[Digest], floor: usize) -> BTreeSet<Digest> {
-        let mut found: BTreeSet<Digest> = BTreeSet::new();
-        let mut waiting: Vec<Digest> = from
-            .iter()
-            .filter_map(|d| self.event(d))
-            .flat_map(|l| l.event.refs())
-            .collect();
-        while let Some(d) = waiting.pop() {
-            let Some(at) = self.admitted_at(&d) else {
-                continue;
-            };
-            if at < floor || !found.insert(d) {
-                continue;
-            }
-            if let Some(l) = self.events.get(at) {
-                waiting.extend(l.event.refs());
+    /// What these events, a key's shares, name of one another, read in one walk (P418): the events from the
+    /// lowest of them in admission order to the highest, each once, each reading what everything it names
+    /// reaches. Events are in admission order, each after everything it names, so nothing below the lowest is
+    /// walked: what is sought is at or after it. Every event held here is walked through, a cut one, one under
+    /// a share that isn't sound, or one of a kind that is no share; a seat names nothing. Its cost is one pass
+    /// over that span, each event's references times the shares over 64, never one walk per pair (R6-2 of K1's
+    /// sixth round).
+    pub fn reach(&self, ids: &[Digest]) -> Reach {
+        let mut bit: BTreeMap<Digest, usize> = BTreeMap::new();
+        for d in ids {
+            if self.admitted_at(d).is_some() && !bit.contains_key(d) {
+                bit.insert(*d, bit.len());
             }
         }
-        found
+        let words = bit.len().div_ceil(64);
+        let at: Vec<usize> = bit.keys().filter_map(|d| self.admitted_at(d)).collect();
+        let (Some(&floor), Some(&top)) = (at.iter().min(), at.iter().max()) else {
+            return Reach::default();
+        };
+        // What each event from the floor reaches of the shares, by bit; none where it reaches none of them.
+        let mut memo: Vec<Option<Vec<u64>>> = Vec::new();
+        for l in self.events.get(floor..=top).unwrap_or_default() {
+            let mut bits: Option<Vec<u64>> = None;
+            for r in l.event.refs() {
+                let through = self
+                    .admitted_at(&r)
+                    .and_then(|j| j.checked_sub(floor))
+                    .and_then(|j| memo.get(j))
+                    .and_then(Option::as_ref);
+                let own = bit.get(&r);
+                if through.is_none() && own.is_none() {
+                    continue;
+                }
+                let b = bits.get_or_insert_with(|| vec![0; words]);
+                for (x, y) in b.iter_mut().zip(through.into_iter().flatten()) {
+                    *x |= y;
+                }
+                if let Some(&n) = own {
+                    set(b, n);
+                }
+            }
+            memo.push(bits);
+        }
+        let mut names = vec![Vec::new(); bit.len()];
+        for (d, n) in &bit {
+            let found = self
+                .admitted_at(d)
+                .and_then(|j| j.checked_sub(floor))
+                .and_then(|j| memo.get(j))
+                .and_then(Option::clone);
+            if let (Some(slot), Some(found)) = (names.get_mut(*n), found) {
+                *slot = found;
+            }
+        }
+        Reach { bit, names }
     }
 
     /// Whether `later` names `earlier`, directly or through what it names: so it was made after it, by a
-    /// signer that held it, whatever either claims (P418).
+    /// signer that held it, whatever either claims (P418). One walk; a caller asking of many pairs reads one
+    /// [`State::reach`] of them all.
     pub fn names_back(&self, later: &Digest, earlier: &Digest) -> bool {
-        later != earlier
-            && self
-                .admitted_at(earlier)
-                .is_some_and(|floor| self.named_by(&[*later], floor).contains(earlier))
+        self.reach(&[*later, *earlier]).names(later, earlier)
     }
 
     /// Of a key's shares, the newest: those no other of them names, directly or through what it names, in
-    /// the order given (P418). Each of the rest is named by one of these.
+    /// the order given (P418). Each of the rest is named by one of these. One walk.
     pub fn newest(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
         let ids: Vec<Digest> = shares.iter().map(|s| s.id).collect();
-        let floor = ids
-            .iter()
-            .filter_map(|d| self.admitted_at(d))
-            .min()
-            .unwrap_or(0);
-        let named = self.named_by(&ids, floor);
-        shares
-            .iter()
-            .filter(|s| !named.contains(&s.id))
-            .cloned()
-            .collect()
+        self.reach(&ids).newest(shares)
     }
 
     /// Which of a key's shares the client signs under (P412, P418): its newest live share, the one no other

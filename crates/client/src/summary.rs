@@ -276,16 +276,19 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<OtherShare> {
         .into_iter()
         .filter(|s| s.id != *grant)
         .collect();
+    // What each names of the others, read once for them all (R6-2 of K1's sixth round).
+    let ids: Vec<Digest> = all.iter().map(|s| s.id).chain([*grant]).collect();
+    let reach = state.reach(&ids);
     let older: Vec<KeyShare> = all
         .iter()
-        .filter(|s| state.names_back(grant, &s.id))
+        .filter(|s| reach.names(grant, &s.id))
         .cloned()
         .collect();
-    let before: BTreeSet<Digest> = state.newest(&older).into_iter().map(|s| s.id).collect();
+    let before: BTreeSet<Digest> = reach.newest(&older).into_iter().map(|s| s.id).collect();
     all.into_iter()
         .filter_map(|s| {
-            let newer = state.names_back(&s.id, grant);
-            let beside = !newer && !before.contains(&s.id) && !state.names_back(grant, &s.id);
+            let newer = reach.names(&s.id, grant);
+            let beside = !newer && !before.contains(&s.id) && !reach.names(grant, &s.id);
             let shown = if s.live {
                 newer || beside || s.left() || before.contains(&s.id)
             } else {
