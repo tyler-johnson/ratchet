@@ -416,16 +416,18 @@ landing. Each step names who signs.
    <seat>`, or `RATCHET_SEAT`; readying a share for a key held in the member's config sets it to the member's seat, and
    `ratchet key new --seat` sets it for a new key), only that seat's shares are read, another seat's is never signed
    under, and a member's sync whose machine names the key's seat notes such a share once. Of several newest, made beside
-   one another, it takes the one with events left carrying every check the others carry, where those with events left
-   are under one seat, and refuses where they are under several, whatever they carry and whichever names which, so no
-   share takes a key from the seat that made another, its refusal naming the seat setting first (P437, P439), where none does, where one that has run out
-   carries a check none with events left does, or where several carry the same checks and differ in their capabilities,
-   as a set, their `max-events` or block endings, whether they may share, the seat whose voice they are, or the intent
-   their makers recorded for them, a closed list; the lowest id chooses only among shares the same in every respect
-   (P418, P425). Where that share has run out, or another live share of the key with events left carries a check it
-   doesn't, it refuses to sign, since a proposal carries the checks on its own share's path and no other share's
-   (P409); the refusal names the share in the way and what a member can do, first revoking it with `ratchet unshare`
-   where that frees the key, and a member's sync says the key is stuck until one does (P412, P414, P420). It refuses a
+   one another, it refuses, in P425's order: where every one has run out; where one that has run out carries a check
+   none with events left does; where none with events left carries every check the others with events left carry;
+   where those with events left are under several seats, whatever they carry and whichever names which, so no share
+   takes a key from the seat that made another, its refusal naming the seat setting first (P437, P439); and where
+   several carry the same checks and differ in their capabilities, as a set, their `max-events` or block endings,
+   whether they may share, the seat whose voice they are, or the intent their makers recorded for them, a closed
+   list. Otherwise it takes the one with events left carrying every check the others carry, the lowest id only among
+   shares the same in every respect (P418, P425, P444). Where that share has run out, or another live share of the key
+   with events left carries a check it doesn't, it refuses to sign, since a proposal carries the checks on its own
+   share's path and no other share's (P409); the refusal names the share in the way and what a member can do, first
+   revoking it with `ratchet unshare`, which always frees the key, and a member's sync says the key is stuck until one
+   does (P412, P414, P420, P444). It refuses a
    change outside its names before signing, and links the proposal to its revision. The share lists each criterion's
    obligation (kernel version 3 or later), so the proposal, and every revision the agent proposes, carries them from
    admission, with nobody signing anything after it exists. An intent made ready before checks went into shares has a
