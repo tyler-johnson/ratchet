@@ -229,6 +229,12 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let name = a.opt("name").unwrap_or("default").to_string();
     match sub.as_str() {
         "new" => {
+            // A new key's seat is set on the ledger the command runs in, a seat's name being its ledger's own:
+            // where there is none, or no such seat, nothing is made (P446).
+            let seat = match a.opt("seat") {
+                Some(seat) => Some((seat.to_string(), seat_ledger(ctx, &a, Some(seat))?.0)),
+                None => None,
+            };
             let key = Key::generate(&name)?;
             // Never inside a repository: one with a ratchet.toml, or any version-controlled directory.
             let cwd = ctx.env.cwd.clone();
@@ -240,11 +246,12 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             let path = keys::write_new(&ctx.env, &key, repo.as_deref())?;
             ctx.say(format!("public key: {}", key.public_text()?))?;
             ctx.say(format!("key file:   {}", path.display()))?;
-            if let Some(seat) = a.opt("seat") {
-                let at = keys::set_seat(&ctx.env, &key.public()?, Some(seat))?;
+            if let Some((seat, ledger)) = seat {
+                let at = keys::set_seat(&ctx.env, &ledger, &key.public()?, Some(&seat))?;
                 ctx.say(format!(
-                    "key `{name}` speaks for seat `{seat}` on this machine (set in {}): the client signs its \
-                     work only under its shares from `{seat}` (decisions P439)",
+                    "key `{name}` speaks for seat `{seat}` on this ledger, {}, on this machine (set in {}): the \
+                     client signs its work here only under its shares from `{seat}` (decisions P439, P446)",
+                    hex::short(&ledger),
                     at.display()
                 ))?;
             }
@@ -267,13 +274,48 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     }
 }
 
+/// The ledger a key's seat is set on: the one the command runs in, its genesis id, and its state, where
+/// `seat`, if given, is one of its seats. Refused outside a ledger, a seat's name being its ledger's own
+/// (P446), and where `seat` is no seat here, naming the ledger's.
+fn seat_ledger(ctx: &mut Ctx, a: &Args, seat: Option<&str>) -> Result<(Digest, std::rc::Rc<State>)> {
+    let outside = |why: &str| {
+        Error::new(format!(
+            "a key's seat is set on the ledger the command runs in, as a seat's name belongs to its ledger, and \
+             {why}: run `ratchet key seat` or `ratchet key new --seat` in the ledger's repository (decisions \
+             P446)"
+        ))
+    };
+    let core = Core::open(ctx, a).map_err(|e| outside(&e.0))?;
+    let state = core.load().map_err(|e| outside(&e.0))?;
+    if let Some(name) = seat
+        && state.seat_named(name).is_none()
+    {
+        let mut seats: Vec<&str> = state.charter.seats.iter().map(|s| s.name.as_str()).collect();
+        seats.sort_unstable();
+        return Err(Error::new(format!(
+            "`{name}` is no seat of this ledger, {}: its seats are {} (decisions P439, P446)",
+            hex::short(&state.lid()),
+            seats.join(", ")
+        )));
+    }
+    Ok((state.lid(), state))
+}
+
 /// `ratchet key seat [<seat> | --unset] [--name N | --public P]`: shows, sets or unsets the seat a key speaks
-/// for on this machine (P439). The ledger names no seat for a key, so the key's own config does: where it
-/// names one, the client signs the key's work only under its shares from that seat, a share under another
-/// seat never takes it, and `ratchet unshare` signs only under its grants there. `RATCHET_SEAT` names it for
-/// the key a command signs with, over the file; `--public` names a key this machine doesn't hold, as a
-/// member's machine watching an agent's.
+/// for on this ledger, on this machine (P439, P446). The ledger names no seat for a key, so the key's own
+/// config does, for each ledger, a seat's name being its ledger's own: where it names one, the client signs
+/// the key's work there only under its shares from that seat, a share under another seat never takes it, and
+/// `ratchet unshare` signs only under its grants there. `RATCHET_SEAT` names it for the key a command signs
+/// with, over the file, on whichever ledger the command runs in; `--public` names a key this machine doesn't
+/// hold, as a member's machine watching an agent's. Refused outside a ledger. Setting or unsetting a key
+/// rewrites every line naming it on the ledger, so a key named twice is repaired (P448).
 fn key_seat(ctx: &mut Ctx, a: &mut Args) -> Result<()> {
+    let given = a.take();
+    if given.is_some() && a.has("unset") {
+        return Err(Error::new("`key seat` takes a seat or `--unset`, not both"));
+    }
+    let (ledger, state) = seat_ledger(ctx, a, given.as_deref())?;
+    let here = hex::short(&ledger);
     let (label, public, own) = match a.opt("public") {
         Some(p) => {
             let public = keys::parse_public(p)?;
@@ -296,21 +338,24 @@ fn key_seat(ctx: &mut Ctx, a: &mut Args) -> Result<()> {
             )
         }
     };
-    let given = a.take();
+    // A key holding a seat signs under it whatever the setting says (P438, P439).
+    let holds = state
+        .charter
+        .seat_by_key(&public)
+        .first()
+        .map(|s| s.name.clone());
     if given.is_some() || a.has("unset") {
-        if given.is_some() && a.has("unset") {
-            return Err(Error::new("`key seat` takes a seat or `--unset`, not both"));
-        }
-        let at = keys::set_seat(&ctx.env, &public, given.as_deref())?;
+        let at = keys::set_seat(&ctx.env, &ledger, &public, given.as_deref())?;
         if let Some(seat) = &given {
             ctx.say(format!(
-                "{label} speaks for seat `{seat}` on this machine (set in {}): the client signs its work only \
-                 under its shares from `{seat}`, never another seat's (decisions P439)",
+                "{label} speaks for seat `{seat}` on this ledger, {here}, on this machine (set in {}): the client \
+                 signs its work here only under its shares from `{seat}`, never another seat's (decisions P439, \
+                 P446)",
                 at.display()
             ))?;
         } else {
             ctx.say(format!(
-                "{label} names no seat it speaks for on this machine now (set in {})",
+                "{label} names no seat it speaks for on this ledger, {here}, on this machine now (set in {})",
                 at.display()
             ))?;
         }
@@ -319,21 +364,27 @@ fn key_seat(ctx: &mut Ctx, a: &mut Args) -> Result<()> {
                 "note: RATCHET_SEAT is set, to `{over}`, and names this key's seat over the file"
             ))?;
         }
+        if let Some(seat) = holds {
+            ctx.say(format!(
+                "note: the key holds seat `{seat}` here, and signs under it whatever this says (decisions P439)"
+            ))?;
+        }
         return Ok(());
     }
-    match keys::seat_of(&ctx.env, &public, own)? {
+    match keys::seat_of(&ctx.env, &ledger, &public, own)? {
         Some((seat, keys::SeatFrom::Env)) => ctx.say(format!(
-            "{label} speaks for seat `{seat}` (set by RATCHET_SEAT): the client signs its work only under its \
-             shares from `{seat}` (decisions P439)"
+            "{label} speaks for seat `{seat}` on this ledger, {here} (set by RATCHET_SEAT): the client signs its \
+             work here only under its shares from `{seat}` (decisions P439, P447)"
         )),
         Some((seat, keys::SeatFrom::File(at))) => ctx.say(format!(
-            "{label} speaks for seat `{seat}` (set in {}): the client signs its work only under its shares \
-             from `{seat}` (decisions P439)",
+            "{label} speaks for seat `{seat}` on this ledger, {here} (set in {}): the client signs its work here \
+             only under its shares from `{seat}` (decisions P439, P446)",
             at.display()
         )),
         None => ctx.say(format!(
-            "{label} names no seat it speaks for: the client signs under its shares from any seat, and refuses \
-             where its newest are under several. `ratchet key seat <seat>` names one (decisions P439)"
+            "{label} names no seat it speaks for on this ledger, {here}: the client signs under its shares from \
+             any seat, and refuses where its newest are under several. `ratchet key seat <seat>` names one \
+             (decisions P439, P446)"
         )),
     }
 }
@@ -2126,7 +2177,12 @@ fn stuck_keys(core: &Core) -> Result<Vec<String>> {
     // Where this machine names the seat a key speaks for, its choice there (P439); every key's read together,
     // in one pass and one reach (P440).
     let mut keys = Vec::new();
-    for (key, seat) in core.seats_for(&state, &state.share_keys())? {
+    let settings = match core.seats_for(&state, &state.share_keys()) {
+        Ok(settings) => settings,
+        // The seats file can't be read: no key's choice is read as unset (P448).
+        Err(why) => return Ok(vec![format!("note: {why}")]),
+    };
+    for (key, seat) in settings {
         match seat {
             Ok(seat) => keys.push((key, seat)),
             Err(why) => notes.push(format!("note: {why}")),
@@ -2152,8 +2208,11 @@ fn other_seats(core: &Core, held: &BTreeSet<Digest>) -> Result<Vec<String>> {
         return Ok(Vec::new());
     };
     let mut notes = Vec::new();
-    let keys: Vec<(kernel::PublicKey, Digest)> = core
-        .seats_for(&state, &state.share_keys())?
+    // A seats file that can't be read is noted once, by the stuck keys' notes (P448).
+    let Ok(settings) = core.seats_for(&state, &state.share_keys()) else {
+        return Ok(Vec::new());
+    };
+    let keys: Vec<(kernel::PublicKey, Digest)> = settings
         .into_iter()
         .filter_map(|(key, seat)| seat.ok().flatten().map(|seat| (key, seat)))
         .collect();

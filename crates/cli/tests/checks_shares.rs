@@ -1553,7 +1553,8 @@ fn a_keys_seat_is_set_shown_and_unset_and_names_what_it_holds() {
 }
 
 /// P439: the cli sets a key's seat where it knows it. A member readying an agent key it holds locally sets
-/// that key's seat to the member's, and says so; `ratchet key new --seat` sets it for the new key; a member
+/// that key's seat to the member's, and says so; `ratchet key new --seat`, run in the ledger's repository,
+/// sets it there for the new key (P446); a member
 /// readying a key it doesn't hold sets nothing.
 #[test]
 fn readying_a_key_held_here_sets_the_seat_it_speaks_for() {
@@ -1575,7 +1576,7 @@ fn readying_a_key_held_here_sets_the_seat_it_speaks_for() {
     assert!(shown.contains("speaks for seat `dev/a`"), "{shown}");
     let fresh = t
         .dev_a
-        .ok(r, &["key", "new", "--name", "bot2", "--seat", "dev/b"]);
+        .ok(a, &["key", "new", "--name", "bot2", "--seat", "dev/b"]);
     assert!(fresh.contains("speaks for seat `dev/b`"), "{fresh}");
     let (_, agent_key) = t.extra["agent"].clone();
     let other = t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));

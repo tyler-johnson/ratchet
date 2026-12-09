@@ -69,12 +69,29 @@ as `feedback = ["python", "plugins/ratchet_feedback.py"]`, and every plugin name
 ```
 ratchet key new                 # writes <config>/ratchet/keys/default.key and prints the public key
 ratchet key new --name ci       # CI's, made by whoever sets up CI
-ratchet key seat dev/a          # the seat this machine's key speaks for, where it holds shares from several (P439)
+ratchet key seat dev/a          # in a ledger's repository: the seat this machine's key speaks for there (P439, P446)
 ```
 
 The config directory is `RATCHET_CONFIG_DIR`, else `%APPDATA%\ratchet` on Windows, else `$XDG_CONFIG_HOME/ratchet` or
 `~/.config/ratchet`. A key is never written inside a repository. Pick a key with `--key <name|path>`, `RATCHET_KEY`,
 or `--key-env <VAR>` for one held in a variable, as CI's. Use each key from one clone: a grant has one chain.
+
+A key that holds shares from several seats speaks for the one its machine names, on each ledger, since a seat's name
+belongs to its ledger. `ratchet key seat <seat>`, run in the ledger's repository, writes it to `<config>/seats.toml`,
+under the ledger's genesis id; `ratchet key seat` there shows it and the file it is set in, `--unset` takes it out,
+and `--name N` or `--public P` names another key than the command's:
+
+```toml
+[ledger.01ab...]                     # the ledger's genesis id, in full hex
+"ed25519:..." = "dev/a"              # the key's public half, and the seat it speaks for there
+```
+
+`RATCHET_SEAT=<seat>` names it for the key a command signs with, on whichever ledger the command runs in, over the
+file, and a sync reads it as signing does. Outside a ledger, `key seat` and `key new --seat` refuse. Readying a share
+for a key held in your config sets it to your seat before the share is published. The file is written under a lock,
+to a file renamed into place; one that can't be read, as UTF-16 or a directory in its place, is an error naming it,
+never read as naming no seat, and a key named twice on a ledger signs nothing until `key seat` rewrites its lines
+(decisions P439, P446 to P448).
 
 A key file is readable by every process of its user. To keep the key out of everything but one process, hand it to
 the signer (`ratchet signer serve`, [below](#the-signer-ratchet-signer)) and set `RATCHET_SIGNER=default` (or
@@ -230,8 +247,8 @@ addressed. [Plugins](../../docs/plugins.md) §12 walks the whole flow.
 
 | Command | Does |
 | --- | --- |
-| `key new`, `key show` | Makes an Ed25519 key file in the config directory, prints the public key; `--seat <seat>` names the seat the new key speaks for |
-| `key seat [<seat> \| --unset] [--name N \| --public P]` | Shows, sets or unsets the seat a key speaks for on this machine, in `<config>/seats.toml` by its public key (`RATCHET_SEAT` over it for the key a command signs with): the client then signs only under that seat's shares, and a sync notes another seat's share for it once (P439) |
+| `key new`, `key show` | Makes an Ed25519 key file in the config directory, prints the public key; `--seat <seat>`, in a ledger's repository, names the seat the new key speaks for there, and outside one is refused, making no key (P446) |
+| `key seat [<seat> \| --unset] [--name N \| --public P]` | Shows, sets or unsets the seat a key speaks for on the ledger the command runs in, on this machine, in `<config>/seats.toml` by the ledger's genesis id and the key's public half; refused outside a ledger (`RATCHET_SEAT` names it over the file for the key a command signs with, wherever its setting is read): the client then signs only under that seat's shares there, and a sync notes another seat's share for it once (P439, P446 to P448) |
 | `init --template`, `init [--new-nonce]` | Writes the default `ratchet.toml`; makes genesis and imports each commons through its domain |
 | `propose [<rev>] [--title T] [--if-missing]` | Proposes a revision against the commons' head, through its domain |
 | `approve`, `veto <p> [-m R]`, `waive <p> --obligation O`, `set-aside <event>` | Signs a ruling |

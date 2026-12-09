@@ -212,24 +212,31 @@ impl<'a> Core<'a> {
         keys::load(&self.ctx.env, &self.pick)
     }
 
-    /// The grant the user's key signs under: its seat, or its newest share from the seat it speaks for where
-    /// `RATCHET_SEAT` or the seats file names one (P439).
+    /// The grant the user's key signs under: its seat, or its newest share from the seat it speaks for on this
+    /// ledger where `RATCHET_SEAT` or the seats file names one (P439, P446). A key holding a seat signs under
+    /// it whatever the setting says, so its setting isn't read, and a seats file that can't be read stops
+    /// only a key that needs it (P448).
     pub(crate) fn me(&self, state: &State) -> Result<Me> {
         let key = self.user_key()?;
-        let seat = keys::seat_of(&self.ctx.env, &key.public()?, true)?.map(|(s, _)| s);
+        let public = key.public()?;
+        let seat = if state.charter.seat_by_key(&public).is_empty() {
+            keys::seat_of(&self.ctx.env, &state.lid(), &public, true)?.map(|(s, _)| s)
+        } else {
+            None
+        };
         Me::find_as(state, key, seat.as_deref())
     }
 
-    /// The seat a key speaks for on this machine, read in this ledger (P439): `own` for the key a command
+    /// The seat a key speaks for on this machine, read on this ledger (P439, P446): `own` for the key a command
     /// signs with, which `RATCHET_SEAT` may name. None where nothing names one; refused where the name is no
-    /// seat here.
+    /// seat here, or the seats file can't be read or names the key twice (P448).
     pub(crate) fn seat_for(
         &self,
         state: &State,
         key: &kernel::PublicKey,
         own: bool,
     ) -> Result<Option<Digest>> {
-        let Some((name, _)) = keys::seat_of(&self.ctx.env, key, own)? else {
+        let Some((name, _)) = keys::seat_of(&self.ctx.env, &state.lid(), key, own)? else {
             return Ok(None);
         };
         state.seat_named(&name).map(Some).ok_or_else(|| {
@@ -242,23 +249,35 @@ impl<'a> Core<'a> {
     }
 
     /// [`Core::seat_for`] for each of these keys, as a sync reads them, the seats file read once and each
-    /// seat's name looked up once: each key with the seat it speaks for, none, or why its setting names no seat.
+    /// seat's name looked up once: each key with the seat it speaks for on this ledger, none, or why its
+    /// setting names no seat. `RATCHET_SEAT` names the seat of the key this command signs with, as it does
+    /// for its signing (P447). Refused where the seats file can't be read (P448).
     pub(crate) fn seats_for(
         &self,
         state: &State,
         keys: &[kernel::PublicKey],
     ) -> Result<Vec<(kernel::PublicKey, SeatSetting)>> {
+        let ledger = state.lid();
         let file = keys::seats(&self.ctx.env)?;
+        let by_env = self.ctx.env.var("RATCHET_SEAT").map(str::to_string);
+        let own = match by_env {
+            Some(_) => self.user_key().and_then(|k| k.public()).ok(),
+            None => None,
+        };
         let mut named: BTreeMap<String, Option<Digest>> = BTreeMap::new();
         Ok(keys
             .iter()
             .map(|key| {
-                let seat = match file.get(&keys::public_text(key)) {
+                let name = match (&by_env, own == Some(*key)) {
+                    (Some(seat), true) => Ok(Some(seat.clone())),
+                    _ => file.get(&ledger, key).map_err(|e| e.0),
+                };
+                let seat = name.and_then(|name| match name {
                     None => Ok(None),
                     Some(name) => {
                         let found = *named
                             .entry(name.clone())
-                            .or_insert_with(|| state.seat_named(name));
+                            .or_insert_with(|| state.seat_named(&name));
                         found.map(Some).ok_or_else(|| {
                             format!(
                                 "key {}'s seat setting names `{name}`, which is no seat here: `ratchet key \
@@ -267,7 +286,7 @@ impl<'a> Core<'a> {
                             )
                         })
                     }
-                };
+                });
                 (*key, seat)
             })
             .collect())
@@ -1050,6 +1069,63 @@ impl<'a> Core<'a> {
             self.say(note)?;
         }
         drop(state);
+        // A share for a key this machine holds names the seat it speaks for on this ledger, where nothing has
+        // (P439): set before the share is published, so readying never fails after it is; where the seats
+        // file can't be read or written, the share is published anyway and a note says how to set it (P448).
+        let ledger = self.load()?.lid();
+        let mut set_here: Vec<kernel::PublicKey> = Vec::new();
+        let mut unset_notes: Vec<String> = Vec::new();
+        for p in &plan {
+            if let Planned::Intent(kind, draft) = p
+                && kind == "share"
+                && let Some(text) = draft.get("key").and_then(Json::as_str)
+                && let Ok(key) = keys::parse_public(text)
+            {
+                let held = keys::held_as(&self.ctx.env, &key);
+                let Some(name) = held.first() else {
+                    match keys::seat_of(&self.ctx.env, &ledger, &key, false) {
+                        Ok(Some((seat, _))) if seat != me.seat => self.say(format!(
+                            "note: key {text} speaks for seat `{seat}` on this ledger, on this machine (its seat \
+                             setting), so its work here never goes under this share from `{}` (decisions P439)",
+                            me.seat
+                        ))?,
+                        _ => {}
+                    }
+                    continue;
+                };
+                let cant = |why: &str| {
+                    format!(
+                        "note: key `{name}` ({text}), held here, should speak for seat `{}` on this ledger, but \
+                         its seat couldn't be set: {why}. The share is published; once the file is fixed, `ratchet \
+                         key seat {} --name {name}` here sets it (decisions P439, P448)",
+                        me.seat, me.seat
+                    )
+                };
+                match keys::seat_of(&self.ctx.env, &ledger, &key, false) {
+                    Ok(None) => match keys::set_seat(&self.ctx.env, &ledger, &key, Some(&me.seat)) {
+                        Ok(at) => {
+                            set_here.push(key);
+                            self.say(format!(
+                                "note: key `{name}` ({text}), held here, speaks for seat `{}` on this ledger, on \
+                                 this machine, now (set in {}): the client signs its work here only under its \
+                                 shares from `{}`, and a share from another seat never takes it (decisions P439)",
+                                me.seat,
+                                at.display(),
+                                me.seat
+                            ))?;
+                        }
+                        Err(e) => unset_notes.push(cant(&e.0)),
+                    },
+                    Ok(Some((seat, _))) if seat != me.seat => self.say(format!(
+                        "note: key {text} speaks for seat `{seat}` on this ledger, on this machine (its seat \
+                         setting), so its work here never goes under this share from `{}` (decisions P439)",
+                        me.seat
+                    ))?,
+                    Ok(Some(_)) => {}
+                    Err(e) => unset_notes.push(cant(&e.0)),
+                }
+            }
+        }
         let label = {
             let state = self.load()?;
             me.label(&state)
@@ -1083,7 +1159,7 @@ impl<'a> Core<'a> {
         let mut results: Vec<Json> = Vec::new();
         let to = self.target();
         let commons_for = commons.clone();
-        let ids = self.publish(&me, &to, |state, signer| {
+        let published = self.publish(&me, &to, |state, signer| {
             results.clear();
             let mut made: Vec<Digest> = Vec::new();
             let mut kept = Vec::new();
@@ -1160,40 +1236,16 @@ impl<'a> Core<'a> {
                 }
             }
             Ok(kept)
-        })?;
-        let _ = ids;
-        // A share for a key this machine holds names the seat it speaks for, where nothing has (P439).
-        for p in &plan {
-            if let Planned::Intent(kind, draft) = p
-                && kind == "share"
-                && let Some(text) = draft.get("key").and_then(Json::as_str)
-                && let Ok(key) = keys::parse_public(text)
-            {
-                let held = keys::held_as(&self.ctx.env, &key);
-                match keys::seat_of(&self.ctx.env, &key, false)? {
-                    None => {
-                        if let Some(name) = held.first() {
-                            let at = keys::set_seat(&self.ctx.env, &key, Some(&me.seat))?;
-                            self.say(format!(
-                                "note: key `{name}` ({text}), held here, speaks for seat `{}` on this machine \
-                                 now (set in {}): the client signs its work only under its shares from `{}`, \
-                                 and a share from another seat never takes it (decisions P439)",
-                                me.seat,
-                                at.display(),
-                                me.seat
-                            ))?;
-                        }
-                    }
-                    Some((seat, _)) if seat != me.seat => {
-                        self.say(format!(
-                            "note: key {text} speaks for seat `{seat}` on this machine (its seat setting), so \
-                             its work here never goes under this share from `{}` (decisions P439)",
-                            me.seat
-                        ))?;
-                    }
-                    Some(_) => {}
-                }
+        });
+        if let Err(e) = published {
+            // Nothing was published: the seats set for it are taken back.
+            for key in &set_here {
+                let _ = keys::set_seat(&self.ctx.env, &ledger, key, None);
             }
+            return Err(e);
+        }
+        for note in unset_notes {
+            self.say(note)?;
         }
         Ok(Json::Array(results))
     }
