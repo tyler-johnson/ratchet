@@ -378,22 +378,52 @@ impl Honor {
     }
 }
 
-/// What some of a key's shares name of one another, read once ([`State::reach`], P418): for each, the others
-/// it names, directly or through what it names, so it was made after them by a signer that held them. The
-/// shares are read in groups, one key's shares a group ([`State::reach_in`], P445): what a share names is kept
-/// only among its own group's, so a reach over every key's shares holds about the sum of each key's shares
-/// squared, in bits, never every share's squared.
+/// What some of a key's shares name of one another, read once ([`State::reach`], P418, P456). The shares are
+/// read in groups, one key's shares a group ([`State::reach_in`], P445): a share's names are read only among
+/// its own group's. What is kept is linear in the shares and their ancestry: for each share, whether another
+/// of its group under its seat names it, and whether another of its group does, so each key's newest are read
+/// off a bit a share; and each event of the ancestry of groups of two shares or more, with its references
+/// among it. What a share names, its row, is never kept for every share: a refusal, a keep or a plan reads
+/// the rows of the shares it asks of, in walks of at most [`BATCH`] shares at a time, each holding a bit for
+/// each of them an event it walks, and [`Reach::names`] keeps the last row it read.
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
     /// Each share read, by its bit; a group's bits are one run.
     bit: BTreeMap<Digest, usize>,
-    /// For each bit: its group's first bit, the group's count of bits, and where its own names start in
-    /// `words`.
-    at: Vec<(usize, usize, usize)>,
-    /// Each bit's names, the bits of its group's shares it names counted from the group's first, in as many
-    /// words as the group needs, one bit's after another's.
-    words: Vec<u64>,
+    /// Each bit's share.
+    at: Vec<Member>,
+    /// The ancestry walked, at or after the lowest share of a group of two or more, in admission order: where
+    /// each event's references among it start in `to`, one more than its count.
+    from: Vec<u32>,
+    /// Each event's references among the ancestry, by place there.
+    to: Vec<u32>,
+    /// For each bit: 1 where another share of its group under its seat names it, 2 where another of its group
+    /// does, under any seat.
+    named: Vec<u8>,
+    /// The last row [`Reach::names`] read: a bit, and the bits of its group it names, from the group's first.
+    row: std::cell::RefCell<Option<(usize, Vec<u64>)>>,
 }
+
+/// A share a reach read.
+#[derive(Clone, Copy, Debug)]
+struct Member {
+    /// Its id.
+    id: Digest,
+    /// Its group's first bit, and how many its group has.
+    first: usize,
+    len: usize,
+    /// Where it is in the ancestry walked; none where its group is one share, which names no other.
+    place: Option<usize>,
+    /// Its seat, as its grant reads it.
+    seat: Option<Digest>,
+}
+
+/// How many shares, or sets of shares, one walk of a reach reads at once: what the walk holds is at most this
+/// many bits for each event it walks (P456).
+const BATCH: usize = 512;
+
+/// How many of a plan's newest shares' rows are read in one walk, the next it would revoke, cheapest first.
+const ROWS_AHEAD: usize = 64;
 
 /// What a member revokes first where a key's newest live shares under a seat are more than the 64 a share can
 /// name (formats §3, P429), so that a new share can then be signed: a plan, tried as P435 tries a remedy
@@ -514,50 +544,254 @@ fn has(bits: &[u64], n: usize) -> bool {
         .is_some_and(|word| word & 1u64.wrapping_shl((n % 64) as u32) != 0)
 }
 
-/// `len` bits of a bit set from bit `from`, as a bit set of their own.
-fn bits_from(bits: &[u64], from: usize, len: usize) -> Vec<u64> {
-    let mut out = vec![0u64; len.div_ceil(64)];
-    let (word, shift) = (from / 64, (from % 64) as u32);
-    for (i, o) in out.iter_mut().enumerate() {
-        let at = word.saturating_add(i);
-        let low = bits.get(at).copied().unwrap_or(0).wrapping_shr(shift);
-        let high = if shift == 0 {
-            0
-        } else {
-            bits.get(at.saturating_add(1))
-                .copied()
-                .unwrap_or(0)
-                .wrapping_shl(64u32.saturating_sub(shift))
-        };
-        *o = low | high;
-    }
-    if !len.is_multiple_of(64)
-        && let Some(last) = out.last_mut()
-    {
-        *last &= 1u64.wrapping_shl((len % 64) as u32).wrapping_sub(1);
-    }
-    out
+/// The bits set in a bit set, lowest first.
+fn ones(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    bits.iter().enumerate().flat_map(|(w, word)| {
+        let mut x = *word;
+        std::iter::from_fn(move || {
+            if x == 0 {
+                return None;
+            }
+            let low = x.trailing_zeros() as usize;
+            x &= x.wrapping_sub(1);
+            Some(w.saturating_mul(64).saturating_add(low))
+        })
+    })
 }
 
 impl Reach {
-    /// A bit's group, its first bit and count, and its own names.
-    fn of(&self, n: usize) -> Option<(usize, usize, &[u64])> {
-        let &(first, len, start) = self.at.get(n)?;
-        let names = self
-            .words
-            .get(start..start.saturating_add(len.div_ceil(64)))?;
-        Some((first, len, names))
+    /// The references of the event at a place in the ancestry walked, by place there.
+    fn refs_of(&self, j: usize) -> impl Iterator<Item = usize> + '_ {
+        let start = self.from.get(j).map_or(0, |x| *x as usize);
+        let end = self.from.get(j.saturating_add(1)).map_or(0, |x| *x as usize);
+        self.to
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| *r as usize)
+    }
+
+    /// The bits of a bit's group.
+    fn group(&self, n: usize) -> std::ops::Range<usize> {
+        self.at
+            .get(n)
+            .map_or(0..0, |m| m.first..m.first.saturating_add(m.len))
+    }
+
+    /// One walk down from `seeds`, each a place in the ancestry and a label below `words` x 64, sorted by
+    /// place, through their ancestry at or after `floor`: `found` is told, for each of `targets` (places,
+    /// ascending) the walk reaches, its index there and the labels of the seeds that reach it, never its own.
+    /// It holds `words` words for each event of the span walked.
+    fn sweep(
+        &self,
+        floor: usize,
+        seeds: &[(usize, usize)],
+        words: usize,
+        targets: &[usize],
+        found: &mut dyn FnMut(usize, &[u64]),
+    ) {
+        let Some(top) = seeds.iter().map(|s| s.0).filter(|j| *j >= floor).max() else {
+            return;
+        };
+        let span = top.saturating_sub(floor).saturating_add(1);
+        let mut seen = vec![0u64; span.div_ceil(64)];
+        let mut stack: Vec<usize> = seeds.iter().map(|s| s.0).filter(|j| *j >= floor).collect();
+        while let Some(j) = stack.pop() {
+            let k = j.saturating_sub(floor);
+            if has(&seen, k) {
+                continue;
+            }
+            set(&mut seen, k);
+            stack.extend(self.refs_of(j).filter(|r| *r >= floor));
+        }
+        let mut acc = vec![0u64; span.saturating_mul(words)];
+        let mut out = vec![0u64; words];
+        let mut t = targets.partition_point(|x| *x <= top);
+        let mut s = seeds.partition_point(|x| x.0 <= top);
+        for k in (0..span).rev() {
+            if !has(&seen, k) {
+                continue;
+            }
+            let j = floor.saturating_add(k);
+            let at = k.saturating_mul(words);
+            out.fill(0);
+            {
+                let cur = acc.get(at..at.saturating_add(words)).unwrap_or_default();
+                while let Some(i) = t.checked_sub(1)
+                    && targets.get(i).is_some_and(|x| *x >= j)
+                {
+                    if targets.get(i) == Some(&j) {
+                        found(i, cur);
+                    }
+                    t = i;
+                }
+                for (x, y) in out.iter_mut().zip(cur) {
+                    *x = *y;
+                }
+            }
+            while let Some(i) = s.checked_sub(1)
+                && let Some(&(place, label)) = seeds.get(i)
+                && place >= j
+            {
+                if place == j {
+                    set(&mut out, label);
+                }
+                s = i;
+            }
+            if out.iter().all(|w| *w == 0) {
+                continue;
+            }
+            for r in self.refs_of(j).filter(|r| *r >= floor) {
+                let at = r.saturating_sub(floor).saturating_mul(words);
+                if let Some(dst) = acc.get_mut(at..at.saturating_add(words)) {
+                    for (x, y) in dst.iter_mut().zip(&out) {
+                        *x |= *y;
+                    }
+                }
+            }
+        }
+    }
+
+    /// For each of these sets of shares, by bit, which of its shares another of the same set names, directly
+    /// or through what it names: one walk ([`Reach::sweep`]) for every [`BATCH`] sets, each set a label.
+    fn named_within(&self, sets: &[Vec<usize>]) -> Vec<Vec<bool>> {
+        let mut out: Vec<Vec<bool>> = sets.iter().map(|s| vec![false; s.len()]).collect();
+        for (n, batch) in sets.chunks(BATCH).enumerate() {
+            let base = n.saturating_mul(BATCH);
+            // Each member, by place: its set in the batch and where it is in the set.
+            let mut members: Vec<(usize, usize, usize)> = Vec::new();
+            for (s, set) in batch.iter().enumerate() {
+                for (pos, b) in set.iter().enumerate() {
+                    if let Some(place) = self.at.get(*b).and_then(|m| m.place) {
+                        members.push((place, s, pos));
+                    }
+                }
+            }
+            members.sort_unstable();
+            let seeds: Vec<(usize, usize)> = members.iter().map(|(p, s, _)| (*p, *s)).collect();
+            let targets: Vec<usize> = members.iter().map(|m| m.0).collect();
+            let floor = targets.first().copied().unwrap_or(0);
+            self.sweep(
+                floor,
+                &seeds,
+                batch.len().div_ceil(64),
+                &targets,
+                &mut |i, bits| {
+                    if let Some(&(_, s, pos)) = members.get(i)
+                        && has(bits, s)
+                        && let Some(x) = out
+                            .get_mut(base.saturating_add(s))
+                            .and_then(|v| v.get_mut(pos))
+                    {
+                        *x = true;
+                    }
+                },
+            );
+        }
+        out
+    }
+
+    /// What each of these shares, by bit, names of its own group's, directly or through what it names: `found`
+    /// is told each one's index here and each bit it names. One walk for every [`BATCH`] of them; no row is
+    /// kept here.
+    fn rows(&self, sources: &[usize], found: &mut dyn FnMut(usize, usize)) {
+        for (n, chunk) in sources.chunks(BATCH).enumerate() {
+            let base = n.saturating_mul(BATCH);
+            let mut seeds: Vec<(usize, usize)> = Vec::new();
+            let mut groups: BTreeSet<usize> = BTreeSet::new();
+            for (i, b) in chunk.iter().enumerate() {
+                if let Some(m) = self.at.get(*b)
+                    && let Some(place) = m.place
+                {
+                    seeds.push((place, i));
+                    groups.insert(m.first);
+                }
+            }
+            seeds.sort_unstable();
+            let mut targets: Vec<(usize, usize)> = groups
+                .iter()
+                .flat_map(|first| self.group(*first))
+                .filter_map(|b| self.at.get(b).and_then(|m| m.place).map(|p| (p, b)))
+                .collect();
+            targets.sort_unstable();
+            let places: Vec<usize> = targets.iter().map(|t| t.0).collect();
+            let floor = places.first().copied().unwrap_or(0);
+            self.sweep(
+                floor,
+                &seeds,
+                chunk.len().div_ceil(64),
+                &places,
+                &mut |i, bits| {
+                    let Some(&(_, named)) = targets.get(i) else {
+                        return;
+                    };
+                    let mine = self.group(named);
+                    for l in ones(bits) {
+                        if chunk.get(l).is_some_and(|src| mine.contains(src)) {
+                            found(base.saturating_add(l), named);
+                        }
+                    }
+                },
+            );
+        }
     }
 
     /// Whether `later` names `earlier`, directly or through what it names; false for either not read, and for
-    /// two of different groups, as two keys' shares, whose names of one another are never kept (P445).
+    /// two of different groups, as two keys' shares, whose names of one another are never read (P445). The
+    /// row it reads is kept until another is asked for, so asking of one share against many walks once.
     pub fn names(&self, later: &Digest, earlier: &Digest) -> bool {
-        match (self.bit.get(later), self.bit.get(earlier)) {
-            (Some(l), Some(e)) if l != e => self.of(*l).is_some_and(|(first, len, names)| {
-                (first..first.saturating_add(len)).contains(e) && has(names, e.saturating_sub(first))
-            }),
-            _ => false,
+        let (Some(&l), Some(&e)) = (self.bit.get(later), self.bit.get(earlier)) else {
+            return false;
+        };
+        let mine = self.group(l);
+        if l == e || !mine.contains(&e) {
+            return false;
         }
+        let mut row = self.row.borrow_mut();
+        if row.as_ref().is_none_or(|(b, _)| *b != l) {
+            let mut bits = vec![0u64; mine.len().div_ceil(64)];
+            self.rows(&[l], &mut |_, named| {
+                set(&mut bits, named.saturating_sub(mine.start));
+            });
+            *row = Some((l, bits));
+        }
+        row.as_ref()
+            .is_some_and(|(_, bits)| has(bits, e.saturating_sub(mine.start)))
+    }
+
+    /// The shares of `earlier`'s group that name it, directly or through what they name: one walk up from it
+    /// through the ancestry, a bit an event.
+    pub fn namers(&self, earlier: &Digest) -> BTreeSet<Digest> {
+        let Some(e) = self.bit.get(earlier).copied() else {
+            return BTreeSet::new();
+        };
+        let Some(low) = self.at.get(e).and_then(|m| m.place) else {
+            return BTreeSet::new();
+        };
+        let members: Vec<(usize, Digest)> = self
+            .group(e)
+            .filter_map(|b| self.at.get(b))
+            .filter_map(|m| m.place.map(|p| (p, m.id)))
+            .filter(|(p, _)| *p > low)
+            .collect();
+        let top = members.iter().map(|m| m.0).max().unwrap_or(low);
+        let span = top.saturating_sub(low).saturating_add(1);
+        let mut reached = vec![0u64; span.div_ceil(64)];
+        set(&mut reached, 0);
+        for k in 1..span {
+            let j = low.saturating_add(k);
+            if self
+                .refs_of(j)
+                .any(|r| r >= low && has(&reached, r.saturating_sub(low)))
+            {
+                set(&mut reached, k);
+            }
+        }
+        members
+            .into_iter()
+            .filter(|(p, _)| has(&reached, p.saturating_sub(low)))
+            .map(|(_, id)| id)
+            .collect()
     }
 
     /// Of these shares, those no other of them under the same seat names, in the order given (P418, P439): a
@@ -578,7 +812,10 @@ impl Reach {
         self.room_of(&refs)
     }
 
-    /// [`Reach::room`] over shares held elsewhere.
+    /// [`Reach::room`] over shares held elsewhere. For each older share it keeps how many newest left name it
+    /// and the sum of their indexes, so the one newest naming an older share alone is known without its row;
+    /// the rows of the newest are read in walks of [`BATCH`] to count, and then of the next [`ROWS_AHEAD`]
+    /// to revoke, so what it holds is linear in the shares (P456).
     fn room_of(&self, shares: &[&KeyShare]) -> Room {
         let mut out = Room::default();
         let seats: BTreeSet<Digest> = shares.iter().map(|s| s.seat).collect();
@@ -595,57 +832,106 @@ impl Reach {
                 .copied()
                 .filter(|s| !tip_ids.contains(&s.id))
                 .collect();
-            // For each newest share, the older ones it names; for each older one, how many newest left name it.
-            let named: Vec<Vec<usize>> = tips
+            let older_at: BTreeMap<usize, usize> = older
                 .iter()
-                .map(|t| {
-                    older
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, o)| self.names(&t.id, &o.id))
-                        .map(|(i, _)| i)
-                        .collect()
-                })
+                .enumerate()
+                .filter_map(|(i, o)| self.bit.get(&o.id).map(|b| (*b, i)))
                 .collect();
+            // Each newest share's bit, by its index among the newest.
+            let tip_bits: Vec<(usize, usize)> = tips
+                .iter()
+                .enumerate()
+                .filter_map(|(t, s)| self.bit.get(&s.id).map(|b| (t, *b)))
+                .collect();
+            let sources: Vec<usize> = tip_bits.iter().map(|x| x.1).collect();
+            // For each older one, how many newest left name it, and the sum of their indexes.
             let mut count: Vec<usize> = vec![0; older.len()];
-            for i in named.iter().flatten() {
-                if let Some(c) = count.get_mut(*i) {
+            let mut sum: Vec<usize> = vec![0; older.len()];
+            self.rows(&sources, &mut |i, named| {
+                if let (Some(&(t, _)), Some(&o)) = (tip_bits.get(i), older_at.get(&named))
+                    && let (Some(c), Some(x)) = (count.get_mut(o), sum.get_mut(o))
+                {
                     *c = c.saturating_add(1);
+                    *x = x.saturating_add(t);
+                }
+            });
+            // For each newest, how many older ones it alone names.
+            let mut only: Vec<usize> = vec![0; tips.len()];
+            for (c, x) in count.iter().zip(&sum) {
+                if *c == 1
+                    && let Some(n) = only.get_mut(*x)
+                {
+                    *n = n.saturating_add(1);
                 }
             }
-            let only = |t: usize, count: &[usize]| -> Vec<usize> {
-                named
-                    .get(t)
-                    .map(|list| {
-                        list.iter()
-                            .copied()
-                            .filter(|i| count.get(*i) == Some(&1))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
             // Costs only rise as newest shares go, so one popped at its cost is the cheapest.
             let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, Digest, usize)>> = tips
                 .iter()
                 .enumerate()
-                .map(|(t, s)| std::cmp::Reverse((only(t, &count).len().saturating_add(1), s.id, t)))
+                .map(|(t, s)| {
+                    std::cmp::Reverse((only.get(t).copied().unwrap_or(0).saturating_add(1), s.id, t))
+                })
                 .collect();
+            // The rows read ahead: for a newest share, the older ones it names, a bit each.
+            let mut ahead: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
             let mut done = 0usize;
             while done < over
                 && let Some(std::cmp::Reverse((cost, id, t))) = heap.pop()
             {
-                let mut gone = only(t, &count);
-                let now = gone.len().saturating_add(1);
+                let now = only.get(t).copied().unwrap_or(0).saturating_add(1);
                 if now > cost {
                     heap.push(std::cmp::Reverse((now, id, t)));
                     continue;
                 }
+                if !ahead.contains_key(&t) {
+                    // This one and the next the plan would take, cheapest first, read in one walk.
+                    let mut next: Vec<(usize, Digest, usize)> = heap.iter().map(|r| r.0).collect();
+                    next.sort_unstable();
+                    let mut want: Vec<usize> = vec![t];
+                    want.extend(
+                        next.iter()
+                            .map(|x| x.2)
+                            .filter(|x| !ahead.contains_key(x))
+                            .take(ROWS_AHEAD.saturating_sub(1)),
+                    );
+                    let want_bits: Vec<(usize, usize)> = want
+                        .iter()
+                        .filter_map(|x| tips.get(*x).and_then(|s| self.bit.get(&s.id)).map(|b| (*x, *b)))
+                        .collect();
+                    let bits: Vec<usize> = want_bits.iter().map(|w| w.1).collect();
+                    let mut rows: Vec<Vec<u64>> = vec![vec![0; older.len().div_ceil(64)]; bits.len()];
+                    self.rows(&bits, &mut |i, named| {
+                        if let Some(&o) = older_at.get(&named)
+                            && let Some(row) = rows.get_mut(i)
+                        {
+                            set(row, o);
+                        }
+                    });
+                    for x in &want {
+                        ahead.insert(*x, Vec::new());
+                    }
+                    for ((x, _), row) in want_bits.into_iter().zip(rows) {
+                        ahead.insert(x, row);
+                    }
+                }
+                let named: Vec<usize> = ahead.remove(&t).map(|r| ones(&r).collect()).unwrap_or_default();
                 out.revoke.push(id);
                 out.newest = out.newest.saturating_add(1);
                 done = done.saturating_add(1);
-                for i in named.get(t).into_iter().flatten() {
-                    if let Some(c) = count.get_mut(*i) {
+                let mut gone: Vec<usize> = named
+                    .iter()
+                    .copied()
+                    .filter(|o| count.get(*o) == Some(&1))
+                    .collect();
+                for o in &named {
+                    if let (Some(c), Some(x)) = (count.get_mut(*o), sum.get_mut(*o)) {
                         *c = c.saturating_sub(1);
+                        *x = x.saturating_sub(t);
+                        if *c == 1
+                            && let Some(n) = only.get_mut(*x)
+                        {
+                            *n = n.saturating_add(1);
+                        }
                     }
                 }
                 gone.sort_by_key(|i| older.get(*i).map(|s| s.id));
@@ -656,51 +942,63 @@ impl Reach {
         out
     }
 
-    /// [`Reach::newest_by_seat`] over shares held elsewhere: one OR of each seat's shares' bits in each group,
-    /// then a look at each share's own bit.
+    /// [`Reach::newest_by_seat`] over shares held elsewhere.
     fn newest_of<'s>(&self, shares: &[&'s KeyShare]) -> Vec<&'s KeyShare> {
-        self.unnamed(shares, |s| Some(s.seat))
+        self.unnamed(shares, true)
     }
 
     /// Of these shares, those no other of them names, in the order given, whatever their seats (P418).
     pub fn newest(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
         let refs: Vec<&KeyShare> = shares.iter().collect();
-        self.unnamed(&refs, |_| None)
+        self.unnamed(&refs, false)
             .into_iter()
             .cloned()
             .collect()
     }
 
-    /// Of these shares, those no other of them under the same `side` names, in the order given: one OR of
-    /// each side's shares' bits in each group, as wide as the group, then a look at each share's own bit.
-    fn unnamed<'s>(
-        &self,
-        shares: &[&'s KeyShare],
-        side: impl Fn(&KeyShare) -> Option<Digest>,
-    ) -> Vec<&'s KeyShare> {
-        let mut named: BTreeMap<(Option<Digest>, usize), Vec<u64>> = BTreeMap::new();
+    /// Of these shares, those no other of them names, under the same seat where `by_seat`, in the order
+    /// given. Where they are every share of a group, under the seats read, it is the bit kept for each; of
+    /// some of a group, one walk for every [`BATCH`] of their sets ([`Reach::named_within`]).
+    fn unnamed<'s>(&self, shares: &[&'s KeyShare], by_seat: bool) -> Vec<&'s KeyShare> {
+        let mut by_group: BTreeMap<usize, BTreeMap<usize, Option<Digest>>> = BTreeMap::new();
         for s in shares {
-            if let Some((first, len, b)) = self.bit.get(&s.id).and_then(|n| self.of(*n)) {
-                let acc = named
-                    .entry((side(s), first))
-                    .or_insert_with(|| vec![0; len.div_ceil(64)]);
-                for (x, y) in acc.iter_mut().zip(b) {
-                    *x |= y;
-                }
+            if let Some(&b) = self.bit.get(&s.id)
+                && let Some(m) = self.at.get(b)
+            {
+                by_group
+                    .entry(m.first)
+                    .or_default()
+                    .insert(b, by_seat.then_some(s.seat));
             }
+        }
+        let mut named: BTreeSet<usize> = BTreeSet::new();
+        let mut sets: Vec<Vec<usize>> = Vec::new();
+        let flag = if by_seat { 1u8 } else { 2u8 };
+        for (first, bits) in &by_group {
+            let whole = bits.len() == self.group(*first).len()
+                && bits
+                    .iter()
+                    .all(|(b, side)| !by_seat || self.at.get(*b).is_some_and(|m| m.seat == *side));
+            if whole {
+                named.extend(
+                    bits.keys()
+                        .filter(|b| self.named.get(**b).is_some_and(|f| f & flag != 0)),
+                );
+                continue;
+            }
+            let mut sides: BTreeMap<Option<Digest>, Vec<usize>> = BTreeMap::new();
+            for (b, side) in bits {
+                sides.entry(*side).or_default().push(*b);
+            }
+            sets.extend(sides.into_values().filter(|v| v.len() > 1));
+        }
+        for (set, flags) in sets.iter().zip(self.named_within(&sets)) {
+            named.extend(set.iter().zip(flags).filter(|(_, f)| *f).map(|(b, _)| *b));
         }
         shares
             .iter()
             .copied()
-            .filter(|s| {
-                !self.bit.get(&s.id).is_some_and(|n| {
-                    self.at.get(*n).is_some_and(|&(first, _, _)| {
-                        named
-                            .get(&(side(s), first))
-                            .is_some_and(|b| has(b, n.saturating_sub(first)))
-                    })
-                })
-            })
+            .filter(|s| !self.bit.get(&s.id).is_some_and(|b| named.contains(b)))
             .collect()
     }
 }
@@ -1105,145 +1403,148 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// What these events, a key's shares, name of one another (P418, P432), read in two walks over their own
-    /// ancestry: back from the shares at once over what each names, and what that names, to collect the events
-    /// they reach at or after the lowest of them in admission order; then through those events once, in
-    /// admission order, each reading what everything it names reaches. Events are in admission order, each
-    /// after everything it names, so nothing below the lowest share is walked, and nothing that none of the
-    /// shares names: never the span between them that they don't reach, as the other keys' events of a sync
-    /// are (R7-3 of K1's seventh round). Every event held here is walked through, a cut one, one under a share
-    /// that isn't sound, or one of a kind that is no share; a seat names nothing. Its cost is that ancestry's
-    /// references, times the shares over 64, never one walk per pair (R6-2 of its sixth round). The shares are
-    /// one group: what each names of every other is kept ([`State::reach_in`]).
+    /// What these events, a key's shares, name of one another (P418, P432, P456): [`State::reach_in`] with the
+    /// shares one group.
     pub fn reach(&self, ids: &[Digest]) -> Reach {
         self.reach_in(&[ids])
     }
 
-    /// [`State::reach`] over groups of shares, each key's shares a group, as a sync reads every key's at once
-    /// (P440, P445): one walk over all of their ancestry, as `reach` makes, and what each share names kept
-    /// only among its own group's, so the reach holds about the sum of each group's shares squared, in bits.
-    /// While the walk goes, what an event reaches of every group's shares is kept, one bit a share, until the
-    /// last event naming it is read: what the walk's front reaches, which is at most a bit for each share and
-    /// each event read, never a bit set per share of every share (R9-1 of K1's ninth round). A share in two
-    /// groups is read in the first.
+    /// What shares name of one another, read in groups, each key's shares a group, as a sync reads every key's
+    /// at once (P440, P445, P456). It keeps, for each share, whether another of its group under its seat names
+    /// it, directly or through what it names, and whether another of its group does, and the ancestry of the
+    /// groups of two shares or more at or after the lowest of them, each event with its references among it:
+    /// so it holds about a bit a share and a few words an event of that ancestry, whatever the shape, and a
+    /// group of one share, as each key's of R9-1's shape, reads nothing. The bits are read in walks down that
+    /// ancestry, one for every [`BATCH`] sets of a group's shares under a seat, each walk holding at most a bit
+    /// for each set it reads and each event of the span it walks, never a bit set per share of every share
+    /// (R9-1 of K1's ninth round, R10-1 of its tenth). Events are in admission order, each after everything it
+    /// names, so nothing below a walk's lowest share is walked, and nothing that none of its shares names
+    /// (R7-3 of K1's seventh round). Every event held here is walked through, a cut one, one under a share that
+    /// isn't sound, or one of a kind that is no share; a seat names nothing. What a share names of the others
+    /// is read only where asked ([`Reach::names`], [`Reach::room`]). A share in two groups is read in the
+    /// first.
     pub fn reach_in(&self, groups: &[&[Digest]]) -> Reach {
         let mut bit: BTreeMap<Digest, usize> = BTreeMap::new();
-        let mut group_of: Vec<(usize, usize)> = Vec::new();
+        let mut at: Vec<Member> = Vec::new();
         for ids in groups {
             let first = bit.len();
             for d in *ids {
                 if self.admitted_at(d).is_some() && !bit.contains_key(d) {
                     bit.insert(*d, bit.len());
+                    at.push(Member {
+                        id: *d,
+                        first,
+                        len: 0,
+                        place: None,
+                        seat: self.ledger.grant(d).map(|g| g.seat),
+                    });
                 }
             }
             let len = bit.len().saturating_sub(first);
-            group_of.extend(std::iter::repeat_n((first, len), len));
+            for m in at.iter_mut().skip(first) {
+                m.len = len;
+            }
         }
-        let words = bit.len().div_ceil(64);
-        let at: Vec<usize> = bit.keys().filter_map(|d| self.admitted_at(d)).collect();
-        let Some(&floor) = at.iter().min() else {
-            return Reach::default();
+        // The shares of groups of two or more, by admission place: only they can name another of their group.
+        let wide: Vec<(usize, usize)> = at
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.len > 1)
+            .filter_map(|(n, m)| self.admitted_at(&m.id).map(|j| (j, n)))
+            .collect();
+        let (Some(floor), Some(top)) = (
+            wide.iter().map(|w| w.0).min(),
+            wide.iter().map(|w| w.0).max(),
+        ) else {
+            return Reach {
+                bit,
+                named: vec![0; at.len()],
+                at,
+                ..Reach::default()
+            };
         };
-        // The shares' ancestry at or after the floor, by admission place.
-        let mut held: BTreeSet<usize> = BTreeSet::new();
-        let mut stack: Vec<usize> = at.clone();
+        // Their ancestry at or after the lowest, a bit a place of the span.
+        let span = top.saturating_sub(floor).saturating_add(1);
+        let mut in_it = vec![0u64; span.div_ceil(64)];
+        let mut stack: Vec<usize> = wide.iter().map(|w| w.0).collect();
         while let Some(j) = stack.pop() {
-            if j < floor || !held.insert(j) {
+            let k = j.saturating_sub(floor);
+            if j < floor || has(&in_it, k) {
                 continue;
             }
+            set(&mut in_it, k);
             if let Some(l) = self.events.get(j) {
                 stack.extend(l.event.refs().iter().filter_map(|r| self.admitted_at(r)));
             }
         }
-        let held: Vec<usize> = held.into_iter().collect();
-        // Each held event's references among the held, by place in `held`, and how many of the held name it.
-        let refs: Vec<Vec<(usize, Option<usize>)>> = held
-            .iter()
-            .map(|&j| {
-                self.events
-                    .get(j)
-                    .map(|l| l.event.refs())
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|r| {
-                        let k = self
-                            .admitted_at(r)
-                            .and_then(|k| held.binary_search(&k).ok());
-                        let own = bit.get(r).copied();
-                        (k.is_some() || own.is_some()).then_some((k.unwrap_or(usize::MAX), own))
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut uses: Vec<usize> = vec![0; held.len()];
-        for (k, _) in refs.iter().flatten() {
-            if let Some(u) = uses.get_mut(*k) {
-                *u = u.saturating_add(1);
+        let held: Vec<usize> = ones(&in_it).map(|k| floor.saturating_add(k)).collect();
+        let place = |j: usize| held.binary_search(&j).ok();
+        let mut from: Vec<u32> = Vec::with_capacity(held.len().saturating_add(1));
+        let mut to: Vec<u32> = Vec::new();
+        for j in &held {
+            from.push(u32::try_from(to.len()).unwrap_or(u32::MAX));
+            if let Some(l) = self.events.get(*j) {
+                to.extend(
+                    l.event
+                        .refs()
+                        .iter()
+                        .filter_map(|r| self.admitted_at(r))
+                        .filter_map(place)
+                        .map(|k| u32::try_from(k).unwrap_or(u32::MAX)),
+                );
             }
         }
-        let shares_at: BTreeMap<usize, usize> = bit
-            .iter()
-            .filter_map(|(d, n)| {
-                self.admitted_at(d)
-                    .and_then(|j| held.binary_search(&j).ok())
-                    .map(|k| (k, *n))
-            })
-            .collect();
-        // What each of those events reaches of the shares, by bit; none where it reaches none of them, or
-        // once every event naming it has been read.
-        let mut memo: Vec<Option<Vec<u64>>> = vec![None; held.len()];
-        // Each share's names, among its group's: where they start in `out`, laid out in bit order.
-        let mut at: Vec<(usize, usize, usize)> = Vec::with_capacity(group_of.len());
-        let mut start = 0usize;
-        for &(first, len) in &group_of {
-            at.push((first, len, start));
-            start = start.saturating_add(len.div_ceil(64));
-        }
-        let mut out = vec![0u64; start];
-        for (i, list) in refs.iter().enumerate() {
-            let mut bits: Option<Vec<u64>> = None;
-            for &(k, own) in list {
-                let through = memo.get(k).and_then(Option::as_ref);
-                if through.is_none() && own.is_none() {
-                    continue;
-                }
-                let b = bits.get_or_insert_with(|| vec![0; words]);
-                for (x, y) in b.iter_mut().zip(through.into_iter().flatten()) {
-                    *x |= y;
-                }
-                if let Some(n) = own {
-                    set(b, n);
-                }
-            }
-            for &(k, _) in list {
-                if let Some(u) = uses.get_mut(k) {
-                    *u = u.saturating_sub(1);
-                    if *u == 0
-                        && let Some(m) = memo.get_mut(k)
-                    {
-                        *m = None;
-                    }
-                }
-            }
-            if let (Some(n), Some(b)) = (shares_at.get(&i), &bits)
-                && let Some(&(first, len, from)) = at.get(*n)
-            {
-                let mine = bits_from(b, first, len);
-                for (x, y) in out.iter_mut().skip(from).zip(mine) {
-                    *x = y;
-                }
-            }
-            if uses.get(i).is_some_and(|u| *u > 0)
-                && let Some(m) = memo.get_mut(i)
-            {
-                *m = bits;
+        from.push(u32::try_from(to.len()).unwrap_or(u32::MAX));
+        for (j, n) in &wide {
+            if let Some(m) = at.get_mut(*n) {
+                m.place = place(*j);
             }
         }
-        Reach {
+        let mut reach = Reach {
             bit,
             at,
-            words: out,
+            from,
+            to,
+            named: Vec::new(),
+            row: std::cell::RefCell::new(None),
+        };
+        // Each group's sets: its shares under each seat holding two or more, and all of them where they are
+        // under two seats or more.
+        let mut sets: Vec<Vec<usize>> = Vec::new();
+        let mut kinds: Vec<u8> = Vec::new();
+        let mut first = 0usize;
+        while first < reach.at.len() {
+            let range = reach.group(first);
+            let next = range.end.max(first.saturating_add(1));
+            if range.len() > 1 {
+                let mut seats: BTreeMap<Option<Digest>, Vec<usize>> = BTreeMap::new();
+                for b in range.clone() {
+                    if let Some(m) = reach.at.get(b) {
+                        seats.entry(m.seat).or_default().push(b);
+                    }
+                }
+                let several = seats.len() > 1;
+                for set in seats.into_values().filter(|v| v.len() > 1) {
+                    sets.push(set);
+                    kinds.push(if several { 1 } else { 3 });
+                }
+                if several {
+                    sets.push(range.collect());
+                    kinds.push(2);
+                }
+            }
+            first = next;
         }
+        let mut named = vec![0u8; reach.at.len()];
+        for ((set, flags), kind) in sets.iter().zip(reach.named_within(&sets)).zip(kinds) {
+            for (b, f) in set.iter().zip(flags) {
+                if f && let Some(x) = named.get_mut(*b) {
+                    *x |= kind;
+                }
+            }
+        }
+        reach.named = named;
+        reach
     }
 
     /// Whether `later` names `earlier`, directly or through what it names: so it was made after it, by a
@@ -1326,8 +1627,8 @@ impl State {
     /// ([`State::shares_ever_of`]), and what they all name in one [`State::reach_in`], each key's shares a
     /// group, so what a share names of another key's is never kept. So a sync costs about one reach, never one
     /// per key, where each key's share a client signs names the frontier and so reaches the whole ledger above
-    /// the key's oldest (R8-1 of K1's eighth round, P440), and holds about the sum of each key's shares
-    /// squared, in bits (R9-1 of its ninth, P445).
+    /// the key's oldest (R8-1 of K1's eighth round, P440), and holds about a bit a share and a few words an
+    /// event of their ancestry, whatever the shape (R9-1 and R10-1 of its ninth and tenth rounds, P445, P456).
     pub fn key_choices(
         &self,
         view: &View,
@@ -1556,7 +1857,8 @@ impl State {
     /// kept, under that seat, names it. So each try is read off one reach and one OR of what the shares not in
     /// the list name, never a reach of its own, and the list is looked up in a set (R8-2 of K1's eighth round,
     /// P441). Each with the share the client then signs under: the tip, or an older share only the rest of
-    /// the list named (P451).
+    /// the list named (P451). What each tip of the list names is read in walks of [`BATCH`] tips, never kept
+    /// for them all (P456).
     fn keeping(
         &self,
         among: &Among<'_>,
@@ -1571,25 +1873,46 @@ impl State {
             .collect();
         let up = among.reach.newest_of(&rest);
         let rest_left = left_union(rest.iter().copied());
-        list.iter()
-            .copied()
-            .filter_map(|k| {
+        let up_at: BTreeMap<usize, usize> = up
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| among.reach.bit.get(&c.id).map(|b| (*b, i)))
+            .collect();
+        let mut out = Vec::new();
+        // What each tip of the list names of `up`, read for BATCH tips at a time (P456).
+        for chunk in list.chunks(BATCH) {
+            let bits: Vec<(usize, usize)> = chunk
+                .iter()
+                .enumerate()
+                .filter_map(|(i, k)| among.reach.bit.get(&k.id).map(|b| (i, *b)))
+                .collect();
+            let sources: Vec<usize> = bits.iter().map(|x| x.1).collect();
+            let mut names: Vec<Vec<u64>> = vec![vec![0; up.len().div_ceil(64)]; chunk.len()];
+            among.reach.rows(&sources, &mut |i, named| {
+                if let Some(&c) = up_at.get(&named)
+                    && let Some(row) = bits.get(i).and_then(|(k, _)| names.get_mut(*k))
+                {
+                    set(row, c);
+                }
+            });
+            for (k, row) in chunk.iter().copied().zip(&names) {
                 let mut tips: Vec<&KeyShare> = vec![k];
                 tips.extend(
                     up.iter()
-                        .copied()
-                        .filter(|c| !(c.seat == k.seat && among.reach.names(&k.id, &c.id))),
+                        .enumerate()
+                        .filter(|(i, c)| !(c.seat == k.seat && has(row, *i)))
+                        .map(|(_, c)| *c),
                 );
                 let mut left = rest_left.clone();
                 if k.left() {
                     left.extend(k.carries.iter().copied());
                 }
-                match self.choose(among, None, tips, &left) {
-                    KeyChoice::Signs(s) => Some((k.id, s.id)),
-                    _ => None,
+                if let KeyChoice::Signs(s) = self.choose(among, None, tips, &left) {
+                    out.push((k.id, s.id));
                 }
-            })
-            .collect()
+            }
+        }
+        out
     }
 
     /// The names of these seats, where they are several; none where they are one.
