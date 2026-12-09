@@ -133,9 +133,9 @@ impl KeyChoice {
                      another, none naming another, and none of them carries every check the others with events \
                      left carry ({}): a proposal carries the checks on its own share's path and no other share's, \
                      and the time a share claims never chooses among them, so the client signs under none. A \
-                     member revokes all but one of them, leaving that one to sign under; or makes the key a new \
-                     share carrying every check they carry, which names them and so is then its newest; or \
-                     revokes one and gives its intent a key of its own (decisions P412, P418, O123)",
+                     member revokes all but one of them with `ratchet unshare`, leaving that one to sign under; or \
+                     makes the key a new share carrying every check they carry, which names them and so is then \
+                     its newest; or revokes one and gives its intent a key of its own (decisions P412, P418, P420)",
                     lacks.join("; "),
                 ))
             }
@@ -146,10 +146,10 @@ impl KeyChoice {
                 Some(format!(
                     "{who} holds share(s) {them}, with events left, carrying check(s) {} its newest live \
                      share, {newest}, doesn't: a proposal carries the checks on its own share's path and no \
-                     other share's, so the client signs under none of them. A member makes the key a new \
-                     share carrying every check its live shares with events left carry, which is then its \
-                     newest; or revokes {them}, leaving {newest} to sign under; or revokes {newest} and gives \
-                     its intent a key of its own. This client signs no `unshare` (decisions P399, P412, O123)",
+                     other share's, so the client signs under none of them. A member revokes {them}, leaving \
+                     {newest} to sign under, with `ratchet unshare`; or makes the key a new share carrying every \
+                     check its live shares with events left carry, which is then its newest; or revokes {newest} \
+                     and gives its intent a key of its own (decisions P399, P412, P420)",
                     shorts(missing.into_iter()),
                 ))
             }
@@ -631,6 +631,61 @@ impl State {
             }
         }
         out
+    }
+
+    /// An `unshare` of a share by a grant, as this client signs one (P420), and how many chains it honors.
+    /// It is refused exactly where the kernel would admit it and end nothing (formats §4, P393): where the
+    /// event isn't a share here, where the share isn't sound, and where `by` isn't above it, on its path from
+    /// its seat to it, the share itself not included. It honors the last event of each chain under the share
+    /// and under every share below it, so what was signed there stands and nothing signed after it counts.
+    pub fn unshare(&self, by: &Digest, share: &Digest) -> Result<(Value, usize)> {
+        let short = hex::short(share);
+        if !self.is_share(share) {
+            return Err(Error::new(format!(
+                "{short} isn't a share here: an `unshare` of it would be admitted and end nothing (formats §4, \
+                 decisions P393, P420)"
+            )));
+        }
+        let Some(grant) = self.ledger.grant(share).filter(|g| g.sound) else {
+            return Err(Error::new(format!(
+                "share {short} isn't sound, so no grant is above it and an `unshare` of it would end nothing \
+                 (formats §4, decisions P393, P420)"
+            )));
+        };
+        let above = grant.path.split_last().map_or(&[][..], |(_, above)| above);
+        if !above.contains(by) {
+            return Err(Error::new(format!(
+                "{} isn't above share {short}: only a grant on its path, the seat that made it or a share \
+                 between, may revoke it, and an `unshare` by any other would be admitted and end nothing \
+                 (formats §4, decisions P393, P420)",
+                self.who(by)
+            )));
+        }
+        // The share and every share below it, each after its parent in admission order.
+        let mut below: BTreeSet<Digest> = [*share].into_iter().collect();
+        for l in &self.events {
+            if matches!(l.event.body, Body::Share(_)) && below.contains(&l.event.under) {
+                below.insert(l.id);
+            }
+        }
+        // The last event of each chain; of two at its top, the lower id.
+        let mut last: BTreeMap<Digest, (u64, Digest)> = BTreeMap::new();
+        for l in self
+            .events
+            .iter()
+            .filter(|l| below.contains(&l.event.under))
+        {
+            let top = last.entry(l.event.under).or_insert((l.event.seq, l.id));
+            if l.event.seq > top.0 || (l.event.seq == top.0 && l.id < top.1) {
+                *top = (l.event.seq, l.id);
+            }
+        }
+        let mut honor = cbor::Map::new();
+        for (chain, (_, event)) in &last {
+            honor.insert(chain.value(), event.value());
+        }
+        let body = crate::constitution::fields([(0, share.value()), (1, Value::Map(honor))]);
+        Ok((body, last.len()))
     }
 
     /// The keys holding a share and no seat, as agents' keys do, each once.

@@ -4186,3 +4186,109 @@ fn a_share_names_its_keys_live_shares_through_the_cap() {
         "{err}"
     );
 }
+
+/// A852 (R5-2 of K1's fifth round, ported): members a and b make K ready for two intents at once, each
+/// with checks, neither having seen the other's share. K is refused: neither newest share carries the
+/// other's checks. Readying either again was refused (P413), and the refusal's first remedy, a share
+/// carrying both, is one no command of this client makes; revoking was another tool's. The refusal now
+/// names `ratchet unshare` first; once b revokes its share, K signs under a's, and readying a's intent
+/// again isn't refused (P420).
+#[test]
+fn two_intents_readied_at_once_are_freed_by_revoking_one() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 5300;
+    let (t1, t2) = (test_az(false), review_b());
+    let s1 = g.share_to(a, key, 20, Some(vec![t1.clone()]));
+    let s2 = g.share_to(b_, key, 20, Some(vec![t2.clone()]));
+    let err = signs_under(&g, &[s1, s2], key).unwrap_err();
+    // The first remedy named: the clause after "A member", up to the first ";".
+    let first = err
+        .split_once("A member ")
+        .map(|(_, r)| r.split(';').next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    let cut = g.revoke(b_, s2, &[s2]);
+    let made = [s1, s2, cut];
+    let freed = signs_under(&g, &made, key);
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let public = Signer::new(key).public();
+    let again: std::collections::BTreeSet<Digest> = [id_of(&t1)].into_iter().collect();
+    let blocks = state.beside(&view, &public, &again).blocks.len();
+    assert!(
+        first.contains("ratchet unshare") && freed == Ok(s1) && blocks == 0,
+        "the refusal names `ratchet unshare` first: {err}\nafter b revokes its share: {freed:?}, {blocks} in the way"
+    );
+}
+
+/// A858 (P420): the client's `unshare` is refused exactly where the kernel would admit one and end nothing:
+/// by a grant not above the share (another seat, the share itself, a share below), and of an event that
+/// isn't a share. Where it is signed, by the seat that made the share or a share between, the kernel cuts
+/// the share and everything below it, and the work signed under it before stands, honored, while what is
+/// signed under it after counts for nothing.
+#[test]
+fn the_clients_unshare_is_refused_exactly_where_the_kernel_would_end_nothing() {
+    let world = || {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let parent = g.share_listing(a, 5810, true, None).unwrap();
+        let share = g.share_to(parent, 5800, 20, Some(vec![test_az(false)]));
+        let work = g.propose(share, &[("c", 1)], &[]);
+        let other = g.propose(a, &[("d", 1)], &[]);
+        (g, parent, share, work, other)
+    };
+    let (g, parent, share, _, other) = world();
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let cases = [
+        ("the seat that made its parent", a, share, true),
+        ("its parent", parent, share, true),
+        ("the seat, of the parent", a, parent, true),
+        ("another seat", b_, share, false),
+        ("the share itself", share, share, false),
+        ("a share below, of its parent", share, parent, false),
+        ("the seat, of a proposal", a, other, false),
+    ];
+    for (what, by, target, allowed) in cases {
+        let (mut g, parent, share, work, other) = world();
+        let made = vec![parent, share, work, other];
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let answer = state.unshare(&by, &target);
+        assert_eq!(
+            answer.is_ok(),
+            allowed,
+            "{what}: {:?}",
+            answer.as_ref().err()
+        );
+        let body = match answer {
+            Ok((body, chains)) => {
+                assert!(chains >= 1, "{what}: it honors the chains under the share");
+                body
+            }
+            Err(e) => {
+                assert!(e.0.contains("end nothing"), "{what}: {}", e.0);
+                sim::unshare(&target, &[])
+            }
+        };
+        let live_before: Vec<bool> = [parent, share].iter().map(|s| g.view().live(s)).collect();
+        let cut = g.add(by, "unshare", body, &[target]);
+        let view = g.view();
+        let live_after: Vec<bool> = [parent, share].iter().map(|s| view.live(s)).collect();
+        if allowed {
+            assert!(!view.live(&target) && !view.live(&share), "{what}: cut");
+            assert_eq!(
+                view.level(&work),
+                Some(kernel::Level::Full),
+                "{what}: the work before stands"
+            );
+            drop(view);
+            let late = g.propose(share, &[("e", 1)], &[cut]);
+            assert_ne!(
+                g.view().level(&late),
+                Some(kernel::Level::Full),
+                "{what}: nothing after counts"
+            );
+        } else {
+            assert_eq!(live_before, live_after, "{what}: the kernel ended nothing");
+        }
+    }
+}

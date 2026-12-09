@@ -616,7 +616,7 @@ fn a_share_listing_a_malformed_check_is_refused_before_signing_is_shown() {
 /// works: ENG-10 for a key of its own is signed; so is a share for the agent's key carrying ENG-9's
 /// checks, as making ENG-9 ready again does (a criterion's obligation names its intent, so ENG-10's own
 /// checks are other definitions); and once ENG-9's share has run out, ENG-10 for the agent's key is
-/// signed, as the stuck key's test shows. Revoking the share in the way is another tool's (O123).
+/// signed, as the stuck key's test shows. Revoking the share in the way, with `ratchet unshare`, is A854's.
 #[test]
 fn a_refused_freeze_is_signed_carrying_the_checks_or_for_a_key_of_its_own() {
     let t = Team::new(with_flow);
@@ -633,6 +633,7 @@ fn a_refused_freeze_is_signed_carrying_the_checks_or_for_a_key_of_its_own() {
     assert!(
         err.contains("give this work a key of")
             && err.contains("let that share run out first, or revoke it")
+            && err.contains("`ratchet unshare`")
             && err.contains("carry them in this share too")
             && err.contains("P413"),
         "{err}"
@@ -686,5 +687,103 @@ fn a_stuck_key_is_said_on_sync_and_a_members_new_share_frees_it() {
             && synced.contains("has run out carrying them")
             && synced.contains("P414"),
         "{synced}"
+    );
+}
+
+/// A854 (R5-2 of K1's fifth round, ported, end to end): members a and b each make the agent's key ready, for
+/// ENG-9 and ENG-10, each with checks, neither having synced the other's. Both are signed, and the agent is
+/// refused: neither newest share carries the other's checks. Readying either again is refused, as P413 has
+/// it, and this cli signed no `unshare`, so nothing it signed freed the key. Now the refusal and a member's
+/// sync name `ratchet unshare` first; b revokes ENG-10's share with it, the agent signs under ENG-9's, and
+/// readying ENG-9 again is signed (P420).
+#[test]
+fn two_members_ready_two_intents_at_once_and_an_unshare_frees_the_key() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    // b readies ENG-10 locally, before a's ENG-9 is anywhere b could see it.
+    let local = ready_args("ENG-10", &agent_key, "20", Some(checks));
+    let out_b = t.dev_b.ok(b, local.get(2..).unwrap());
+    assert!(out_b.contains("signing share"), "{out_b}");
+    let out_a = t
+        .dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    assert!(out_a.contains("signing share"), "{out_a}");
+    let synced_b = t.dev_b.ok(b, &["sync"]);
+    let synced_a = t.dev_a.ok(a, &["sync"]);
+    let err = agent_tries(&t, "agent-work", "src/login.txt").unwrap_err();
+    let said = format!("{synced_a}\n{synced_b}");
+    assert!(err.contains("`ratchet unshare"), "the agent: {err}");
+    assert!(
+        said.contains("note: agent key") && said.contains("`ratchet unshare"),
+        "a member's sync says the key is stuck, naming the remedy: {said}"
+    );
+    let shown = t.dev_b.ok(b, &["intent", "show", "ENG-10"]);
+    let ten = shown
+        .split(": share ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    let out = t.dev_b.ok(b, &["--push", "origin", "unshare", &ten]);
+    assert!(out.contains("signing unshare"), "{out}");
+    let fix = agent_tries(&t, "agent-fix", "src/login.txt");
+    assert!(fix.is_ok(), "the agent signs under ENG-9's share: {fix:?}");
+    let again = t
+        .dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    assert!(
+        again.contains("signing share"),
+        "readying ENG-9 again is signed: {again}"
+    );
+}
+
+/// A858 (P420, end to end): `ratchet unshare` is signed by the member whose seat made the share, and
+/// refused where the kernel would admit it and end nothing: by another member's seat, which isn't above
+/// it, by the agent's own key, under the share itself, and of an event that isn't a share. Once it is
+/// signed the agent signs nothing, the key holding no live share, and its proposal before still stands.
+#[test]
+fn an_unshare_is_signed_by_a_grant_above_the_share_and_refused_elsewhere() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (agent, agent_key) = t.extra["agent"].clone();
+    t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20", None));
+    let p = agent_proposes(&t, &[]);
+    t.dev_b.ok(b, &["sync"]);
+    let shown = t.dev_a.ok(a, &["intent", "show", "ENG-9"]);
+    let nine = shown
+        .split(": share ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    let intent = shown
+        .strip_prefix("intent ")
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    let err = t.dev_b.fails(b, &["--push", "origin", "unshare", &nine]);
+    assert!(
+        err.contains("isn't above share") && err.contains("end nothing"),
+        "{err}"
+    );
+    let err = agent.fails(a, &["--push", "origin", "unshare", &nine]);
+    assert!(err.contains("isn't above share"), "{err}");
+    let err = t.dev_a.fails(a, &["--push", "origin", "unshare", &intent]);
+    assert!(err.contains("isn't a share here"), "{err}");
+    let out = t.dev_a.ok(a, &["--push", "origin", "unshare", &nine]);
+    assert!(
+        out.contains("signing unshare") && out.contains(&format!("of share {nine} by dev/a")),
+        "{out}"
+    );
+    let err = agent_tries(&t, "agent-more", "src/more.txt").unwrap_err();
+    assert!(err.contains("no live share"), "{err}");
+    let status = t.dev_a.ok(a, &["status", &p]);
+    assert!(
+        !status.contains("isn't a proposal"),
+        "the proposal before stands: {status}"
     );
 }

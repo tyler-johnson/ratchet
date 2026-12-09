@@ -148,7 +148,8 @@ checks a share at plan time and again at signing, in the same order (P368):
    no other share's; this one names every live share of the key (P419), so it is after each one its signer holds, and
    the key's newest unless another is made beside it, by a signer holding neither (P418), so a second share for an
    agent's key that dropped the first's checks would let the agent's work shed them. The refusal says what works:
-   a key of its own for this work; letting that share run out first, or revoking it; or carrying its checks too,
+   a key of its own for this work; letting that share run out first, or revoking it with `ratchet unshare` (P420); or
+   carrying its checks too,
    listing the same definitions, as making its intent ready again does. One that carries every check the older shares
    do is signed, and the core says which stay live beside it, and, where the key's newest share has run out carrying
    checks this one won't, that the key's work goes under this one from now on and carries none of them (P413).
@@ -408,7 +409,8 @@ landing. Each step names who signs.
    with events left carry, the lowest id where several do, and refuses where none does (P418). Where that share has run
    out, or another live share of the key with events left carries a check it doesn't, it refuses to sign, since a
    proposal carries the checks on its own share's path and no other share's (P409); the refusal names the share in the
-   way and what a member can do, and a member's sync says the key is stuck until one does (P412, P414). It refuses a
+   way and what a member can do, first revoking it with `ratchet unshare` where that frees the key, and a member's sync
+   says the key is stuck until one does (P412, P414, P420). It refuses a
    change outside its names before signing, and links the proposal to its revision. The share lists each criterion's
    obligation (kernel version 3 or later), so the proposal, and every revision the agent proposes, carries them from
    admission, with nobody signing anything after it exists. An intent made ready before checks went into shares has a
@@ -418,7 +420,8 @@ landing. Each step names who signs.
    when a proposal is bound to none of the checks of another live share of its key that it might have been meant for:
    one newer than its own, one with events left, or the one before its own, run out, whose intent's work now goes under
    it (P399, P414). A share for another intent of the key is refused while a live share of the key with events left
-   carries a check the new one wouldn't: one key works one intent at a time; one after the key's newest share has run
+   carries a check the new one wouldn't: one key works one intent at a time, and where two members made it ready for
+   two at once, before either synced, a member revokes one with `ratchet unshare`, which frees it (P420); one after the key's newest share has run
    out is signed, saying what the key's work no longer carries (P413). CI
    and `intent check` run only the checks among the proposal's judged obligations, those that bind it: a listed check
    binds nothing where the version isn't 3 or later where it was judged (as after a charter block moved it down), or
