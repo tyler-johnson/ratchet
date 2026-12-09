@@ -29,7 +29,8 @@ pub struct Me {
 impl Me {
     /// The grant a key holds: its seat, or else its newest live share, the one no other live share of the key
     /// names, where that share has events left and no other live share of the key with events left carries a
-    /// check it doesn't; of several newest, the one carrying every check the others do (P412, P418).
+    /// check it doesn't; of several newest, the one carrying every check the others do, where nothing else
+    /// tells them apart (P412, P418, P425).
     pub fn find(state: &State, key: Box<dyn KeyHolder>) -> Result<Me> {
         let public = key.public()?;
         let seats = state.charter.seat_by_key(&public);
