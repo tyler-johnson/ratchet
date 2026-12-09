@@ -57,6 +57,29 @@ fn rules_read_as_the_kernel_reads_them() {
 }
 
 #[test]
+fn a_rule_lands_unruled_where_some_proposal_needs_no_ruling() {
+    let read = |text: &str| Rule::read(rules::parse(text).unwrap()).unwrap();
+    for (text, unruled) in [
+        (
+            "all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]",
+            false,
+        ),
+        ("all[met, none(veto, dev/*)]", true),
+        (
+            "all[met, none(veto, dev/*), changes(src/payments/*, count(approve, dev/*, 1, author))]",
+            true,
+        ),
+        ("all[met, changes(*, count(approve, dev/*, 1))]", false),
+        ("any[met, by(owner, approve)]", true),
+        ("any[count(approve, *, 2), by(owner, approve)]", false),
+        ("certified(judges/*, 2, met)", true),
+        ("certified(judges/*, 2, count(approve, *, 1))", false),
+    ] {
+        assert_eq!(rules::lands_unruled(&read(text)), unruled, "{text}");
+    }
+}
+
+#[test]
 fn patterns_and_capabilities() {
     assert_eq!(rules::pattern("*").unwrap(), (Vec::new(), None));
     assert_eq!(

@@ -83,6 +83,12 @@ of variables), and nothing else: never the environment of whatever process the p
 multiplexer server's. What it prints is said, line by line. The machine's name is `RATCHET_MACHINE`, `[work] machine`
 or the host's.
 
+**Before an agent's run** that makes proposals (`implement`, `respond`, `recheck`, `mechanical`), it reads the core's
+`ledger` answer: where the commons' rule lets a change land with nobody's ruling and at most one standing obligation
+stands in for a person, it says so first, naming that obligation. It refuses nothing, since the charter decided the
+rule. Another obligation that runs a lint rule or a check stops the warning ([building
+on](../../docs/building-on.md), "Don't automate a loop you don't trust").
+
 The usual command is `ratchet session run` ([`plugins/session`](../session/README.md)), which drives the role's
 agents and exits 0, 76 (held) or 1.
 

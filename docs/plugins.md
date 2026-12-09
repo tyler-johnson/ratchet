@@ -138,7 +138,7 @@ it is no sandbox. Install plugins you would run yourself.
 
 | Ask | Answers |
 | --- | --- |
-| `ledger` | The ledger's id, commons and their settings, seats, sources, obligations and their commands, the remote |
+| `ledger` | The ledger's id, commons and their settings, seats, sources, obligations and their commands, the remote, and `landing`: for each commons of the charter in force, its rule, whether some proposal can land with nobody's ruling (`unruled`), and its standing obligations |
 | `status` | A proposal's summary, by `proposal` (id) or `revision` (the domain finds it): the kernel's decision, obligations, rulings, the share it works under, what is missing |
 | `proposals` | Every proposal's summary on a commons; `all` includes landed ones |
 | `events` | Events of a `kind`, with bodies as JSON, each marked `trusted` (section 9) and with its signer's `seat`, `grant`, and whether that grant is a `share`; `trusted: true` returns only those |

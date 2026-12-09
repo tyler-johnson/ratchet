@@ -290,6 +290,8 @@ fn an_item_waiting_on_its_agent_is_taken_again_with_its_handle() {
         ran.contains("working on it") && ran.contains("waiting (exit 75)"),
         "{ran}"
     );
+    // Under the default rule a member's approval stands between the agent and a landing.
+    assert!(!ran.contains("nobody's ruling"), "{ran}");
     assert!(agent.ok(&t.a, &["work", "list"]).contains("waiting"));
     // With one failure allowed, a waiting run is no failure: it is taken again, resumed.
     let ran = agent.ok(
@@ -298,4 +300,63 @@ fn an_item_waiting_on_its_agent_is_taken_again_with_its_handle() {
     );
     assert!(ran.contains("done (exit 0)"), "{ran}");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "handle-7");
+}
+
+#[test]
+fn an_agent_run_says_when_one_check_is_all_that_stands_before_a_landing() {
+    let Some(py) = python() else {
+        eprintln!("no Python 3 here: the work test needs it");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ok.py");
+    write(&script, "print('implemented')\n");
+    let script = script.to_string_lossy().replace('\\', "/");
+    let t = Team::new(move |s| {
+        s.replace(
+            "rule = \"all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]\"\n",
+            "",
+        )
+        .replace(
+            "# rule = \"all[met, none(veto",
+            "rule = \"all[met, none(veto",
+        )
+        .replace(
+            "[plugins]\ngit = \"\"\n",
+            "[plugins]\ngit = \"\"\nflow = \"\"\nreview = \"\"\nwork = \"\"\n",
+        )
+        .replace("[work]\n", "[work]\ncapacity = \"\"\n")
+            + &format!("\n[work.run]\nimplement = ['{py}', '{script}']\n")
+    });
+    let (agent, agent_key) = t.extra["agent"].clone();
+    t.dev_a.ok(
+        &t.a,
+        &[
+            "--push",
+            "origin",
+            "intent",
+            "ready",
+            "ENG-9",
+            "--agent",
+            &agent_key,
+            "--names",
+            "src/*",
+            "--criteria",
+            "Logging in works",
+        ],
+    );
+    let ran = agent.ok(
+        &t.a,
+        &["--push", "origin", "work", "run", "--actions", "implement"],
+    );
+    assert!(
+        ran.contains("rule/main lands a change with nobody's ruling")
+            && ran.contains("one standing obligation, `tests`")
+            && ran.contains("this implement run"),
+        "{ran}"
+    );
+    assert!(
+        ran.contains("implemented") && ran.contains("done (exit 0)"),
+        "{ran}"
+    );
 }

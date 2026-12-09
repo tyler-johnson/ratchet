@@ -361,6 +361,23 @@ fn show_apart(apart: kernel::Apart) -> String {
     }
 }
 
+/// Whether some proposal can open with nobody's ruling: every `count`, `share-of` and `by` the rule
+/// needs is in a branch of an `any` another branch escapes, or in a `changes` term a proposal escapes by
+/// changing no name in its range. `none` and `met` need no ruling. A reading for a warning, never a
+/// judgment: a `certified` term is read by its rule alone, a judge's verdict being nobody's ruling.
+pub fn lands_unruled(rule: &Rule) -> bool {
+    match rule {
+        Rule::All(rules) => rules.iter().all(lands_unruled),
+        Rule::Any(rules) => rules.iter().any(lands_unruled),
+        Rule::Met | Rule::None { .. } => true,
+        Rule::Count { .. } | Rule::ShareOf { .. } | Rule::By { .. } => false,
+        Rule::Changes { names, rule } => {
+            !(names.from().is_empty() && names.to().is_none()) || lands_unruled(rule)
+        }
+        Rule::Certified { rule, .. } => lands_unruled(rule),
+    }
+}
+
 /// A rule in the text form.
 pub fn display(rule: &Rule) -> String {
     let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();

@@ -431,6 +431,7 @@ impl<'a> Core<'a> {
                         "name": n, "commons": o.commons, "command": o.command.as_ref().map(|c| c.argv()),
                     })).collect::<Vec<_>>(),
                     "remote": self.toml.remote(),
+                    "landing": landing(&state.charter),
                 }))
             }
             "status" => self.ask_status(&commons, params),
@@ -1368,6 +1369,34 @@ fn draft_refs(body: &Json, made: &[Digest]) -> Vec<Digest> {
         .filter(|d| text.contains(&hex::digest(d)))
         .copied()
         .collect()
+}
+
+/// For each commons of the charter in force: its rule, whether some proposal there can land with
+/// nobody's ruling (`rules::lands_unruled`), and the standing obligations that then stand in for one.
+fn landing(charter: &client::constitution::Charter) -> Json {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    charter
+        .commons
+        .iter()
+        .map(|c| {
+            let rule = charter.rules.get(c);
+            let standing: Vec<&str> = charter
+                .obligations
+                .iter()
+                .filter(|(_, o)| o.region.commons.is_empty() || text(&o.region.commons) == *c)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            (
+                c.clone(),
+                json!({
+                    "rule": rule.map(client::rules::display),
+                    "unruled": rule.is_some_and(client::rules::lands_unruled),
+                    "standing": standing,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// An event as plugins see it.
