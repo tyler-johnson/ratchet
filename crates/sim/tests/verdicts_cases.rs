@@ -6990,3 +6990,112 @@ fn a_run_out_refusal_under_several_seats_names_the_setting_first() {
         }
     }
 }
+
+/// R9-10 (a) of K1's ninth round, ported (P414, P421, P439, P452): the summary's other shares of a
+/// proposal's key read every seat's, and called a share under another seat that names the proposal's share
+/// "newer", shedding its checks, where under P439 such a share never supersedes it. Seat a's share H (no
+/// check) for the key; seat b's G names H and lists T. The key speaks for a, so it signs under H; the
+/// summary of its proposal shows G as no newer share, from another seat, beside nothing, so the flow's note
+/// never says the proposal is bound to none of G's checks. Seat a's own newer share N, naming H and listing
+/// T, is newer, shedding T, as before.
+#[test]
+fn a_summary_reads_a_keys_other_shares_per_seat() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 7920;
+    let t = test_az(false);
+    let h = g.share_to(a, key, 20, None);
+    let gb = g.share_seeing(b_, key, Some(20), Some(vec![t.clone()]), &[h]);
+    let made = vec![h, gb];
+    assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(h), "the key speaks for a");
+    let p = g.propose(h, &[("c", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let others = |g: &Group, made: &[Digest]| -> Vec<(Digest, bool, bool, usize)> {
+        let state = client_state(g, &[1, 2, 3], made);
+        let view = state.view().unwrap();
+        let chain = state.chain(&view, "main").unwrap();
+        let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+        s.key_shares
+            .iter()
+            .map(|o| (o.id, o.newer, o.beside, o.sheds.len()))
+            .collect()
+    };
+    let shown = others(&g, &[h, gb, p, yes]);
+    eprintln!("the summary's other shares: {shown:?}; G is {}", client::hex::short(&gb));
+    assert!(
+        shown.iter().all(|(id, newer, beside, _)| *id != gb || (!newer && !beside)),
+        "G, from seat b, is never newer than H nor beside it: {shown:?}"
+    );
+    let n = g.share_seeing(a, key, Some(20), Some(vec![t]), &[h]);
+    let shown = others(&g, &[h, gb, p, yes, n]);
+    assert!(
+        shown.contains(&(n, true, false, 1)),
+        "a's own N is newer, shedding T: {shown:?}"
+    );
+}
+
+/// R9-10 (b) of K1's ninth round, ported (P426, P430, P443, P452): past the cap a share named another seat's
+/// cut shares before the frontier, so with 64 of seat b's cut a's share named none of eight tips. Seat a's
+/// sub-maker M makes the key `n` shares on its chain, claimed far ahead; seat b's sub-maker makes it `cut`
+/// shares beside one another, claimed ahead, and seat b revokes each (the round's test revoked the sub-maker,
+/// which leaves none of them a share the key held, B28, but plain frontier tips claimed ahead, named first
+/// as P430 says); eight of a's sub-makers sign a note each,
+/// claimed far behind; seat a's client signs the key a share. It names every live share of a's, then a's cut
+/// ones, then the frontier and what was asked, and another seat's cut shares only in the room left: all
+/// eight tips each time.
+#[test]
+fn a_share_names_another_seats_cut_shares_only_after_the_frontier() {
+    let mut out = Vec::new();
+    for (n, cut) in [(64usize, 0usize), (64, 70), (10, 70), (1, 64), (1, 57), (1, 56)] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let key = 7910;
+        let m = g.share_listing(a, 7011, true, None).unwrap();
+        let mut made = vec![m];
+        g.time = 10_000_000;
+        let mut mine = Vec::new();
+        for _ in 0..n {
+            let s = g.share_seeing(m, key, Some(20), None, &[]);
+            made.push(s);
+            mine.push(s);
+        }
+        let qb = g.share_listing(b_, 7012, true, None).unwrap();
+        made.push(qb);
+        let mut cuts = Vec::new();
+        for i in 0..cut {
+            let p = g.share_listing(qb, 77_000 + i as u64, true, None).unwrap();
+            let s = g.share_seeing(p, key, Some(20), None, &[]);
+            made.extend([p, s]);
+            cuts.push(s);
+        }
+        // Seat b revokes each share itself, so each stays a share the key held, cut: revoking qb instead
+        // leaves none of them full on the line, so none is the key's (B28), and they are only frontier tips.
+        for s in &cuts {
+            made.push(g.revoke(b_, *s, &[]));
+        }
+        g.time = -10_000_000;
+        let mut notes = Vec::new();
+        for i in 0..8u64 {
+            let p = g.share_listing(a, 78_000 + i, true, None).unwrap();
+            let e = g.add(p, "x.note", int(i as i64), &[]);
+            made.extend([p, e]);
+            notes.push(e);
+        }
+        g.time = 0;
+        let (x, seen) = client_signs(&mut g, &made, a, 100, "share", share_body(key, Some(20), &None, false)).unwrap();
+        made.push(x);
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let reached = plain_walk(&state, &x);
+        let all_mine = mine.iter().all(|s| reached.contains(s));
+        let tips = notes.iter().filter(|e| seen.contains(e)).count();
+        let cut_named = cuts.iter().filter(|e| seen.contains(e)).count();
+        eprintln!(
+            "{n} of a's shares, {cut} of b's cut: named {} events: every share of a's reached {all_mine}, \
+             {tips} of the 8 tips, {cut_named} of b's cut shares",
+            seen.len()
+        );
+        out.push((n, cut, all_mine, tips));
+    }
+    assert!(out.iter().all(|r| r.2), "every live share of a's is reached: {out:?}");
+    assert!(out.iter().all(|r| r.3 == 8), "all eight tips are named: {out:?}");
+}

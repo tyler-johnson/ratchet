@@ -490,6 +490,11 @@ pub struct KeyUnbound {
     /// Whether it is live; where it isn't, it was cut, by an `unshare`, a charter's `ended/` entry or a block
     /// ending (P421).
     pub live: bool,
+    /// The name of the seat it is under, and whether that is the proposal's share's seat: another seat's
+    /// share is never newer nor beside, as a share supersedes only its own seat's, and the proposal was never
+    /// to carry its checks (P439, P452).
+    pub seat: String,
+    pub same_seat: bool,
     /// The intent it was made for, where one counts.
     pub intent: Option<Json>,
     /// Its intent's criteria that bind the proposal nothing: those its path carries and the proposal's
@@ -553,6 +558,8 @@ pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
                 newer: other.get("newer").and_then(Json::as_bool) == Some(true),
                 beside: other.get("beside").and_then(Json::as_bool) == Some(true),
                 live: other.get("live").and_then(Json::as_bool) != Some(false),
+                seat: s(&other, "/seat").to_string(),
+                same_seat: other.get("same_seat").and_then(Json::as_bool) != Some(false),
                 intent: found.map(|f| f.intent),
                 checks,
                 others: sheds,

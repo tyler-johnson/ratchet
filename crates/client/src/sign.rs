@@ -239,8 +239,9 @@ impl<'a> Signer<'a> {
     /// live share of its key under the signer's seat too, and the newest of the shares the key has held where
     /// they were cut, kept through `seen`'s cap of 64 (P419, P426, P429): a share supersedes only its own
     /// seat's shares by naming them, so another seat's count for nothing here (P439). Past the cap the key's
-    /// newest come first, then its newest cut ones, then the frontier, then its older shares as room is left,
-    /// at any count of them (P430, P443).
+    /// newest come first, then its newest cut ones under the signer's seat, then the frontier, then the newest
+    /// cut ones under other seats, then its older shares as room is left, at any count of them (P430, P443,
+    /// P452).
     pub fn sign(&mut self, kind: &str, body: Value, also: &[Digest]) -> Result<Digest> {
         if let Some((max, used)) = self.me.budget
             && used + self.made.len() as u64 >= max
@@ -275,9 +276,10 @@ impl<'a> Signer<'a> {
             let time = |id: &Digest| self.state.event(id).map_or(i64::MAX, |l| l.time);
             let by_time = |ids: &mut Vec<Digest>| ids.sort_by_key(|id| (std::cmp::Reverse(time(id)), *id));
             // Past the cap, in this order, as room allows: the key's newest live shares under the seat, which
-            // name the rest of them, all of them or nothing is signed; its newest cut ones; then the rest of the
-            // frontier and of `also`, what was seen last first, since that is what a landing must reach; and
-            // only then its older live shares, each named already through the newest. A cut share never counts
+            // name the rest of them, all of them or nothing is signed; its newest cut ones under the seat; then
+            // the rest of the frontier and of `also`, what was seen last first, since that is what a landing must
+            // reach; then the newest cut ones under other seats (P452); and only then its older live shares, each
+            // named already through the newest. A cut share never counts
             // toward the 64: it stays cut, so revoking one always makes room (P419, P429, P430, P443).
             let ids: Vec<Digest> = live.iter().map(|s| s.id).collect();
             let reach = self.state.reach(&ids);
@@ -308,12 +310,20 @@ impl<'a> Signer<'a> {
                 by_time(&mut ids);
                 ids
             };
-            let gone = pick(
-                cut.iter()
-                    .map(|s| s.id)
-                    .filter(|id| !newest.contains(id))
-                    .collect(),
-            );
+            // The cut newest under the signer's seat come before the frontier; another seat's only in the room
+            // left after it and what was asked, as a share supersedes only its own seat's (P439, P452).
+            let seat = self.state.seat_of(&self.me.grant);
+            let cut_of = |mine: bool| {
+                pick(
+                    cut.iter()
+                        .filter(|s| (Some(s.seat) == seat) == mine)
+                        .map(|s| s.id)
+                        .filter(|id| !newest.contains(id))
+                        .collect(),
+                )
+            };
+            let gone = cut_of(true);
+            let theirs = cut_of(false);
             let rest = pick(seen.iter().copied().filter(|id| !shares.contains(id)).collect());
             let older = pick(
                 live.iter()
@@ -322,7 +332,7 @@ impl<'a> Signer<'a> {
                     .collect(),
             );
             let mut kept = newest;
-            for id in gone.into_iter().chain(rest).chain(older) {
+            for id in gone.into_iter().chain(rest).chain(theirs).chain(older) {
                 if kept.len() >= MAX_SEEN {
                     break;
                 }

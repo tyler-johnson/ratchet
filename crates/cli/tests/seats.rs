@@ -422,3 +422,38 @@ fn a_members_unshare_signs_under_its_seat_whatever_the_setting_says() {
     let out = t.dev_a.run(a, &["--push", "origin", "unshare", &share]);
     assert!(out.is_ok(), "unset: {out:?}");
 }
+
+const CHECKS: &str = "# Acceptance checks: ENG-10\n\n\
+    - **C1** (unit test) The login fix is in the tree, run: `git ls-files --error-unmatch src/login.txt`\n\
+    - **C2** (inspection) The login page reads well on a narrow window\n";
+
+/// R9-10 (a) of K1's ninth round (P414, P439, P452): the summary's other shares read every seat's, so where
+/// dev/b's share for the agent key named dev/a's and listed C1 and C2, the agent's proposal under dev/a's
+/// share, on a machine where the key speaks for dev/a, was said on a member's sync to be "bound to none of
+/// ENG-10's check(s) C1, C2", as if that share were newer. Now another seat's share is never newer and never
+/// makes a proposal bound to none of its checks: the note says it is another seat's, which never takes the
+/// key's work, and that where nothing names the key's seat the key is split by seat.
+#[test]
+fn a_members_sync_never_reads_another_seats_share_as_one_a_proposal_sheds() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (agent, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20"));
+    t.dev_b.ok(b, &["sync"]);
+    let mut ten = ready_args("ENG-10", &agent_key, "20");
+    ten.extend(["--checks", checks.to_str().unwrap()]);
+    t.dev_b.ok(b, &ten);
+    t.dev_a.ok(a, &["sync"]);
+    agent.ok(a, &["key", "seat", "dev/a"]);
+    let p = tries(&t, &agent, "agent-work", "src/login.txt").unwrap();
+    // A member's sync that brings the proposal: dev/b's, in its own clone.
+    let synced = t.dev_b.ok(b, &["sync"]);
+    eprintln!("dev/b's sync after the agent's proposal {p}: {}", cut(&synced));
+    assert!(!synced.contains("is bound to none"), "{synced}");
+    assert!(
+        synced.contains("from seat dev/b") && synced.contains("split by seat"),
+        "the note says it is another seat's: {synced}"
+    );
+}

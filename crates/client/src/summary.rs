@@ -28,10 +28,16 @@ pub struct Ev {
 
 /// Another share of a proposal's key ([`Summary::key_shares`], P414, P421): a live one newer than the
 /// proposal's share, or made beside it, or with events left; or the newest the proposal's share names, where
-/// that one has run out or is cut.
+/// that one has run out or is cut. Newer, beside and before are read among the shares under the proposal's
+/// share's seat alone, as a share supersedes only its own seat's: another seat's share is shown only where
+/// it is live with events left, and is never newer nor beside (P439, P452).
 pub struct OtherShare {
     /// The share's event id.
     pub id: Digest,
+    /// The name of the seat it is under: the seat that made it, or the one above the share that did.
+    pub seat: String,
+    /// Whether it is under the seat the proposal's share is under.
+    pub same_seat: bool,
     /// Whether it has events left.
     pub left: bool,
     /// Whether it names the proposal's share, directly or through what it names, so is newer (P418).
@@ -92,6 +98,9 @@ pub struct Summary {
     /// Where it is under a share: the key's other live shares that it might have been meant for (P414). Each
     /// carries its own path's checks, and the proposal carries none of those its own share's path doesn't.
     pub key_shares: Vec<OtherShare>,
+    /// Whether the key's newest live shares with events left are under several seats, read each seat's
+    /// shares apart: where the key's machine names no seat, its client signs under none of them (P439, P452).
+    pub key_split: bool,
     /// Whether a share's list binds it where the states shown were made: under version 3 there, where it
     /// landed or at the head (P365). Where it doesn't, a share's listed checks bind nothing (P367).
     pub shares_bind: bool,
@@ -266,29 +275,42 @@ fn outcome(o: Outcome) -> &'static str {
 /// newer than the share, by what it names, or made beside it, or with events left; and the newest of those
 /// the share names, where it has run out or is cut, so the key's work went under this share once it had (I2
 /// of K1's fourth round, R5-4 of its fifth). None for a seat.
-fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<OtherShare> {
+fn key_shares(state: &State, view: &View, grant: &Digest) -> (Vec<OtherShare>, bool) {
     let Some(Body::Share(share)) = state.event(grant).map(|l| &l.event.body) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let mine = state.carries(grant);
-    let all: Vec<KeyShare> = state
-        .key_shares_ever(view, &share.key)
-        .into_iter()
-        .filter(|s| s.id != *grant)
-        .collect();
+    let ever = state.key_shares_ever(view, &share.key);
+    let all: Vec<KeyShare> = ever.iter().filter(|s| s.id != *grant).cloned().collect();
     // What each names of the others, read once for them all (R6-2 of K1's sixth round).
     let ids: Vec<Digest> = all.iter().map(|s| s.id).chain([*grant]).collect();
     let reach = state.reach(&ids);
+    // A share supersedes only its own seat's shares by naming them, so newer, beside and before are read
+    // under the proposal's share's seat alone (P439, P452).
+    let seat = state.seat_of(grant);
+    let same = |s: &KeyShare| Some(s.seat) == seat;
     let older: Vec<KeyShare> = all
         .iter()
-        .filter(|s| reach.names(grant, &s.id))
+        .filter(|s| same(s) && reach.names(grant, &s.id))
         .cloned()
         .collect();
     let before: BTreeSet<Digest> = reach.newest(&older).into_iter().map(|s| s.id).collect();
-    all.into_iter()
+    let live: Vec<KeyShare> = ever.iter().filter(|s| s.live).cloned().collect();
+    let split = reach
+        .newest_by_seat(&live)
+        .iter()
+        .filter(|s| s.left())
+        .map(|s| s.seat)
+        .collect::<BTreeSet<Digest>>()
+        .len()
+        > 1;
+    let shown = all
+        .into_iter()
         .filter_map(|s| {
-            let newer = reach.names(&s.id, grant);
-            let beside = !newer && !before.contains(&s.id) && !reach.names(grant, &s.id);
+            let same_seat = same(&s);
+            let newer = same_seat && reach.names(&s.id, grant);
+            let beside =
+                same_seat && !newer && !before.contains(&s.id) && !reach.names(grant, &s.id);
             let shown = if s.live {
                 newer || beside || s.left() || before.contains(&s.id)
             } else {
@@ -296,6 +318,8 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<OtherShare> {
             };
             shown.then(|| OtherShare {
                 id: s.id,
+                seat: state.who(&s.id),
+                same_seat,
                 left: s.left(),
                 newer,
                 beside,
@@ -303,7 +327,8 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<OtherShare> {
                 sheds: s.carries.difference(&mine).copied().collect(),
             })
         })
-        .collect()
+        .collect();
+    (shown, split)
 }
 
 impl Summary {
@@ -423,6 +448,7 @@ impl Summary {
             }
             _ => None,
         };
+        let (key_shares, key_split) = key_shares(state, view, &author_grant);
         let mut s = Summary {
             id: *id,
             commons: commons.to_string(),
@@ -430,7 +456,8 @@ impl Summary {
             revision: state.revisions_of(id).first().map(|(r, _)| r.clone()),
             context: state.context_of(id),
             share: state.is_share(&author_grant).then_some(author_grant),
-            key_shares: key_shares(state, view, &author_grant),
+            key_shares,
+            key_split,
             shares_bind: state.shares_bind_on(view, id),
             landed,
             open,
@@ -858,9 +885,10 @@ impl Summary {
             "share": self.share.as_ref().map(hex::digest),
             "key_shares": self.key_shares.iter().map(|o| serde_json::json!({
                 "share": hex::digest(&o.id), "left": o.left, "newer": o.newer, "beside": o.beside,
-                "live": o.live,
+                "live": o.live, "seat": o.seat, "same_seat": o.same_seat,
                 "sheds": o.sheds.iter().map(hex::digest).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
+            "key_split": self.key_split,
             "shares_bind": self.shares_bind,
             "revision": self.revision,
             "context": self.context,

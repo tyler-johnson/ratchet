@@ -987,6 +987,26 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
         );
         let theirs = other.share.get(2..12).unwrap_or("").to_string();
         let mine = s(&summary, "/share").get(2..12).unwrap_or("").to_string();
+        if !other.same_seat {
+            // Another seat's share: never newer nor beside the proposal's, which was never to carry its
+            // checks, so nothing is "bound to none" of them; said where the key is split by seat (P452).
+            if summary.get("key_split").and_then(Json::as_bool) == Some(true) {
+                let whose = match &other.intent {
+                    Some(intent) => format!("{}'s share", s(intent, "/body/issue")),
+                    None => "share".to_string(),
+                };
+                p.say(format!(
+                    "flow: {} is under share {mine}; its key holds {whose} {theirs} too, from seat {}, which a \
+                     share from another seat never supersedes, so its checks bind only what is signed under it. \
+                     The key's newest shares are split by seat: where its machine names no seat it speaks for, \
+                     the client signs its work under none of them, and `ratchet key seat <seat>` there names one \
+                     (decisions P439, P452)",
+                    s(&summary, "/short"),
+                    other.seat,
+                ))?;
+            }
+            continue;
+        }
         let (whose, see) = match &other.intent {
             Some(intent) => {
                 let issue = s(intent, "/body/issue");
