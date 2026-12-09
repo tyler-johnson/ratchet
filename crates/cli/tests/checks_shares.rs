@@ -1332,10 +1332,7 @@ fn revoking_the_tips_in_a_keys_way_lets_a_member_ready_it_again() {
     let a = &t.a;
     let (_, agent_key) = t.extra["agent"].clone();
     let (g, tips) = sixty_five_tips(&t);
-    let ready = || {
-        t.dev_a
-            .run(a, &ready_args("ENG-9", &agent_key, "20", None))
-    };
+    let ready = || t.dev_a.run(a, &ready_args("ENG-9", &agent_key, "20", None));
     let err = ready().unwrap_err();
     assert!(
         err.contains("holds 65 live shares made beside one another")
@@ -1375,7 +1372,9 @@ fn binding_one() -> Box<InProcess> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|c| c.pointer("/body/id").and_then(serde_json::Value::as_str) == Some(&check))
+                    .filter(|c| {
+                        c.pointer("/body/id").and_then(serde_json::Value::as_str) == Some(&check)
+                    })
                     .take(1)
                     .map(|c| {
                         json!({
