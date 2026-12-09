@@ -159,9 +159,9 @@ checks a share at plan time and again at signing, in the same order (P368):
    are alone more than the 64 events an event may name, as it would be beside some of them, and the refusal names what
    a member revokes first, a plan whose revoking frees the key, a newest share with the older ones only it names
    (P442); cut ones never count, and are named only as room allows (P419, P428, P429). Past 64, the share names the
-   key's newest, then its newest cut ones under the signer's seat, then other seats' newest cut ones while fewer
-   than 32 events are kept, then the frontier, then the rest of other seats' newest cut ones, and its older
-   shares only in the room left (P443, P452, P455).
+   key's newest, then its newest cut ones under the signer's seat, then other seats' newest cut ones, a seat at a
+   time, round robin, while fewer than 32 entries are kept, then the frontier, then the rest of other seats' newest
+   cut ones, and its older shares only in the room left (P443, P452, P455, P458).
    Nothing of the call is written.
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
