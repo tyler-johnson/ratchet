@@ -239,9 +239,9 @@ impl<'a> Signer<'a> {
     /// live share of its key under the signer's seat too, and the newest of the shares the key has held where
     /// they were cut, kept through `seen`'s cap of 64 (P419, P426, P429): a share supersedes only its own
     /// seat's shares by naming them, so another seat's count for nothing here (P439). Past the cap the key's
-    /// newest come first, then its newest cut ones under the signer's seat, then the frontier, then the newest
-    /// cut ones under other seats, then its older shares as room is left, at any count of them (P430, P443,
-    /// P452).
+    /// newest come first, then its newest cut ones under the signer's seat, then the newest cut ones under
+    /// other seats while what is kept is under half the cap, then the frontier, then the rest of other seats'
+    /// newest cut ones, then its older shares as room is left, at any count of them (P430, P443, P452, P455).
     pub fn sign(&mut self, kind: &str, body: Value, also: &[Digest]) -> Result<Digest> {
         if let Some((max, used)) = self.me.budget
             && used + self.made.len() as u64 >= max
@@ -276,11 +276,12 @@ impl<'a> Signer<'a> {
             let time = |id: &Digest| self.state.event(id).map_or(i64::MAX, |l| l.time);
             let by_time = |ids: &mut Vec<Digest>| ids.sort_by_key(|id| (std::cmp::Reverse(time(id)), *id));
             // Past the cap, in this order, as room allows: the key's newest live shares under the seat, which
-            // name the rest of them, all of them or nothing is signed; its newest cut ones under the seat; then
-            // the rest of the frontier and of `also`, what was seen last first, since that is what a landing must
-            // reach; then the newest cut ones under other seats (P452); and only then its older live shares, each
-            // named already through the newest. A cut share never counts
-            // toward the 64: it stays cut, so revoking one always makes room (P419, P429, P430, P443).
+            // name the rest of them, all of them or nothing is signed; its newest cut ones under the seat; the
+            // newest cut ones under other seats while fewer than half the cap are kept (P455); then the rest of
+            // the frontier and of `also`, what was seen last first, since that is what a landing must reach; then
+            // the rest of other seats' newest cut ones (P452); and only then its older live shares, each named
+            // already through the newest. A cut share never counts toward the 64: it stays cut, so revoking one
+            // always makes room (P419, P429, P430, P443).
             let ids: Vec<Digest> = live.iter().map(|s| s.id).collect();
             let reach = self.state.reach(&ids);
             let newest: BTreeSet<Digest> = reach
@@ -310,8 +311,9 @@ impl<'a> Signer<'a> {
                 by_time(&mut ids);
                 ids
             };
-            // The cut newest under the signer's seat come before the frontier; another seat's only in the room
-            // left after it and what was asked, as a share supersedes only its own seat's (P439, P452).
+            // The cut newest under the signer's seat come before the frontier; another seat's before it only
+            // while fewer than half the cap are kept, so a flood of tips never drops them from what a draft
+            // notes it leaves behind (P421, A869), and their count never takes the frontier's room (P452, P455).
             let seat = self.state.seat_of(&self.me.grant);
             let cut_of = |mine: bool| {
                 pick(
@@ -332,12 +334,19 @@ impl<'a> Signer<'a> {
                     .collect(),
             );
             let mut kept = newest;
-            for id in gone.into_iter().chain(rest).chain(theirs).chain(older) {
-                if kept.len() >= MAX_SEEN {
-                    break;
+            let fill = |kept: &mut BTreeSet<Digest>, ids: &[Digest], upto: usize| {
+                for id in ids {
+                    if kept.len() >= upto {
+                        break;
+                    }
+                    kept.insert(*id);
                 }
-                kept.insert(id);
-            }
+            };
+            fill(&mut kept, &gone, MAX_SEEN);
+            fill(&mut kept, &theirs, MAX_SEEN / 2);
+            fill(&mut kept, &rest, MAX_SEEN);
+            fill(&mut kept, &theirs, MAX_SEEN);
+            fill(&mut kept, &older, MAX_SEEN);
             seen = kept;
         }
         let seen: Vec<Digest> = seen.into_iter().collect();

@@ -490,10 +490,12 @@ pub struct KeyUnbound {
     /// Whether it is live; where it isn't, it was cut, by an `unshare`, a charter's `ended/` entry or a block
     /// ending (P421).
     pub live: bool,
-    /// The name of the seat it is under, and whether that is the proposal's share's seat: another seat's
-    /// share is never newer nor beside, as a share supersedes only its own seat's, and the proposal was never
-    /// to carry its checks (P439, P452).
+    /// The name of the seat it is under (P452).
     pub seat: String,
+    /// Whether it is under the proposal's share's seat: another seat's share is never newer nor beside, as a
+    /// share supersedes only its own seat's, and with events left the proposal was never to carry its checks;
+    /// its newest before the proposal's share, run out or cut, is what the key's work leaves behind (P439,
+    /// P452, P455).
     pub same_seat: bool,
     /// The intent it was made for, where one counts.
     pub intent: Option<Json>,

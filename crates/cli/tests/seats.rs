@@ -457,3 +457,36 @@ fn a_members_sync_never_reads_another_seats_share_as_one_a_proposal_sheds() {
         "the note says it is another seat's: {synced}"
     );
 }
+
+/// P455 (A905): the summary showed another seat's share only where it was live with events left, so where
+/// dev/b's share for the agent key, listing C1 and C2, was cut and dev/a's share named it, a member's sync
+/// said nothing of the checks the agent's proposal under dev/a's share leaves behind, though the draft of
+/// dev/a's share noted them as left behind (P421, B54). Now the newest of every seat's shares the
+/// proposal's share names, run out or cut, is shown, and the sync says the proposal is bound to none of
+/// ENG-10's checks, as that share was cut.
+#[test]
+fn a_members_sync_says_what_another_seats_cut_share_leaves_behind() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (agent, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    t.dev_b.ok(b, &["sync"]);
+    let mut ten = ready_args("ENG-10", &agent_key, "20");
+    ten.extend(["--checks", checks.to_str().unwrap()]);
+    t.dev_b.ok(b, &ten);
+    t.dev_a.ok(a, &["sync"]);
+    let share = share_of(&t, "ENG-10");
+    t.dev_b.ok(b, &["--push", "origin", "unshare", &share]);
+    t.dev_a.ok(a, &["sync"]);
+    let readied = t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20"));
+    eprintln!("dev/a readies ENG-9: {}", cut(&readied));
+    agent.ok(a, &["key", "seat", "dev/a"]);
+    let p = tries(&t, &agent, "agent-work", "src/login.txt").unwrap();
+    let synced = t.dev_b.ok(b, &["sync"]);
+    eprintln!("dev/b's sync after the agent's proposal {p}: {}", cut(&synced));
+    assert!(
+        synced.contains("is bound to none of ENG-10's check(s) C1, C2") && synced.contains("was cut"),
+        "the sync says what the cut share leaves behind: {synced}"
+    );
+}

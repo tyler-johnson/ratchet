@@ -295,6 +295,14 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> (Vec<OtherShare>, b
         .cloned()
         .collect();
     let before: BTreeSet<Digest> = reach.newest(&older).into_iter().map(|s| s.id).collect();
+    // What the key's work leaves behind is read from the newest of every seat's shares (P421, P426, B58), so
+    // the newest of every seat's that the share names, run out or cut, is shown too, with its seat (P455).
+    let named: Vec<KeyShare> = all
+        .iter()
+        .filter(|s| reach.names(grant, &s.id))
+        .cloned()
+        .collect();
+    let gone: BTreeSet<Digest> = reach.newest(&named).into_iter().map(|s| s.id).collect();
     let live: Vec<KeyShare> = ever.iter().filter(|s| s.live).cloned().collect();
     let split = reach
         .newest_by_seat(&live)
@@ -312,9 +320,9 @@ fn key_shares(state: &State, view: &View, grant: &Digest) -> (Vec<OtherShare>, b
             let beside =
                 same_seat && !newer && !before.contains(&s.id) && !reach.names(grant, &s.id);
             let shown = if s.live {
-                newer || beside || s.left() || before.contains(&s.id)
+                newer || beside || s.left() || before.contains(&s.id) || gone.contains(&s.id)
             } else {
-                before.contains(&s.id)
+                before.contains(&s.id) || gone.contains(&s.id)
             };
             shown.then(|| OtherShare {
                 id: s.id,

@@ -987,9 +987,11 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
         );
         let theirs = other.share.get(2..12).unwrap_or("").to_string();
         let mine = s(&summary, "/share").get(2..12).unwrap_or("").to_string();
-        if !other.same_seat {
-            // Another seat's share: never newer nor beside the proposal's, which was never to carry its
-            // checks, so nothing is "bound to none" of them; said where the key is split by seat (P452).
+        if !other.same_seat && other.live && other.left {
+            // Another seat's live share with events left: never newer nor beside the proposal's, which was
+            // never to carry its checks, so nothing is "bound to none" of them; said where the key is split by
+            // seat (P452). Its newest before the proposal's, run out or cut, is what the key's work leaves
+            // behind, whatever its seat, and is said below as its own seat's would be (P421, P455).
             if summary.get("key_split").and_then(Json::as_bool) == Some(true) {
                 let whose = match &other.intent {
                     Some(intent) => format!("{}'s share", s(intent, "/body/issue")),

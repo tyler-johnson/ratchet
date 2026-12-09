@@ -159,8 +159,9 @@ checks a share at plan time and again at signing, in the same order (P368):
    are alone more than the 64 events an event may name, as it would be beside some of them, and the refusal names what
    a member revokes first, a plan whose revoking frees the key, a newest share with the older ones only it names
    (P442); cut ones never count, and are named only as room allows (P419, P428, P429). Past 64, the share names the
-   key's newest, then its newest cut ones under the signer's seat, then the frontier, then other seats' newest cut
-   ones, and its older shares only in the room left (P443, P452).
+   key's newest, then its newest cut ones under the signer's seat, then other seats' newest cut ones while fewer
+   than 32 events are kept, then the frontier, then the rest of other seats' newest cut ones, and its older
+   shares only in the room left (P443, P452, P455).
    Nothing of the call is written.
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
@@ -443,8 +444,9 @@ landing. Each step names who signs.
    when a proposal is bound to none of the checks of another share of its key that it might have been meant for: a
    live one newer than its own, beside it or with events left, or each newest before its own, run out or cut, whose
    intent's work now goes under it, naming only those nothing bound, as an `obligation` event may (P399, P414, P421,
-   P434), each under its own share's seat; another seat's share is said as another seat's where the key is split by
-   seat (P452). A share for another intent of the key is refused while a live
+   P434), each under its own share's seat; another seat's share with events left is said as another seat's where
+   the key is split by seat (P452), and the newest before its own of every seat's, run out or cut, is said as
+   its own seat's is (P455). A share for another intent of the key is refused while a live
    share of the key with events left carries a check the new one wouldn't: one key works one intent at a time, and
    where two members made it ready for two at once, before either synced, a member revokes one with `ratchet
    unshare`, which frees it (P420), and where more did, all but one, as the refusal names the ones to keep (P435); one

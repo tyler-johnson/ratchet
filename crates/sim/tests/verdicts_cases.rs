@@ -7034,17 +7034,17 @@ fn a_summary_reads_a_keys_other_shares_per_seat() {
     );
 }
 
-/// R9-10 (b) of K1's ninth round, ported (P426, P430, P443, P452): past the cap a share named another seat's
-/// cut shares before the frontier, so with 64 of seat b's cut a's share named none of eight tips. Seat a's
-/// sub-maker M makes the key `n` shares on its chain, claimed far ahead; seat b's sub-maker makes it `cut`
-/// shares beside one another, claimed ahead, and seat b revokes each (the round's test revoked the sub-maker,
-/// which leaves none of them a share the key held, B28, but plain frontier tips claimed ahead, named first
-/// as P430 says); eight of a's sub-makers sign a note each,
-/// claimed far behind; seat a's client signs the key a share. It names every live share of a's, then a's cut
-/// ones, then the frontier and what was asked, and another seat's cut shares only in the room left: all
-/// eight tips each time.
+/// R9-10 (b) of K1's ninth round, ported (P426, P430, P443, P452, P455): past the cap a share named another
+/// seat's cut shares before the frontier, so with 64 of seat b's cut a's share named none of eight tips.
+/// Seat a's sub-maker M makes the key `n` shares on its chain, claimed far ahead; seat b's sub-maker makes it
+/// `cut` shares beside one another, claimed ahead, and seat b revokes each (the round's test revoked the
+/// sub-maker, which leaves none of them a share the key held, B28, but plain frontier tips claimed ahead,
+/// named first as P430 says); eight of a's sub-makers sign a note each, claimed far behind; seat a's client
+/// signs the key a share. It names every live share of a's, then a's cut ones, then another seat's cut ones
+/// while fewer than 32 are kept, then the frontier and what was asked, and the rest of another seat's cut
+/// shares only in the room left: all eight tips each time, and 31 of b's cut shares where it has as many.
 #[test]
-fn a_share_names_another_seats_cut_shares_only_after_the_frontier() {
+fn another_seats_cut_shares_take_at_most_half_the_room_before_the_frontier() {
     let mut out = Vec::new();
     for (n, cut) in [(64usize, 0usize), (64, 70), (10, 70), (1, 64), (1, 57), (1, 56)] {
         let mut g = obliging(&[1, 2, 3], Some(3));
@@ -7094,8 +7094,12 @@ fn a_share_names_another_seats_cut_shares_only_after_the_frontier() {
              {tips} of the 8 tips, {cut_named} of b's cut shares",
             seen.len()
         );
-        out.push((n, cut, all_mine, tips));
+        out.push((n, cut, all_mine, tips, cut_named));
     }
     assert!(out.iter().all(|r| r.2), "every live share of a's is reached: {out:?}");
     assert!(out.iter().all(|r| r.3 == 8), "all eight tips are named: {out:?}");
+    assert!(
+        out.iter().all(|r| r.4 >= r.1.min(31)),
+        "another seat's cut shares fill half the room before the frontier, a's newest in it: {out:?}"
+    );
 }
