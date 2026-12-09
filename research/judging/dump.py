@@ -1,9 +1,10 @@
 """Worlds as JSON, and what the judging model says of them. Usage: dump.py <worlds> <seed> <worlds file> [answers file]
 The worlds are the hand-built scenarios of sim.py, then <worlds> random ones grown by sim.World with lies and things that
 aren't events, then <worlds> of sim.charter_world, which land charter changes through waivers and set-asides, so the bare
-line differs and some bare values are unknown. Definitions are given once, by the model's id, so another implementation
-can make real ids; and each block, proposal base and slice carries the entries its root is of, so it can make real roots.
-A bare value the record can't say is "unknown"."""
+line differs and some bare values are unknown, then <worlds>/4 stale worlds, sim.py's, where orderers fall behind a charter
+change (P250) and a throwaway share's report keeps a block below unmatched until it is revoked (P265, P266). Definitions
+are given once, by the model's id, so another implementation can make real ids; and each block, proposal base and slice
+carries the entries its root is of, so it can make real roots. A bare value the record can't say is "unknown"."""
 import itertools, json, os, random, sys
 if os.environ.get('PYTHONHASHSEED')!='0' and __name__=='__main__': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
 RULES=2   # the kernel version whose rules the model judges every version under: a world says so ("judging"), P275
@@ -82,6 +83,12 @@ class Logged(model.Model):
 def charter(seed):
     """A world for rulings on the charter, sim.charter_world's."""
     r=random.Random(seed); b=sim.charter_world(Logged,r); return b.m,getattr(b.m,'offered',[]),b.m.gen,r
+def stale(seed):
+    """A stale world, as sim.py's check grows one: orderers behind a charter change (P250), blocks sim's World.stale."""
+    r=random.Random(seed); W=sim.World(r,Logged); dirty=r.random()<.6
+    for _ in range(r.randint(10,30)): W.step(dirty)
+    for _ in range(r.randint(1,3)): W.stale()
+    return W.m,getattr(W.m,'offered',[]),W.m.gen,r
 def version_of(m,b):
     """The version an evidence body names, as the model would make it, whether or not it is valid."""
     p=b['p']
@@ -177,7 +184,7 @@ def scenarios():
     return held,[(b.m,b.rec.ev,b.m.gen) for b in BOOKS]
 if __name__=='__main__':
     held,books=scenarios()
-    worlds=[(m,ev,g,random.Random(i)) for i,(m,ev,g) in enumerate(books)]+[world(int(sys.argv[2])*1000003+i) for i in range(int(sys.argv[1]))]+[charter(int(sys.argv[2])*7481+i) for i in range(int(sys.argv[1]))]
+    worlds=[(m,ev,g,random.Random(i)) for i,(m,ev,g) in enumerate(books)]+[world(int(sys.argv[2])*1000003+i) for i in range(int(sys.argv[1]))]+[charter(int(sys.argv[2])*7481+i) for i in range(int(sys.argv[1]))]+[stale(int(sys.argv[2])*100019+i) for i in range(int(sys.argv[1])//4)]
     W=[dict(export(m,ev,g),scenario=i<len(books)) for i,(m,ev,g,_) in enumerate(worlds)]
     A=[answers(m,r) for m,_,_,r in worlds]
     obs={i:dict(D(d)) for i,d in DEFS.items()}
