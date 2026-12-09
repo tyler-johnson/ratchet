@@ -850,7 +850,8 @@ impl State {
     }
 
     /// What differs between shares carrying the same checks, each a phrase, none where they are the same
-    /// share in every respect but their ids and paths (P425): their capabilities, their `max-events` or block
+    /// share in every respect but their ids and paths (P425): their capabilities, as a set, their order and
+    /// repeats left out (P433), their `max-events` or block
     /// endings, whether they may share, the seat whose voice they are, and the intents their makers recorded
     /// for them, each an event of a kind in [`INTENTS`] whose body's `share` names the share, read with the
     /// share's own id left out (P431).
@@ -864,7 +865,9 @@ impl State {
                 .is_some_and(|(first, rest)| rest.iter().any(|g| !same(first, g)))
         };
         let mut out = Vec::new();
-        if apart(&|a, b| a.caps == b.caps) {
+        // Capabilities as a set: their order and repeats grant nothing more (P433).
+        let within = |x: &Granted, y: &Granted| x.caps.iter().all(|c| y.caps.contains(c));
+        if apart(&|a, b| within(a, b) && within(b, a)) {
             out.push("their capabilities");
         }
         if apart(&|a, b| a.max_events == b.max_events) {

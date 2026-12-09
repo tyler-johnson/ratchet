@@ -5589,3 +5589,36 @@ fn reach_agrees_with_a_plain_walk_on_random_ledgers() {
     }
     eprintln!("reach agreed with a plain walk: 60 worlds, {pairs} pairs, {subsets} subsets");
 }
+
+// ---- K1's seventh round: a share's capabilities are a set (CAPSORDER)
+
+/// A877 (CAPSORDER of K1's seventh-round compare, its caps-order and caps-repeat probes): two newest shares of
+/// one key under one seat, X through a's `may_share` share M and Y from a, the same checks and endings. The
+/// client compared their capabilities as ordered lists, so `propose` then `refine` against `refine` then
+/// `propose` split the key, though the kernel keeps neither order nor repeats. Now they are compared as sets:
+/// the same set in another order, or with a repeat, signs under the lower id, and another set still splits
+/// (P425, P433).
+#[test]
+fn a_shares_capabilities_are_compared_as_a_set() {
+    let propose = || sim::cap(("propose", "propose\0"), ("", ""));
+    let refine = || sim::cap(("refine", "refine\0"), ("", ""));
+    let world = |x: Vec<Value>, y: Vec<Value>| {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let key = 7720;
+        let public = Signer::new(key).public();
+        let m = g.share_listing(a, 7721, true, None).unwrap();
+        let xs = g.add(m, "share", sim::share(&public, x, false, Some(20)), &[]);
+        g.keys.insert(xs, key);
+        let ys = g.add(a, "share", sim::share(&public, y, false, Some(20)), &[]);
+        g.keys.insert(ys, key);
+        (signs_under(&g, &[m, xs, ys], key), xs.min(ys))
+    };
+    let (found, low) = world(vec![propose(), refine()], vec![refine(), propose()]);
+    assert_eq!(found, Ok(low), "another order: the lower id");
+    let (found, low) = world(vec![propose()], vec![propose(), propose()]);
+    assert_eq!(found, Ok(low), "a repeat: the lower id");
+    let (found, _) = world(vec![propose()], vec![refine()]);
+    let err = found.unwrap_err();
+    assert!(err.contains("differ in their capabilities"), "{err}");
+}
