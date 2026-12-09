@@ -1032,6 +1032,42 @@ fn renew(
         .to_string())
 }
 
+/// Before an agent's run that makes proposals, where they can land with nobody's ruling and at most one
+/// standing obligation stands in for a person: what this run would land on (docs/building-on.md, "Don't
+/// automate a loop you don't trust"). It warns and refuses nothing; the charter decided the rule.
+fn unattended_warning(p: &mut Plugin, u: &Unit) -> Result<Option<String>> {
+    if !matches!(
+        u.action.as_str(),
+        "implement" | "respond" | "recheck" | "mechanical"
+    ) {
+        return Ok(None);
+    }
+    let commons = p.field("commons").unwrap_or("main").to_string();
+    let ledger = p.ask("ledger", json!({}))?;
+    let Some(landing) = ledger.get("landing").and_then(|l| l.get(&commons)) else {
+        return Ok(None);
+    };
+    if landing.get("unruled").and_then(Json::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let standing: Vec<&str> = landing
+        .get("standing")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(Json::as_str).collect())
+        .unwrap_or_default();
+    let what = match standing.as_slice() {
+        [] => "no standing obligation".to_string(),
+        [one] => format!("one standing obligation, `{one}`"),
+        _ => return Ok(None),
+    };
+    Ok(Some(format!(
+        "work: rule/{commons} lands a change with nobody's ruling, and it has {what}: this {} run lands \
+         whatever that lets through. An obligation that runs a lint rule or another check catches more \
+         before it lands.",
+        u.action
+    )))
+}
+
 fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
     let Some((u, mut id)) = claim(p, opts)? else {
         return Ok(json!({ "ran": false }));
@@ -1046,6 +1082,9 @@ fn run(p: &mut Plugin, opts: &BTreeMap<String, String>) -> Result<Json> {
         }
     };
     let (program, args) = argv.split_first().ok_or_else(|| Error::new("no command"))?;
+    if let Some(warning) = unattended_warning(p, &u)? {
+        p.say(warning)?;
+    }
     let started = Instant::now();
     let mut env = run_env(&p.env, p.config());
     if let Some(h) = p
