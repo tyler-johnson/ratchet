@@ -2071,7 +2071,8 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 /// signed under the user's key's live grant above the share, on its path from its seat, as the kernel reads
 /// it, the one nearest the seat where the key holds several, whichever grant the key signs other work under
 /// (P427); refused where the key holds none, as the kernel would admit the `unshare` and end nothing
-/// ([`State::unshare_honoring`]). By default it honors the
+/// ([`State::unshare_honoring`]). A key holding a seat signs under it whatever its seat setting says, as for
+/// other work (P450). By default it honors the
 /// last event of each chain under the share and below it, so what was signed there stands, and nothing signed
 /// after it counts; that is refused where its body would be past what the kernel reads, naming `--honor own`,
 /// the share's own chain alone, and `--honor none`, nothing (P423). A member frees a stuck key with it, or
@@ -2089,8 +2090,13 @@ fn unshare(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let key = core.user_key()?;
     let public = key.public()?;
     let view = state.view()?;
-    // Where the key speaks for a seat, only its grants under that seat (P439).
-    let seat = core.seat_for(&state, &public, true)?;
+    // Where the key speaks for a seat, only its grants under that seat (P439); a key holding a seat signs
+    // under it whatever the setting says, so its setting isn't read (P438, P450).
+    let seat = if state.charter.seat_by_key(&public).is_empty() {
+        core.seat_for(&state, &public, true)?
+    } else {
+        None
+    };
     // Each of the key's live grants above the share may revoke it, not only the one it signs other work
     // under, its newest share (R6-5 of K1's sixth round).
     let me = match state
