@@ -2155,7 +2155,36 @@ def check(M,worlds,seed,stats=None,stop=True,only=None):
             for x in obad: bad('bare is not the world with rulings inert: '+x[1],w)
         if stop and fails: break
     return fails
+def text_scenarios(M=Model):
+    """The scenarios, each world they build then read again off the text as the random worlds are (check's 0 and 1):
+    at each of its leaves every status, bare status, judgment's states and decision against Plain, so a hand-built
+    world the text reads otherwise is caught too. Gives the scenarios' results, the lines read and what differs."""
+    global Book
+    books=[]; K=Book
+    class Kept(K):
+        def __init__(s,g,M_=M): super().__init__(g,M_); books.append(s)
+    Book=Kept
+    try: held=scenarios(M)
+    finally: Book=K
+    lines=0; out=[]
+    for n,b in enumerate(books):
+        m=b.m
+        if not m.fit: continue
+        for c in m.leaves():
+            R=m.on(c); P=Plain(m); same=lambda ch_: m.twin(ch_) is ch_; lines+=1
+            bad=lambda k,w,c=c: out.append((w,c.at,k))
+            if same(c): statuses(m,P,R,c,lambda *a: None,bad,n)
+            for X in c.pins:
+                for x in m.chain(R,X,c)[0][1:]:
+                    if same(c) and m.bstatus(R,X,x,c)!=P.bst(R,X,x,c): bad('a bare status differs from the text',n)
+            for ctx in contexts(m,R,c):
+                p,RR,ch,h=ctx[:4]; J=m.judge(p,RR,ch,h); st,o,ob_=P.judge(p,RR,ch,h)
+                if same(ch) and {i:v[:2] for i,v in J['states'].items()}!=st: bad('states differ from the text',n)
+                if same(ch) and (J['open'],J['bare'])!=(o,ob_): bad('decision differs from the text',n)
+                if not same(ch) and ({i:v[0] for i,v in J['states'].items() if v[0] is not None}!={i:v[0] for i,v in st.items() if v[0] is not None} or J['open']!=o): bad('decision differs from the text',n)
+    return held,lines,out
 if __name__=='__main__':
     if os.environ.get('PYTHONHASHSEED')!='0': os.execve(sys.executable,[sys.executable]+sys.argv,dict(os.environ,PYTHONHASHSEED='0'))   # worlds depend on hash order
-    sc=scenarios(); print('scenarios: %d of %d hold'%(sum(v for _,v in sc),len(sc)),[n for n,v in sc if not v])
+    sc,nl,tx=text_scenarios(); print('scenarios: %d of %d hold'%(sum(v for _,v in sc),len(sc)),[n for n,v in sc if not v])
+    print('scenario worlds read again off the text: %d lines, %d differ'%(nl,len(tx)),tx[:8])
     st={}; f=check(Model,int(sys.argv[1]) if len(sys.argv)>1 else 100,int(sys.argv[2]) if len(sys.argv)>2 else 1,st,stop=False); f['worlds']=f.get('worlds',[])[:8]; print(f); print(st)
