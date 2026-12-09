@@ -1660,8 +1660,8 @@ fn share_refusal(state: &State, me: &Me, draft: &Json) -> Result<(Option<String>
 }
 
 /// A proposal carries the checks on its own share's path and no other share's, and the client signs only
-/// under a key's newest live share (P412). A new share names every live share of its key (P419), so it is
-/// after each one its signer holds wherever it is admitted. So a share draft for a key holding a live share with events left
+/// under a key's newest live share (P412). A new share names every live share of its key, and the newest that
+/// were cut (P419, P426), so it is after each one its signer holds wherever it is admitted. So a share draft for a key holding a live share with events left
 /// that carries a check this one's path wouldn't, the signer's path's checks and the draft's own, is refused:
 /// the key's work would go under this one without that check, as a second `intent ready` for one agent key
 /// did (R3-1 of K1's third round), or a share made under a seat beside a sub-share whose parent listed it

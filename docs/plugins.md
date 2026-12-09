@@ -145,8 +145,9 @@ checks a share at plan time and again at signing, in the same order (P368):
    share with events left (P411), that share carries no check this one wouldn't. What a share carries is every list on
    its grant's path, from the seat down, as the kernel reads it, so this one would carry its signer's path's checks and
    its own list (P409). One key may hold several shares, and a proposal carries the checks on its own share's path and
-   no other share's; this one names every live share of the key (P419), so it is after each one its signer holds, and
-   the key's newest live share unless another is made beside it, by a signer holding neither (P418), so a second share for an
+   no other share's; this one names every live share of the key, and the newest it held that were cut (P419, P426), so it
+   is after each one its signer holds, and the key's newest live share unless another is made beside it, by a signer
+   holding neither (P418), so a second share for an
    agent's key that dropped the first's checks would let the agent's work shed them. The refusal says what works:
    a key of its own for this work; letting that share run out first, or revoking it with `ratchet unshare` (P420); or
    carrying its checks too, listing the same definitions, as making its intent ready again does. One that carries every check the older shares

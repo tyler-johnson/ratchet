@@ -4951,3 +4951,75 @@ fn newest_shares_carrying_the_same_checks_split_where_they_differ_in_anything_el
         "{err}"
     );
 }
+
+/// D18's world: seat b floods 128 tips, then makes K a share C listing T and revokes it, both claimed at
+/// `at`; member a's client signs K a share N listing nothing, after a sync; the agent proposes under N. N,
+/// C, the proposal and what N named.
+fn cut_behind_a_flood(at: i64) -> (Group, Vec<Digest>, [Digest; 3], Vec<Digest>) {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 7950;
+    let mut made = Vec::new();
+    for i in 0..128u64 {
+        let s = g.share_to(b_, 7960 + i, 5, None);
+        let p = g.propose(s, &[("x", 1)], &[]);
+        made.extend([s, p]);
+    }
+    g.time = at;
+    let c = g.share_to(b_, key, 20, Some(vec![test_az(false)]));
+    let cut = g.revoke(b_, c, &[c]);
+    g.time = 100_000;
+    made.extend([c, cut]);
+    let body = sim::share(&Signer::new(key).public(), everything(), false, Some(20));
+    let (n, seen) = client_signs(&mut g, &made, a, 100, "share", body).unwrap();
+    g.keys.insert(n, key);
+    let p = g.propose(n, &[("d", 1)], &[]);
+    made.extend([n, p]);
+    (g, made, [n, c, p], seen)
+}
+
+/// A869 (D18 of K1's sixth round's blind build): a share named the key's live shares through `seen`'s cap and
+/// the rest of the frontier by claimed time, so a cut newest share and its `unshare`, claimed far behind a
+/// flood of 128 tips, fell out of a member's new share N. Then N didn't name the cut share: the summary of
+/// N's proposal left it out, so a member's sync said nothing of the checks it carried, and every later draft
+/// noted it again; claimed ahead of the flood, both were right, so claimed time decided P421's note. Now a
+/// share also names the key's newest shares that were cut, so both worlds give the same: N names C, the
+/// summary lists C, cut, carrying T, and a later draft notes nothing gone (P419, P421, P426).
+#[test]
+fn what_a_share_leaves_behind_is_the_same_whatever_a_cut_one_claims() {
+    let t = id_of(&test_az(false));
+    let mut answers = Vec::new();
+    for at in [-10_000_000_000i64, 10_000_000_000] {
+        let (g, made, [n, c, p], seen) = cut_behind_a_flood(at);
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let chain = state.chain(&view, "main").unwrap();
+        let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+        let listed: Vec<(Digest, bool, Vec<Digest>)> = s
+            .key_shares
+            .iter()
+            .map(|o| (o.id, o.live, o.sheds.iter().copied().collect()))
+            .collect();
+        let public = Signer::new(7950).public();
+        let later = state.beside(&view, &public, &Default::default());
+        let gone = later.gone.as_ref().map(|(s, _)| s.id);
+        eprintln!(
+            "C claimed {at}: N names {} events, C among them: {}; the summary lists {:?}; a later draft notes {:?}",
+            seen.len(),
+            seen.contains(&c),
+            listed
+                .iter()
+                .map(|(d, l, _)| (client::hex::short(d), *l))
+                .collect::<Vec<_>>(),
+            gone.map(|d| client::hex::short(&d))
+        );
+        assert!(seen.len() <= 64 && seen.contains(&c), "N names C: {at}");
+        assert!(state.names_back(&n, &c), "N is after C: {at}");
+        answers.push((listed == vec![(c, false, vec![t])], gone.is_none()));
+    }
+    assert_eq!(
+        answers,
+        vec![(true, true); 2],
+        "claimed behind and ahead, the summary lists C and no later draft notes it again"
+    );
+}
