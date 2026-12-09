@@ -296,7 +296,8 @@ impl<'a> Core<'a> {
             .collect())
     }
 
-    /// Keeps these shares as noted in this clone (P449).
+    /// Keeps these shares as noted in this clone (P449), a line each, after a newline where the file doesn't
+    /// end in one (P460).
     pub(crate) fn keep_noted(&self, state: &State, ids: &[Digest]) -> Result<()> {
         use std::io::Write as _;
         if ids.is_empty() {
@@ -312,11 +313,24 @@ impl<'a> Core<'a> {
             .iter()
             .map(|id| format!("{ledger} {}\n", hex::digest(id)))
             .collect();
+        // A last line torn by a crash mid-append is ended first, so this append never joins it (R10-5 of K1's
+        // tenth round, P460).
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .read(true)
             .open(&path)
-            .and_then(|mut f| f.write_all(lines.as_bytes()))
+            .and_then(|mut f| {
+                use std::io::{Read as _, Seek as _};
+                let len = f.metadata()?.len();
+                let mut last = [b'\n'];
+                if let Some(at) = len.checked_sub(1) {
+                    f.seek(std::io::SeekFrom::Start(at))?;
+                    f.read_exact(&mut last)?;
+                }
+                let lead = if last == [b'\n'] { "" } else { "\n" };
+                f.write_all(format!("{lead}{lines}").as_bytes())
+            })
             .map_err(fail)
     }
 
