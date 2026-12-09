@@ -365,11 +365,25 @@ fn ready_as_an_obligation_closes_landing_until_the_author_says_it() {
     assert!(status.contains("obligation ready: met"), "{status}");
 }
 
+/// A stand-in for the command that opens a session: it writes down its arguments.
+const RECORD: &str =
+    "import sys\nopen(sys.argv[1], 'a', newline='').write(' '.join(sys.argv[2:]) + '\\n')\n";
+
 #[test]
 fn a_seat_is_told_its_line_waits_on_its_ready_and_a_session_can_open_for_it() {
+    let Some(py) = common::python() else {
+        eprintln!("no Python 3 here: the session's stand-in needs it");
+        return;
+    };
     let opened = tempfile::tempdir().unwrap();
     let file = opened.path().join("opened.txt");
-    let file_s = file.to_string_lossy().into_owned();
+    let script = opened.path().join("record.py");
+    common::write(&script, RECORD);
+    // Forward slashes, in literal strings: a Windows path's backslashes are escapes in TOML's others.
+    let (file_s, script_s) = (
+        file.to_string_lossy().replace('\\', "/"),
+        script.to_string_lossy().replace('\\', "/"),
+    );
     let t = Team::new(move |s| {
         s.replace(
             "[plugins]\ngit = \"\"\n",
@@ -377,7 +391,7 @@ fn a_seat_is_told_its_line_waits_on_its_ready_and_a_session_can_open_for_it() {
         )
         .replace("\n[review]\n", "\n[review]\nready = true\n")
             + &format!(
-                "\n[ops.notify]\nopen = [\"ready\"]\nratchet = [\"sh\", \"-c\", \"echo \\\"$@\\\" >> '{file_s}'\", \"sh\"]\n"
+                "\n[ops.notify]\nopen = [\"ready\"]\nratchet = ['{py}', '{script_s}', '{file_s}']\n"
             )
     });
     let (p, _) = t.propose_branch("work", "src/a.txt");
