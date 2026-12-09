@@ -4689,3 +4689,117 @@ fn honoring_a_shares_own_chain_cuts_it_whatever_is_below() {
         assert_eq!(view.level(&cut), Some(kernel::Level::Full));
     }
 }
+
+/// The least of `n` timings of `f`, in seconds: what it costs, with the machine's noise left out.
+fn least_of(n: usize, mut f: impl FnMut()) -> f64 {
+    (0..n)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            f();
+            t.elapsed().as_secs_f64()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A866 (R6-2 of K1's sixth round, ported): a summary's `key_shares` walked back over what each event names
+/// two or three times for each other share of the proposal's key, each walk down to that share, so one
+/// summary cost the key's shares times the ledger's length: 1.15 s for 300 shares over 10,500 events, where
+/// draft 5's cost what reading the key's shares does, 4 ms. Reach is now read once per summary for all of
+/// the key's shares (`State::reach`): a summary costs at most ten times reading the key's shares and one pass
+/// over the ledger, as the frontier every signing reads is, on ledgers of 10 to 300 shares over 10,000 events,
+/// where draft 6's cost 10 to 160 times that (P418, P421).
+#[test]
+fn a_summarys_key_shares_cost_about_what_reading_the_keys_shares_does() {
+    let mut worst = 0f64;
+    for (shares, filler) in [(10usize, 1000usize), (100, 100), (300, 33)] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let key = 7500;
+        let mut made = Vec::new();
+        let mut proposals = Vec::new();
+        for i in 0..shares {
+            let s = g.share_to(a, key, 20, None);
+            made.push(s);
+            let p = g.propose(s, &[("k", (i % 200) as u8)], &[]);
+            made.push(p);
+            proposals.push(p);
+            for j in 0..filler {
+                made.push(g.propose(a, &[("f", (j % 200) as u8)], &[]));
+            }
+        }
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let chain = state.chain(&view, "main").unwrap();
+        let public = Signer::new(key).public();
+        let read = least_of(5, || {
+            state.key_shares(&view, &public);
+        });
+        let pass = least_of(5, || {
+            state.frontier();
+        });
+        let base = read + pass;
+        let last = proposals.last().unwrap();
+        let one = least_of(3, || {
+            client::summary::Summary::of(&state, &view, &chain, "main", last).unwrap();
+        });
+        let choice = least_of(3, || {
+            state.key_choice(&view, &public);
+        });
+        eprintln!(
+            "{} events, {shares} shares of the key: key_shares {read:.4}s; one pass {pass:.4}s; key_choice \
+             {choice:.4}s; summary of the last proposal {one:.4}s, {:.1} times the read and a pass",
+            made.len(),
+            one / base.max(1e-6)
+        );
+        worst = worst.max(one / base.max(1e-6)).max(choice / base.max(1e-6));
+    }
+    assert!(
+        worst <= 10.0,
+        "a summary costs {worst:.0} times reading the key's shares and one pass over the ledger"
+    );
+}
+
+/// A866 (R6-2's forced case): whoever may make shares for a key makes it many shares, and the key proposes
+/// once under each; a hook fire summarizes every proposal. Draft 6 took 8.97 s for every summary of 400
+/// shares over 800 events, growing about as the shares cubed; each summary now costs about one read of the
+/// key's shares, as draft 5's did, so every summary costs at most ten times that many reads.
+#[test]
+fn every_summary_of_many_shares_for_one_key_costs_about_as_many_reads() {
+    let mut worst = 0f64;
+    for shares in [100usize, 200, 400] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let key = 7550;
+        let mut made = Vec::new();
+        let mut proposals = Vec::new();
+        for i in 0..shares {
+            let s = g.share_to(a, key, 20, None);
+            let p = g.propose(s, &[("k", (i % 200) as u8)], &[]);
+            made.extend([s, p]);
+            proposals.push(p);
+        }
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let chain = state.chain(&view, "main").unwrap();
+        let public = Signer::new(key).public();
+        let read = least_of(5, || {
+            state.key_shares(&view, &public);
+        });
+        let all = least_of(2, || {
+            for p in &proposals {
+                client::summary::Summary::of(&state, &view, &chain, "main", p).unwrap();
+            }
+        });
+        let ratio = all / (read * shares as f64).max(1e-6);
+        eprintln!(
+            "{shares} shares, {} events: every proposal's summary {all:.3}s; one read {read:.5}s; {ratio:.1} \
+             times as many reads",
+            made.len()
+        );
+        worst = worst.max(ratio);
+    }
+    assert!(
+        worst <= 10.0,
+        "every summary costs {worst:.0} times as many reads of the key's shares"
+    );
+}
