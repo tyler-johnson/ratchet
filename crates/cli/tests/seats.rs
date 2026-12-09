@@ -601,3 +601,46 @@ fn readying_takes_back_only_the_seat_it_set_and_nothing_relied_on() {
     assert!(failed.unwrap_err().contains("taken back"));
     assert!(after.contains("names no seat"), "{after}");
 }
+
+/// R10-4 of K1's tenth round, ported (P459): the seats file was rewritten with each seat's name written raw,
+/// so a hand-written line naming a seat by an escape, a backslash, a newline or a quote, read; the next
+/// `ratchet key seat` for another key wrote it unescaped, and the file no longer read, so every key needing
+/// a setting signed nothing until it was fixed by hand. Now every string is written TOML-escaped: around each
+/// line the file is rewritten, still reads, and names the same seats.
+#[test]
+fn a_seats_file_rewritten_around_a_hand_written_line_still_reads() {
+    let t = Team::new(with_flow);
+    let (agent, key) = both_seats(&t);
+    let lid = ledger_of(&t);
+    let path = agent.config.join("seats.toml");
+    let other = Who::new(t.root.path(), "other").new_key(t.root.path());
+    let third = Who::new(t.root.path(), "third").new_key(t.root.path());
+    let lines = [
+        ("backslash", "\"dev\\\\x\"", "dev\\x"),
+        ("newline", "\"dev\\nx\"", "dev\nx"),
+        ("quote", "'dev\"x'", "dev\"x"),
+        ("unicode escape", "\"dev\\u002Fb\"", "dev/b"),
+    ];
+    for (n, (name, written, seat)) in lines.iter().enumerate() {
+        std::fs::write(
+            &path,
+            format!("[ledger.{lid}]\n\"{key}\" = \"dev/a\"\n\"{other}\" = {written}\n"),
+        )
+        .unwrap();
+        let shown = agent.ok(&t.a, &["key", "seat", "--public", &other]);
+        assert!(shown.contains(&format!("seat `{seat}`")), "{name}: {shown}");
+        tries(&t, &agent, &format!("hw-a{n}"), &format!("src/hwa{n}.txt")).unwrap();
+        agent.ok(&t.a, &["key", "seat", "dev/b", "--public", &third]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let after = tries(&t, &agent, &format!("hw-b{n}"), &format!("src/hwb{n}.txt"));
+        eprintln!("{name}: the file rewritten:\n{text}\n  the agent after: {}", cut(&format!("{after:?}")));
+        assert!(after.is_ok(), "{name}: the agent signs after the rewrite");
+        let shown = agent.ok(&t.a, &["key", "seat", "--public", &other]);
+        assert!(shown.contains(&format!("seat `{seat}`")), "{name}: {shown}");
+        let mine = agent.ok(&t.a, &["key", "seat"]);
+        assert!(mine.contains("seat `dev/a`"), "{name}: {mine}");
+        let theirs = agent.ok(&t.a, &["key", "seat", "--public", &third]);
+        assert!(theirs.contains("seat `dev/b`"), "{name}: {theirs}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}

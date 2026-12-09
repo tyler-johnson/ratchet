@@ -754,9 +754,32 @@ fn write_line(
             out.push_str(&format!("\n[ledger.{}]\n", hex::digest(&l.ledger)));
             at = Some(l.ledger);
         }
-        out.push_str(&format!("\"{}\" = \"{}\"\n", l.key, l.seat));
+        out.push_str(&format!("{} = {}\n", toml_string(&l.key), toml_string(&l.seat)));
     }
     replace(dir, path, &out)
+}
+
+/// A string as the seats file writes it: a TOML basic string on one line, every backslash, quote and control
+/// character escaped, so a rewrite reads back as the line it read, whatever escape or literal string a hand
+/// wrote it with (R10-4 of K1's tenth round, P459).
+fn toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().saturating_add(2));
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The marks of readies that set a key's line and haven't published yet (P457): `seats.toml.pending`, each
