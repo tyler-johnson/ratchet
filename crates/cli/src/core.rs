@@ -218,7 +218,8 @@ impl<'a> Core<'a> {
     /// again. Never fails the command: where the notes can't be read or kept, it says so.
     pub(crate) fn other_seat_notes(&self) -> Vec<String> {
         // Nothing names a seat here: nothing is read.
-        if self.ctx.env.var("RATCHET_SEAT").is_none() && keys::seats(&self.ctx.env).is_ok_and(|f| f.is_empty())
+        if self.ctx.env.var("RATCHET_SEAT").is_none()
+            && keys::seats(&self.ctx.env).is_ok_and(|f| f.is_empty())
         {
             return Vec::new();
         }
@@ -1243,10 +1244,11 @@ impl<'a> Core<'a> {
                     )
                 };
                 match keys::seat_of(&self.ctx.env, &ledger, &key, false) {
-                    Ok(None) => match keys::set_seat_for_ready(&self.ctx.env, &ledger, &key, &me.seat) {
-                        Ok((at, token)) => {
-                            set_here.push((key, name.clone(), token));
-                            self.say(format!(
+                    Ok(None) => {
+                        match keys::set_seat_for_ready(&self.ctx.env, &ledger, &key, &me.seat) {
+                            Ok((at, token)) => {
+                                set_here.push((key, name.clone(), token));
+                                self.say(format!(
                                 "note: key `{name}` ({text}), held here, speaks for seat `{}` on this ledger, on \
                                  this machine, now (set in {}): the client signs its work here only under its \
                                  shares from `{}`, and a share from another seat never takes it (decisions P439)",
@@ -1254,9 +1256,10 @@ impl<'a> Core<'a> {
                                 at.display(),
                                 me.seat
                             ))?;
+                            }
+                            Err(e) => unset_notes.push(cant(&e.0)),
                         }
-                        Err(e) => unset_notes.push(cant(&e.0)),
-                    },
+                    }
                     Ok(Some((seat, _))) if seat != me.seat => {
                         noted_here = true;
                         self.say(format!(
@@ -1398,7 +1401,8 @@ impl<'a> Core<'a> {
                              published: {why}. `ratchet key seat --unset --name {name}` unsets it (decisions P457)"
                         )
                     };
-                    let note = match keys::take_back_seat(&self.ctx.env, &ledger, key, seat, token) {
+                    let note = match keys::take_back_seat(&self.ctx.env, &ledger, key, seat, token)
+                    {
                         Ok(keys::TakeBack::Taken) => format!(
                             "note: key `{name}`'s seat, `{seat}`, set by this ready, is taken back, as nothing was \
                              published (decisions P448, P457)"
@@ -1406,7 +1410,10 @@ impl<'a> Core<'a> {
                         Ok(keys::TakeBack::Changed(now)) => format!(
                             "note: key `{name}`'s seat, set to `{seat}` by this ready, {} on this ledger now, set by \
                              another command since, and stays so (decisions P457)",
-                            now.map_or_else(|| "names no seat".to_string(), |s| format!("names `{s}`"))
+                            now.map_or_else(
+                                || "names no seat".to_string(),
+                                |s| format!("names `{s}`")
+                            )
                         ),
                         Ok(keys::TakeBack::Relied) => stays(
                             "since this ready set it, another command wrote it or relied on it, as a ready \
@@ -1426,7 +1433,9 @@ impl<'a> Core<'a> {
             // Said above: no later command notes it again.
             let state = self.load()?;
             if let Err(e) = self.keep_noted(&state, &ids) {
-                self.say(format!("note: {e}, so the next sync notes this share again (decisions P449)"))?;
+                self.say(format!(
+                    "note: {e}, so the next sync notes this share again (decisions P449)"
+                ))?;
             }
         }
         for note in unset_notes {

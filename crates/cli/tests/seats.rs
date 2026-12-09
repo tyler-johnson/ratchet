@@ -94,11 +94,17 @@ fn a_seat_setting_belongs_to_the_ledger_it_was_made_on() {
     assert!(set.contains("speaks for seat `dev/a`"), "{set}");
     assert!(tries(&t1, &agent, "one", "src/one.txt").is_ok());
     let unset = agent.ok(&t2.a, &["key", "seat"]);
-    assert!(unset.contains("names no seat"), "team two's ledger has no setting: {unset}");
+    assert!(
+        unset.contains("names no seat"),
+        "team two's ledger has no setting: {unset}"
+    );
     t2.dev_b.ok(&t2.b, &["sync"]);
     t2.dev_b.ok(&t2.b, &ready_args("ENG-9", &key, "20"));
     let before = tries(&t2, &agent, "two", "src/two.txt");
-    assert!(before.is_ok(), "on team two, under dev/b's share: {before:?}");
+    assert!(
+        before.is_ok(),
+        "on team two, under dev/b's share: {before:?}"
+    );
     t2.dev_a.ok(&t2.a, &["sync"]);
     t2.dev_a.ok(&t2.a, &ready_args("ENG-10", &key, "20"));
     let after = tries(&t2, &agent, "three", "src/three.txt").unwrap_err();
@@ -117,14 +123,19 @@ fn a_seat_setting_belongs_to_the_ledger_it_was_made_on() {
     let r = t1.root.path();
     let outside = agent.fails(r, &["key", "seat", "dev/a"]);
     assert!(outside.contains("ledger"), "{outside}");
-    let fresh = t1.dev_a.fails(r, &["key", "new", "--name", "bot", "--seat", "dev/a"]);
+    let fresh = t1
+        .dev_a
+        .fails(r, &["key", "new", "--name", "bot", "--seat", "dev/a"]);
     assert!(fresh.contains("ledger"), "{fresh}");
     assert!(
         !t1.dev_a.config.join("keys").join("bot.key").exists(),
         "no key is made where its seat can't be set"
     );
     let nowhere = agent.fails(&t1.a, &["key", "seat", "dev/z"]);
-    assert!(nowhere.contains("no seat") && nowhere.contains("dev/a"), "{nowhere}");
+    assert!(
+        nowhere.contains("no seat") && nowhere.contains("dev/a"),
+        "{nowhere}"
+    );
 }
 
 /// R9-4 of K1's ninth round, ported (P447): sync read the seats file alone, so on the agent's machine, where
@@ -145,7 +156,10 @@ fn ratchet_seat_names_the_seat_a_sync_reads_as_signing_does() {
         cut(&synced)
     );
     let p = tries(&t, &by_env, "env", "src/login.txt");
-    assert!(p.is_ok(), "RATCHET_SEAT=dev/a signs under dev/a's share: {p:?}");
+    assert!(
+        p.is_ok(),
+        "RATCHET_SEAT=dev/a signs under dev/a's share: {p:?}"
+    );
     let again = by_env.ok(&t.a, &["sync"]);
     assert!(
         !again.contains("split by seat") && !again.contains("which it doesn't speak for"),
@@ -174,11 +188,18 @@ fn a_seats_file_reads_as_people_write_it() {
     );
     let utf16: Vec<u8> = [0xFFu8, 0xFE]
         .into_iter()
-        .chain(format!("{head}\r\n{line}\r\n").encode_utf16().flat_map(u16::to_le_bytes))
+        .chain(
+            format!("{head}\r\n{line}\r\n")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        )
         .collect();
     let reads: Vec<(&str, Vec<u8>)> = vec![
         ("plain", format!("{head}\n{line}\n").into_bytes()),
-        ("crlf", format!("# mine\r\n{head}\r\n{line}\r\n").into_bytes()),
+        (
+            "crlf",
+            format!("# mine\r\n{head}\r\n{line}\r\n").into_bytes(),
+        ),
         ("bom", format!("\u{feff}{head}\n{line}\n").into_bytes()),
         ("upper", upper.into_bytes()),
     ];
@@ -186,17 +207,21 @@ fn a_seats_file_reads_as_people_write_it() {
         std::fs::write(&path, bytes).unwrap();
         let shown = agent.run(&t.a, &["key", "seat"]);
         let p = tries(&t, &agent, &format!("form-{n}"), &format!("src/f{n}.txt"));
-        eprintln!("{name}: {}\n  propose {}", cut(&format!("{shown:?}")), cut(&format!("{p:?}")));
+        eprintln!(
+            "{name}: {}\n  propose {}",
+            cut(&format!("{shown:?}")),
+            cut(&format!("{p:?}"))
+        );
         assert!(
-            shown.as_ref().is_ok_and(|s| s.contains("speaks for seat `dev/a`")),
+            shown
+                .as_ref()
+                .is_ok_and(|s| s.contains("speaks for seat `dev/a`")),
             "{name}: {shown:?}"
         );
         assert!(p.is_ok(), "{name}: {p:?}");
     }
-    let unread: Vec<(&str, Vec<u8>)> = vec![
-        ("utf16", utf16),
-        ("flat", format!("{line}\n").into_bytes()),
-    ];
+    let unread: Vec<(&str, Vec<u8>)> =
+        vec![("utf16", utf16), ("flat", format!("{line}\n").into_bytes())];
     for (n, (name, bytes)) in unread.iter().enumerate() {
         std::fs::write(&path, bytes).unwrap();
         let shown = agent.fails(&t.a, &["key", "seat"]);
@@ -209,10 +234,16 @@ fn a_seats_file_reads_as_people_write_it() {
     std::fs::create_dir_all(&path).unwrap();
     let shown = agent.fails(&t.a, &["key", "seat"]);
     let p = tries(&t, &agent, "dir", "src/dir.txt").unwrap_err();
-    assert!(shown.contains("seats.toml") && p.contains("seats.toml"), "{shown}\n{p}");
+    assert!(
+        shown.contains("seats.toml") && p.contains("seats.toml"),
+        "{shown}\n{p}"
+    );
     std::fs::remove_dir(&path).unwrap();
     // A key twice: an error for signing, repaired by setting it, or by unsetting it.
-    for fix in [&["key", "seat", "dev/a"][..], &["key", "seat", "--unset"][..]] {
+    for fix in [
+        &["key", "seat", "dev/a"][..],
+        &["key", "seat", "--unset"][..],
+    ] {
         std::fs::write(&path, format!("{head}\n{line}\n\"{key}\" = \"dev/b\"\n")).unwrap();
         let p = tries(&t, &agent, "twice", "src/twice.txt").unwrap_err();
         assert!(p.contains("twice") && p.contains("seats.toml"), "{p}");
@@ -222,7 +253,10 @@ fn a_seats_file_reads_as_people_write_it() {
         assert!(text.matches(key.as_str()).count() <= 1, "{text}");
         let p = tries(&t, &agent, "fixed", "src/fixed.txt");
         if fix.contains(&"--unset") {
-            assert!(p.is_err_and(|e| e.contains("`ratchet key seat")), "unset, split by seat");
+            assert!(
+                p.is_err_and(|e| e.contains("`ratchet key seat")),
+                "unset, split by seat"
+            );
         } else {
             assert!(p.is_ok(), "{p:?}");
         }
@@ -255,7 +289,8 @@ fn eight_writers_at_once_lose_no_seat_and_no_reader_sees_one_unset() {
             let (who, k, barrier, dir) = (who.clone(), k.clone(), barrier.clone(), t.a.clone());
             hands.push(std::thread::spawn(move || {
                 barrier.wait();
-                who.run(&dir, &["key", "seat", "dev/b", "--public", &k]).is_ok()
+                who.run(&dir, &["key", "seat", "dev/b", "--public", &k])
+                    .is_ok()
             }));
         }
         let (reader, dir, f, b2) = (who.clone(), t.a.clone(), fixed.clone(), barrier.clone());
@@ -290,7 +325,9 @@ fn eight_writers_at_once_lose_no_seat_and_no_reader_sees_one_unset() {
             who.ok(&t.a, &["key", "seat", "--unset", "--public", k]);
         }
     }
-    eprintln!("{rounds} rounds: lines lost {lost}; reads {reads}, unset {unset}; commands failed {failed}");
+    eprintln!(
+        "{rounds} rounds: lines lost {lost}; reads {reads}, unset {unset}; commands failed {failed}"
+    );
     assert_eq!((lost, unset, failed), (0, 0, 0));
 }
 
@@ -316,7 +353,10 @@ fn readying_never_fails_after_its_share_is_published() {
     let held = state
         .key_shares(&view, &client::keys::parse_public(&bot).unwrap())
         .len();
-    eprintln!("readying: {}\nthe key's live shares after: {held}", cut(&format!("{out:?}")));
+    eprintln!(
+        "readying: {}\nthe key's live shares after: {held}",
+        cut(&format!("{out:?}"))
+    );
     assert_eq!(held, 1);
     let out = out.unwrap();
     assert!(
@@ -335,7 +375,10 @@ fn readying_never_fails_after_its_share_is_published() {
     let out = t.dev_a.ok(a, &ready_args("ENG-10", &bot2, "20"));
     let set = out.find("speaks for seat `dev/a`").unwrap_or(usize::MAX);
     let signing = out.find("signing share").unwrap_or(0);
-    assert!(set < signing, "the seat is set before the share is signed: {out}");
+    assert!(
+        set < signing,
+        "the seat is set before the share is signed: {out}"
+    );
 }
 
 /// Whether a command's output notes a share from a seat the key doesn't speak for.
@@ -355,7 +398,8 @@ fn a_share_from_another_seat_is_noted_once_whichever_command_brings_it() {
     let (a, b) = (&t.a, &t.b);
     let (_, agent_key) = t.extra["agent"].clone();
     t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20"));
-    t.dev_a.ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
+    t.dev_a
+        .ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
     t.dev_b.ok(b, &["sync"]);
     t.dev_b.ok(b, &ready_args("ENG-10", &agent_key, "20"));
     let other = Who::new(t.root.path(), "other").new_key(t.root.path());
@@ -368,14 +412,24 @@ fn a_share_from_another_seat_is_noted_once_whichever_command_brings_it() {
         cut(&first),
         cut(&second)
     );
-    assert!(noted(&readied), "noted by the push that brought it: {readied}");
-    assert!(!noted(&first) && !noted(&second), "and never again: {first}\n{second}");
+    assert!(
+        noted(&readied),
+        "noted by the push that brought it: {readied}"
+    );
+    assert!(
+        !noted(&first) && !noted(&second),
+        "and never again: {first}\n{second}"
+    );
     let d = t.root.path().join("d");
     common::git(t.root.path(), &["clone", "--quiet", "remote.git", "d"]);
     common::git(&d, &["remote", "set-url", "origin", "../remote.git"]);
     let fresh = t.dev_a.ok(&d, &["sync"]);
     let again = t.dev_a.ok(&d, &["sync"]);
-    eprintln!("a fresh clone's first sync: {}\nits second: {}", cut(&fresh), cut(&again));
+    eprintln!(
+        "a fresh clone's first sync: {}\nits second: {}",
+        cut(&fresh),
+        cut(&again)
+    );
     assert!(noted(&fresh), "a fresh clone notes it once again: {fresh}");
     assert!(!noted(&again), "{again}");
 }
@@ -402,7 +456,10 @@ fn a_members_unshare_signs_under_its_seat_whatever_the_setting_says() {
     let a = &t.a;
     let mut cases: Vec<(&str, Who)> = vec![
         ("RATCHET_SEAT=dev/b", t.dev_a.with("RATCHET_SEAT", "dev/b")),
-        ("RATCHET_SEAT=nobody", t.dev_a.with("RATCHET_SEAT", "nobody")),
+        (
+            "RATCHET_SEAT=nobody",
+            t.dev_a.with("RATCHET_SEAT", "nobody"),
+        ),
     ];
     t.dev_a.ok(a, &["key", "seat", "dev/b"]);
     cases.push(("the file, dev/b", t.dev_a.clone()));
@@ -450,7 +507,10 @@ fn a_members_sync_never_reads_another_seats_share_as_one_a_proposal_sheds() {
     let p = tries(&t, &agent, "agent-work", "src/login.txt").unwrap();
     // A member's sync that brings the proposal: dev/b's, in its own clone.
     let synced = t.dev_b.ok(b, &["sync"]);
-    eprintln!("dev/b's sync after the agent's proposal {p}: {}", cut(&synced));
+    eprintln!(
+        "dev/b's sync after the agent's proposal {p}: {}",
+        cut(&synced)
+    );
     assert!(!synced.contains("is bound to none"), "{synced}");
     assert!(
         synced.contains("from seat dev/b") && synced.contains("split by seat"),
@@ -484,9 +544,13 @@ fn a_members_sync_says_what_another_seats_cut_share_leaves_behind() {
     agent.ok(a, &["key", "seat", "dev/a"]);
     let p = tries(&t, &agent, "agent-work", "src/login.txt").unwrap();
     let synced = t.dev_b.ok(b, &["sync"]);
-    eprintln!("dev/b's sync after the agent's proposal {p}: {}", cut(&synced));
+    eprintln!(
+        "dev/b's sync after the agent's proposal {p}: {}",
+        cut(&synced)
+    );
     assert!(
-        synced.contains("is bound to none of ENG-10's check(s) C1, C2") && synced.contains("was cut"),
+        synced.contains("is bound to none of ENG-10's check(s) C1, C2")
+            && synced.contains("was cut"),
         "the sync says what the cut share leaves behind: {synced}"
     );
 }
@@ -563,9 +627,16 @@ fn readying_takes_back_only_the_seat_it_set_and_nothing_relied_on() {
     let failed = first.join().unwrap();
     let after = t.dev_a.ok(&a, &["key", "seat", "--name", "bot"]);
     std::fs::remove_file(&rejecting).unwrap();
-    eprintln!("(A) the ready: {}\n  after: {}", cut(&format!("{failed:?}")), cut(&after));
+    eprintln!(
+        "(A) the ready: {}\n  after: {}",
+        cut(&format!("{failed:?}")),
+        cut(&after)
+    );
     assert!(failed.is_err(), "the push was declined");
-    assert!(after.contains("speaks for seat `dev/b`"), "the hand-made setting stays: {after}");
+    assert!(
+        after.contains("speaks for seat `dev/b`"),
+        "the hand-made setting stays: {after}"
+    );
     // (B)
     let bot2 = named_key(&t, &t.dev_a, "bot2");
     std::fs::write(&reject, "").unwrap();
@@ -586,7 +657,10 @@ fn readying_takes_back_only_the_seat_it_set_and_nothing_relied_on() {
     );
     assert!(second.is_ok(), "the second ready publishes");
     assert_eq!(held, 1);
-    assert!(after.contains("speaks for seat `dev/a`"), "the published share's seat stays: {after}");
+    assert!(
+        after.contains("speaks for seat `dev/a`"),
+        "the published share's seat stays: {after}"
+    );
     let failed = failed.unwrap_err();
     assert!(
         failed.contains("stays set") && failed.contains("ratchet key seat --unset --name bot2"),
@@ -597,7 +671,11 @@ fn readying_takes_back_only_the_seat_it_set_and_nothing_relied_on() {
     std::fs::write(&reject, "").unwrap();
     let failed = t.dev_a.run(&a, &ready_args("ENG-12", &bot3, "20"));
     let after = t.dev_a.ok(&a, &["key", "seat", "--name", "bot3"]);
-    eprintln!("(C) the ready: {}\n  after: {}", cut(&format!("{failed:?}")), cut(&after));
+    eprintln!(
+        "(C) the ready: {}\n  after: {}",
+        cut(&format!("{failed:?}")),
+        cut(&after)
+    );
     assert!(failed.unwrap_err().contains("taken back"));
     assert!(after.contains("names no seat"), "{after}");
 }
@@ -633,7 +711,10 @@ fn a_seats_file_rewritten_around_a_hand_written_line_still_reads() {
         agent.ok(&t.a, &["key", "seat", "dev/b", "--public", &third]);
         let text = std::fs::read_to_string(&path).unwrap();
         let after = tries(&t, &agent, &format!("hw-b{n}"), &format!("src/hwb{n}.txt"));
-        eprintln!("{name}: the file rewritten:\n{text}\n  the agent after: {}", cut(&format!("{after:?}")));
+        eprintln!(
+            "{name}: the file rewritten:\n{text}\n  the agent after: {}",
+            cut(&format!("{after:?}"))
+        );
         assert!(after.is_ok(), "{name}: the agent signs after the rewrite");
         let shown = agent.ok(&t.a, &["key", "seat", "--public", &other]);
         assert!(shown.contains(&format!("seat `{seat}`")), "{name}: {shown}");
@@ -655,7 +736,8 @@ fn a_torn_line_in_noted_shares_notes_a_share_once() {
     let (a, b) = (&t.a, &t.b);
     let (_, agent_key) = t.extra["agent"].clone();
     t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20"));
-    t.dev_a.ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
+    t.dev_a
+        .ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
     t.dev_b.ok(b, &["sync"]);
     t.dev_b.ok(b, &ready_args("ENG-10", &agent_key, "20"));
     assert!(noted(&t.dev_a.ok(a, &["sync"])));

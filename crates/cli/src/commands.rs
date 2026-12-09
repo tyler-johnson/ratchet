@@ -276,7 +276,11 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
 /// The ledger a key's seat is set on: the one the command runs in, its genesis id, and its state, where
 /// `seat`, if given, is one of its seats. Refused outside a ledger, a seat's name being its ledger's own
 /// (P446), and where `seat` is no seat here, naming the ledger's.
-fn seat_ledger(ctx: &mut Ctx, a: &Args, seat: Option<&str>) -> Result<(Digest, std::rc::Rc<State>)> {
+fn seat_ledger(
+    ctx: &mut Ctx,
+    a: &Args,
+    seat: Option<&str>,
+) -> Result<(Digest, std::rc::Rc<State>)> {
     let outside = |why: &str| {
         Error::new(format!(
             "a key's seat is set on the ledger the command runs in, as a seat's name belongs to its ledger, and \
@@ -289,7 +293,12 @@ fn seat_ledger(ctx: &mut Ctx, a: &Args, seat: Option<&str>) -> Result<(Digest, s
     if let Some(name) = seat
         && state.seat_named(name).is_none()
     {
-        let mut seats: Vec<&str> = state.charter.seats.iter().map(|s| s.name.as_str()).collect();
+        let mut seats: Vec<&str> = state
+            .charter
+            .seats
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         seats.sort_unstable();
         return Err(Error::new(format!(
             "`{name}` is no seat of this ledger, {}: its seats are {} (decisions P439, P446)",

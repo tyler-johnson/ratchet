@@ -275,7 +275,8 @@ impl<'a> Signer<'a> {
         });
         if seen.len() > MAX_SEEN {
             let time = |id: &Digest| self.state.event(id).map_or(i64::MAX, |l| l.time);
-            let by_time = |ids: &mut Vec<Digest>| ids.sort_by_key(|id| (std::cmp::Reverse(time(id)), *id));
+            let by_time =
+                |ids: &mut Vec<Digest>| ids.sort_by_key(|id| (std::cmp::Reverse(time(id)), *id));
             // Past the cap, in this order, as room allows: the key's newest live shares under the seat, which
             // name the rest of them, all of them or nothing is signed; its newest cut ones under the seat; the
             // newest cut ones under other seats while fewer than half the cap are kept (P455); then the rest of
@@ -331,8 +332,10 @@ impl<'a> Signer<'a> {
             // above: no seat's shares claimed ahead crowd another's out of the half (R10-3 of K1's tenth round,
             // P458).
             let theirs = {
-                let seat_of: BTreeMap<Digest, Digest> = cut.iter().map(|s| (s.id, s.seat)).collect();
-                let mut by_seat: BTreeMap<Digest, std::collections::VecDeque<Digest>> = BTreeMap::new();
+                let seat_of: BTreeMap<Digest, Digest> =
+                    cut.iter().map(|s| (s.id, s.seat)).collect();
+                let mut by_seat: BTreeMap<Digest, std::collections::VecDeque<Digest>> =
+                    BTreeMap::new();
                 for id in cut_of(false) {
                     if let Some(s) = seat_of.get(&id) {
                         by_seat.entry(*s).or_default().push_back(id);
@@ -346,7 +349,12 @@ impl<'a> Signer<'a> {
                 }
                 out
             };
-            let rest = pick(seen.iter().copied().filter(|id| !shares.contains(id)).collect());
+            let rest = pick(
+                seen.iter()
+                    .copied()
+                    .filter(|id| !shares.contains(id))
+                    .collect(),
+            );
             let older = pick(
                 live.iter()
                     .map(|s| s.id)

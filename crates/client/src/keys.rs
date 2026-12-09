@@ -489,16 +489,20 @@ fn parse_seats(path: &Path, text: &str) -> Result<Vec<SeatLine>> {
         let table: toml::Table = toml::from_str(line).map_err(|e| bad(n, e.message()))?;
         if line.starts_with('[') {
             let id = match table.get("ledger") {
-                Some(toml::Value::Table(t)) if table.len() == 1 => match t.iter().collect::<Vec<_>>().as_slice() {
-                    [(id, toml::Value::Table(empty))] if empty.is_empty() => id.to_string(),
-                    _ => return Err(bad(n, "a header names one ledger, `[ledger.<id>]`")),
-                },
+                Some(toml::Value::Table(t)) if table.len() == 1 => {
+                    match t.iter().collect::<Vec<_>>().as_slice() {
+                        [(id, toml::Value::Table(empty))] if empty.is_empty() => id.to_string(),
+                        _ => return Err(bad(n, "a header names one ledger, `[ledger.<id>]`")),
+                    }
+                }
                 _ => return Err(bad(n, "a header names one ledger, `[ledger.<id>]`")),
             };
-            ledger = Some(
-                hex::parse_digest(&id)
-                    .ok_or_else(|| bad(n, &format!("`{id}` isn't a ledger's genesis id in full hex")))?,
-            );
+            ledger = Some(hex::parse_digest(&id).ok_or_else(|| {
+                bad(
+                    n,
+                    &format!("`{id}` isn't a ledger's genesis id in full hex"),
+                )
+            })?);
             continue;
         }
         let (key, seat) = match table.iter().collect::<Vec<_>>().as_slice() {
@@ -654,7 +658,10 @@ pub fn take_back_seat(
 /// Refuses a name no seat can have.
 fn check_seat_name(seat: Option<&str>) -> Result<()> {
     if let Some(name) = seat
-        && (name.is_empty() || name.chars().any(|c| c.is_control() || c == '"' || c == '\\'))
+        && (name.is_empty()
+            || name
+                .chars()
+                .any(|c| c.is_control() || c == '"' || c == '\\'))
     {
         return Err(Error::new(format!("`{name}` isn't a seat's name")));
     }
@@ -754,7 +761,11 @@ fn write_line(
             out.push_str(&format!("\n[ledger.{}]\n", hex::digest(&l.ledger)));
             at = Some(l.ledger);
         }
-        out.push_str(&format!("{} = {}\n", toml_string(&l.key), toml_string(&l.seat)));
+        out.push_str(&format!(
+            "{} = {}\n",
+            toml_string(&l.key),
+            toml_string(&l.seat)
+        ));
     }
     replace(dir, path, &out)
 }
@@ -845,7 +856,11 @@ pub fn held_as(env: &Env, key: &PublicKey) -> Vec<String> {
     let mut out: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().strip_suffix(".key")?.to_string();
+            let name = e
+                .file_name()
+                .to_string_lossy()
+                .strip_suffix(".key")?
+                .to_string();
             let text = std::fs::read_to_string(e.path()).ok()?;
             let file: KeyFile = toml::from_str(&text).ok()?;
             let public = match (&file.public, &file.secret) {
