@@ -326,3 +326,19 @@ fn kinds_live_in_namespaces() {
     d.protocol = 2;
     assert!(d.problem().unwrap().contains("speaks protocol 2"));
 }
+
+#[test]
+fn a_variable_is_found_by_its_name_and_on_windows_in_any_case() {
+    let vars: std::collections::BTreeMap<String, String> = [("Path", "/bin"), ("EMPTY", "")]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let env = crate::Env {
+        vars,
+        cwd: std::path::PathBuf::new(),
+    };
+    assert_eq!(env.var("Path"), Some("/bin"));
+    assert_eq!(env.var("EMPTY"), None);
+    assert_eq!(env.var("PATH"), cfg!(windows).then_some("/bin"));
+    assert_eq!(crate::same_var("PATH", "Path"), cfg!(windows));
+}
