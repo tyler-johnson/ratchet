@@ -28,7 +28,8 @@ pub const PROTOCOL: u64 = 1;
 /// A request is at most this long: an event is at most 64 KiB of body, twice that in hex.
 pub const REQUEST_LIMIT: u64 = 1 << 20;
 
-/// How long a sign request may wait: a ruling may wait on a person to confirm it.
+/// How long a sign request may wait: a ruling may wait on a person to confirm it. Unix only, as the signer is.
+#[cfg(unix)]
 const WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The signer's directory: `<config>/signer`, which only the user may open.

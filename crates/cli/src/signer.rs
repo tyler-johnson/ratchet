@@ -13,6 +13,10 @@
 //! The conversation is [`client::signer`]'s. Where a key is held is a [`KeyHolder`]: a key file, or the
 //! signer's standard input, today; a Secure Enclave, a security key or a phone would be another, named by
 //! another field of `[key.<name>]`, with the policy and the socket unchanged.
+//!
+//! Unix only: elsewhere `signer serve` says the system lacks a Unix socket, and the policy and config it
+//! would serve go unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use crate::Ctx;
 use crate::args::Args;
