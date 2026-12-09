@@ -827,3 +827,287 @@ fn a_share_after_one_revoked_says_what_the_keys_work_no_longer_carries() {
         "{synced}"
     );
 }
+
+/// One event, signed as the client signs, naming nothing beyond its `prev`: its id, and its path and wire.
+#[allow(clippy::too_many_arguments)]
+fn signed_raw(
+    lid: kernel::Digest,
+    key: &client::keys::Key,
+    kind: &str,
+    under: kernel::Digest,
+    seq: i64,
+    prev: Option<kernel::Digest>,
+    body: kernel::cbor::Value,
+    time: i64,
+) -> (kernel::Digest, (String, Vec<u8>)) {
+    use kernel::cbor::Value;
+    let bytes = kernel::cbor::encode(&client::constitution::fields([
+        (0, lid.value()),
+        (1, Value::Text(kind.into())),
+        (2, under.value()),
+        (3, Value::Int(seq)),
+        (4, prev.map_or(Value::Null, |d| d.value())),
+        (5, Value::Array(Vec::new())),
+        (6, Value::Array(vec![Value::Int(0), body])),
+        (7, Value::Int(time)),
+    ]));
+    let wire = kernel::Event::seal(&bytes, &key.sign(&bytes));
+    let id = kernel::Digest::of(kernel::id::EVENT, &bytes);
+    (id, (client::store::event_path(&id), wire))
+}
+
+/// A share body for a key, with these caps, sharing or not, with no end: another tool's, for `may_share`.
+fn raw_share(
+    key: &client::keys::Key,
+    caps: &kernel::cbor::Value,
+    may_share: bool,
+) -> kernel::cbor::Value {
+    client::constitution::fields([
+        (0, key.public().unwrap().value()),
+        (1, caps.clone()),
+        (2, kernel::cbor::Value::Bool(may_share)),
+    ])
+}
+
+/// The ledger after a's client loads it.
+fn loaded(t: &Team) -> client::state::State {
+    client::state::State::load(&client::store::GitRefs::open(&t.a), None).unwrap()
+}
+
+/// R6-1 of K1's sixth round's world: member a's seat made G, a `may_share` share for a key (another
+/// tool's), and G's holder, misusing it, made `subs` sub-shares to throwaway keys, each signing one note.
+/// G's id, its sub-shares, and the notes under them.
+fn misused(t: &Team, subs: i64) -> (kernel::Digest, Vec<kernel::Digest>, Vec<kernel::Digest>) {
+    use kernel::cbor::Value;
+    let (_, agent_key) = t.extra["agent"].clone();
+    t.dev_a
+        .ok(&t.a, &ready_args("ENG-9", &agent_key, "20", None));
+    let state = loaded(t);
+    let share = state
+        .events
+        .iter()
+        .find(|l| matches!(l.event.body, kernel::Body::Share(_)))
+        .unwrap()
+        .id;
+    let (body, _) = kernel::Event::open(state.ledger.wire(&share).unwrap()).unwrap();
+    let Value::Map(mut m) = kernel::cbor::decode(&body).unwrap() else {
+        panic!()
+    };
+    let Some(Value::Array(content)) = m.take(6) else {
+        panic!()
+    };
+    let Some(Value::Map(mut content)) = content.into_iter().nth(1) else {
+        panic!()
+    };
+    let caps = content.take(1).unwrap();
+    let key_a = client::keys::Key::parse(&t.dev_a.key_text(), "a").unwrap();
+    let me = client::sign::Me::find(
+        &state,
+        Box::new(client::keys::Key::parse(&t.dev_a.key_text(), "a").unwrap()),
+    )
+    .unwrap();
+    let top = state
+        .events
+        .iter()
+        .filter(|l| l.event.under == me.grant)
+        .max_by_key(|l| l.event.seq);
+    let (seq, prev) = (top.map_or(0, |l| l.event.seq as i64 + 1), top.map(|l| l.id));
+    let lid = state.lid();
+    drop(state);
+    let mut time = common::ledger::now_ms() - 1_000_000;
+    let g_key = client::keys::Key::generate("g").unwrap();
+    let (g, item) = signed_raw(
+        lid,
+        &key_a,
+        "share",
+        me.grant,
+        seq,
+        prev,
+        raw_share(&g_key, &caps, true),
+        time,
+    );
+    let mut items = vec![item];
+    let (mut subs_made, mut notes) = (Vec::new(), Vec::new());
+    let mut g_prev = None;
+    for i in 0..subs {
+        time += 1;
+        let sub_key = client::keys::Key::generate("s").unwrap();
+        let (s, item) = signed_raw(
+            lid,
+            &g_key,
+            "share",
+            g,
+            i,
+            g_prev,
+            raw_share(&sub_key, &caps, false),
+            time,
+        );
+        g_prev = Some(s);
+        items.push(item);
+        let (n, item) = signed_raw(
+            lid,
+            &sub_key,
+            "bench.note",
+            s,
+            0,
+            None,
+            client::constitution::fields([(0, Value::Int(i))]),
+            time,
+        );
+        items.push(item);
+        subs_made.push(s);
+        notes.push(n);
+    }
+    common::ledger::write_items(&t.a, &items);
+    (g, subs_made, notes)
+}
+
+/// A863 (R6-1 of K1's sixth round, ported): member a made G, a `may_share` share for a key, and G's holder
+/// made 1,000 sub-shares, each signing one note. `ratchet unshare G`, honoring every chain under it, built
+/// one body of 70 KiB, past what the kernel reads; it was signed and said signed, and the kernel refused it
+/// on the next load, so G stayed live. Now it is refused before anything is signed, naming `--honor own`;
+/// and `ratchet unshare G --honor own` honors G's own chain alone, so the kernel admits it and cuts G, the
+/// sub-shares G signed stand as events, and every note signed under them is dropped (P420, P423).
+#[test]
+fn an_unshare_past_what_the_kernel_reads_is_refused_and_honoring_its_own_chain_cuts_it() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (g, subs, notes) = misused(&t, 1000);
+    let state = loaded(&t);
+    let held = state.events.len();
+    assert!(state.view().unwrap().live(&g), "G is live before");
+    drop(state);
+    let short = client::hex::short(&g);
+    let out = t.dev_a.run(a, &["--push", "origin", "unshare", &short]);
+    let state = loaded(&t);
+    let live = state.view().unwrap().live(&g);
+    eprintln!(
+        "{held} events held; `ratchet unshare` honoring every chain: {}; G live after: {live}; not admitted: {:?}",
+        match &out {
+            Ok(o) => format!("said {}", o.lines().last().unwrap_or("")),
+            Err(e) => format!("refused: {}", e.chars().take(240).collect::<String>()),
+        },
+        state.unadmitted
+    );
+    assert!(
+        out.is_err() || !live,
+        "P420: the unshare was said signed ({out:?}), and G is still live; not admitted: {:?}",
+        state.unadmitted
+    );
+    let err = out.unwrap_err();
+    assert!(
+        err.contains("past the 65536 bytes") && err.contains("--honor own") && err.contains("P423"),
+        "{err}"
+    );
+    assert_eq!(state.events.len(), held, "nothing was signed");
+    drop(state);
+    let out = t.dev_a.ok(
+        a,
+        &["--push", "origin", "unshare", &short, "--honor", "own"],
+    );
+    assert!(
+        out.contains("its own chain alone (1 chain(s))")
+            && out.contains(&format!("of share {short} by dev/a")),
+        "{out}"
+    );
+    let state = loaded(&t);
+    let view = state.view().unwrap();
+    assert!(state.unadmitted.is_empty(), "{:?}", state.unadmitted);
+    assert!(!view.live(&g), "G is cut");
+    assert!(
+        subs.iter()
+            .all(|s| view.level(s) == Some(kernel::Level::Full) && !view.live(s)),
+        "the sub-shares G signed stand as events, and none is live"
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|n| view.level(n) != Some(kernel::Level::Full)),
+        "every note signed under a sub-share is dropped"
+    );
+}
+
+/// A864 (P423): `--honor` takes `all`, `own` or `none`, and honoring less makes no grant above a share
+/// that isn't: another member's `ratchet unshare --honor own` is refused as one honoring every chain is,
+/// since the kernel would admit it and end nothing. `--honor none` by the seat that made the share is
+/// signed, and cuts it, dropping what was signed under it too.
+#[test]
+fn honoring_less_is_refused_where_the_kernel_would_end_nothing() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (g, subs, notes) = misused(&t, 3);
+    let short = client::hex::short(&g);
+    let err = t.dev_a.fails(
+        a,
+        &["--push", "origin", "unshare", &short, "--honor", "mine"],
+    );
+    assert!(err.contains("--honor takes all, own or none"), "{err}");
+    t.dev_a.ok(a, &["sync"]);
+    t.dev_b.ok(b, &["sync"]);
+    let err = t.dev_b.fails(
+        b,
+        &["--push", "origin", "unshare", &short, "--honor", "own"],
+    );
+    assert!(
+        err.contains("isn't above share") && err.contains("end nothing"),
+        "{err}"
+    );
+    let out = t.dev_a.ok(
+        a,
+        &["--push", "origin", "unshare", &short, "--honor", "none"],
+    );
+    assert!(out.contains("honoring nothing"), "{out}");
+    let state = loaded(&t);
+    let view = state.view().unwrap();
+    assert!(!view.live(&g), "G is cut");
+    assert!(
+        subs.iter()
+            .chain(&notes)
+            .all(|e| view.level(e) != Some(kernel::Level::Full)),
+        "what was signed under G is dropped"
+    );
+}
+
+/// A865 (P423): every signing path offers what it signed to the kernel, on the ledger it was signed on,
+/// before writing or pushing it. A plugin's draft of its own kind whose body is past 64 KiB was signed,
+/// written and pushed, and the kernel refused it on the next load; now nothing of the call is signed.
+#[test]
+fn a_plugins_draft_the_kernel_would_refuse_is_never_said_signed() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let held = loaded(&t).events.len();
+    let huge = "x".repeat(70_000);
+    let out = t.dev_a.run_with(
+        a,
+        &["--push", "origin", "twoready", "x"],
+        drafting(vec![
+            json!({ "kind": "criterion", "body": { "id": "C1", "about": "fits" } }),
+            json!({ "kind": "intent", "body": { "issue": "ENG-9", "notes": huge } }),
+        ]),
+    );
+    let state = loaded(&t);
+    eprintln!(
+        "a draft of 70 KB: {}; held {} -> {}; not admitted: {:?}",
+        match &out {
+            Ok(o) => format!("said {}", o.lines().last().unwrap_or("")),
+            Err(e) => format!("refused: {}", e.chars().take(200).collect::<String>()),
+        },
+        held,
+        state.events.len(),
+        state.unadmitted
+    );
+    assert!(
+        state.unadmitted.is_empty(),
+        "nothing the kernel refuses is written: {:?}",
+        state.unadmitted
+    );
+    let err = out.unwrap_err();
+    assert!(
+        err.contains("nothing was signed")
+            && err.contains("would refuse the intent")
+            && err.contains("not an event: Bytes")
+            && err.contains("P423"),
+        "{err}"
+    );
+    assert_eq!(state.events.len(), held, "not the criterion either");
+}

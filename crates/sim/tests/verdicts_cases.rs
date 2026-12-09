@@ -4564,3 +4564,128 @@ fn a_report_above_a_held_block_is_held_and_the_walk_stops_with_none() {
     let j = view.judge(&p).unwrap();
     assert!(!j.open && j.states.is_empty(), "judges none");
 }
+
+// ---- K1's sixth round: what the kernel would refuse, reach read once, ties, and what a share names
+
+/// Seat a's client (key 100) signs `kind` with `body`, holding `made`, through the real client: its id and
+/// wire, or the client's refusal. Nothing is admitted.
+fn a_signs(
+    g: &Group,
+    made: &[Digest],
+    kind: &str,
+    body: Value,
+    also: &[Digest],
+) -> Result<(Digest, Vec<u8>), String> {
+    let state = client_state(g, &[1, 2, 3], made);
+    let me = client::sign::Me::find(&state, Box::new(SimKey(100))).map_err(|e| e.0)?;
+    let mut signer = client::sign::Signer::new(&state, &me).map_err(|e| e.0)?;
+    let id = signer.sign(kind, body, also).map_err(|e| e.0)?;
+    Ok((id, signer.made[0].1.clone()))
+}
+
+/// R6-1's world: a misused `may_share` share G under seat a (another tool's), whose holder made `n`
+/// sub-shares to throwaway keys, each signing one proposal. G, and the sub-shares and proposals made.
+fn misused_share(g: &mut Group, n: u64) -> (Digest, Vec<Digest>, Vec<Digest>) {
+    let a = g.seat("a");
+    let griefer = g.share_listing(a, 7000, true, None).unwrap();
+    let (mut subs, mut work) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let s = g.share_listing(griefer, 70_000 + i, false, None).unwrap();
+        let p = g.propose(s, &[("x", 1)], &[]);
+        subs.push(s);
+        work.push(p);
+    }
+    (griefer, subs, work)
+}
+
+/// A863 (R6-1 of K1's sixth round, ported): `ratchet unshare` honors the last event of every chain under the
+/// share and every share below it, in one body, and a body is at most 64 KiB (formats §3). With 100 chains
+/// it is 7 KiB, and the kernel admits it and cuts G. With 1,001 it is 70 KiB: the client built and signed
+/// it, the kernel can't read it, and nothing was cut. Now the client refuses it, naming `--honor own`
+/// (P420, P423).
+#[test]
+fn an_unshare_with_many_chains_below_is_admitted_or_refused_by_the_client() {
+    let mut outcomes = Vec::new();
+    for n in [100u64, 1000] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let a = g.seat("a");
+        let (griefer, subs, work) = misused_share(&mut g, n);
+        let made: Vec<Digest> = [vec![griefer], subs, work].concat();
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let built = state.unshare(&a, &griefer).map_err(|e| e.0);
+        drop(state);
+        let outcome = match built {
+            Err(e) => format!("refused by the client: {e}"),
+            Ok((body, chains)) => {
+                let size = kernel::cbor::encode(&body).len();
+                match a_signs(&g, &made, "unshare", body, &[griefer]) {
+                    Err(e) => format!("refused by the client: {e}"),
+                    Ok((_, wire)) => match g.ledger.clone().admit(&wire) {
+                        Ok(_) => format!("admitted, {chains} chains, {size} bytes"),
+                        Err(r) => format!(
+                            "signed, {chains} chains, {size} bytes; the kernel refuses it: {r:?}"
+                        ),
+                    },
+                }
+            }
+        };
+        eprintln!(
+            "{n} sub-shares: {}",
+            outcome.chars().take(200).collect::<String>()
+        );
+        outcomes.push(outcome);
+    }
+    assert!(
+        outcomes[0].starts_with("admitted, 101 chains"),
+        "{}",
+        outcomes[0]
+    );
+    assert!(
+        outcomes[1].starts_with("refused by the client")
+            && outcomes[1].contains("--honor own")
+            && outcomes[1].contains("P423"),
+        "P420: the client signs only what the kernel reads: {}",
+        outcomes[1]
+    );
+}
+
+/// A863 (P423): where honoring every chain won't fit, the member honors less. `--honor own` honors G's own
+/// chain alone, one entry whatever is below it: the kernel admits it and cuts G, the sub-shares G signed
+/// stand as events, none live, and every proposal signed under them is dropped. `--honor none` honors
+/// nothing, and drops G's own events too. Each is refused where the kernel would end nothing, as the default
+/// is.
+#[test]
+fn honoring_a_shares_own_chain_cuts_it_whatever_is_below() {
+    use client::state::Honor;
+    for honor in [Honor::Own, Honor::None] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let (griefer, subs, work) = misused_share(&mut g, 1000);
+        let made: Vec<Digest> = [vec![griefer], subs.clone(), work.clone()].concat();
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let refused = state.unshare_honoring(&b_, &griefer, honor).unwrap_err().0;
+        assert!(refused.contains("isn't above share"), "{refused}");
+        let (body, chains) = state.unshare_honoring(&a, &griefer, honor).unwrap();
+        assert_eq!(chains, usize::from(honor == Honor::Own), "{honor:?}");
+        drop(state);
+        let (_, wire) = a_signs(&g, &made, "unshare", body, &[griefer]).unwrap();
+        let cut = g.ledger.admit(&wire).unwrap();
+        let view = g.view();
+        assert!(!view.live(&griefer), "{honor:?}: G is cut");
+        assert!(
+            subs.iter().all(|s| !view.live(s)),
+            "{honor:?}: no sub-share is live"
+        );
+        assert!(
+            subs.iter()
+                .all(|s| (view.level(s) == Some(kernel::Level::Full)) == (honor == Honor::Own)),
+            "{honor:?}: the sub-shares G signed stand only where its own chain is honored"
+        );
+        assert!(
+            work.iter()
+                .all(|p| view.level(p) != Some(kernel::Level::Full)),
+            "{honor:?}: every proposal under a sub-share is dropped"
+        );
+        assert_eq!(view.level(&cut), Some(kernel::Level::Full));
+    }
+}
