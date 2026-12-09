@@ -3299,9 +3299,29 @@ fn signs_under(g: &Group, made: &[Digest], key: u64) -> Result<Digest, String> {
 /// compares what each share's path carries: B carries no T, which A, with events left, does. Where B was
 /// made after holding A, naming it, B is newest and the client signs under neither, saying which is in the
 /// way (P409, P412); where B names nothing of A's, both are newest, and it signs under A, which carries
-/// every check B does, so the work is bound by T (P418).
+/// every check B does, so the work is bound by T (P418). B is from A's own seat, a; from seat b, B named or
+/// not, the key is split by seat, and where it speaks for a it signs under A, bound by T (P437, P439).
 #[test]
 fn a_newer_share_cant_shed_what_an_older_sub_shares_parent_lists() {
+    for saw in [true, false] {
+        let mut g = obliging(&[1, 2, 3], Some(3));
+        let (a, b_) = (g.seat("a"), g.seat("b"));
+        let key = 4100;
+        let pa = g
+            .share_listing(a, 4101, true, Some(vec![test_az(false)]))
+            .unwrap();
+        let sa = g.share_to(pa, key, 20, None);
+        let under_a = g.propose(sa, &[("c", 1)], &[]);
+        let seen = if saw { vec![under_a] } else { vec![] };
+        let sb = g.share_seeing(b_, key, Some(20), None, &seen);
+        let made = [pa, sa, under_a, sb];
+        let split = signs_under(&g, &made, key);
+        assert!(
+            split.as_ref().is_err_and(|e| e.contains("are under seats a and b")),
+            "B from seat b, naming A: {saw}: {split:?}"
+        );
+        assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(sa));
+    }
     for saw in [true, false] {
         let mut g = obliging(&[1, 2, 3], Some(3));
         let (a, b_) = (g.seat("a"), g.seat("b"));
@@ -3442,11 +3462,13 @@ fn a_share_claimed_far_ahead_is_newest_only_until_a_share_made_after_it() {
 }
 
 /// A841 (clock skew, R4-2's (a) across two members): member b, whose clock runs far ahead, makes K's share
-/// listing none; member a, whose clock is behind, then makes K a share listing T. Where a held b's share,
-/// a's names it and is K's newest, whatever either claims, and K signs under it. Where a didn't, neither
-/// names the other: both are newest, where claimed time once made b's newest and refused K (A855, P418),
-/// and, made under two seats, K is split, whichever carries more (P437). A share a makes after holding both
-/// is K's newest (P410, P412).
+/// listing none; member a, whose clock is behind, then makes K a share listing T. Where a didn't hold b's,
+/// neither names the other, where claimed time once made b's newest and refused K (A855, P418); and where a
+/// did, a's names b's, which made a's the newest. Now a share supersedes only its own seat's shares by
+/// naming them, so either way each is its seat's newest and K is split by seat, whatever either claims
+/// (P437, P439), and so it stays beside a share a makes after holding both. Where K speaks for a, it signs
+/// under a's newest, whatever the clocks, the one after the other where a made two; where it speaks for b,
+/// under b's (P410, P412, P439).
 #[test]
 fn a_share_made_after_another_is_newer_whatever_their_clocks_claim() {
     let base = || {
@@ -3457,15 +3479,20 @@ fn a_share_made_after_another_is_newer_whatever_their_clocks_claim() {
         g.time = 1_000;
         (g, a, ahead)
     };
+    let split = |r: Result<Digest, String>| {
+        r.is_err_and(|e| e.contains("the seat whose voice they are") && e.contains("`ratchet key seat"))
+    };
     let (mut g, a, ahead) = base();
     let behind = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[ahead]);
-    assert_eq!(signs_under(&g, &[ahead, behind], 4320), Ok(behind));
+    assert!(split(signs_under(&g, &[ahead, behind], 4320)), "a's names b's: split");
+    assert_eq!(signs_under_as(&g, &[ahead, behind], 4320, Some("a")), Ok(behind));
+    assert_eq!(signs_under_as(&g, &[ahead, behind], 4320, Some("b")), Ok(ahead));
     let (mut g, a, ahead) = base();
     let blind = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[]);
-    let err = signs_under(&g, &[ahead, blind], 4320).unwrap_err();
-    assert!(err.contains("the seat whose voice they are"), "{err}");
+    assert!(split(signs_under(&g, &[ahead, blind], 4320)), "beside: split");
     let after = g.share_seeing(a, 4320, Some(20), Some(vec![test_az(false)]), &[ahead]);
-    assert_eq!(signs_under(&g, &[ahead, blind, after], 4320), Ok(after));
+    assert!(split(signs_under(&g, &[ahead, blind, after], 4320)), "after both: split");
+    assert_eq!(signs_under_as(&g, &[ahead, blind, after], 4320, Some("a")), Ok(after));
 }
 
 /// A842 (griefing, R4-2's (b)): a holder of `may_share` makes K a one-event share claimed far ahead, and K
@@ -3608,7 +3635,7 @@ fn a_share_draft_is_read_against_what_the_keys_shares_carry() {
     // The draft's path: the signer's, a seat's carrying nothing, and the draft's own list.
     let bare = state.carries(&a);
     assert!(bare.is_empty());
-    let beside = state.beside(&view, &public, &bare);
+    let beside = state.beside(&view, &public, &bare, &state.seat_named("a").unwrap());
     let blocks: Vec<(Digest, Vec<Digest>)> = beside
         .blocks
         .iter()
@@ -3620,12 +3647,12 @@ fn a_share_draft_is_read_against_what_the_keys_shares_carry() {
         "A, with events left, carries T"
     );
     let with_t: std::collections::BTreeSet<Digest> = [t].into_iter().collect();
-    assert!(state.beside(&view, &public, &with_t).blocks.is_empty());
+    assert!(state.beside(&view, &public, &with_t, &state.seat_named("a").unwrap()).blocks.is_empty());
     let cut = g.revoke(pa, sa, &[sa]);
     let state = client_state(&g, &[1, 2, 3], &[pa, sa, cut]);
     let view = state.view().unwrap();
     assert!(
-        state.beside(&view, &public, &bare).blocks.is_empty(),
+        state.beside(&view, &public, &bare, &state.seat_named("a").unwrap()).blocks.is_empty(),
         "A is cut"
     );
 }
@@ -3646,7 +3673,7 @@ fn a_share_after_one_run_out_says_what_the_keys_work_no_longer_carries() {
     let state = client_state(&g, &[1, 2, 3], &[first, done]);
     let view = state.view().unwrap();
     let public = Signer::new(key).public();
-    let beside = state.beside(&view, &public, &Default::default());
+    let beside = state.beside(&view, &public, &Default::default(), &state.seat_named("a").unwrap());
     assert!(beside.blocks.is_empty() && beside.stays.is_empty());
     let [(ran, missing)] = <[_; 1]>::try_from(beside.gone).expect("the newest ran out carrying T");
     assert!(ran.live, "run out, not cut");
@@ -3974,10 +4001,11 @@ fn client_signs(
 /// claimed. A griefer holding seat b floods the frontier with 128 tips (shares to throwaway keys, each
 /// signing a proposal), then makes K a share G listing nothing, claimed far behind, as b's last event.
 /// Member a's remedy H, signed by the real client after a sync, dropped G from what it named, so H wasn't
-/// after G, and K stayed stuck through two remedies. Now a share draft names every live share of its key
-/// through the cap, so each remedy names G and is K's newest. G, made beside K's share listing T under
-/// another seat, splits K until then, whatever either claims, as the one signed under would decide whose
-/// voice K's work is (P418, P419, P437).
+/// after G, and K stayed stuck through two remedies; draft 5 named every live share of the key through the
+/// cap, so each remedy named G and was K's newest. G, from another seat, splits K whatever either claims
+/// (P437), and now no share of a's supersedes it by naming it, so a's remedies leave K split, whatever they
+/// name, until b revokes G; where K speaks for a, it signs under each of a's remedies, the newest of a's,
+/// and G never takes it (P418, P419, P437, P439).
 #[test]
 fn a_remedy_made_after_a_sync_names_a_far_behind_share_past_64_tips() {
     let mut g = obliging(&[1, 2, 3], Some(3));
@@ -4009,20 +4037,19 @@ fn a_remedy_made_after_a_sync_names_a_far_behind_share_past_64_tips() {
     for attempt in 1..=3 {
         let (h, seen) = client_signs(&mut g, &made, a, 100, "share", body()).unwrap();
         made.push(h);
-        let state = client_state(&g, &[1, 2, 3], &made);
-        let names_g = seen.contains(&griefer);
-        let (at_h, at_g) = (
-            state.admitted_at(&h).unwrap(),
-            state.admitted_at(&griefer).unwrap(),
-        );
         let found = signs_under(&g, &made, key);
+        let speaks = signs_under_as(&g, &made, key, Some("a"));
         eprintln!(
-            "remedy {attempt}: names {} event(s), G among them: {names_g}; admitted at {at_h}, G at {at_g}; \
-             K signs under the remedy: {}",
+            "remedy {attempt}: names {} event(s), G among them: {}; K signs under it: {}, speaking for a: {}",
             seen.len(),
-            found == Ok(h)
+            seen.contains(&griefer),
+            found == Ok(h),
+            speaks == Ok(h)
         );
-        outcomes.push((names_g, at_h > at_g, found == Ok(h)));
+        outcomes.push((
+            found.is_err_and(|e| e.contains("`ratchet key seat")),
+            speaks == Ok(h),
+        ));
     }
     let before = before.unwrap_err();
     assert!(
@@ -4032,9 +4059,11 @@ fn a_remedy_made_after_a_sync_names_a_far_behind_share_past_64_tips() {
     );
     assert_eq!(
         outcomes,
-        vec![(true, true, true); 3],
-        "each remedy should name G, be admitted after it and free K"
+        vec![(true, true); 3],
+        "each remedy leaves K split, unless it speaks for a, and then K signs under it"
     );
+    made.push(g.revoke(b_, griefer, &[]));
+    assert!(signs_under(&g, &made, key).is_ok(), "b revokes G");
 }
 
 /// A851 (R5-3 of K1's fifth round, ported): two shares of K, neither naming the other: a's H listing T,
@@ -4152,7 +4181,7 @@ fn of_several_newest_shares_the_one_carrying_every_other_check_is_signed_under()
     let err = found.unwrap_err();
     let short = |d: &Digest| client::hex::short(d);
     assert!(
-        err.contains("were made beside one")
+        err.contains("are under seats a and b")
             && err.contains(&format!("{} lacks {}", short(&sa), short(&id_of(&r))))
             && err.contains(&format!("{} lacks {}", short(&sb), short(&id_of(&t))))
             && err.contains("P418"),
@@ -4215,12 +4244,14 @@ fn no_claimed_time_chooses_a_keys_share() {
     assert_eq!(seen, want);
 }
 
-/// A857 (the 64 cap, P419): a share the client signs names every live share of its key, kept through
-/// `seen`'s cap. A griefer floods 128 tips and makes K a share G listing R, claimed far behind, beside K's
-/// share listing T, so K is refused; a member's share listing both, signed after a sync, names G and frees
-/// K, where before it kept the 64 highest claimed and dropped G. Where K's live shares alone are more than
-/// 64, the newest of them are named, which name the rest; where the newest alone are more than 64, the
-/// share isn't signed, and the refusal says why.
+/// A857 (the 64 cap, P419): a share the client signs names every live share of its key under its seat, kept
+/// through `seen`'s cap. A griefer floods 128 tips and makes K a share G listing R, claimed far behind,
+/// beside K's share listing T, so K is refused. A member's share listing both, signed after a sync, named G
+/// and freed K, where before it kept the 64 highest claimed and dropped G; now a share supersedes only its
+/// own seat's by naming them, so K stays split by seat, and where K speaks for a it signs under a's new
+/// share (P439). Where K's live shares under the signer's seat alone are more than 64, the newest of them
+/// are named, which name the rest; where the newest alone are more than 64, the share isn't signed, and the
+/// refusal says why.
 #[test]
 fn a_share_names_its_keys_live_shares_through_the_cap() {
     let (t, r) = (test_az(false), review_b());
@@ -4254,19 +4285,22 @@ fn a_share_names_its_keys_live_shares_through_the_cap() {
     );
     let (h, seen) = client_signs(&mut g, &made, a, 100, "share", both(key)).unwrap();
     made.push(h);
+    // G is another seat's, which a's share supersedes by naming nothing, so it needn't name it (P439).
     assert!(
-        seen.len() == 64 && seen.contains(&griefer),
+        seen.len() == 64 && !seen.contains(&griefer),
         "{} named",
         seen.len()
     );
-    assert_eq!(signs_under(&g, &made, key), Ok(h));
-    // Seventy live shares of K on b's chain: past the cap, the newest is named, and names the rest.
+    assert!(signs_under(&g, &made, key).is_err(), "G, under b, still splits K");
+    assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(h));
+    // Seventy live shares of K on the chain of a's sub-share M: past the cap, the newest is named, and names
+    // the rest.
     let mut g = obliging(&[1, 2, 3], Some(3));
-    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let a = g.seat("a");
     let key = 5710;
-    let chain: Vec<Digest> = (0..70)
-        .map(|_| g.share_to(b_, key, 20, Some(vec![t.clone()])))
-        .collect();
+    let m = g.share_listing(a, 5711, true, None).unwrap();
+    let mut chain: Vec<Digest> = vec![m];
+    chain.extend((0..70).map(|_| g.share_to(m, key, 20, Some(vec![t.clone()]))));
     let last = *chain.last().unwrap();
     let (h, seen) = client_signs(&mut g, &chain, a, 100, "share", both(key)).unwrap();
     assert!(
@@ -4277,16 +4311,19 @@ fn a_share_names_its_keys_live_shares_through_the_cap() {
     let mut made = chain.clone();
     made.push(h);
     assert_eq!(signs_under(&g, &made, key), Ok(h));
-    // Sixty-five live shares of K, none naming another, each under its own parent: refused.
+    // Sixty-five live shares of K under seat b, none naming another, each under its own parent: b's share is
+    // refused, and a's, which supersedes none of them, is signed.
     let mut g = obliging(&[1, 2, 3], Some(3));
     let (a, b_) = (g.seat("a"), g.seat("b"));
     let key = 5720;
     let mut made = Vec::new();
     for i in 0..65u64 {
-        let parent = g.share_listing(a, 9000 + i, true, None).unwrap();
+        let parent = g.share_listing(b_, 9000 + i, true, None).unwrap();
         let s = g.share_to(parent, key, 20, None);
         made.extend([parent, s]);
     }
+    let _ = a;
+    assert!(seat_a_signs(&g, &made, "share", both(key)).is_ok());
     let err = client_signs(&mut g, &made, b_, 101, "share", both(key)).unwrap_err();
     assert!(
         err.contains("65 live shares made beside one another") && err.contains("P419"),
@@ -4297,9 +4334,10 @@ fn a_share_names_its_keys_live_shares_through_the_cap() {
 /// A852 (R5-2 of K1's fifth round, ported): members a and b make K ready for two intents at once, each
 /// with checks, neither having seen the other's share. K is refused: neither newest share carries the
 /// other's checks. Readying either again was refused (P413), and the refusal's first remedy, a share
-/// carrying both, is one no command of this client makes; revoking was another tool's. The refusal now
-/// names `ratchet unshare` first; once b revokes its share, K signs under a's, and readying a's intent
-/// again isn't refused (P420).
+/// carrying both, is one no command of this client makes; revoking was another tool's. The refusal then
+/// named `ratchet unshare` first; under two seats, it now names the key's seat setting first, then each
+/// seat revoking its own with `ratchet unshare`, a share of one seat superseding none of the other's
+/// (P439). Once b revokes its share, K signs under a's, and readying a's intent again isn't refused (P420).
 #[test]
 fn two_intents_readied_at_once_are_freed_by_revoking_one() {
     let mut g = obliging(&[1, 2, 3], Some(3));
@@ -4309,10 +4347,10 @@ fn two_intents_readied_at_once_are_freed_by_revoking_one() {
     let s1 = g.share_to(a, key, 20, Some(vec![t1.clone()]));
     let s2 = g.share_to(b_, key, 20, Some(vec![t2.clone()]));
     let err = signs_under(&g, &[s1, s2], key).unwrap_err();
-    // The first remedy named: the clause after "A member", up to the first ";".
+    // The remedies named: the seat setting, then the seats revoking theirs.
     let first = err
-        .split_once("A member ")
-        .map(|(_, r)| r.split(';').next().unwrap_or("").to_string())
+        .split_once("`ratchet key seat")
+        .map(|(_, r)| r.to_string())
         .unwrap_or_default();
     let cut = g.revoke(b_, s2, &[s2]);
     let made = [s1, s2, cut];
@@ -4321,7 +4359,7 @@ fn two_intents_readied_at_once_are_freed_by_revoking_one() {
     let view = state.view().unwrap();
     let public = Signer::new(key).public();
     let again: std::collections::BTreeSet<Digest> = [id_of(&t1)].into_iter().collect();
-    let blocks = state.beside(&view, &public, &again).blocks.len();
+    let blocks = state.beside(&view, &public, &again, &state.seat_named("a").unwrap()).blocks.len();
     assert!(
         first.contains("ratchet unshare") && freed == Ok(s1) && blocks == 0,
         "the refusal names `ratchet unshare` first: {err}\nafter b revokes its share: {freed:?}, {blocks} in the way"
@@ -4470,7 +4508,7 @@ fn a_newest_share_revoked_is_named_beside_the_next_share_as_one_run_out_is() {
     let made = [made, vec![cut]].concat();
     let state = client_state(&g, &[1, 2, 3], &made);
     let view = state.view().unwrap();
-    let beside = state.beside(&view, &public, &Default::default());
+    let beside = state.beside(&view, &public, &Default::default(), &state.seat_named("a").unwrap());
     assert!(beside.blocks.is_empty() && beside.stays.is_empty());
     let [(gone, missing)] = <[_; 1]>::try_from(beside.gone).expect("the newest was cut carrying T");
     assert_eq!(
@@ -4864,8 +4902,8 @@ fn every_summary_of_many_shares_for_one_key_costs_about_as_many_reads() {
 }
 
 /// A867 (R6-3 of K1's sixth round, as an assertion): one key, a's share A listing T with one event, and b's
-/// share B listing nothing. While A has its event, the key signs under A where A names B, and is split by
-/// seat where B is beside it (P437). Once A has used it, the client
+/// share B listing nothing. While A has its event, the key is split by seat, whether B is beside A or A names
+/// B, a share superseding only its own seat's by naming them (P437, P439). Once A has used it, the client
 /// signed under B where B was made beside A, carrying no T with nothing said, and refused as run out only
 /// where A named B. Now it refuses as run out, naming A, whatever the naming order, and a member's sync says
 /// the key is stuck: B has events left (P399, P412, P425).
@@ -4886,17 +4924,13 @@ fn a_run_out_newest_share_carrying_more_is_never_passed_over_for_one_beside_it()
             (sa, sb)
         };
         let first = signs_under(&g, &[sa, sb], key);
-        if b_beside {
-            // Beside one another under two seats: split, whichever carries more (P437).
-            assert!(
-                first
-                    .as_ref()
-                    .is_err_and(|e| e.contains("the seat whose voice they are")),
-                "{first:?}"
-            );
-        } else {
-            assert_eq!(first, Ok(sa), "A, with its event");
-        }
+        // Under two seats: split, whichever carries more and whichever names which (P437, P439).
+        assert!(
+            first
+                .as_ref()
+                .is_err_and(|e| e.contains("the seat whose voice they are")),
+            "{first:?}"
+        );
         let work = g.propose(sa, &[("c", 1)], &[]);
         let made = [sa, sb, work];
         let after = signs_under(&g, &made, key);
@@ -5047,7 +5081,7 @@ fn what_a_share_leaves_behind_is_the_same_whatever_a_cut_one_claims() {
             .map(|o| (o.id, o.live, o.sheds.iter().copied().collect()))
             .collect();
         let public = Signer::new(7950).public();
-        let later = state.beside(&view, &public, &Default::default());
+        let later = state.beside(&view, &public, &Default::default(), &state.seat_named("a").unwrap());
         let gone = later.gone.first().map(|(s, _)| s.id);
         eprintln!(
             "C claimed {at}: N names {} events, C among them: {}; the summary lists {:?}; a later draft notes {:?}",
@@ -5147,7 +5181,7 @@ fn a_new_share_notes_each_newest_share_it_leaves_behind() {
         let state = client_state(g, &[1, 2, 3], made);
         let view = state.view().unwrap();
         state
-            .beside(&view, &public, &Default::default())
+            .beside(&view, &public, &Default::default(), &state.seat_named("a").unwrap())
             .gone
             .into_iter()
             .map(|(s, m)| (s.id, s.live, m.into_iter().collect::<Vec<_>>()))
@@ -5648,9 +5682,13 @@ fn reach_agrees_with_a_plain_walk_on_random_ledgers() {
             let sub: Vec<client::state::KeyShare> =
                 ever.iter().filter(|_| rng.below(2) == 0).cloned().collect();
             let got: Vec<Digest> = state.newest(&sub).iter().map(|s| s.id).collect();
+            // Newest under its seat: no share of the same seat names it (P439).
             let want: Vec<Digest> = sub
                 .iter()
-                .filter(|s| !sub.iter().any(|o| o.id != s.id && walk(&o.id, &s.id)))
+                .filter(|s| {
+                    !sub.iter()
+                        .any(|o| o.id != s.id && o.seat == s.seat && walk(&o.id, &s.id))
+                })
                 .map(|s| s.id)
                 .collect();
             assert_eq!(got, want, "world {world}: newest of a subset");
@@ -5705,15 +5743,24 @@ fn ci_ae() -> Value {
     ])
 }
 
+/// Seat a's three `may_share` shares, each to a key of its own: makers of a key's shares under one seat.
+fn three_makers(g: &mut Group) -> [Digest; 3] {
+    let a = g.seat("a");
+    [7741u64, 7742, 7743].map(|k| g.share_listing(a, k, true, None).unwrap())
+}
+
 /// A879 (REMEDY3 of K1's seventh-round compare, its split3-revoke-one and split4-revoke-one probes): three
-/// newest shares of one key, one from each of seats a, b and c, made beside one another: listing T, U and V,
-/// a split at P425's step 3; and each listing T, a split by seat. Both refusals named "revokes one and gives
-/// its intent a key of its own", which with three leaves two newest, still split. Now they name revoking all
-/// but one, and a new share carrying every check the key's live shares with events left carry, and each named
-/// remedy frees the key: revoking one doesn't, revoking two does, and a's new share does. Where an older share
-/// named only by one tip would come up beside another kept alone, the refusal names keeping that tip alone;
-/// and where revoking a newest share in the way of older ones would leave them split, it no longer names
-/// that (P412, P418, P435).
+/// newest shares of one key, made beside one another: listing T, U and V, a split at P425's step 3; and each
+/// listing T, a split in what else differs. Both refusals named "revokes one and gives its intent a key of
+/// its own", which with three leaves two newest, still split. Now they name revoking all but one, and a new
+/// share carrying every check the key's live shares with events left carry, and each named remedy frees the
+/// key: revoking one doesn't, revoking two does, and a new share does. Where an older share named only by
+/// one tip would come up beside another kept alone, the refusal names keeping that tip alone; and where
+/// revoking a newest share in the way of older ones would leave them split, it no longer names that (P412,
+/// P418, P435). The shares were one from each of seats a, b and c; a share now supersedes only its own seat's
+/// by naming them (P439), so each world is made under seat a, by three of its shares. Under three seats the
+/// refusal names the key's seat setting and the seats revoking all but one, each its own, and no new share,
+/// which frees nothing there: a's new share leaves the key split, and the setting frees it.
 #[test]
 fn each_split_refusal_names_only_remedies_that_free_the_key() {
     let key = 7740;
@@ -5728,41 +5775,45 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
     ] {
         let world = || {
             let mut g = obliging3();
-            let seats = [g.seat("a"), g.seat("b"), g.seat("c")];
-            let tips: Vec<Digest> = seats
+            let makers = three_makers(&mut g);
+            let mut made = makers.to_vec();
+            let tips: Vec<Digest> = makers
                 .iter()
                 .zip(&lists)
-                .map(|(s, l)| g.share_to(*s, key, 5, Some(l.clone())))
+                .enumerate()
+                .map(|(i, (m, l))| g.share_seeing(*m, key, Some(5 + i as i64), Some(l.clone()), &[]))
                 .collect();
-            (g, seats, tips)
+            made.extend(&tips);
+            (g, made, tips)
         };
-        let (g, _, tips) = world();
-        let err = signs_under(&g, &tips, key).unwrap_err();
+        let (g, made, _) = world();
+        let err = signs_under(&g, &made, key).unwrap_err();
         assert!(
             err.contains("revokes all but one of them with `ratchet unshare`, keeping any one")
                 && err.contains("carrying every check its live shares with events left carry")
                 && !err.contains("revokes one and gives"),
             "{err}"
         );
-        let (mut g, seats, tips) = world();
-        let mut made = tips.clone();
-        made.push(g.revoke(seats[0], tips[0], &[]));
+        let (mut g, mut made, tips) = world();
+        let a = g.seat("a");
+        made.push(g.revoke(a, tips[0], &[]));
         assert!(
             signs_under(&g, &made, key).is_err(),
             "revoking one of three leaves a split"
         );
-        made.push(g.revoke(seats[1], tips[1], &[]));
+        made.push(g.revoke(a, tips[1], &[]));
         assert_eq!(
             signs_under(&g, &made, key),
             Ok(tips[2]),
             "revoking all but one"
         );
-        let (mut g, seats, tips) = world();
+        let (mut g, made, _) = world();
+        let a = g.seat("a");
         let mut all: Vec<Value> = lists.iter().flatten().cloned().collect();
         all.dedup();
         let body = sim::share_obliging(&public, everything(), false, Some(20), all);
-        let (n, _) = client_signs(&mut g, &tips, seats[0], 100, "share", body).unwrap();
-        let mut made = tips.clone();
+        let (n, _) = client_signs(&mut g, &made, a, 100, "share", body).unwrap();
+        let mut made = made.clone();
         made.push(n);
         assert_eq!(
             signs_under(&g, &made, key),
@@ -5770,64 +5821,105 @@ fn each_split_refusal_names_only_remedies_that_free_the_key() {
             "a new share carrying them all"
         );
     }
+    // Under three seats: the seat setting, and the seats revoking all but one; a new share frees nothing.
+    let world = || {
+        let mut g = obliging3();
+        let seats = [g.seat("a"), g.seat("b"), g.seat("c")];
+        let tips: Vec<Digest> = seats
+            .iter()
+            .zip([test_az(false), review_b(), ci_ae()])
+            .map(|(s, l)| g.share_to(*s, key, 5, Some(vec![l])))
+            .collect();
+        (g, seats, tips)
+    };
+    let (mut g, seats, tips) = world();
+    let err = signs_under(&g, &tips, key).unwrap_err();
+    assert!(
+        err.contains("are under seats a, b and c")
+            && err.contains("`ratchet key seat <seat>`")
+            && err.contains("the seats revoke all but one of them, each its own with `ratchet unshare`, keeping any one")
+            && !err.contains("makes the key a new share"),
+        "{err}"
+    );
+    let body = sim::share_obliging(
+        &public,
+        everything(),
+        false,
+        Some(20),
+        vec![test_az(false), review_b(), ci_ae()],
+    );
+    let (n, _) = client_signs(&mut g, &tips, seats[0], 100, "share", body).unwrap();
+    let mut made = tips.clone();
+    made.push(n);
+    assert!(signs_under(&g, &made, key).is_err(), "a's new share leaves it split");
+    assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(n));
+    assert_eq!(signs_under_as(&g, &made, key, Some("c")), Ok(tips[2]));
+    let (mut g, seats, tips) = world();
+    let mut made = tips.clone();
+    made.push(g.revoke(seats[0], tips[0], &[]));
+    made.push(g.revoke(seats[1], tips[1], &[]));
+    assert_eq!(signs_under(&g, &made, key), Ok(tips[2]), "the seats revoke all but one");
     // An older share O listing R, named only by B, listing R too, beside A listing T: kept alone, A would be
     // beside O, so the refusal names keeping B, and only that frees the key.
     let world = || {
         let mut g = obliging3();
-        let (a, b, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
-        let o = g.share_to(c, key, 5, Some(vec![review_b()]));
-        let bs = g.share_seeing(b, key, Some(5), Some(vec![review_b()]), &[o]);
-        let at = g.share_to(a, key, 5, Some(vec![test_az(false)]));
-        (g, a, b, vec![o, bs, at])
+        let [ma, mb, mc] = three_makers(&mut g);
+        let o = g.share_seeing(mc, key, Some(5), Some(vec![review_b()]), &[]);
+        let bs = g.share_seeing(mb, key, Some(5), Some(vec![review_b()]), &[o]);
+        let at = g.share_seeing(ma, key, Some(5), Some(vec![test_az(false)]), &[]);
+        (g, vec![ma, mb, mc, o, bs, at])
     };
-    let (g, _, _, made) = world();
+    let (g, made) = world();
     let err = signs_under(&g, &made, key).unwrap_err();
     assert!(
         err.contains(&format!(
             "revokes all but one of them with `ratchet unshare`, keeping {}, which",
-            client::hex::short(&made[1])
+            client::hex::short(&made[4])
         )),
         "{err}"
     );
-    let (mut g, _, b, mut made) = world();
-    let (bs, at) = (made[1], made[2]);
-    made.push(g.revoke(b, bs, &[]));
+    let (mut g, mut made) = world();
+    let a = g.seat("a");
+    let (bs, at) = (made[4], made[5]);
+    made.push(g.revoke(a, bs, &[]));
     assert!(
         signs_under(&g, &made, key).is_err(),
         "keeping A leaves O beside it"
     );
-    let (mut g, a, _, mut made) = world();
+    let (mut g, mut made) = world();
+    let a = g.seat("a");
     made.push(g.revoke(a, at, &[]));
     assert_eq!(signs_under(&g, &made, key), Ok(bs), "keeping B");
     // A newest share N listing nothing names S1 listing T and S2 listing R, made beside each other: revoking
     // N leaves them split, so the refusal no longer names it; revoking S1 and S2 frees the key.
     let world = || {
         let mut g = obliging3();
-        let (a, b, c) = (g.seat("a"), g.seat("b"), g.seat("c"));
-        let s1 = g.share_to(b, key, 5, Some(vec![test_az(false)]));
-        let s2 = g.share_to(c, key, 5, Some(vec![review_b()]));
-        let n = g.share_seeing(a, key, Some(5), None, &[s1, s2]);
-        (g, a, vec![s1, s2, n])
+        let [ma, mb, mc] = three_makers(&mut g);
+        let s1 = g.share_seeing(mb, key, Some(5), Some(vec![test_az(false)]), &[]);
+        let s2 = g.share_seeing(mc, key, Some(5), Some(vec![review_b()]), &[]);
+        let n = g.share_seeing(ma, key, Some(5), None, &[s1, s2]);
+        (g, vec![ma, mb, mc, s1, s2, n])
     };
-    let (g, _, made) = world();
+    let (g, made) = world();
     let err = signs_under(&g, &made, key).unwrap_err();
-    let n = client::hex::short(&made[2]);
+    let n = client::hex::short(&made[5]);
     assert!(
         err.contains(&format!("leaving {n} to sign under"))
             && !err.contains(&format!("or revokes {n}")),
         "{err}"
     );
-    let (mut g, a, mut made) = world();
-    let (s1, s2, n) = (made[0], made[1], made[2]);
+    let (mut g, mut made) = world();
+    let a = g.seat("a");
+    let (s1, s2, n) = (made[3], made[4], made[5]);
     made.push(g.revoke(a, n, &[]));
     assert!(
         signs_under(&g, &made, key).is_err(),
         "revoking N leaves S1 and S2 split"
     );
-    let (mut g, _, mut made) = world();
-    let (b, c) = (g.seat("b"), g.seat("c"));
-    made.push(g.revoke(b, s1, &[]));
-    made.push(g.revoke(c, s2, &[]));
+    let (mut g, mut made) = world();
+    let a = g.seat("a");
+    made.push(g.revoke(a, s1, &[]));
+    made.push(g.revoke(a, s2, &[]));
     assert_eq!(
         signs_under(&g, &made, key),
         Ok(n),
@@ -5851,7 +5943,7 @@ fn a_share_draft_notes_each_older_share_it_leaves_live() {
     let state = client_state(&g, &[1, 2, 3], &[same]);
     let view = state.view().unwrap();
     let carries: std::collections::BTreeSet<Digest> = [id_of(&t)].into_iter().collect();
-    let beside = state.beside(&view, &Signer::new(key).public(), &carries);
+    let beside = state.beside(&view, &Signer::new(key).public(), &carries, &state.seat_named("a").unwrap());
     let stays: Vec<Digest> = beside.stays.iter().map(|s| s.id).collect();
     assert!(beside.blocks.is_empty(), "nothing in the way");
     assert_eq!(
@@ -5861,7 +5953,7 @@ fn a_share_draft_notes_each_older_share_it_leaves_live() {
     );
     let wider: std::collections::BTreeSet<Digest> =
         [id_of(&t), id_of(&review_b())].into_iter().collect();
-    let beside = state.beside(&view, &Signer::new(key).public(), &wider);
+    let beside = state.beside(&view, &Signer::new(key).public(), &wider, &state.seat_named("a").unwrap());
     let stays: Vec<Digest> = beside.stays.iter().map(|s| s.id).collect();
     assert_eq!(stays, vec![same], "fewer checks: noted, as before");
 }
@@ -5872,9 +5964,10 @@ fn a_share_draft_notes_each_older_share_it_leaves_live() {
 /// listing T; b's `may_share` share M, held by another key, makes it G listing T and U, beside H, naming
 /// nothing of it. The client signed under G, the one carrying every check H does, so the key spoke for seat
 /// b, and a, not above G, couldn't revoke it. Newest shares under different seats now differ in the seat
-/// whose voice they are, as P425's step 4 reads it, whatever they carry, so the key is split and stuck, and
-/// the refusal names the remedies: a's new share carrying T and U, which names both, is then the key's newest
-/// and signed under; or b revokes G, and the key signs under H (P418, P425, P437).
+/// whose voice they are, as P425's step 4 reads it, whatever they carry, so the key is split and stuck. a's
+/// new share carrying T and U, which names both, freed it; a share now supersedes only its own seat's by
+/// naming them (P439), so the key stays split until b revokes G, and the key signs under H, or the key
+/// speaks for a, and it signs under a's newest, H or a's new share (P418, P425, P437, P439).
 #[test]
 fn a_share_beside_from_another_seat_never_takes_the_key() {
     let key = 7760;
@@ -5912,15 +6005,200 @@ fn a_share_beside_from_another_seat_never_takes_the_key() {
         Some(20),
         vec![t.clone(), u.clone()],
     );
+    assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(made[0]), "speaking for a: H");
     let (n, _) = client_signs(&mut g, &made, a, 100, "share", body).unwrap();
     let mut after = made.clone();
     after.push(n);
-    assert_eq!(
-        signs_under(&g, &after, key),
-        Ok(n),
-        "a's new share frees the key"
+    assert!(
+        signs_under(&g, &after, key).is_err_and(|e| e.contains("`ratchet key seat")),
+        "a's new share leaves the key split"
     );
+    assert_eq!(signs_under_as(&g, &after, key, Some("a")), Ok(n), "speaking for a");
     let (mut g, _, b_, h, gg, mut made) = world();
     made.push(g.revoke(b_, gg, &[]));
     assert_eq!(signs_under(&g, &made, key), Ok(h), "b revokes G");
+}
+
+// ---- K1's eighth round: a key speaks for the seat it was set up for (O127, P439)
+
+/// O127, and R8's capture (K1's eighth round, ported): seat a makes a key H listing T. Seat b's own client,
+/// holding H, signs the key a share G listing T, as `intent ready` would, naming H. G was the key's newest,
+/// so the key's work was b's voice, nothing said so, and a, not above G, couldn't revoke it. Now a share
+/// under another seat never supersedes a key's share by naming it (P439): with no seat set, H and G are each
+/// their seat's newest, so the key is split, its refusal naming the seat setting, and stuck, so a member's
+/// sync says so; where the key speaks for a, the client signs under H and never under G; and only where it
+/// speaks for b, by b's setting on the machine that runs it, under G.
+#[test]
+fn another_seats_share_naming_a_keys_share_never_takes_it() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 7600;
+    let public = Signer::new(key).public();
+    let t = test_az(false);
+    let h = g.share_to(a, key, 20, Some(vec![t.clone()]));
+    let mut made = vec![h];
+    assert_eq!(signs_under(&g, &made, key), Ok(h));
+    let body = sim::share_obliging(&public, everything(), false, Some(20), vec![t.clone()]);
+    let (gb, seen) = client_signs(&mut g, &made, b_, 101, "share", body).unwrap();
+    g.keys.insert(gb, key);
+    made.push(gb);
+    assert!(seen.contains(&h), "b's client share names H: the naming form");
+    let unset = signs_under(&g, &made, key);
+    eprintln!("no seat set: {unset:?}");
+    let err = unset.unwrap_err();
+    let short = client::hex::short;
+    assert!(
+        err.contains("`ratchet key seat")
+            && err.contains(&short(&h))
+            && err.contains(&short(&gb))
+            && err.contains("P439"),
+        "split by seat, naming the seat setting: {err}"
+    );
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    assert!(state.key_choice(&view, &public).stuck(), "stuck, so a member's sync says so");
+    assert!(state.unshare(&a, &gb).is_err(), "a still can't revoke G");
+    drop(view);
+    drop(state);
+    assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(h), "the key speaks for a");
+    assert_eq!(signs_under_as(&g, &made, key, Some("b")), Ok(gb), "the key speaks for b");
+}
+
+/// R8's grief loop (K1's eighth round, ported): seat b keeps a's key split, one share beside per round,
+/// against a's remedy, a new share from a's client naming them all; then, with a `may_share` share under b,
+/// 65 sub-makers' shares beside a's last, which a's client couldn't name in one share and a couldn't revoke,
+/// so only b could free the key. Now (P439), where the key speaks for a, every share of b's is passed over:
+/// it signs under a's newest each round and past the 65. With no seat set, each of b's shares splits it, and
+/// a's new share no longer frees it, naming another seat's share superseding nothing; but the refusal names
+/// the seat setting, which frees it, and past the 65 a's new share is still signed, naming only a's seat's
+/// shares: the key is b's neither to take nor to stop.
+#[test]
+fn a_griefer_under_another_seat_neither_takes_nor_locks_a_key() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 7600;
+    let public = Signer::new(key).public();
+    let h = g.share_to(a, key, 20, None);
+    let mut made = vec![h];
+    let mut newest = h;
+    let mut rows = Vec::new();
+    for round in 0..5 {
+        let gs = g.share_seeing(b_, key, Some(20), None, &[]);
+        made.push(gs);
+        let unset = signs_under(&g, &made, key);
+        let set = signs_under_as(&g, &made, key, Some("a"));
+        let body = sim::share(&public, everything(), false, Some(20));
+        let (r, _) = client_signs(&mut g, &made, a, 100, "share", body).unwrap();
+        g.keys.insert(r, key);
+        made.push(r);
+        let after_unset = signs_under(&g, &made, key);
+        let after_set = signs_under_as(&g, &made, key, Some("a"));
+        eprintln!(
+            "round {round}: unset {}; set {:?}; after a's new share: unset {}, set {:?}",
+            unset.as_ref().err().map(|e| e.chars().take(120).collect::<String>()).unwrap_or_default(),
+            set,
+            after_unset.as_ref().err().map(|e| e.chars().take(80).collect::<String>()).unwrap_or_default(),
+            after_set
+        );
+        rows.push((
+            unset.is_err_and(|e| e.contains("`ratchet key seat")),
+            set == Ok(newest),
+            after_unset.is_err_and(|e| e.contains("`ratchet key seat")),
+            after_set == Ok(r),
+        ));
+        newest = r;
+    }
+    assert_eq!(rows, vec![(true, true, true, true); 5]);
+    let qb = g.share_listing(b_, 7002, true, None).unwrap();
+    made.push(qb);
+    let mut makers = Vec::new();
+    for i in 0..65u64 {
+        let p = g.share_listing(qb, 72_000 + i, true, None).unwrap();
+        makers.push(p);
+        made.push(p);
+    }
+    let mut tips = Vec::new();
+    for p in &makers {
+        let t = g.share_seeing(*p, key, Some(20), None, &[]);
+        tips.push(t);
+        made.push(t);
+    }
+    let unset = signs_under(&g, &made, key);
+    let set = signs_under_as(&g, &made, key, Some("a"));
+    let remedy = seat_a_signs(&g, &made, "share", sim::share(&public, everything(), false, Some(20)));
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let revoke = state.unshare(&a, &tips[0]).map(|_| ());
+    drop(state);
+    eprintln!(
+        "65 shares under b (131 events): unset {}; set {set:?}; a's new share {remedy:?}",
+        unset.as_ref().err().map(|e| e.chars().take(160).collect::<String>()).unwrap_or_default()
+    );
+    assert!(unset.is_err_and(|e| e.contains("`ratchet key seat")), "split, naming the setting");
+    assert_eq!(set, Ok(newest), "where the key speaks for a, b's 65 are passed over");
+    assert!(remedy.is_ok(), "a's new share names only a's seat's shares, so it is signed");
+    assert!(revoke.is_err(), "a still can't revoke b's");
+}
+
+/// P439: a key's seat setting set, unset, and naming a seat it holds no share from. Seat a's share H listing
+/// T, and b's share G carrying T and U made beside it. Unset, the key is split by seat; set to a, the client
+/// signs under H; set to b, under G. Set to c, a seat of the ledger the key holds no share from, it signs
+/// under none, saying so and naming the seats it holds shares from; set to a name that is no seat here, it
+/// signs under none, saying that.
+#[test]
+fn a_keys_seat_setting_chooses_among_its_seats_shares_alone() {
+    let mut g = obliging3();
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 7610;
+    let public = Signer::new(key).public();
+    let (t, u) = (test_az(false), review_b());
+    let h = g.share_to(a, key, 20, Some(vec![t.clone()]));
+    let gg = g.share_to(b_, key, 20, Some(vec![t.clone(), u.clone()]));
+    let made = vec![h, gg];
+    let unset = signs_under_as(&g, &made, key, None);
+    eprintln!("unset: {unset:?}");
+    assert!(unset.is_err_and(|e| e.contains("the seat whose voice they are")));
+    assert_eq!(signs_under_as(&g, &made, key, Some("a")), Ok(h));
+    assert_eq!(signs_under_as(&g, &made, key, Some("b")), Ok(gg));
+    let none = signs_under_as(&g, &made, key, Some("c"));
+    eprintln!("set to c: {none:?}");
+    let none = none.unwrap_err();
+    assert!(
+        none.contains("speaks for seat `c`")
+            && none.contains("no live share from it")
+            && none.contains("a, b"),
+        "{none}"
+    );
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    assert!(
+        !choice_as(&state, &view, &public, Some("c")).stuck(),
+        "no share from c: nothing is stuck, there is nothing to sign under"
+    );
+    drop(view);
+    drop(state);
+    let stray = signs_under_as(&g, &made, key, Some("nobody")).unwrap_err();
+    assert!(stray.contains("`nobody`, which is no seat here"), "{stray}");
+}
+
+// ---- K1's eighth round: helpers
+
+/// The share the client signs a key's work under where the key speaks for the seat named (its seat
+/// setting, P439), or for none, or why it signs none.
+fn signs_under_as(g: &Group, made: &[Digest], key: u64, seat: Option<&str>) -> Result<Digest, String> {
+    let state = client_state(g, &[1, 2, 3], made);
+    let holder = Box::new(PublicOnly(Signer::new(key).public()));
+    client::sign::Me::find_as(&state, holder, seat)
+        .map(|me| me.grant)
+        .map_err(|e| e.0)
+}
+
+/// A key's choice where it speaks for the seat named, or for none.
+fn choice_as(
+    state: &client::state::State,
+    view: &kernel::View,
+    key: &kernel::PublicKey,
+    seat: Option<&str>,
+) -> client::state::KeyChoice {
+    let seat = seat.map(|n| state.seat_named(n).unwrap());
+    state.key_choice_as(view, key, seat.as_ref())
 }

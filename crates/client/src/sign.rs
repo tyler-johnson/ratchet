@@ -28,10 +28,19 @@ pub struct Me {
 
 impl Me {
     /// The grant a key holds: its seat, or else its newest live share, the one no other live share of the key
-    /// names, where that share has events left and no other live share of the key with events left carries a
-    /// check it doesn't; of several newest, the one carrying every check the others do, where they are under
-    /// one seat and nothing else tells them apart (P412, P418, P425, P437).
+    /// under its seat names, where that share has events left and no other live share of the key with events
+    /// left carries a check it doesn't; of several newest, the one carrying every check the others do, where
+    /// they are under one seat and nothing else tells them apart (P412, P418, P425, P437, P439). The choice
+    /// where the key names no seat it speaks for: [`Me::find_as`].
     pub fn find(state: &State, key: Box<dyn KeyHolder>) -> Result<Me> {
+        Me::find_as(state, key, None)
+    }
+
+    /// [`Me::find`] where the key's local config names the seat it speaks for, by name (P439): a key holding
+    /// a seat signs under it whatever the setting says, and one holding none, under its newest share from
+    /// that seat alone, never one from another seat. Refused where the name is no seat here, and where the key
+    /// holds no live share from that seat, naming the seats it holds shares from.
+    pub fn find_as(state: &State, key: Box<dyn KeyHolder>, speaks: Option<&str>) -> Result<Me> {
         let public = key.public()?;
         let seats = state.charter.seat_by_key(&public);
         match seats.as_slice() {
@@ -54,17 +63,51 @@ impl Me {
             }
         }
         let view = state.view()?;
+        let seat = match speaks {
+            None => None,
+            Some(name) => Some(state.seat_named(name).ok_or_else(|| {
+                Error::new(format!(
+                    "key `{}`'s seat setting names `{name}`, which is no seat here: the client signs a key's \
+                     work only under its shares from the seat it speaks for. Name one of this ledger's seats \
+                     with `ratchet key seat <seat>`, or unset it with `ratchet key seat --unset` (decisions \
+                     P439)",
+                    key.name()
+                ))
+            })?),
+        };
         // The newest live share made for the key, and never an older one: one key can hold several, and a
         // proposal carries the checks on its own share's path and no other share's, so falling back to an
         // older share, or signing beside one with events left that carries a check the newest doesn't,
         // would put the work under a share without its intent's checks (P399, P412).
-        let newest = match state.key_choice(&view, &public) {
+        let newest = match state.key_choice_as(&view, &public, seat.as_ref()) {
             KeyChoice::Signs(newest) => newest,
             KeyChoice::None => {
+                let (Some(name), Some(seat)) = (speaks, seat) else {
+                    return Err(Error::new(format!(
+                        "key `{}` ({}) holds no seat in this ledger, and no grant: no live share is made for it",
+                        key.name(),
+                        key.public_text()?
+                    )));
+                };
+                let mut from: Vec<String> = state
+                    .key_shares(&view, &public)
+                    .iter()
+                    .filter(|s| s.seat != seat)
+                    .map(|s| state.who(&s.id))
+                    .collect();
+                from.sort();
+                from.dedup();
                 return Err(Error::new(format!(
-                    "key `{}` ({}) holds no seat in this ledger, and no grant: no live share is made for it",
+                    "key `{}` ({}) speaks for seat `{name}` (its seat setting), and holds no live share from \
+                     it{}: the client never signs under another seat's share. A member of `{name}` makes the \
+                     key a share, or `ratchet key seat` names another seat (decisions P439)",
                     key.name(),
-                    key.public_text()?
+                    key.public_text()?,
+                    if from.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", only from {}", from.join(", "))
+                    },
                 )));
             }
             refused => {
@@ -193,8 +236,9 @@ impl<'a> Signer<'a> {
     }
 
     /// Signs the next event. It says it has seen the frontier of what is held, and `also`; a share, every
-    /// live share of its key too, and the newest of the shares the key has held where they were cut, kept
-    /// through `seen`'s cap of 64 (P419, P426, P429).
+    /// live share of its key under the signer's seat too, and the newest of the shares the key has held under
+    /// it where they were cut, kept through `seen`'s cap of 64 (P419, P426, P429): a share supersedes only its
+    /// own seat's shares by naming them, so another seat's count for nothing here (P439).
     pub fn sign(&mut self, kind: &str, body: Value, also: &[Digest]) -> Result<Digest> {
         if let Some((max, used)) = self.me.budget
             && used + self.made.len() as u64 >= max
@@ -205,9 +249,10 @@ impl<'a> Signer<'a> {
         }
         let mut seen: BTreeSet<Digest> = self.state.frontier().into_iter().collect();
         seen.extend(also.iter().copied());
-        // A share names every live share of its key, so it is after each wherever it is admitted, and the key's
-        // newest where none is made beside it (P418, P419); and the key's newest that were cut, so what it
-        // leaves behind is read from what it names, never from claimed time (P421, P426).
+        // A share names every live share of its key under its seat, so it is after each wherever it is
+        // admitted, and the seat's newest where none is made beside it (P418, P419, P439); and the seat's
+        // newest that were cut, so what it leaves behind is read from what it names, never from claimed time
+        // (P421, P426).
         let (live, cut) = if kind == "share" {
             self.key_shares(&body)
         } else {
@@ -296,10 +341,12 @@ impl<'a> Signer<'a> {
         Ok(id)
     }
 
-    /// The shares of the key a share's body is for that it names, on the state's one line: every live one,
-    /// and the newest of all it has held where they aren't live, cut by an `unshare`, a charter's `ended/`
-    /// entry or a block ending (P419, P426), apart. None where the body names no key this kernel reads, or
-    /// the line can't be read.
+    /// The shares of the key a share's body is for that it names, on the state's one line: every live one
+    /// under the signer's seat, as a share supersedes only its own seat's (P439); and the newest of all it has
+    /// held, under any seat, where they aren't live, cut by an `unshare`, a charter's `ended/` entry or a block
+    /// ending (P419, P426), apart. A cut share never blocks one, and naming it keeps what a draft notes it
+    /// leaves behind off claimed time, under whichever seat it was. None where the body names no key this
+    /// kernel reads, or the line can't be read.
     fn key_shares(
         &self,
         body: &Value,
@@ -319,13 +366,21 @@ impl<'a> Signer<'a> {
         let (Some(key), Ok(view)) = (key, self.state.view()) else {
             return (Vec::new(), Vec::new());
         };
+        let seat = self.state.seat_of(&self.me.grant);
         let ever = self.state.key_shares_ever(&view, &key);
+        let ids: Vec<Digest> = ever.iter().map(|s| s.id).collect();
         let cut: Vec<crate::state::KeyShare> = self
             .state
+            .reach(&ids)
             .newest(&ever)
             .into_iter()
             .filter(|s| !s.live)
             .collect();
-        (ever.into_iter().filter(|s| s.live).collect(), cut)
+        (
+            ever.into_iter()
+                .filter(|s| s.live && Some(s.seat) == seat)
+                .collect(),
+            cut,
+        )
     }
 }

@@ -15,13 +15,15 @@ use kernel::cbor::Value;
 use kernel::proof::{self, Checker, Outcome as Checked, Question, Said, Side};
 use kernel::{Digest, Genesis, NotGenesis, Root};
 use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(crate) const USAGE: &str = "\
 ratchet: a first trial of Ratchet's software domain (crates/cli/README.md)
 
 Core commands:
-  key new [--name N] | key show            make an Ed25519 key file in your config directory, or show one
+  key new [--name N] [--seat S] | key show   make an Ed25519 key file in your config directory, or show one
+  key seat [<seat> | --unset] [--name N | --public P]   the seat a key speaks for on this machine
   init --template | init [--new-nonce]     write a default ratchet.toml; make genesis from it, import each commons
   propose [<rev>] [--title T]              propose a revision against the commons' head, through its domain plugin
   approve | veto <proposal> [-m R]         sign a ruling;  also: waive <p> --obligation O, set-aside <event>
@@ -222,7 +224,7 @@ fn plugin_command(ctx: &mut Ctx, a: &Args, cmd: &str, args: &[String]) -> Result
 // ---- keys
 
 fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
-    a.only(&["name"])?;
+    a.only(&["name", "seat", "unset", "public"])?;
     let sub = a.take().unwrap_or_else(|| "show".into());
     let name = a.opt("name").unwrap_or("default").to_string();
     match sub.as_str() {
@@ -238,8 +240,17 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             let path = keys::write_new(&ctx.env, &key, repo.as_deref())?;
             ctx.say(format!("public key: {}", key.public_text()?))?;
             ctx.say(format!("key file:   {}", path.display()))?;
+            if let Some(seat) = a.opt("seat") {
+                let at = keys::set_seat(&ctx.env, &key.public()?, Some(seat))?;
+                ctx.say(format!(
+                    "key `{name}` speaks for seat `{seat}` on this machine (set in {}): the client signs its \
+                     work only under its shares from `{seat}` (decisions P439)",
+                    at.display()
+                ))?;
+            }
             ctx.say("Send the public key to whoever writes ratchet.toml. Keep the file private; it signs as you.")
         }
+        "seat" => key_seat(ctx, &mut a),
         "show" => {
             let mut p = keys::Pick {
                 key: a.opt("key").map(str::to_string),
@@ -252,7 +263,78 @@ fn key(ctx: &mut Ctx, mut a: Args) -> Result<()> {
             let key = keys::load(&ctx.env, &p)?;
             ctx.say(key.public_text()?)
         }
-        other => Err(Error::new(format!("no `key {other}`: new or show"))),
+        other => Err(Error::new(format!("no `key {other}`: new, show or seat"))),
+    }
+}
+
+/// `ratchet key seat [<seat> | --unset] [--name N | --public P]`: shows, sets or unsets the seat a key speaks
+/// for on this machine (P439). The ledger names no seat for a key, so the key's own config does: where it
+/// names one, the client signs the key's work only under its shares from that seat, a share under another
+/// seat never takes it, and `ratchet unshare` signs only under its grants there. `RATCHET_SEAT` names it for
+/// the key a command signs with, over the file; `--public` names a key this machine doesn't hold, as a
+/// member's machine watching an agent's.
+fn key_seat(ctx: &mut Ctx, a: &mut Args) -> Result<()> {
+    let (label, public, own) = match a.opt("public") {
+        Some(p) => {
+            let public = keys::parse_public(p)?;
+            (format!("key {}", keys::public_text(&public)), public, false)
+        }
+        None => {
+            let mut p = keys::Pick {
+                key: a.opt("key").map(str::to_string),
+                env: a.opt("key-env").map(str::to_string),
+                signer: a.opt("signer").map(str::to_string),
+            };
+            if let Some(n) = a.opt("name") {
+                p.key = Some(n.to_string());
+            }
+            let key = keys::load(&ctx.env, &p)?;
+            (
+                format!("key `{}` ({})", key.name(), key.public_text()?),
+                key.public()?,
+                true,
+            )
+        }
+    };
+    let given = a.take();
+    if given.is_some() || a.has("unset") {
+        if given.is_some() && a.has("unset") {
+            return Err(Error::new("`key seat` takes a seat or `--unset`, not both"));
+        }
+        let at = keys::set_seat(&ctx.env, &public, given.as_deref())?;
+        if let Some(seat) = &given {
+            ctx.say(format!(
+                "{label} speaks for seat `{seat}` on this machine (set in {}): the client signs its work only \
+                 under its shares from `{seat}`, never another seat's (decisions P439)",
+                at.display()
+            ))?;
+        } else {
+            ctx.say(format!(
+                "{label} names no seat it speaks for on this machine now (set in {})",
+                at.display()
+            ))?;
+        }
+        if own && let Some(over) = ctx.env.var("RATCHET_SEAT") {
+            ctx.say(format!(
+                "note: RATCHET_SEAT is set, to `{over}`, and names this key's seat over the file"
+            ))?;
+        }
+        return Ok(());
+    }
+    match keys::seat_of(&ctx.env, &public, own)? {
+        Some((seat, keys::SeatFrom::Env)) => ctx.say(format!(
+            "{label} speaks for seat `{seat}` (set by RATCHET_SEAT): the client signs its work only under its \
+             shares from `{seat}` (decisions P439)"
+        )),
+        Some((seat, keys::SeatFrom::File(at))) => ctx.say(format!(
+            "{label} speaks for seat `{seat}` (set in {}): the client signs its work only under its shares \
+             from `{seat}` (decisions P439)",
+            at.display()
+        )),
+        None => ctx.say(format!(
+            "{label} names no seat it speaks for: the client signs under its shares from any seat, and refuses \
+             where its newest are under several. `ratchet key seat <seat>` names one (decisions P439)"
+        )),
     }
 }
 
@@ -1901,6 +1983,18 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
         None => 0,
     };
     let before = core.snapshot();
+    // The shares held before, so a share for a key from a seat it doesn't speak for is noted once, at the
+    // sync that brings it (P439).
+    let held: BTreeSet<Digest> = core
+        .load()
+        .map(|s| {
+            s.events
+                .iter()
+                .filter(|l| matches!(l.event.body, kernel::Body::Share(_)))
+                .map(|l| l.id)
+                .collect()
+        })
+        .unwrap_or_default();
     let head = if a.has("pull-only") {
         publish::pull(&core.store, &remote)?
     } else {
@@ -1915,6 +2009,9 @@ fn sync(ctx: &mut Ctx, mut a: Args) -> Result<()> {
                 after_n.saturating_sub(before_n)
             ))?;
             for note in stuck_keys(&core)? {
+                core.say(note)?;
+            }
+            for note in other_seats(&core, &held)? {
                 core.say(note)?;
             }
             let pushed = !a.has("pull-only");
@@ -1954,9 +2051,14 @@ fn unshare(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let key = core.user_key()?;
     let public = key.public()?;
     let view = state.view()?;
+    // Where the key speaks for a seat, only its grants under that seat (P439).
+    let seat = core.seat_for(&state, &public, true)?;
     // Each of the key's live grants above the share may revoke it, not only the one it signs other work
     // under, its newest share (R6-5 of K1's sixth round).
-    let me = match state.grants_above(&view, &public, &share)?.first() {
+    let me = match state
+        .grants_above_as(&view, &public, &share, seat.as_ref())?
+        .first()
+    {
         Some(grant) => Me::under(&state, key, *grant)?,
         None => {
             let who = core
@@ -2022,13 +2124,51 @@ fn stuck_keys(core: &Core) -> Result<Vec<String>> {
     };
     let mut notes = Vec::new();
     for key in state.share_keys() {
-        let choice = state.key_choice(&view, &key);
+        // Where this machine names the seat the key speaks for, its choice there (P439).
+        let seat = match core.seat_for(&state, &key, false) {
+            Ok(seat) => seat,
+            Err(why) => {
+                notes.push(format!("note: {why}"));
+                continue;
+            }
+        };
+        let choice = state.key_choice_as(&view, &key, seat.as_ref());
         if !choice.stuck() {
             continue;
         }
         let who = format!("agent key {}", client::keys::public_text(&key));
         if let Some(why) = choice.refusal(&who) {
             notes.push(format!("note: {why}"));
+        }
+    }
+    Ok(notes)
+}
+
+/// For a sync: each share this sync brought for a key that speaks for a seat on this machine, from another
+/// seat, which the client never signs its work under (P439). Each is said once, at the sync that brings it.
+fn other_seats(core: &Core, held: &BTreeSet<Digest>) -> Result<Vec<String>> {
+    let state = core.load()?;
+    let Ok(view) = state.view() else {
+        return Ok(Vec::new());
+    };
+    let mut notes = Vec::new();
+    for key in state.share_keys() {
+        let Ok(Some(seat)) = core.seat_for(&state, &key, false) else {
+            continue;
+        };
+        for s in state.key_shares(&view, &key) {
+            if s.seat == seat || held.contains(&s.id) {
+                continue;
+            }
+            notes.push(format!(
+                "note: a share for agent key {}, {}, from seat {}, which it doesn't speak for: its seat setting \
+                 here names `{}`, so the client never signs its work under it, and the share never takes the \
+                 key (decisions P439)",
+                client::keys::public_text(&key),
+                hex::short(&s.id),
+                state.who(&s.id),
+                state.who(&seat),
+            ));
         }
     }
     Ok(notes)

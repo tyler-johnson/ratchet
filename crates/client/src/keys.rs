@@ -346,6 +346,113 @@ pub fn load(env: &Env, pick: &Pick) -> Result<Box<dyn KeyHolder>> {
     from_text(env, &text, &chosen)
 }
 
+/// The file naming the seat each key speaks for on this machine (P439): `seats.toml` in the config
+/// directory, one line per key, its public key to a seat's name:
+///
+/// ```toml
+/// "ed25519:..." = "dev/a"
+/// ```
+///
+/// The ledger names no seat for a key, so this is the key's own, local: where it names one, the client signs
+/// the key's work only under its shares from that seat, never another's, and a sync notes another seat's.
+pub fn seats_path(env: &Env) -> Result<PathBuf> {
+    Ok(config_dir(env)?.join("seats.toml"))
+}
+
+/// Every key's seat on this machine, by public key's text ([`seats_path`]); none where the file is missing.
+pub fn seats(env: &Env) -> Result<std::collections::BTreeMap<String, String>> {
+    let path = seats_path(env)?;
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    toml::from_str(&text).map_err(|e| {
+        Error::new(format!(
+            "{} isn't a seats file, each line a key's public half to a seat's name: {e}",
+            path.display()
+        ))
+    })
+}
+
+/// Where a key's seat is set: `RATCHET_SEAT`, for the key a command signs with, or the seats file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeatFrom {
+    /// The environment's `RATCHET_SEAT`.
+    Env,
+    /// The seats file, at this path.
+    File(PathBuf),
+}
+
+/// The seat a key speaks for on this machine, by name, and where that is set (P439): for the key a command
+/// signs with (`own`), `RATCHET_SEAT` where set; else the seats file's line for it. None where neither names
+/// one.
+pub fn seat_of(env: &Env, key: &PublicKey, own: bool) -> Result<Option<(String, SeatFrom)>> {
+    if own && let Some(seat) = env.var("RATCHET_SEAT") {
+        return Ok(Some((seat.to_string(), SeatFrom::Env)));
+    }
+    let text = public_text(key);
+    Ok(seats(env)?
+        .remove(&text)
+        .map(|seat| (seat, SeatFrom::File(seats_path(env).unwrap_or_default()))))
+}
+
+/// Names the seat a key speaks for in the seats file, or with none, takes its line out. The file's path.
+pub fn set_seat(env: &Env, key: &PublicKey, seat: Option<&str>) -> Result<PathBuf> {
+    let path = seats_path(env)?;
+    let mut all = seats(env)?;
+    let text = public_text(key);
+    match seat {
+        Some(name) => {
+            if name.is_empty() || name.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+                return Err(Error::new(format!("`{name}` isn't a seat's name")));
+            }
+            all.insert(text, name.to_string());
+        }
+        None => {
+            all.remove(&text);
+        }
+    }
+    let mut out = String::from(
+        "# The seat each key speaks for on this machine (decisions P439): the client signs a key's work only\n\
+         # under its shares from that seat, never another seat's. `ratchet key seat` sets and shows it.\n",
+    );
+    for (k, v) in &all {
+        out.push_str(&format!("\"{k}\" = \"{v}\"\n"));
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, out)?;
+    Ok(path)
+}
+
+/// The names of the key files in the config directory whose public half is this key's: the keys this machine
+/// holds it as, for setting its seat where a member readies it (P439).
+pub fn held_as(env: &Env, key: &PublicKey) -> Vec<String> {
+    let Ok(dir) = config_dir(env).map(|d| d.join("keys")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let want = public_text(key);
+    let mut out: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().strip_suffix(".key")?.to_string();
+            let text = std::fs::read_to_string(e.path()).ok()?;
+            let file: KeyFile = toml::from_str(&text).ok()?;
+            let public = match (&file.public, &file.secret) {
+                (Some(p), _) => parse_public(p).ok().map(|k| public_text(&k)),
+                (None, Some(_)) => Key::parse(&text, &name).ok()?.public_text().ok(),
+                (None, None) => None,
+            };
+            (public.as_deref() == Some(want.as_str())).then_some(name)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// Writes a new key file, never over another and never inside the repository.
 pub fn write_new(env: &Env, key: &Key, repo: Option<&Path>) -> Result<PathBuf> {
     let path = key_path(env, &key.name)?;

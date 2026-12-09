@@ -19,6 +19,7 @@ const SWITCHES: &[&str] = &[
     "ff-only",
     "no-check",
     "machine",
+    "unset",
 ];
 
 #[derive(Debug, Default)]
