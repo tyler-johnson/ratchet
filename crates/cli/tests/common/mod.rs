@@ -95,6 +95,25 @@ pub fn fake(
     (Arc::new(f), log)
 }
 
+/// A `PATH` without the directories of this build. Cargo puts them on a test's `PATH` on Windows, where
+/// the `PATH` is also where libraries are found, and the workspace's every plugin is built there: a team
+/// would find `ratchet-session` and the rest there, which no test named. A test runs only the plugins it
+/// serves in this process or names.
+pub fn without_the_build(path: &str) -> String {
+    let Some(built) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+    else {
+        return path.to_string();
+    };
+    let kept: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|d| !std::fs::canonicalize(d).is_ok_and(|d| d.starts_with(&built)))
+        .collect();
+    std::env::join_paths(kept)
+        .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Someone who runs ratchet: a config directory, and extra environment.
 #[derive(Clone)]
 pub struct Who {
@@ -119,6 +138,11 @@ impl Who {
             "APPDATA",
         ] {
             if let Ok(v) = std::env::var(k) {
+                let v = if k.eq_ignore_ascii_case("PATH") {
+                    without_the_build(&v)
+                } else {
+                    v
+                };
                 env.insert(k.to_string(), v);
             }
         }
