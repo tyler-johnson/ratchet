@@ -1193,7 +1193,8 @@ impl<'a> Core<'a> {
         // (P439): set before the share is published, so readying never fails after it is; where the seats
         // file can't be read or written, the share is published anyway and a note says how to set it (P448).
         let ledger = self.load()?.lid();
-        let mut set_here: Vec<kernel::PublicKey> = Vec::new();
+        // Each key whose seat this ready set, by name, with the ready's mark on its line (P457).
+        let mut set_here: Vec<(kernel::PublicKey, String, String)> = Vec::new();
         let mut unset_notes: Vec<String> = Vec::new();
         // Whether this ready notes its own share as one from a seat the key doesn't speak for (P449).
         let mut noted_here = false;
@@ -1228,9 +1229,9 @@ impl<'a> Core<'a> {
                     )
                 };
                 match keys::seat_of(&self.ctx.env, &ledger, &key, false) {
-                    Ok(None) => match keys::set_seat(&self.ctx.env, &ledger, &key, Some(&me.seat)) {
-                        Ok(at) => {
-                            set_here.push(key);
+                    Ok(None) => match keys::set_seat_for_ready(&self.ctx.env, &ledger, &key, &me.seat) {
+                        Ok((at, token)) => {
+                            set_here.push((key, name.clone(), token));
                             self.say(format!(
                                 "note: key `{name}` ({text}), held here, speaks for seat `{}` on this ledger, on \
                                  this machine, now (set in {}): the client signs its work here only under its \
@@ -1250,7 +1251,11 @@ impl<'a> Core<'a> {
                             me.seat
                         ))?;
                     }
-                    Ok(Some(_)) => {}
+                    // Set to this seat already: this ready relies on it, so another ready that set it and
+                    // fails leaves it set (P457).
+                    Ok(Some(_)) => {
+                        let _ = keys::rely_on_seat(&self.ctx.env, &ledger, &key);
+                    }
                     Err(e) => unset_notes.push(cant(&e.0)),
                 }
             }
@@ -1369,9 +1374,36 @@ impl<'a> Core<'a> {
         let ids = match published {
             Ok(ids) => ids,
             Err(e) => {
-                // Nothing was published: the seats set for it are taken back.
-                for key in &set_here {
-                    let _ = keys::set_seat(&self.ctx.env, &ledger, key, None);
+                // Nothing was published: each seat this ready set is taken back, where its line still names
+                // it and nothing has written the line or relied on it since (P448, P457).
+                for (key, name, token) in &set_here {
+                    let seat = &me.seat;
+                    let stays = |why: &str| {
+                        format!(
+                            "note: key `{name}`'s seat stays set to `{seat}` on this ledger, though nothing was \
+                             published: {why}. `ratchet key seat --unset --name {name}` unsets it (decisions P457)"
+                        )
+                    };
+                    let note = match keys::take_back_seat(&self.ctx.env, &ledger, key, seat, token) {
+                        Ok(keys::TakeBack::Taken) => format!(
+                            "note: key `{name}`'s seat, `{seat}`, set by this ready, is taken back, as nothing was \
+                             published (decisions P448, P457)"
+                        ),
+                        Ok(keys::TakeBack::Changed(now)) => format!(
+                            "note: key `{name}`'s seat, set to `{seat}` by this ready, {} on this ledger now, set by \
+                             another command since, and stays so (decisions P457)",
+                            now.map_or_else(|| "names no seat".to_string(), |s| format!("names `{s}`"))
+                        ),
+                        Ok(keys::TakeBack::Relied) => stays(
+                            "since this ready set it, another command wrote it or relied on it, as a ready \
+                             publishing a share for the key under it does",
+                        ),
+                        Err(why) => stays(&format!(
+                            "whether another command relied on it since can't be read ({})",
+                            why.0
+                        )),
+                    };
+                    let _ = self.say(note);
                 }
                 return Err(e);
             }

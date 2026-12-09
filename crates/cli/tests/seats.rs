@@ -490,3 +490,114 @@ fn a_members_sync_says_what_another_seats_cut_share_leaves_behind() {
         "the sync says what the cut share leaves behind: {synced}"
     );
 }
+
+/// A key made in `who`'s config by name: its public half.
+fn named_key(t: &Team, who: &Who, name: &str) -> String {
+    let made = who.ok(t.root.path(), &["key", "new", "--name", name]);
+    made.lines()
+        .find_map(|l| l.strip_prefix("public key: "))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// A pre-receive hook on the team's remote that, where `reject-once` is beside it, renames it `rejecting`,
+/// waits `secs` and declines the push; else accepts.
+fn declining_hook(t: &Team, secs: u32) {
+    let hook = t.remote.join("hooks").join("pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif mv reject-once rejecting 2>/dev/null; then sleep {secs}; echo declined >&2; exit 1; fi\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn wait_for(path: &std::path::Path) -> bool {
+    for _ in 0..600 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+fn live_shares(t: &Team, key: &str) -> usize {
+    let state = client::state::State::load(&client::store::GitRefs::open(&t.a), None).unwrap();
+    let view = state.view().unwrap();
+    state
+        .key_shares(&view, &client::keys::parse_public(key).unwrap())
+        .len()
+}
+
+/// R10-2 of K1's tenth round, ported (P457): where publishing failed, readying took the key's seat back
+/// whatever its line said by then. (A) dev/a readies ENG-9 for its key `bot`; while the push waits on the
+/// remote, which then declines it, dev/a sets bot's seat to dev/b by hand: the failed ready took that
+/// setting away. (B) dev/a readies ENG-10 for `bot2`, declined after a wait; meanwhile a second ready, ENG-11
+/// for bot2, finds the seat set and publishes: the first's take-back left bot2's published share with no
+/// seat set on the machine that holds it. Now the line is taken back only where it still names the seat the
+/// ready set and nothing has written it or relied on it since: (A) keeps dev/b, (B) keeps dev/a and says
+/// so, naming `ratchet key seat --unset`; and (C), a ready declined with nothing else run, takes it back.
+#[test]
+fn readying_takes_back_only_the_seat_it_set_and_nothing_relied_on() {
+    let t = Team::new(with_flow);
+    let a = t.a.clone();
+    declining_hook(&t, 6);
+    let reject = t.remote.join("reject-once");
+    let rejecting = t.remote.join("rejecting");
+    // (A)
+    let bot = named_key(&t, &t.dev_a, "bot");
+    std::fs::write(&reject, "").unwrap();
+    let (who, dir, k) = (t.dev_a.clone(), a.clone(), bot.clone());
+    let first = std::thread::spawn(move || who.run(&dir, &ready_args("ENG-9", &k, "20")));
+    assert!(wait_for(&rejecting), "the push reached the hook");
+    t.dev_a.ok(&a, &["key", "seat", "dev/b", "--name", "bot"]);
+    let failed = first.join().unwrap();
+    let after = t.dev_a.ok(&a, &["key", "seat", "--name", "bot"]);
+    std::fs::remove_file(&rejecting).unwrap();
+    eprintln!("(A) the ready: {}\n  after: {}", cut(&format!("{failed:?}")), cut(&after));
+    assert!(failed.is_err(), "the push was declined");
+    assert!(after.contains("speaks for seat `dev/b`"), "the hand-made setting stays: {after}");
+    // (B)
+    let bot2 = named_key(&t, &t.dev_a, "bot2");
+    std::fs::write(&reject, "").unwrap();
+    let (who, dir, k) = (t.dev_a.clone(), a.clone(), bot2.clone());
+    let first = std::thread::spawn(move || who.run(&dir, &ready_args("ENG-10", &k, "20")));
+    assert!(wait_for(&rejecting), "the push reached the hook");
+    let second = t.dev_a.run(&a, &ready_args("ENG-11", &bot2, "20"));
+    let failed = first.join().unwrap();
+    let after = t.dev_a.ok(&a, &["key", "seat", "--name", "bot2"]);
+    std::fs::remove_file(&rejecting).unwrap();
+    t.dev_a.ok(&a, &["sync"]);
+    let held = live_shares(&t, &bot2);
+    eprintln!(
+        "(B) the second ready: {}\n  the first: {}\n  bot2's seat after: {}\n  bot2's live shares: {held}",
+        cut(&format!("{second:?}")),
+        cut(&format!("{failed:?}")),
+        cut(&after)
+    );
+    assert!(second.is_ok(), "the second ready publishes");
+    assert_eq!(held, 1);
+    assert!(after.contains("speaks for seat `dev/a`"), "the published share's seat stays: {after}");
+    let failed = failed.unwrap_err();
+    assert!(
+        failed.contains("stays set") && failed.contains("ratchet key seat --unset --name bot2"),
+        "{failed}"
+    );
+    // (C)
+    let bot3 = named_key(&t, &t.dev_a, "bot3");
+    std::fs::write(&reject, "").unwrap();
+    let failed = t.dev_a.run(&a, &ready_args("ENG-12", &bot3, "20"));
+    let after = t.dev_a.ok(&a, &["key", "seat", "--name", "bot3"]);
+    eprintln!("(C) the ready: {}\n  after: {}", cut(&format!("{failed:?}")), cut(&after));
+    assert!(failed.unwrap_err().contains("taken back"));
+    assert!(after.contains("names no seat"), "{after}");
+}

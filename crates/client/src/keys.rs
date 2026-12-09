@@ -556,18 +556,115 @@ pub fn seat_of(
 /// Names the seat a key speaks for on a ledger in the seats file, or with none, takes its lines out, every
 /// one of them, so a key named twice is repaired. The file's path. Written under a lock, `seats.toml.lock`
 /// beside it, to a file then renamed into place, so writers at once lose nothing and a reader never finds a
-/// key set before read as unset (P448).
+/// key set before read as unset (P448). A write of a key's line takes back any ready's mark on it (P457).
 pub fn set_seat(
     env: &Env,
     ledger: &kernel::Digest,
     key: &PublicKey,
     seat: Option<&str>,
 ) -> Result<PathBuf> {
+    check_seat_name(seat)?;
+    locked(env, |path, dir| {
+        // Marks that can't be rewritten go whole, so no ready takes back a line written since (P457).
+        if let Err(e) = mark(dir, ledger, key, None) {
+            std::fs::remove_file(dir.join("seats.toml.pending"))
+                .map_err(|_| Error::new(format!("{}; the seat isn't set", e.0)))?;
+        }
+        write_line(path, dir, ledger, key, seat)?;
+        Ok(path.to_path_buf())
+    })
+}
+
+/// [`set_seat`] for a ready that sets a key's seat before it publishes the key's share (P448, P457): the
+/// line, and a mark beside it in `seats.toml.pending` saying this ready set it, which any later write of the
+/// line, or a ready that finds it set and relies on it, takes away. The file's path, and the mark.
+pub fn set_seat_for_ready(
+    env: &Env,
+    ledger: &kernel::Digest,
+    key: &PublicKey,
+    seat: &str,
+) -> Result<(PathBuf, String)> {
+    check_seat_name(Some(seat))?;
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("no randomness: {e}")))?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    locked(env, |path, dir| {
+        mark(dir, ledger, key, Some(&token))?;
+        write_line(path, dir, ledger, key, Some(seat))?;
+        Ok((path.to_path_buf(), token.clone()))
+    })
+}
+
+/// Says a ready relies on the seat a key's line names, which it found set (P457): any other ready's mark on
+/// the line goes, so that ready, failing, leaves the line set.
+pub fn rely_on_seat(env: &Env, ledger: &kernel::Digest, key: &PublicKey) -> Result<()> {
+    locked(env, |_, dir| {
+        if read_marks(dir)?
+            .iter()
+            .any(|m| m.0 == *ledger && m.1 == public_text(key))
+        {
+            mark(dir, ledger, key, None)?;
+        }
+        Ok(())
+    })
+}
+
+/// What [`take_back_seat`] did with a key's line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TakeBack {
+    /// The line named the seat the ready set and nothing had written it or relied on it since: it is gone.
+    Taken,
+    /// The line names another seat now, or none: another command wrote it, and it stays as it is.
+    Changed(Option<String>),
+    /// The line still names the seat, but another command wrote it or relied on it since: it stays.
+    Relied,
+}
+
+/// Takes back the line a ready set where its publishing failed (P457): under the lock, only where the line
+/// still names `seat` and the ready's mark is still on it, so no command has written the line since, nor a
+/// ready relied on it. An error where the file or the marks can't be read, and then the line stays.
+pub fn take_back_seat(
+    env: &Env,
+    ledger: &kernel::Digest,
+    key: &PublicKey,
+    seat: &str,
+    token: &str,
+) -> Result<TakeBack> {
+    locked(env, |path, dir| {
+        let now = read_seats(path)?.get(ledger, key)?;
+        let text = public_text(key);
+        let mine = read_marks(dir)?
+            .iter()
+            .any(|m| m.0 == *ledger && m.1 == text && m.2 == token);
+        if now.as_deref() != Some(seat) {
+            if mine {
+                mark(dir, ledger, key, None)?;
+            }
+            return Ok(TakeBack::Changed(now));
+        }
+        if !mine {
+            return Ok(TakeBack::Relied);
+        }
+        write_line(path, dir, ledger, key, None)?;
+        mark(dir, ledger, key, None)?;
+        Ok(TakeBack::Taken)
+    })
+}
+
+/// Refuses a name no seat can have.
+fn check_seat_name(seat: Option<&str>) -> Result<()> {
     if let Some(name) = seat
         && (name.is_empty() || name.chars().any(|c| c.is_control() || c == '"' || c == '\\'))
     {
         return Err(Error::new(format!("`{name}` isn't a seat's name")));
     }
+    Ok(())
+}
+
+/// Runs `f` with the seats file's path and directory, under its lock: `seats.toml.lock` beside it, taken by
+/// `File::try_lock` every 5 ms for up to 30 s, then refused, saying another ratchet may be writing the seats
+/// file. The OS lock goes with its process, so a lock file left behind blocks nothing (P448).
+fn locked<T>(env: &Env, f: impl FnOnce(&Path, &Path) -> Result<T>) -> Result<T> {
     let path = seats_path(env)?;
     let dir = path
         .parent()
@@ -598,7 +695,43 @@ pub fn set_seat(
             }
         }
     }
-    let mut all = read_seats(&path)?.lines;
+    let out = f(&path, &dir);
+    drop(lock);
+    out
+}
+
+/// Writes `text` to `path` by a file beside it renamed into place.
+fn replace(dir: &Path, path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!("{name}.tmp"));
+    {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| Error::new(format!("can't write {}: {e}", tmp.display())))?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        Error::new(format!(
+            "can't move {} into place as {}: {e}",
+            tmp.display(),
+            path.display()
+        ))
+    })
+}
+
+/// Rewrites the seats file with the key's lines on the ledger replaced by one naming `seat`, or none.
+fn write_line(
+    path: &Path,
+    dir: &Path,
+    ledger: &kernel::Digest,
+    key: &PublicKey,
+    seat: Option<&str>,
+) -> Result<()> {
+    let mut all = read_seats(path)?.lines;
     let text = public_text(key);
     all.retain(|l| !(l.ledger == *ledger && l.key == text));
     if let Some(name) = seat {
@@ -623,23 +756,57 @@ pub fn set_seat(
         }
         out.push_str(&format!("\"{}\" = \"{}\"\n", l.key, l.seat));
     }
-    let tmp = dir.join("seats.toml.tmp");
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)
-            .map_err(|e| Error::new(format!("can't write {}: {e}", tmp.display())))?;
-        f.write_all(out.as_bytes())?;
-        f.sync_all()?;
+    replace(dir, path, &out)
+}
+
+/// The marks of readies that set a key's line and haven't published yet (P457): `seats.toml.pending`, each
+/// line a ledger's genesis id, a key and a ready's mark. None where there is no file.
+fn read_marks(dir: &Path) -> Result<Vec<(kernel::Digest, String, String)>> {
+    let path = dir.join("seats.toml.pending");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::new(format!("can't read {}: {e}", path.display()))),
+    };
+    Ok(text
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split(' ');
+            let ledger = hex::parse_digest(parts.next()?)?;
+            Some((ledger, parts.next()?.to_string(), parts.next()?.to_string()))
+        })
+        .collect())
+}
+
+/// Takes the marks on a key's line away, and with a ready's mark, puts it on.
+fn mark(dir: &Path, ledger: &kernel::Digest, key: &PublicKey, token: Option<&str>) -> Result<()> {
+    let path = dir.join("seats.toml.pending");
+    let text = public_text(key);
+    let mut all = read_marks(dir)?;
+    let before = all.len();
+    all.retain(|m| !(m.0 == *ledger && m.1 == text));
+    if token.is_none() && all.len() == before {
+        return Ok(());
     }
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        Error::new(format!(
-            "can't move {} into place as {}: {e}",
-            tmp.display(),
-            path.display()
-        ))
-    })?;
-    drop(lock);
-    Ok(path)
+    if let Some(token) = token {
+        all.push((*ledger, text, token.to_string()));
+    }
+    if all.is_empty() {
+        return std::fs::remove_file(&path)
+            .or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+            .map_err(|e| Error::new(format!("can't remove {}: {e}", path.display())));
+    }
+    let out: String = all
+        .iter()
+        .map(|(l, k, m)| format!("{} {k} {m}\n", hex::digest(l)))
+        .collect();
+    replace(dir, &path, &out)
 }
 
 /// The names of the key files in the config directory whose public half is this key's: the keys this machine
