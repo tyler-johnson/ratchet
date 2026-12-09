@@ -1323,8 +1323,8 @@ fn sixty_five_tips(t: &Team) -> (kernel::Digest, Vec<kernel::Digest>) {
 }
 
 /// A872 end to end (R7-1 of K1's seventh round, ported): with 65 newest shares for the agent's key, a's
-/// `intent ready` is refused, saying to revoke at least one. Revoking every tip, and then G, left it refused,
-/// the cut ones counted toward the 64; only `--honor own` on G freed it. Now revoking one frees it, and so
+/// `intent ready` is refused, saying to revoke one, which it names (P442). Revoking every tip, and then G,
+/// left it refused, the cut ones counted toward the 64; only `--honor own` on G freed it. Now revoking one frees it, and so
 /// does revoking the rest, and G (P412, P419, P426, P429).
 #[test]
 fn revoking_the_tips_in_a_keys_way_lets_a_member_ready_it_again() {
@@ -1336,7 +1336,7 @@ fn revoking_the_tips_in_a_keys_way_lets_a_member_ready_it_again() {
     let err = ready().unwrap_err();
     assert!(
         err.contains("holds 65 live shares made beside one another")
-            && err.contains("revokes at least 1 of them first"),
+            && err.contains("revokes 1 of them first"),
         "{err}"
     );
     t.dev_a.ok(a, &["unshare", &client::hex::short(&tips[0])]);

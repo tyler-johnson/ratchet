@@ -105,6 +105,8 @@ pub enum KeyChoice {
         /// How many newest live shares the key holds, none naming another: past 64, a new share can't name
         /// them all (P419, P429).
         wide: usize,
+        /// Past 64, what a member revokes first (P442).
+        room: Room,
         /// Where its newest shares are under several seats, their names: a new share names only its own
         /// seat's, so it frees the key only carrying every check theirs do (P439).
         seats: Vec<String>,
@@ -123,6 +125,8 @@ pub enum KeyChoice {
         /// How many newest live shares the key holds, none naming another: past 64, a new share can't name
         /// them all (P419, P429).
         wide: usize,
+        /// Past 64, what a member revokes first (P442).
+        room: Room,
         /// Of `tips`, those the client would sign under were the rest revoked: the shares only the rest name
         /// come up as newest beside it, so not every one does (P435).
         keep: Vec<Digest>,
@@ -153,11 +157,12 @@ impl KeyChoice {
                 newest,
                 left,
                 wide,
+                room,
                 seats,
             } => Some(format!(
                 "{who} holds no seat in this ledger, and its newest live share, {}, has no events left: the \
                  client signs under no other share, older or made beside it, which may not carry the checks it \
-                 does{}. {}{} (decisions P399, P412, P425, P429{})",
+                 does{}. {}{} (decisions P399, P412, P425, P429{}{})",
                 hex::short(&newest.id),
                 if left.is_empty() {
                     String::new()
@@ -167,7 +172,7 @@ impl KeyChoice {
                         shorts(left.iter().map(|s| &s.id))
                     )
                 },
-                first_revoke(*wide),
+                first_revoke(*wide, room),
                 if seats.is_empty() {
                     "makes the key a new share, which names its shares and so is then its newest, as `ratchet \
                      intent ready` does"
@@ -182,12 +187,14 @@ impl KeyChoice {
                         and_list(&seats.iter().map(String::as_str).collect::<Vec<_>>())
                     )
                 },
+                if *wide > MAX_SEEN { ", P442" } else { "" },
                 if seats.is_empty() { "" } else { ", P439" },
             )),
             KeyChoice::Split {
                 tips,
                 differs,
                 wide,
+                room,
                 keep,
                 seats,
             } => {
@@ -271,8 +278,9 @@ impl KeyChoice {
                      member {revoke}{}makes the key a new share carrying every check its live shares with events \
                      left carry, \
                      which names them all and so is then its newest (decisions P412, P418, P420, P425, P429, \
-                     P435)",
-                    once_named(*wide),
+                     P435{})",
+                    once_named(*wide, room),
+                    if *wide > MAX_SEEN { ", P442" } else { "" },
                 ))
             }
             KeyChoice::Sheds {
@@ -371,6 +379,44 @@ pub struct Reach {
     names: Vec<Vec<u64>>,
 }
 
+/// What a member revokes first where a key's newest live shares under a seat are more than the 64 a share can
+/// name (formats §3, P429), so that a new share can then be signed: a plan, tried as P435 tries a remedy
+/// ([`Reach::room`], P442). Revoking a newest share brings up each older share only it names, as newest
+/// beside the rest, so each is revoked with it; the plan takes, one at a time, the newest share whose
+/// revoking costs fewest, itself and the older ones only it names then, until at most 64 are left. Empty
+/// where none is past 64.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    /// The shares to revoke, each newest share followed by the older ones only it names.
+    pub revoke: Vec<Digest>,
+    /// How many of them are newest.
+    pub newest: usize,
+}
+
+impl Room {
+    /// The plan, said after "revokes": how many, how many of them newest, and their ids, at most 16.
+    pub fn words(&self) -> String {
+        let n = self.revoke.len();
+        let older = n.saturating_sub(self.newest);
+        let mut ids = shorts(self.revoke.iter().take(16));
+        if n > 16 {
+            ids.push_str(&format!(", and {} more", n.saturating_sub(16)));
+        }
+        format!(
+            "{n} of them first with `ratchet unshare`, {} of the newest{}: {ids}",
+            self.newest,
+            if older == 0 {
+                String::new()
+            } else {
+                format!(
+                    " and {older} older share(s) only they name, which would otherwise come up as newest \
+                     beside the rest"
+                )
+            },
+        )
+    }
+}
+
 /// Sets bit `n` of a bit set.
 fn set(bits: &mut [u64], n: usize) {
     if let Some(word) = bits.get_mut(n / 64) {
@@ -399,6 +445,94 @@ impl Reach {
     pub fn newest_by_seat(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
         let refs: Vec<&KeyShare> = shares.iter().collect();
         self.newest_of(&refs).into_iter().cloned().collect()
+    }
+
+    /// What a member revokes first where these shares' newest under a seat are past 64 ([`Room`], P442):
+    /// for each such seat, one newest share at a time, the one whose revoking costs fewest, itself and the
+    /// older shares only it names of the newest left, the lower id of equal costs, until 64 are left. So
+    /// revoking every share named frees the key from the cap, where revoking as many newest as were past 64
+    /// brought up the older ones only they named (R8-3 of K1's eighth round).
+    pub fn room(&self, shares: &[KeyShare]) -> Room {
+        let refs: Vec<&KeyShare> = shares.iter().collect();
+        self.room_of(&refs)
+    }
+
+    /// [`Reach::room`] over shares held elsewhere.
+    fn room_of(&self, shares: &[&KeyShare]) -> Room {
+        let mut out = Room::default();
+        let seats: BTreeSet<Digest> = shares.iter().map(|s| s.seat).collect();
+        for seat in seats {
+            let mine: Vec<&KeyShare> = shares.iter().copied().filter(|s| s.seat == seat).collect();
+            let tips = self.newest_of(&mine);
+            let over = tips.len().saturating_sub(MAX_SEEN);
+            if over == 0 {
+                continue;
+            }
+            let tip_ids: BTreeSet<Digest> = tips.iter().map(|s| s.id).collect();
+            let older: Vec<&KeyShare> = mine
+                .iter()
+                .copied()
+                .filter(|s| !tip_ids.contains(&s.id))
+                .collect();
+            // For each newest share, the older ones it names; for each older one, how many newest left name it.
+            let named: Vec<Vec<usize>> = tips
+                .iter()
+                .map(|t| {
+                    older
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, o)| self.names(&t.id, &o.id))
+                        .map(|(i, _)| i)
+                        .collect()
+                })
+                .collect();
+            let mut count: Vec<usize> = vec![0; older.len()];
+            for i in named.iter().flatten() {
+                if let Some(c) = count.get_mut(*i) {
+                    *c = c.saturating_add(1);
+                }
+            }
+            let only = |t: usize, count: &[usize]| -> Vec<usize> {
+                named
+                    .get(t)
+                    .map(|list| {
+                        list.iter()
+                            .copied()
+                            .filter(|i| count.get(*i) == Some(&1))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            // Costs only rise as newest shares go, so one popped at its cost is the cheapest.
+            let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, Digest, usize)>> = tips
+                .iter()
+                .enumerate()
+                .map(|(t, s)| std::cmp::Reverse((only(t, &count).len().saturating_add(1), s.id, t)))
+                .collect();
+            let mut done = 0usize;
+            while done < over
+                && let Some(std::cmp::Reverse((cost, id, t))) = heap.pop()
+            {
+                let mut gone = only(t, &count);
+                let now = gone.len().saturating_add(1);
+                if now > cost {
+                    heap.push(std::cmp::Reverse((now, id, t)));
+                    continue;
+                }
+                out.revoke.push(id);
+                out.newest = out.newest.saturating_add(1);
+                done = done.saturating_add(1);
+                for i in named.get(t).into_iter().flatten() {
+                    if let Some(c) = count.get_mut(*i) {
+                        *c = c.saturating_sub(1);
+                    }
+                }
+                gone.sort_by_key(|i| older.get(*i).map(|s| s.id));
+                out.revoke
+                    .extend(gone.iter().filter_map(|i| older.get(*i)).map(|s| s.id));
+            }
+        }
+        out
     }
 
     /// [`Reach::newest_by_seat`] over shares held elsewhere: one OR of each seat's shares' bits, then a look
@@ -446,26 +580,30 @@ impl Reach {
 }
 
 /// How a refusal names a new share's remedy where the key holds `wide` newest live shares: a share names
-/// at most 64 (formats §3), so past that a member revokes some first, each cut one never counting (P419,
-/// P429). Before "makes the key a new share".
-fn first_revoke(wide: usize) -> String {
-    match wide.checked_sub(MAX_SEEN) {
-        Some(over) if over > 0 => format!(
-            "With {wide} newest, more than the {MAX_SEEN} a share can name (formats §3), a member revokes at \
-             least {over} of them with `ratchet unshare`, then "
-        ),
-        _ => "A member ".to_string(),
+/// at most 64 (formats §3), so past that a member revokes some first, as `room` plans, each cut one never
+/// counting (P419, P429, P442). Before "makes the key a new share".
+fn first_revoke(wide: usize, room: &Room) -> String {
+    if wide > MAX_SEEN && !room.revoke.is_empty() {
+        format!(
+            "With {wide} newest, more than the {MAX_SEEN} a share can name (formats §3), a member revokes {}, \
+             then ",
+            room.words()
+        )
+    } else {
+        "A member ".to_string()
     }
 }
 
 /// The same, after "or" in a list of remedies: what comes first past 64.
-fn once_named(wide: usize) -> String {
-    match wide.checked_sub(MAX_SEEN) {
-        Some(over) if over > 0 => format!(
-            "once a member revokes at least {over} of them, the {wide} newest being more than the {MAX_SEEN} \
-             a share can name (formats §3), "
-        ),
-        _ => String::new(),
+fn once_named(wide: usize, room: &Room) -> String {
+    if wide > MAX_SEEN && !room.revoke.is_empty() {
+        format!(
+            "once a member revokes {}, the {wide} newest being more than the {MAX_SEEN} a share can name \
+             (formats §3), ",
+            room.words()
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -1097,6 +1235,13 @@ impl State {
             }
         };
         let wide = tips.len();
+        let room = || {
+            if shares.is_some() && wide > MAX_SEEN {
+                among.reach.room_of(among.all)
+            } else {
+                Room::default()
+            }
+        };
         let newest: &KeyShare = match tips.as_slice() {
             [] => return KeyChoice::None,
             [one] => one,
@@ -1120,6 +1265,7 @@ impl State {
                         newest: out.clone(),
                         left: listed(&|s| s.id != out.id && s.left()),
                         wide,
+                        room: room(),
                         seats: seat_names(tips.as_slice()),
                     };
                 } else {
@@ -1144,6 +1290,7 @@ impl State {
                             tips,
                             differs,
                             wide,
+                            room: room(),
                             keep,
                             seats,
                         }
@@ -1197,6 +1344,7 @@ impl State {
                 newest: newest.clone(),
                 left: listed(&|s| s.id != newest.id && s.left()),
                 wide,
+                room: room(),
                 seats: seat_names(tips.as_slice()),
             };
         }

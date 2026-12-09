@@ -5311,7 +5311,8 @@ fn revoking_newest_shares_past_64_frees_the_key() {
 }
 
 /// A872 (R7-1, the refusal's own remedy): 65 newest live shares, refused, and the refusal says how many to
-/// revoke; a member revokes one, then two, and the share is signed each time, the cut ones never counted.
+/// revoke, 1, as a plan, naming which (P442); a member revokes one, then two, and the share is signed each
+/// time, the cut ones never counted.
 #[test]
 fn revoking_as_many_newest_shares_as_the_refusal_says_frees_the_key() {
     let (mut g, mut made, _, _, tips) = griefed(65, |_| 20);
@@ -5333,7 +5334,8 @@ fn revoking_as_many_newest_shares_as_the_refusal_says_frees_the_key() {
             let err = r.clone().unwrap_err();
             assert!(
                 err.contains("holds 65 live shares made beside one another")
-                    && err.contains("revokes at least 1 of them first")
+                    && err.contains("revokes 1 of them first")
+                    && err.contains("1 of the newest:")
                     && !err.contains("cut one"),
                 "{err}"
             );
@@ -5350,8 +5352,8 @@ fn revoking_as_many_newest_shares_as_the_refusal_says_frees_the_key() {
 /// A873 (D22's second form, from K1's seventh-round compare): a key split among 65 newest live shares, here
 /// by their endings. The split refusal named making the key a new share, which names them all, but a share
 /// can name only 64, so that share was refused too. Now the refusal names it only once it could be signed:
-/// a member first revokes at least one, and then a new share is signed and is the key's newest (P412, P419,
-/// P429).
+/// a member first revokes one, as the plan the refusal names says (P442), and then a new share is signed and
+/// is the key's newest (P412, P419, P429).
 #[test]
 fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
     let (mut g, mut made, _, _, tips) = griefed(65, |i| 20 + (i % 2) as i64);
@@ -5360,7 +5362,7 @@ fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
     let err = signs_under(&g, &made, victim).unwrap_err();
     assert!(
         err.contains("differ in their `max-events` endings")
-            && err.contains("revokes at least 1 of them")
+            && err.contains("revokes 1 of them first")
             && !err.contains(
                 "or makes the key a new share, which names them and so is then its newest"
             ),
@@ -5378,6 +5380,58 @@ fn a_split_past_64_newest_names_a_new_share_only_once_one_could_be_signed() {
         Ok(n),
         "the new share is the key's newest"
     );
+}
+
+// ---- K1's eighth round: the refusal's count frees the key (R8-3)
+
+/// R8-3 of K1's eighth round (ported): P429 said a member revoking as many newest shares as the refusal
+/// names frees the key. A griefer's `may_share` share Q under seat a makes 65 sub-makers P_i; each makes the
+/// victim's key U_i naming L, then T_i after it on P_i's chain, so the newest are T_0 to T_64 and only T_i
+/// names U_i. The refusal said to revoke at least 1, but revoking T_0 brings up U_0, and 65 stay newest; it
+/// took three. Now the count is a plan, tried as P435 tries remedies: revoking a newest share and the older
+/// ones only it names, which would come up, the cheapest first. It names 2, T_i and U_i, and revoking those
+/// two frees the key, where revoking T_i alone doesn't (P429, P442).
+#[test]
+fn revoking_the_shares_the_refusal_names_frees_the_key_where_tips_name_older_ones() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let a = g.seat("a");
+    let victim = 7700;
+    let l = g.share_to(a, victim, 20, None);
+    let q = g.share_listing(a, 7000, true, None).unwrap();
+    let mut made = vec![l, q];
+    let mut makers = Vec::new();
+    for i in 0..65u64 {
+        let p = g.share_listing(q, 71_000 + i, true, None).unwrap();
+        makers.push(p);
+        made.push(p);
+    }
+    let (mut us, mut ts) = (Vec::new(), Vec::new());
+    for p in &makers {
+        let u = g.share_seeing(*p, victim, Some(20), None, &[l]);
+        let t = g.share_seeing(*p, victim, Some(20), None, &[]);
+        us.push(u);
+        ts.push(t);
+        made.push(u);
+        made.push(t);
+    }
+    let err = seat_a_signs(&g, &made, "share", victims_share()).unwrap_err();
+    eprintln!("refused: {err}");
+    let short = client::hex::short;
+    let named = (0..65).find(|&i| err.contains(&short(&ts[i])));
+    assert!(
+        err.contains("revokes 2 of them first") && err.contains("1 of the newest"),
+        "{err}"
+    );
+    let i = named.unwrap_or_else(|| panic!("the plan names a newest share: {err}"));
+    assert!(err.contains(&short(&us[i])), "and the older one only it names: {err}");
+    let mut one = made.clone();
+    one.push(g.revoke(a, ts[i], &[]));
+    let alone = seat_a_signs(&g, &one, "share", victims_share());
+    one.push(g.revoke(a, us[i], &[]));
+    let both = seat_a_signs(&g, &one, "share", victims_share());
+    eprintln!("T_i revoked: {}; T_i and U_i: {}", alone.is_ok(), both.is_ok());
+    assert!(alone.is_err(), "revoking T_i alone brings up U_i");
+    assert!(both.is_ok(), "revoking the two the refusal names frees the key");
 }
 
 // ---- K1's seventh round: past the key's shares, `seen` is filled from the frontier (SEENFILL)
