@@ -279,7 +279,9 @@ fn unescape(v: &str) -> String {
 
 fn read_request(stream: &mut TcpStream) -> std::result::Result<Option<Request>, String> {
     let _ = stream.set_read_timeout(Some(READ_FOR));
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    // Read through the connection itself, never a clone: on Windows a clone is a second socket handle, and
+    // closing one of two handles can end the connection with a reset in place of its end, after the reply.
+    let mut reader = BufReader::new(&*stream);
     let mut line = String::new();
     let mut taken = 0usize;
     if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
