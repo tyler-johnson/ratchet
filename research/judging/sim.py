@@ -1604,11 +1604,31 @@ class Plain:
         r=m.reach[j]&~(1<<j); return s.judge(p,r,m.line(r),h)[2]
     def bst(s,R,X,b,ch):
         """A block's status with every waiver and set-aside left out, read off the text: the first reports' own judgments
-        read here, the pin's re-judgments as the model makes them, each by its bare result (P250)."""
-        m=s.m; h=len(m.back(b))-1; evs=m.reports(b,h,R,X,ch)
+        read here, the pin's synced re-judgments as the model makes them (P250), and at the block's first pin each first
+        report's judgment with the blocks below read as final, read here (P265, P266): each by its bare result. Unmatched
+        first, then held. A block below read as final in a judgment at a pin is read where that pin fixes it (P265)."""
+        m=s.m; h=len(m.back(b))-1; pb=m.pinned_below(R,X,b)
+        if pb is not None: R,ch=pb.reach,m.line(pb.reach)
+        evs=m.reports(b,h,R,X,ch)
         if not(evs and all(s.bare_ok(j,X,h) for j in evs)): return 'uncertified' if evs and not any(m.valid[j][2] for j in evs) else 'unmatched'
         js=m.pin_judgments(evs,X,h,ch)
-        return 'unmatched' if any(J is None or J!='held' and not J['bare'] for _,J in js) else 'held' if any(J=='held' for _,J in js) else 'matched'
+        if any(J is None or J!='held' and not J['bare'] for _,J in js) or not all(s.final_ok(j,X,h,ch) for j in evs): return 'unmatched'
+        return 'held' if any(J=='held' for _,J in js) else 'matched'
+    def final_ok(s,j,X,h,ch):
+        """A first report open bare as its block's first pin judges it with the blocks below read as final, in its own
+        reach, as of the block before (P265): judged so only where a block below above X's last pin on the report's own
+        line reads otherwise there than in that reach, by its status, its first reports or its bare status, as blocks
+        section 5 says; elsewhere that judgment is its own. A pin only closes, so a block below that ends matched there
+        can sink a landing it didn't bind as made (P266)."""
+        m=s.m; pin=m.first_pin(X,m.valid[j][0],ch); p=m.E[j].body['proposal']
+        if pin is None: return True
+        r=m.reach[j]&~(1<<j); cr=m.line(r); Rp=pin.reach
+        lo=1 if cr is None or cr not in m.path(pin) or X not in cr.pins else len(m.back(cr.pins[X]))
+        if not any(m.status(r,X,x,cr)!=m.status(Rp,X,x,pin) or set(m.reports(x,k,r,X,cr))!=set(m.reports(x,k,Rp,X,pin))
+                   or any(m.bstatus(r,X,x,cr,q)!=m.bstatus(Rp,X,x,pin,q) for q in ('full','half')) for k,x in enumerate(m.back(pin.pins[X])[lo:h],lo)): return True
+        keep_,keepf=m.memo,m.forced; m.memo={}; m.forced={('below',r,X):(h,pin.at)}
+        try: return type(s)(m).judge(p,r,cr,h)[2]
+        finally: m.forced,m.memo=keepf,keep_
     def done(s,p,X,R,ch,below,bare):
         m=s.m
         if X=='charter' or X not in ch.pins: return m.done(p,X,R,ch,below)
