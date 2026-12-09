@@ -644,3 +644,35 @@ fn a_seats_file_rewritten_around_a_hand_written_line_still_reads() {
         std::fs::remove_file(&path).unwrap();
     }
 }
+
+/// R10-5 of K1's tenth round, ported (P460): a torn last line in `noted-shares`, as a crash mid-append
+/// leaves, joined the next append to it, so that share was noted at one more sync. Now a newline is written
+/// first where the file doesn't end in one: after a torn line the share is noted once, at the first sync,
+/// and never after.
+#[test]
+fn a_torn_line_in_noted_shares_notes_a_share_once() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20"));
+    t.dev_a.ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
+    t.dev_b.ok(b, &["sync"]);
+    t.dev_b.ok(b, &ready_args("ENG-10", &agent_key, "20"));
+    assert!(noted(&t.dev_a.ok(a, &["sync"])));
+    let dir = common::git(a, &["rev-parse", "--git-common-dir"]);
+    let file = {
+        let d = std::path::PathBuf::from(dir.trim());
+        let d = if d.is_absolute() { d } else { a.join(d) };
+        d.join("ratchet").join("noted-shares")
+    };
+    let text = std::fs::read_to_string(&file).unwrap();
+    let torn: String = text.lines().next().unwrap().chars().take(70).collect();
+    std::fs::write(&file, &torn).unwrap();
+    let first = noted(&t.dev_a.ok(a, &["sync"]));
+    let second = noted(&t.dev_a.ok(a, &["sync"]));
+    let third = noted(&t.dev_a.ok(a, &["sync"]));
+    let text = std::fs::read_to_string(&file).unwrap();
+    eprintln!("after a torn line: noted {first} {second} {third}; the file:\n{text}");
+    assert!(first && !second && !third, "noted {first} {second} {third}");
+    assert!(text.starts_with(&format!("{torn}\n")), "{text}");
+}
