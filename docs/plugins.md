@@ -425,7 +425,8 @@ landing. Each step names who signs.
    Making it ready again leaves the old share live: the client signs only under the newest, and a member's sync says
    when a proposal is bound to none of the checks of another share of its key that it might have been meant for: a
    live one newer than its own, beside it or with events left, or each newest before its own, run out or cut, whose
-   intent's work now goes under it (P399, P414, P421). A share for another intent of the key is refused while a live
+   intent's work now goes under it, naming only those nothing bound, as an `obligation` event may (P399, P414, P421,
+   P434). A share for another intent of the key is refused while a live
    share of the key with events left carries a check the new one wouldn't: one key works one intent at a time, and
    where two members made it ready for two at once, before either synced, a member revokes one with `ratchet
    unshare`, which frees it (P420); one after the key's newest share has run out or was cut is signed, saying what the

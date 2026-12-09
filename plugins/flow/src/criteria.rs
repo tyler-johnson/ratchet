@@ -493,18 +493,18 @@ pub struct KeyUnbound {
     /// The intent it was made for, where one counts.
     pub intent: Option<Json>,
     /// Its intent's criteria that bind the proposal nothing: those its path carries and the proposal's
-    /// share's doesn't, and those it doesn't list that nothing bound.
+    /// share's doesn't, and those it doesn't list, each where nothing bound it (P434).
     pub checks: Vec<Json>,
     /// The obligations its path carries and the proposal's share's doesn't that are no criterion of its
-    /// intent, as a parent share's list, by id.
+    /// intent, as a parent share's list, by id, where nothing bound them.
     pub others: Vec<String>,
 }
 
 /// For a proposal under a share, each other live share of the same key it might have been meant for (the
 /// summary's `key_shares`: live and newer than its own, or beside it, or with events left; or the newest its
 /// own names, run out or cut), whose checks bind it nothing: those its path carries that the proposal's share's
-/// doesn't, and its intent's unlisted ones that nothing bound. A proposal carries the checks on its own
-/// share's path and no other share's (P399, P409, P414).
+/// doesn't, and its intent's unlisted ones, that nothing bound, as an `obligation` event may. A proposal
+/// carries the checks on its own share's path and no other share's (P399, P409, P414, P434).
 pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
     let others: Vec<Json> = summary
         .get("key_shares")
@@ -533,7 +533,9 @@ pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
                 let id = obligation_id(p, &commons, c)?;
                 if let Some(at) = sheds.iter().position(|d| *d == id) {
                     sheds.remove(at);
-                    checks.push(c.clone());
+                    if !on.contains(&id.as_str()) {
+                        checks.push(c.clone());
+                    }
                 }
             }
             for c in &found.unlisted {
@@ -542,6 +544,8 @@ pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
                 }
             }
         }
+        // What bound the proposal anyway, by an `obligation` event or a parent share, binds it (P414, P434).
+        sheds.retain(|d| !on.contains(&d.as_str()));
         if !checks.is_empty() || !sheds.is_empty() {
             out.push(KeyUnbound {
                 share,
