@@ -142,7 +142,8 @@ checks a share at plan time and again at signing, in the same order (P368):
    others too (formats §4, P368), and one with no `caps` at all names no commons and is refused for that, here, before
    the next check could refuse it for naming no capability (P407); and each obligation it lists reads as formats §8's,
    which no draft field can make standing (P402); then it names some capability; then, where its key holds another live
-   share with events left (P411), that share carries no check this one wouldn't. What a share carries is every list on
+   share with events left under the signer's seat (P411, P439), that share carries no check this one wouldn't; another
+   seat's such shares are noted, as this share supersedes none of them (P453). What a share carries is every list on
    its grant's path, from the seat down, as the kernel reads it, so this one would carry its signer's path's checks and
    its own list (P409). One key may hold several shares, and a proposal carries the checks on its own share's path and
    no other share's; this one names every live share of the key under its signer's seat, and the newest it held that
