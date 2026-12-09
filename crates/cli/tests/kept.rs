@@ -93,8 +93,10 @@ fn plainly(who: &Who, dir: &Path) -> String {
 }
 
 /// A1: the records file replaced by a link to another file of the user's (a symbolic link, or a hard link
-/// where the system makes no symbolic one unprivileged). The load reads no file through it and writes none:
-/// the file is written anew in the cache, and what the link named is as it was.
+/// where the system makes no symbolic one unprivileged). The load reads no file through it and writes none,
+/// and what the link named is as it was. Where the file is renamed into place, on Windows and Linux, the file
+/// is written anew in the cache; elsewhere, where it is written in place, the link stays, and the load says so
+/// and to remove it (decisions P398).
 #[test]
 fn a_link_for_the_records_file_writes_nothing_outside_the_cache() {
     let t = Team::new(|s| s);
@@ -112,15 +114,20 @@ fn a_link_for_the_records_file_writes_nothing_outside_the_cache() {
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(&precious, &file).unwrap();
-    let (out, _) = status(&t.dev_a, a);
+    let (out, err) = status(&t.dev_a, a);
     assert_eq!(out, plainly(&t.dev_a, a));
     assert_eq!(std::fs::read_to_string(&precious).unwrap(), text);
     let meta = std::fs::symlink_metadata(&file).unwrap();
-    assert!(
-        meta.file_type().is_file(),
-        "the records file is the cache's own again"
-    );
-    assert!(meta.len() > HEAD as u64, "and holds the records");
+    if RENAMED {
+        assert!(
+            meta.file_type().is_file(),
+            "the records file is the cache's own again"
+        );
+        assert!(meta.len() > HEAD as u64, "and holds the records");
+    } else {
+        assert!(meta.file_type().is_symlink(), "the link is left as it was");
+        assert!(err.contains("remove it"), "{err}");
+    }
 }
 
 /// A1: the checks directory replaced by a link to another directory (a junction on Windows, which needs no
@@ -298,7 +305,9 @@ fn a_record_that_doesnt_stand_is_replaced() {
 
 /// The content cache beside the records (round 1's A1 on its sibling): `cache/blobs` replaced by a link to
 /// another file of the user's. A load that reads through the cache neither reads through the link nor
-/// appends to what it names: it writes the cache anew in its place.
+/// appends to what it names. Where the file is renamed into place it writes the cache anew in the link's
+/// place; elsewhere it writes the content cache in place only where it starts as one, so the link stays
+/// (decisions P382, O120).
 #[test]
 fn a_link_for_the_content_cache_writes_nothing_outside_it() {
     let t = Team::new(|s| s);
@@ -321,16 +330,20 @@ fn a_link_for_the_content_cache_writes_nothing_outside_it() {
     let (out, _) = status(&t.dev_a, a);
     assert_eq!(out, plainly(&t.dev_a, a));
     assert_eq!(std::fs::read_to_string(&precious).unwrap(), text);
-    assert!(
-        std::fs::symlink_metadata(&blobs)
-            .unwrap()
-            .file_type()
-            .is_file()
-    );
+    let kind = std::fs::symlink_metadata(&blobs).unwrap().file_type();
+    if RENAMED {
+        assert!(kind.is_file(), "the content cache is the cache's own again");
+    } else {
+        assert!(kind.is_symlink(), "the link is left as it was");
+    }
 }
 
 // ---- Round 2 of kept checks: what a directory swapped meanwhile, a hard link, a rename refused, locks on both
 // files and a small load could cost (decisions P340 to P344).
+
+/// Whether the cache's files are renamed into place, where its directories are reached by their handles
+/// (decisions P340): on Windows and Linux. Elsewhere they are written in place (O120).
+const RENAMED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// A records file's header: the MAC under the secret of its ledger, place and bound, then the bound, the count
 /// of records and the seal over them (P381, P397).
