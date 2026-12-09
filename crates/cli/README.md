@@ -817,8 +817,9 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     member's sync says when an agent's key is stuck; `prove` anchors a landed decision at its landing report; and a
     share may sign a share only where the kernel lets it. After round 5 (P418 and on): a key's newest share is the one
     no other of its live shares names, and of several made beside one another, the one carrying the others' checks,
-    so no claimed time chooses; a share names every live share of its key through `seen`'s cap; and `ratchet
-    unshare` revokes a share in a key's way, the first remedy each refusal names where it frees the key. A member's own
+    so no claimed time chooses; a share names every live share of its key through `seen`'s cap; `ratchet
+    unshare` revokes a share in a key's way, the first remedy each refusal names where it frees the key; and a newest
+    share that ended or was cut is noted as one run out is. A member's own
     work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding

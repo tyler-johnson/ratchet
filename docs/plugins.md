@@ -151,8 +151,9 @@ checks a share at plan time and again at signing, in the same order (P368):
    a key of its own for this work; letting that share run out first, or revoking it with `ratchet unshare` (P420); or
    carrying its checks too,
    listing the same definitions, as making its intent ready again does. One that carries every check the older shares
-   do is signed, and the core says which stay live beside it, and, where the key's newest share has run out carrying
-   checks this one won't, that the key's work goes under this one from now on and carries none of them (P413).
+   do is signed, and the core says which stay live beside it, and, where the key's newest share has run out or was cut
+   carrying checks this one won't, that the key's work goes under this one from now on and carries none of them (P413,
+   P421).
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
@@ -417,12 +418,13 @@ landing. Each step names who signs.
    share listing none: `ratchet intent show` lists its checks marked not on the share and says why, a member's sync says
    when an agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357).
    Making it ready again leaves the old share live: the client signs only under the newest, and a member's sync says
-   when a proposal is bound to none of the checks of another live share of its key that it might have been meant for:
-   one newer than its own, one with events left, or the one before its own, run out, whose intent's work now goes under
-   it (P399, P414). A share for another intent of the key is refused while a live share of the key with events left
-   carries a check the new one wouldn't: one key works one intent at a time, and where two members made it ready for
-   two at once, before either synced, a member revokes one with `ratchet unshare`, which frees it (P420); one after the key's newest share has run
-   out is signed, saying what the key's work no longer carries (P413). CI
+   when a proposal is bound to none of the checks of another share of its key that it might have been meant for: a
+   live one newer than its own, beside it or with events left, or the newest before its own, run out or cut, whose
+   intent's work now goes under it (P399, P414, P421). A share for another intent of the key is refused while a live
+   share of the key with events left carries a check the new one wouldn't: one key works one intent at a time, and
+   where two members made it ready for two at once, before either synced, a member revokes one with `ratchet
+   unshare`, which frees it (P420); one after the key's newest share has run out or was cut is signed, saying what the
+   key's work no longer carries (P413, P421). CI
    and `intent check` run only the checks among the proposal's judged obligations, those that bind it: a listed check
    binds nothing where the version isn't 3 or later where it was judged (as after a charter block moved it down), or
    where the change touches none of its names, and `intent show` and a member's sync say which and why (P367). By

@@ -965,9 +965,9 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
         }
     }
     // A proposal carries the checks on its own share's path and no other share's: a proposal under one
-    // share whose key holds another live share it might have been meant for, newer, with events left, or
-    // the one the key signed under before, run out, carries none of that share's checks its own share's
-    // path lacks, and nobody should read that share's intent as checked (P399, P414).
+    // share whose key holds another live share it might have been meant for, newer, beside it or with events
+    // left, or the newest one before it, run out or cut, carries none of that share's checks its own share's
+    // path lacks, and nobody should read that share's intent as checked (P399, P414, P421).
     for other in criteria::key_unbound(p, &summary)? {
         let fresh: Vec<&Json> = other
             .checks
@@ -997,7 +997,13 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
             }
             None => (format!("share {theirs}'s"), String::new()),
         };
-        let why = if other.left || other.newer {
+        let why = if !other.live {
+            format!(
+                "it is under share {mine}, and its key's share before it, {whose} share {theirs}, ended or \
+                 was cut carrying them, so the key's work goes under {mine} and carries none of them: work \
+                 left for that intent needs a new share carrying them (decisions P413, P414, P421)"
+            )
+        } else if other.left || other.newer || other.beside {
             format!(
                 "it is under share {mine}, and its key holds {whose} share {theirs} too, whose checks bind \
                  only what is signed under it (decisions P399, P414)"

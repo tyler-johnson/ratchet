@@ -695,7 +695,7 @@ fn a_stuck_key_is_said_on_sync_and_a_members_new_share_frees_it() {
 /// refused: neither newest share carries the other's checks. Readying either again is refused, as P413 has
 /// it, and this cli signed no `unshare`, so nothing it signed freed the key. Now the refusal and a member's
 /// sync name `ratchet unshare` first; b revokes ENG-10's share with it, the agent signs under ENG-9's, and
-/// readying ENG-9 again is signed (P420).
+/// readying ENG-9 again is signed, saying ENG-10's share was cut carrying checks it won't (P420, P421).
 #[test]
 fn two_members_ready_two_intents_at_once_and_an_unshare_frees_the_key() {
     let t = Team::new(with_flow);
@@ -736,8 +736,8 @@ fn two_members_ready_two_intents_at_once_and_an_unshare_frees_the_key() {
         .dev_a
         .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
     assert!(
-        again.contains("signing share"),
-        "readying ENG-9 again is signed: {again}"
+        again.contains("signing share") && again.contains("was cut"),
+        "readying ENG-9 again is signed, saying ENG-10's share was cut: {again}"
     );
 }
 
@@ -785,5 +785,45 @@ fn an_unshare_is_signed_by_a_grant_above_the_share_and_refused_elsewhere() {
     assert!(
         !status.contains("isn't a proposal"),
         "the proposal before stands: {status}"
+    );
+}
+
+/// A859 (P421, end to end): ENG-9 is made ready for the agent's key with two checks, and the agent's fix
+/// goes under its share. A member revokes the share with `ratchet unshare`, and makes ENG-10 ready for the
+/// key with no checks: it is signed, saying ENG-9's share was cut carrying checks ENG-10's won't. The agent
+/// signs again, under ENG-10's share, and a member's sync says that proposal is bound to none of ENG-9's
+/// checks, the share before it having ended or been cut carrying them.
+#[test]
+fn a_share_after_one_revoked_says_what_the_keys_work_no_longer_carries() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (_, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    agent_tries(&t, "agent-work", "src/login.txt").unwrap();
+    let shown = t.dev_a.ok(a, &["intent", "show", "ENG-9"]);
+    let nine = shown
+        .split(": share ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    t.dev_a.ok(a, &["--push", "origin", "unshare", &nine]);
+    let out = t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
+    assert!(
+        out.contains(&format!("the key's newest share, {nine}, was cut")) && out.contains("P421"),
+        "{out}"
+    );
+    agent_tries(&t, "agent-next", "docs/next.txt").unwrap();
+    let synced = t.dev_b.ok(b, &["sync"]);
+    assert!(!synced.contains("note: agent key"), "not stuck: {synced}");
+    assert!(
+        synced.contains("is bound to none of ENG-9's check(s) C1, C2")
+            && synced.contains("ended or was cut carrying them")
+            && synced.contains("P421"),
+        "{synced}"
     );
 }

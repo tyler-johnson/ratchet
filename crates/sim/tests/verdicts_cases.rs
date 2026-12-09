@@ -3644,7 +3644,8 @@ fn a_share_after_one_run_out_says_what_the_keys_work_no_longer_carries() {
     let public = Signer::new(key).public();
     let beside = state.beside(&view, &public, &Default::default());
     assert!(beside.blocks.is_empty() && beside.stays.is_empty());
-    let (ran, missing) = beside.ran_out.expect("the newest ran out carrying T");
+    let (ran, missing) = beside.gone.expect("the newest ran out carrying T");
+    assert!(ran.live, "run out, not cut");
     assert_eq!(
         (ran.id, missing.into_iter().collect::<Vec<_>>()),
         (first, vec![t])
@@ -4291,4 +4292,107 @@ fn the_clients_unshare_is_refused_exactly_where_the_kernel_would_end_nothing() {
             assert_eq!(live_before, live_after, "{what}: the kernel ended nothing");
         }
     }
+}
+
+/// A853 (R5-4 of K1's fifth round, ported): K's newest share, for one intent carrying T, ends at main's
+/// height 1 (another tool's `at_blocks` ending), and a report passes it. A share for another intent listing
+/// nothing is made, and the agent proposes under it. The share before it, ended carrying T, was in no note:
+/// only one that ran out was. A summary's `key_shares` now names it, so a member's sync says the proposal is
+/// bound to none of T (P421).
+#[test]
+fn a_newest_share_ended_at_a_block_is_named_beside_the_next_ones_proposal() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 5400;
+    let t = test_az(false);
+    let public = Signer::new(key).public();
+    let Value::Map(mut body) =
+        sim::share_obliging(&public, everything(), false, None, vec![t.clone()])
+    else {
+        unreachable!("a share's body is a map")
+    };
+    assert!(body.insert(
+        Value::Int(3),
+        list(vec![list(vec![int(0), b("main"), int(1)])])
+    ));
+    let ending = g.sign(a, "share", Value::Map(body), &[]).unwrap();
+    g.keys.insert(ending, key);
+    let work = g.propose(ending, &[("c", 1)], &[]);
+    let report = g.land_on(a, "main", None, &[("c", 1)], &[work]);
+    assert!(!g.view().live(&ending), "ended");
+    let next = g.share_seeing(a, key, Some(20), None, &[report]);
+    let p = g.propose(next, &[("d", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let state = client_state(&g, &[1, 2, 3], &[ending, work, report, next, p, yes]);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    let others: Vec<(Digest, Vec<Digest>)> = s
+        .key_shares
+        .iter()
+        .map(|o| (o.id, o.sheds.iter().copied().collect()))
+        .collect();
+    assert_eq!(
+        others,
+        vec![(ending, vec![id_of(&t)])],
+        "the ended share before it"
+    );
+}
+
+/// A859 (P421): K's newest share, for one intent carrying T, is revoked by the seat that made it, by the
+/// client's `unshare`, after one proposal. A share for another intent carrying nothing is drafted: the draft
+/// step names the cut share as the newest, cut carrying T, as it names one run out. A proposal under the new
+/// share has the cut one in its summary's `key_shares`, not live, carrying T; and an older cut share, which
+/// the cut one names, is in neither.
+#[test]
+fn a_newest_share_revoked_is_named_beside_the_next_share_as_one_run_out_is() {
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let t = id_of(&test_az(false));
+    let key = 5900;
+    let public = Signer::new(key).public();
+    let old = g.share_to(a, key, 20, Some(vec![test_az(false)]));
+    let old_cut = g.revoke(a, old, &[old]);
+    let first = g.share_seeing(a, key, Some(20), Some(vec![test_az(false)]), &[old_cut]);
+    let work = g.propose(first, &[("c", 1)], &[]);
+    let made = vec![old, old_cut, first, work];
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let (body, chains) = state.unshare(&a, &first).unwrap();
+    assert_eq!(chains, 1, "the chain under the share");
+    let cut = g.add(a, "unshare", body, &[first, work]);
+    assert!(!g.view().live(&first), "cut");
+    let made = [made, vec![cut]].concat();
+    let state = client_state(&g, &[1, 2, 3], &made);
+    let view = state.view().unwrap();
+    let beside = state.beside(&view, &public, &Default::default());
+    assert!(beside.blocks.is_empty() && beside.stays.is_empty());
+    let (gone, missing) = beside.gone.expect("the newest was cut carrying T");
+    assert_eq!(
+        (gone.id, gone.live, missing.into_iter().collect::<Vec<_>>()),
+        (first, false, vec![t])
+    );
+    assert!(
+        !state.key_choice(&view, &public).stuck(),
+        "no live share: done, not stuck"
+    );
+    let next = g.share_seeing(a, key, Some(20), None, &[cut]);
+    let p = g.propose(next, &[("d", 1)], &[]);
+    let yes = g.approve(b_, p, &[p]);
+    let state = client_state(&g, &[1, 2, 3], &[made, vec![next, p, yes]].concat());
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+    let others: Vec<(Digest, bool, bool, Vec<Digest>)> = s
+        .key_shares
+        .iter()
+        .map(|o| (o.id, o.live, o.newer, o.sheds.iter().copied().collect()))
+        .collect();
+    assert_eq!(
+        others,
+        vec![(first, false, false, vec![t])],
+        "the cut share before it, and not the older one"
+    );
+    let json = s.json();
+    assert_eq!(json["key_shares"][0]["live"], false);
+    assert_eq!(json["key_shares"][0]["beside"], false);
 }
