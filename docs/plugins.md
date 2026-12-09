@@ -445,8 +445,10 @@ landing. Each step names who signs.
    live one newer than its own, beside it or with events left, or each newest before its own, run out or cut, whose
    intent's work now goes under it, naming only those nothing bound, as an `obligation` event may (P399, P414, P421,
    P434), each under its own share's seat; another seat's share with events left is said as another seat's where
-   the key is split by seat (P452), and each seat's newest before its own, run out or cut, read per seat, is said
-   as its own seat's is (P455, P462). A share for another intent of the key is refused while a live
+   the key is split by seat, and only where its path carries a check the proposal's share's lacks, or its intent
+   one its share doesn't list, that nothing bound (`key_unbound`; P452, P464), and each seat's newest before its
+   own, run out or cut, read per seat, is said as its own seat's is (P455, P462). A share for another intent of the
+   key is refused while a live
    share of the key with events left carries a check the new one wouldn't: one key works one intent at a time, and
    where two members made it ready for two at once, before either synced, a member revokes one with `ratchet
    unshare`, which frees it (P420), and where more did, all but one, as the refusal names the ones to keep (P435); one
