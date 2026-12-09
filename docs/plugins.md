@@ -153,9 +153,10 @@ checks a share at plan time and again at signing, in the same order (P368):
    carrying its checks too, listing the same definitions, as making its intent ready again does. One that carries every check the older shares
    do is signed, and the core says which stay live beside it, and, for each of the key's newest shares, live or not, that has run
    out or was cut carrying checks this one won't, that the key's work goes under this one from now on and carries none of them (P413,
-   P421). Last, when the share is signed, after the plan shows each draft, it is refused where the key's newest shares, live
-   and cut, are alone more than the 64 events an event may name, as it would be beside some of them; nothing of the call is
-   written (P419, P428).
+   P421). Last, when the share is signed, after the plan shows each draft, it is refused where the key's newest live shares
+   are alone more than the 64 events an event may name, as it would be beside some of them, and the refusal says how many
+   a member revokes first; cut ones never count, and are named only as room allows (P419, P428, P429). Nothing of the
+   call is written.
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
