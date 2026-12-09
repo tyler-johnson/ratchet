@@ -379,3 +379,46 @@ fn a_share_from_another_seat_is_noted_once_whichever_command_brings_it() {
     assert!(noted(&fresh), "a fresh clone notes it once again: {fresh}");
     assert!(!noted(&again), "{again}");
 }
+
+/// The share `intent show` names for an intent.
+fn share_of(t: &Team, issue: &str) -> String {
+    let shown = t.dev_a.ok(&t.a, &["intent", "show", issue]);
+    shown
+        .split(": share ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap()
+        .to_string()
+}
+
+/// R9-5 of K1's ninth round, ported (P450): `Me::find_as` signs a key holding a seat under it whatever the
+/// setting says, but `ratchet unshare` read the setting anyway: with `RATCHET_SEAT=dev/b`, dev/a's unshare of
+/// its own seat's share was refused as not above it, and with `nobody`, as no seat here. Now a member's
+/// unshare signs under its seat with each setting: `RATCHET_SEAT` naming another seat or none of the
+/// ledger's, the seats file naming another seat for the member's own key, and nothing set.
+#[test]
+fn a_members_unshare_signs_under_its_seat_whatever_the_setting_says() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let mut cases: Vec<(&str, Who)> = vec![
+        ("RATCHET_SEAT=dev/b", t.dev_a.with("RATCHET_SEAT", "dev/b")),
+        ("RATCHET_SEAT=nobody", t.dev_a.with("RATCHET_SEAT", "nobody")),
+    ];
+    t.dev_a.ok(a, &["key", "seat", "dev/b"]);
+    cases.push(("the file, dev/b", t.dev_a.clone()));
+    for (n, (setting, who)) in cases.iter().enumerate() {
+        let key = Who::new(t.root.path(), &format!("unshare{n}")).new_key(t.root.path());
+        let issue = format!("ENG-{}", 20 + n);
+        t.dev_a.ok(a, &ready_args(&issue, &key, "20"));
+        let share = share_of(&t, &issue);
+        let out = who.run(a, &["--push", "origin", "unshare", &share]);
+        eprintln!("{setting}: {}", cut(&format!("{out:?}")));
+        assert!(out.is_ok(), "{setting}: {out:?}");
+    }
+    t.dev_a.ok(a, &["key", "seat", "--unset"]);
+    let key = Who::new(t.root.path(), "unshare-unset").new_key(t.root.path());
+    t.dev_a.ok(a, &ready_args("ENG-30", &key, "20"));
+    let share = share_of(&t, "ENG-30");
+    let out = t.dev_a.run(a, &["--push", "origin", "unshare", &share]);
+    assert!(out.is_ok(), "unset: {out:?}");
+}
