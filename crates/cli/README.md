@@ -100,7 +100,9 @@ Put each member's and CI's public key in it and commit it. The default for a cod
   and `ci`, which gives `ci` evidence, adds obligations and reports blocks;
 - `[commons.main] domain = "git"`, `branch = "main"`, rule
   `all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]`: every obligation met, an approval from a member
-  other than the author, no member's veto;
+  other than the author, no member's veto; and, commented, judging §6's Evidence rule
+  `all[met, none(veto, dev/*), changes(src/payments/*, count(approve, dev/*, 1, author))]`: CI's evidence alone lands
+  a change, and one touching `src/payments/` also needs a member's approval;
 - `[obligation.tests]`: evidence of kind `ci` from the seat `ci`, and the `command` CI runs;
 - `[plugins] git = ""`, and commented lines for `github`, `linear`, `flow` and a feedback source.
 

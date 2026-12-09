@@ -763,6 +763,9 @@ branch = "main"
 # Every obligation met, one approval from a member other than the author, and no member's veto.
 # An agent working under a member's grant is that member's voice, so the grantor is the author too.
 rule = "all[met, count(approve, dev/*, 1, author), none(veto, dev/*)]"
+# Or let evidence alone land a change, and need an approval only where it touches src/payments/.
+# `met` holds with no obligations, so this is only as strong as the standing ones (docs/judging.md §6).
+# rule = "all[met, none(veto, dev/*), changes(src/payments/*, count(approve, dev/*, 1, author))]"
 # A proposal lands onto a head that moved since it was made where no file it changes moved there, and
 # its decision is open on the tree that makes; `fast_forward_only = true` keeps to the block it was based
 # on. `check_after_land` runs an obligation's command on that tree once it lands, and records the outcome.
