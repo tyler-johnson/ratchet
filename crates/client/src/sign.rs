@@ -8,7 +8,7 @@ use crate::{Error, Result, hex};
 use kernel::cbor::{self, Value};
 use kernel::event::MAX_SEEN;
 use kernel::{Body, Digest, Event};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Who signs: a key, the grant it signs under, and the seat whose voice that is.
 pub struct Me {
@@ -240,8 +240,9 @@ impl<'a> Signer<'a> {
     /// they were cut, kept through `seen`'s cap of 64 (P419, P426, P429): a share supersedes only its own
     /// seat's shares by naming them, so another seat's count for nothing here (P439). Past the cap the key's
     /// newest come first, then its newest cut ones under the signer's seat, then the newest cut ones under
-    /// other seats while what is kept is under half the cap, then the frontier, then the rest of other seats'
-    /// newest cut ones, then its older shares as room is left, at any count of them (P430, P443, P452, P455).
+    /// other seats, one seat at a time, round robin, while what is kept is under half the cap, then the
+    /// frontier, then the rest of other seats' newest cut ones, then its older shares as room is left, at any
+    /// count of them (P430, P443, P452, P455, P458).
     pub fn sign(&mut self, kind: &str, body: Value, also: &[Digest]) -> Result<Digest> {
         if let Some((max, used)) = self.me.budget
             && used + self.made.len() as u64 >= max
@@ -312,8 +313,9 @@ impl<'a> Signer<'a> {
                 ids
             };
             // The cut newest under the signer's seat come before the frontier; another seat's before it only
-            // while fewer than half the cap are kept, so a flood of tips never drops them from what a draft
-            // notes it leaves behind (P421, A869), and their count never takes the frontier's room (P452, P455).
+            // while fewer than half the cap are kept, a seat at a time, so a flood of tips never drops them from
+            // what a draft notes it leaves behind (P421, A869), nor one seat's another's, and their count never
+            // takes the frontier's room (P452, P455, P458).
             let seat = self.state.seat_of(&self.me.grant);
             let cut_of = |mine: bool| {
                 pick(
@@ -325,7 +327,25 @@ impl<'a> Signer<'a> {
                 )
             };
             let gone = cut_of(true);
-            let theirs = cut_of(false);
+            // Other seats' in turn, one share of each seat a round, seats by id, each seat's in the order
+            // above: no seat's shares claimed ahead crowd another's out of the half (R10-3 of K1's tenth round,
+            // P458).
+            let theirs = {
+                let seat_of: BTreeMap<Digest, Digest> = cut.iter().map(|s| (s.id, s.seat)).collect();
+                let mut by_seat: BTreeMap<Digest, std::collections::VecDeque<Digest>> = BTreeMap::new();
+                for id in cut_of(false) {
+                    if let Some(s) = seat_of.get(&id) {
+                        by_seat.entry(*s).or_default().push_back(id);
+                    }
+                }
+                let mut out = Vec::new();
+                while by_seat.values().any(|q| !q.is_empty()) {
+                    for q in by_seat.values_mut() {
+                        out.extend(q.pop_front());
+                    }
+                }
+                out
+            };
             let rest = pick(seen.iter().copied().filter(|id| !shares.contains(id)).collect());
             let older = pick(
                 live.iter()

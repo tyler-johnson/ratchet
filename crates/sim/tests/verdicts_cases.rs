@@ -7376,3 +7376,67 @@ fn plans_free_the_key_in_one_pass_at_larger_sizes() {
     eprintln!("{rows:?}");
     assert!(bad.is_empty(), "{} disagreements", bad.len());
 }
+
+/// R10-3 of K1's tenth round, ported (P458): P455 filled its half of the room before the frontier with every
+/// other seat's newest cut shares at once, highest claimed first, so in A869's world (seat b's cut C listing
+/// T, claimed far behind a flood of 128 tips) seat c's 32 cut shares claimed ahead, about 97 events, filled
+/// it: a's share N named c's and not C, the summary dropped C, and a later draft noted C again; with 31 of
+/// c's, N still named C. Now the half is filled one seat at a time, round robin, so with 31, 32 and 40 of c's
+/// N names C, the summary lists it, and no later draft notes it.
+#[test]
+fn another_seats_cut_shares_claimed_ahead_never_push_out_a_third_seats() {
+    let t = id_of(&test_az(false));
+    let mut bad = Vec::new();
+    for extra in [31usize, 32, 40] {
+        let mut g = obliging3();
+        let (a, b_, c_) = (g.seat("a"), g.seat("b"), g.seat("c"));
+        let key = 7950;
+        let mut made = Vec::new();
+        for i in 0..128u64 {
+            let s = g.share_to(b_, 7960 + i, 5, None);
+            let p = g.propose(s, &[("x", 1)], &[]);
+            made.extend([s, p]);
+        }
+        g.time = -10_000_000_000;
+        let c = g.share_to(b_, key, 20, Some(vec![test_az(false)]));
+        let cut = g.revoke(b_, c, &[c]);
+        made.extend([c, cut]);
+        g.time = 20_000_000_000;
+        let qc = g.share_listing(c_, 7012, true, None).unwrap();
+        made.push(qc);
+        let mut theirs = Vec::new();
+        for i in 0..extra {
+            let p = g.share_listing(qc, 77_000 + i as u64, true, None).unwrap();
+            let s = g.share_seeing(p, key, Some(20), None, &[]);
+            made.extend([p, s]);
+            theirs.push(s);
+        }
+        for s in &theirs {
+            made.push(g.revoke(c_, *s, &[]));
+        }
+        g.time = 100_000;
+        let body = sim::share(&Signer::new(key).public(), everything(), false, Some(20));
+        let (n, seen) = client_signs(&mut g, &made, a, 100, "share", body).unwrap();
+        g.keys.insert(n, key);
+        let p = g.propose(n, &[("d", 1)], &[]);
+        made.extend([n, p]);
+        let state = client_state(&g, &[1, 2, 3], &made);
+        let view = state.view().unwrap();
+        let chain = state.chain(&view, "main").unwrap();
+        let s = client::summary::Summary::of(&state, &view, &chain, "main", &p).unwrap();
+        let lists_c = s.key_shares.iter().any(|o| o.id == c && o.sheds.contains(&t));
+        let later = state.beside(&view, &Signer::new(key).public(), &Default::default(), &a);
+        let notes_c = later.gone.iter().any(|(x, _)| x.id == c);
+        let named_theirs = theirs.iter().filter(|x| seen.contains(x)).count();
+        eprintln!(
+            "{extra} of c's cut shares claimed ahead: N names {} events, {named_theirs} of c's, C: {}; the summary \
+             lists C: {lists_c}; a later draft notes C again: {notes_c}",
+            seen.len(),
+            seen.contains(&c)
+        );
+        if !seen.contains(&c) || !lists_c || notes_c {
+            bad.push(extra);
+        }
+    }
+    assert!(bad.is_empty(), "with {bad:?} of c's cut shares, N leaves C out");
+}
