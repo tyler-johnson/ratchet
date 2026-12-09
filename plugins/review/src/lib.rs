@@ -19,6 +19,7 @@
 pub mod decide;
 pub mod queue;
 pub mod ready;
+pub mod recurring;
 mod ui;
 
 use client::plugin::{self, Io, Plugin};
@@ -145,7 +146,7 @@ fn describe() -> Json {
         commands: vec![
             c(
                 "finding",
-                "finding add <proposal> --severity S --summary T [--verdict V] [--blocking] [--repro CMD] [--site P:L ...]; finding list|repro [<proposal>]; finding decide <F> fix|defer|wontfix [--reason T] [--rule T --applies-to P,Q]",
+                "finding add <proposal> --severity S --summary T [--verdict V] [--blocking] [--repro CMD] [--site P:L ...]; finding list|repro [<proposal>]; finding recurring [--json]; finding decide <F> fix|defer|wontfix [--reason T] [--rule T --applies-to P,Q]",
             ),
             c(
                 "review",
@@ -213,6 +214,7 @@ fn describe() -> Json {
             "queue".into(),
             "repros".into(),
             "findings".into(),
+            "recurring".into(),
             "ui".into(),
         ],
     })
@@ -236,6 +238,7 @@ fn handle(p: &mut Plugin) -> Result<Json> {
                 ("finding", Some("add")) => add(p, pos.get(1), &opts),
                 ("finding", Some("list") | None) => list(p, pos.get(1), &opts),
                 ("finding", Some("repro")) => repro(p, pos.get(1)),
+                ("finding", Some("recurring")) => recurring::run(p, opts.contains_key("json")),
                 ("finding", Some("decide")) => decide::run(p, &pos, &opts),
                 ("review", Some("grant")) => grant(p, &opts),
                 ("review", Some("done")) => done(p, pos.get(1), &opts),
@@ -248,6 +251,9 @@ fn handle(p: &mut Plugin) -> Result<Json> {
         "query" if p.field("method") == Some("queue") => Ok(json!({ "items": queue::items(p)? })),
         "query" if p.field("method") == Some("repros") => query_repros(p),
         "query" if p.field("method") == Some("findings") => query_findings(p),
+        "query" if p.field("method") == Some("recurring") => {
+            Ok(json!({ "recurring": recurring::categories(p)? }))
+        }
         "query" if p.field("method") == Some("ui") => ui::panels(p),
         "hook" => Ok(json!({})),
         other => Err(Error::new(format!(

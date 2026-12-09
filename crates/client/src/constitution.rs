@@ -827,6 +827,7 @@ issue_prefixes = []   # issue key prefixes to find in branches and commits, as [
 # repro_programs = ["cargo"]   # what `finding repro` may run of a reviewer's reproduction
 # scoped_max = 20              # a round whose delta is larger than this many files is full
 # drift_budget = 60            # and so is one past this many files since the last full round
+# recurring_min = 3            # `finding recurring`: a category with this many findings, on two or more lines of work
 
 [work]
 # actions = ["review", "respond", "implement"]   # what a machine takes; RATCHET_WORK_ACTIONS overrides
