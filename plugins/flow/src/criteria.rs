@@ -483,8 +483,13 @@ pub struct KeyUnbound {
     pub share: String,
     /// Whether it has events left.
     pub left: bool,
-    /// Whether it was admitted after the proposal's share.
+    /// Whether it names the proposal's share, so is newer (P418).
     pub newer: bool,
+    /// Whether it was made beside the proposal's share, neither naming the other (P418).
+    pub beside: bool,
+    /// Whether it is live; where it isn't, it was cut, by an `unshare`, a charter's `ended/` entry or a block
+    /// ending (P421).
+    pub live: bool,
     /// The intent it was made for, where one counts.
     pub intent: Option<Json>,
     /// Its intent's criteria that bind the proposal nothing: those its path carries and the proposal's
@@ -496,8 +501,8 @@ pub struct KeyUnbound {
 }
 
 /// For a proposal under a share, each other live share of the same key it might have been meant for (the
-/// summary's `key_shares`: admitted after its own, or with events left, or the one the key signed under
-/// before it, run out), whose checks bind it nothing: those its path carries that the proposal's share's
+/// summary's `key_shares`: live and newer than its own, or beside it, or with events left; or the newest its
+/// own names, run out or cut), whose checks bind it nothing: those its path carries that the proposal's share's
 /// doesn't, and its intent's unlisted ones that nothing bound. A proposal carries the checks on its own
 /// share's path and no other share's (P399, P409, P414).
 pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
@@ -542,6 +547,8 @@ pub fn key_unbound(p: &mut Plugin, summary: &Json) -> Result<Vec<KeyUnbound>> {
                 share,
                 left: other.get("left").and_then(Json::as_bool) == Some(true),
                 newer: other.get("newer").and_then(Json::as_bool) == Some(true),
+                beside: other.get("beside").and_then(Json::as_bool) == Some(true),
+                live: other.get("live").and_then(Json::as_bool) != Some(false),
                 intent: found.map(|f| f.intent),
                 checks,
                 others: sheds,

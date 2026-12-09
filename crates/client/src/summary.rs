@@ -2,7 +2,7 @@
 //! them, and a hint at what is missing. The decision is the kernel's; the hint is this CLI's reading of
 //! the rule and can be wrong where the kernel counts voices it doesn't (sponsorship, levels, timing).
 
-use crate::state::{BlockInfo, State, short_rev};
+use crate::state::{BlockInfo, KeyShare, State, short_rev};
 use crate::{Result, hex, rules};
 use kernel::rule::Seats;
 use kernel::{Body, Digest, Level, Outcome, Root, Rule, State as St, View};
@@ -26,15 +26,21 @@ pub struct Ev {
     pub detail: Option<String>,
 }
 
-/// Another live share of a proposal's key ([`Summary::key_shares`], P414): admitted after the proposal's
-/// share, or with events left, or the one the key signed under before it, where that one has run out.
+/// Another share of a proposal's key ([`Summary::key_shares`], P414, P421): a live one newer than the
+/// proposal's share, or made beside it, or with events left; or the newest the proposal's share names, where
+/// that one has run out or is cut.
 pub struct OtherShare {
     /// The share's event id.
     pub id: Digest,
     /// Whether it has events left.
     pub left: bool,
-    /// Whether it was admitted after the proposal's share.
+    /// Whether it names the proposal's share, directly or through what it names, so is newer (P418).
     pub newer: bool,
+    /// Whether it was made beside the proposal's share, neither naming the other (P418).
+    pub beside: bool,
+    /// Whether it is live; where it isn't, it is cut, by an `unshare`, a charter's `ended/` entry or a block
+    /// ending (P421).
+    pub live: bool,
     /// The obligations its path carries that the proposal's share's path doesn't, by id.
     pub sheds: BTreeSet<Digest>,
 }
@@ -256,29 +262,41 @@ fn outcome(o: Outcome) -> &'static str {
     }
 }
 
-/// A share's key's other live shares a proposal under it might have been meant for (P414): each admitted
-/// after the share, or with events left, or the one the key signed under before it, where that one has run
-/// out, so the key's work went under this share once it had (I2 of K1's fourth round). None for a seat.
+/// A share's key's other shares a proposal under it might have been meant for (P414, P421): each live one
+/// newer than the share, by what it names, or made beside it, or with events left; and the newest of those
+/// the share names, where it has run out or is cut, so the key's work went under this share once it had (I2
+/// of K1's fourth round, R5-4 of its fifth). None for a seat.
 fn key_shares(state: &State, view: &View, grant: &Digest) -> Vec<OtherShare> {
     let Some(Body::Share(share)) = state.event(grant).map(|l| &l.event.body) else {
         return Vec::new();
     };
     let mine = state.carries(grant);
-    let at = state.admitted_at(grant);
-    let all = state.key_shares(view, &share.key);
-    let before = all
-        .iter()
-        .filter(|s| s.id != *grant && state.admitted_at(&s.id) < at)
-        .next_back()
-        .map(|s| s.id);
-    all.into_iter()
+    let all: Vec<KeyShare> = state
+        .key_shares_ever(view, &share.key)
+        .into_iter()
         .filter(|s| s.id != *grant)
+        .collect();
+    let older: Vec<KeyShare> = all
+        .iter()
+        .filter(|s| state.names_back(grant, &s.id))
+        .cloned()
+        .collect();
+    let before: BTreeSet<Digest> = state.newest(&older).into_iter().map(|s| s.id).collect();
+    all.into_iter()
         .filter_map(|s| {
-            let newer = state.admitted_at(&s.id) > at;
-            (newer || s.left() || Some(s.id) == before).then(|| OtherShare {
+            let newer = state.names_back(&s.id, grant);
+            let beside = !newer && !before.contains(&s.id) && !state.names_back(grant, &s.id);
+            let shown = if s.live {
+                newer || beside || s.left() || before.contains(&s.id)
+            } else {
+                before.contains(&s.id)
+            };
+            shown.then(|| OtherShare {
                 id: s.id,
                 left: s.left(),
                 newer,
+                beside,
+                live: s.live,
                 sheds: s.carries.difference(&mine).copied().collect(),
             })
         })
@@ -836,7 +854,8 @@ impl Summary {
             "author": self.author,
             "share": self.share.as_ref().map(hex::digest),
             "key_shares": self.key_shares.iter().map(|o| serde_json::json!({
-                "share": hex::digest(&o.id), "left": o.left, "newer": o.newer,
+                "share": hex::digest(&o.id), "left": o.left, "newer": o.newer, "beside": o.beside,
+                "live": o.live,
                 "sheds": o.sheds.iter().map(hex::digest).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "shares_bind": self.shares_bind,

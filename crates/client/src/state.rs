@@ -37,7 +37,7 @@ pub struct Added {
     pub obligation: kernel::Obligation,
 }
 
-/// A live share made for a key ([`State::key_shares`]).
+/// A share made for a key ([`State::key_shares`], [`State::key_shares_ever`]).
 #[derive(Clone, Debug)]
 pub struct KeyShare {
     /// The share's event id.
@@ -50,6 +50,9 @@ pub struct KeyShare {
     /// down, as the kernel reads them. A proposal made under it carries all of these, and no other share's
     /// (judging §2, P409).
     pub carries: BTreeSet<Digest>,
+    /// Whether it is live: no cut, by an `unshare`, a charter's `ended/` entry or a block ending, is on its
+    /// path (P411). [`State::key_shares`] gives only live ones.
+    pub live: bool,
 }
 
 impl KeyShare {
@@ -175,9 +178,11 @@ pub struct Beside {
     /// The key's live shares with events left carrying fewer checks, all of them the new one's: each stays
     /// live, and the client won't sign under it once the new one is the newest.
     pub stays: Vec<KeyShare>,
-    /// The key's newest live share, where it has run out carrying checks the new one wouldn't, with those
-    /// checks: the key's work goes under the new one from now on and carries none of them.
-    pub ran_out: Option<(KeyShare, BTreeSet<Digest>)>,
+    /// The key's newest share, of all it has held, where it has run out or is cut, by an `unshare`, a
+    /// charter's `ended/` entry or a block ending, carrying checks the new one wouldn't, with those checks:
+    /// the key's work goes under the new one from now on and carries none of them (P413, P421). Its `live`
+    /// says which: live, it ran out.
+    pub gone: Option<(KeyShare, BTreeSet<Digest>)>,
 }
 
 /// Short ids, joined.
@@ -464,12 +469,21 @@ impl State {
     /// Which is newest is read from what each names ([`State::newest`]), never from this order, which claimed
     /// time sorts where neither names the other (P418).
     pub fn key_shares(&self, view: &View, key: &kernel::PublicKey) -> Vec<KeyShare> {
+        let mut out = self.key_shares_ever(view, key);
+        out.retain(|s| s.live);
+        out
+    }
+
+    /// Every share a key has held, live or cut, each sound and fully admitted, in admission order: what
+    /// [`State::key_shares`] gives, and those since cut by an `unshare`, a charter's `ended/` entry or a
+    /// block ending (P421).
+    pub fn key_shares_ever(&self, view: &View, key: &kernel::PublicKey) -> Vec<KeyShare> {
         let mut out: Vec<KeyShare> = Vec::new();
         for l in &self.events {
             if let Body::Share(s) = &l.event.body
                 && s.key == *key
                 && view.level(&l.id) == Some(kernel::Level::Full)
-                && view.live(&l.id)
+                && self.ledger.grant(&l.id).is_some_and(|g| g.sound)
             {
                 let used = self.events.iter().filter(|e| e.event.under == l.id).count() as u64;
                 out.push(KeyShare {
@@ -477,6 +491,7 @@ impl State {
                     used,
                     max: s.max_events(),
                     carries: self.carries(&l.id),
+                    live: view.live(&l.id),
                 });
             }
         }
@@ -607,22 +622,27 @@ impl State {
 
     /// What a new share for a key would leave beside it, carrying these checks on its path (P413). The client
     /// names every live share of the key in a share it signs (P419), so it is after each one its signer holds,
-    /// and the key's newest where none is made beside it.
+    /// and the key's newest where none is made beside it. What the key's work leaves behind is read from the
+    /// newest of every share it has held, so a newest share cut or ended is noted as one run out is (P421).
     pub fn beside(
         &self,
         view: &View,
         key: &kernel::PublicKey,
         carries: &BTreeSet<Digest>,
     ) -> Beside {
-        let shares = self.key_shares(view, key);
+        let ever = self.key_shares_ever(view, key);
         let mut out = Beside::default();
-        for newest in self.newest(&shares).into_iter().filter(|s| !s.left()) {
+        for newest in self
+            .newest(&ever)
+            .into_iter()
+            .filter(|s| !s.live || !s.left())
+        {
             let missing: BTreeSet<Digest> = newest.carries.difference(carries).copied().collect();
-            if !missing.is_empty() && out.ran_out.is_none() {
-                out.ran_out = Some((newest, missing));
+            if !missing.is_empty() && out.gone.is_none() {
+                out.gone = Some((newest, missing));
             }
         }
-        for s in shares.into_iter().filter(KeyShare::left) {
+        for s in ever.into_iter().filter(|s| s.live && s.left()) {
             let missing: BTreeSet<Digest> = s.carries.difference(carries).copied().collect();
             if !missing.is_empty() {
                 out.blocks.push((s, missing));
