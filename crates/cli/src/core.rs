@@ -209,8 +209,33 @@ impl<'a> Core<'a> {
         keys::load(&self.ctx.env, &self.pick)
     }
 
+    /// The grant the user's key signs under: its seat, or its newest share from the seat it speaks for where
+    /// `RATCHET_SEAT` or the seats file names one (P439).
     pub(crate) fn me(&self, state: &State) -> Result<Me> {
-        Me::find(state, self.user_key()?)
+        let key = self.user_key()?;
+        let seat = keys::seat_of(&self.ctx.env, &key.public()?, true)?.map(|(s, _)| s);
+        Me::find_as(state, key, seat.as_deref())
+    }
+
+    /// The seat a key speaks for on this machine, read in this ledger (P439): `own` for the key a command
+    /// signs with, which `RATCHET_SEAT` may name. None where nothing names one; refused where the name is no
+    /// seat here.
+    pub(crate) fn seat_for(
+        &self,
+        state: &State,
+        key: &kernel::PublicKey,
+        own: bool,
+    ) -> Result<Option<Digest>> {
+        let Some((name, _)) = keys::seat_of(&self.ctx.env, key, own)? else {
+            return Ok(None);
+        };
+        state.seat_named(&name).map(Some).ok_or_else(|| {
+            Error::new(format!(
+                "key {}'s seat setting names `{name}`, which is no seat here: `ratchet key seat` names one of \
+                 this ledger's (decisions P439)",
+                keys::public_text(key)
+            ))
+        })
     }
 
     pub(crate) fn commons(&self, a: &Args) -> String {
@@ -1102,6 +1127,39 @@ impl<'a> Core<'a> {
             Ok(kept)
         })?;
         let _ = ids;
+        // A share for a key this machine holds names the seat it speaks for, where nothing has (P439).
+        for p in &plan {
+            if let Planned::Intent(kind, draft) = p
+                && kind == "share"
+                && let Some(text) = draft.get("key").and_then(Json::as_str)
+                && let Ok(key) = keys::parse_public(text)
+            {
+                let held = keys::held_as(&self.ctx.env, &key);
+                match keys::seat_of(&self.ctx.env, &key, false)? {
+                    None => {
+                        if let Some(name) = held.first() {
+                            let at = keys::set_seat(&self.ctx.env, &key, Some(&me.seat))?;
+                            self.say(format!(
+                                "note: key `{name}` ({text}), held here, speaks for seat `{}` on this machine \
+                                 now (set in {}): the client signs its work only under its shares from `{}`, \
+                                 and a share from another seat never takes it (decisions P439)",
+                                me.seat,
+                                at.display(),
+                                me.seat
+                            ))?;
+                        }
+                    }
+                    Some((seat, _)) if seat != me.seat => {
+                        self.say(format!(
+                            "note: key {text} speaks for seat `{seat}` on this machine (its seat setting), so \
+                             its work here never goes under this share from `{}` (decisions P439)",
+                            me.seat
+                        ))?;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
         Ok(Json::Array(results))
     }
 
@@ -1684,7 +1742,8 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
         );
     }
     let view = state.view()?;
-    let beside = state.beside(&view, &key, &carries);
+    let seat = state.seat_of(&me.grant).unwrap_or(me.grant);
+    let beside = state.beside(&view, &key, &carries, &seat);
     if let Some((other, missing)) = beside.blocks.first() {
         return Err(Error::new(format!(
             "the key holds share {}, {}, carrying check(s) {} this share wouldn't: the client signs only \
@@ -1716,6 +1775,24 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
                 CUT
             },
             missing.iter().map(hex::short).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !beside.others.is_empty() {
+        let mut seats: Vec<String> = beside.others.iter().map(|s| state.who(&s.id)).collect();
+        seats.sort();
+        seats.dedup();
+        notes.push(format!(
+            "note: the key also holds share(s) {} from seat(s) {}, with events left: this share supersedes none \
+             of them, as a share supersedes only its own seat's by naming them, so the key is split by seat \
+             until each is revoked by its own seat, or the machine that runs the key names the seat it is for \
+             with `ratchet key seat` (decisions P437, P439)",
+            beside
+                .others
+                .iter()
+                .map(|s| hex::short(&s.id))
+                .collect::<Vec<_>>()
+                .join(", "),
+            seats.join(", ")
         ));
     }
     for other in &beside.stays {

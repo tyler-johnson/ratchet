@@ -57,6 +57,9 @@ pub struct KeyShare {
     /// Whether it is live: no cut, by an `unshare`, a charter's `ended/` entry or a block ending, is on its
     /// path (P411). [`State::key_shares`] gives only live ones.
     pub live: bool,
+    /// The seat it is under, its path's first grant (`Granted::seat`): whose voice the key's work under it
+    /// is. A share supersedes only shares under its own seat by naming them (P439).
+    pub seat: Digest,
 }
 
 impl KeyShare {
@@ -76,11 +79,14 @@ impl KeyShare {
 
 /// Which of a key's shares the client signs under ([`State::key_choice`], P412, P418, P425): its newest live
 /// share, by what each names, where that share has events left and no other live share with events left
-/// carries a check it doesn't. Of several newest, none naming another, the one with events left carrying
-/// every check the others carry, where no newest share run out carries one it doesn't, those with events left
-/// are under one seat (P437), and the others carrying as much are the same share in every other respect, the
-/// lowest id of those. It never falls back to an older
-/// share or one made beside it, and no value a signer chooses, a claimed time or an id, decides.
+/// carries a check it doesn't. A share is newer only than the shares under its own seat it names: one under
+/// another seat never supersedes them by naming them, so each seat's newest shares are among the key's
+/// newest (P439). Of several newest, the one with events left carrying every check the others carry, where
+/// no newest share run out carries one it doesn't, those with events left are under one seat (P437), and the
+/// others carrying as much are the same share in every other respect, the lowest id of those. It never falls
+/// back to an older share or one made beside it, and no value a signer chooses, a claimed time or an id,
+/// decides. Where the key's local config names the seat it speaks for, the choice is among that seat's
+/// shares alone ([`State::key_choice_as`]).
 #[derive(Clone, Debug)]
 pub enum KeyChoice {
     /// The key holds no live share.
@@ -99,11 +105,15 @@ pub enum KeyChoice {
         /// How many newest live shares the key holds, none naming another: past 64, a new share can't name
         /// them all (P419, P429).
         wide: usize,
+        /// Where its newest shares are under several seats, their names: a new share names only its own
+        /// seat's, so it frees the key only carrying every check theirs do (P439).
+        seats: Vec<String>,
     },
-    /// Several newest live shares, none naming another, so the client signs under none: none of those with
-    /// events left carries every check the others with events left carry (P418); those with events left are
-    /// under different seats, whatever they carry (P437); or several carry them, carrying the same checks, and
-    /// differ in another respect, which the one signed under would decide (P425).
+    /// Several newest live shares, none naming another under one seat, so the client signs under none: none of
+    /// those with events left carries every check the others with events left carry (P418); those with events
+    /// left are under different seats, whatever they carry, or whichever names which (P437, P439); or several
+    /// carry them, carrying the same checks, and differ in another respect, which the one signed under would
+    /// decide (P425).
     Split {
         /// Each newest share with events left, with the checks the others carry that it doesn't; where they
         /// carry the same, those that do, each with none.
@@ -116,6 +126,10 @@ pub enum KeyChoice {
         /// Of `tips`, those the client would sign under were the rest revoked: the shares only the rest name
         /// come up as newest beside it, so not every one does (P435).
         keep: Vec<Digest>,
+        /// Where those with events left are under several seats, their names: no seat's share supersedes
+        /// another's by naming it, so a new share frees nothing, and the key frees only where its seat is set,
+        /// or the other seats revoke theirs (P439).
+        seats: Vec<String>,
     },
     /// Other live shares with events left carry checks the newest doesn't, so the client signs under none.
     Sheds {
@@ -135,11 +149,15 @@ impl KeyChoice {
     pub fn refusal(&self, who: &str) -> Option<String> {
         match self {
             KeyChoice::None | KeyChoice::Signs(_) => None,
-            KeyChoice::RunOut { newest, left, wide } => Some(format!(
+            KeyChoice::RunOut {
+                newest,
+                left,
+                wide,
+                seats,
+            } => Some(format!(
                 "{who} holds no seat in this ledger, and its newest live share, {}, has no events left: the \
                  client signs under no other share, older or made beside it, which may not carry the checks it \
-                 does{}. {}makes the key a new share, which names its shares and so is then its newest, as \
-                 `ratchet intent ready` does (decisions P399, P412, P425, P429)",
+                 does{}. {}{} (decisions P399, P412, P425, P429{})",
                 hex::short(&newest.id),
                 if left.is_empty() {
                     String::new()
@@ -150,12 +168,28 @@ impl KeyChoice {
                     )
                 },
                 first_revoke(*wide),
+                if seats.is_empty() {
+                    "makes the key a new share, which names its shares and so is then its newest, as `ratchet \
+                     intent ready` does"
+                        .to_string()
+                } else {
+                    format!(
+                        "makes the key a new share carrying every check its newest shares and its live shares \
+                         with events left carry: its newest are under seats {}, and a share supersedes only its \
+                         own seat's shares by naming them. Or, on the machine that runs the key, `ratchet key \
+                         seat <seat>` names the seat it speaks for, and the client then signs only under that \
+                         seat's shares",
+                        and_list(&seats.iter().map(String::as_str).collect::<Vec<_>>())
+                    )
+                },
+                if seats.is_empty() { "" } else { ", P439" },
             )),
             KeyChoice::Split {
                 tips,
                 differs,
                 wide,
                 keep,
+                seats,
             } => {
                 let them = shorts(tips.iter().map(|(s, _)| &s.id));
                 let lacks: Vec<String> = tips
@@ -186,6 +220,34 @@ impl KeyChoice {
                         lacks.join("; ")
                     )
                 };
+                if !seats.is_empty() {
+                    // Under several seats no new share frees the key: a share supersedes only its own seat's
+                    // shares by naming them (P439).
+                    let revoke = if keep.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; or the seats revoke all but one of them, each its own with `ratchet unshare`, \
+                             keeping {}",
+                            if keep.len() == tips.len() {
+                                "any one".to_string()
+                            } else if let [one] = keep.as_slice() {
+                                hex::short(one)
+                            } else {
+                                format!("one of {}", shorts(keep.iter()))
+                            }
+                        )
+                    };
+                    return Some(format!(
+                        "{who} holds no seat in this ledger, and its newest live shares, {them}, are under seats \
+                         {}, and {why}, so the client signs under none. A share supersedes only its own seat's \
+                         shares by naming them, so no seat's new share frees the key, and a seat hands it to \
+                         another only by revoking its own. On the machine that runs the key, `ratchet key seat \
+                         <seat>` names the seat it speaks for, and the client then signs only under that seat's \
+                         shares{revoke} (decisions P412, P418, P425, P435, P437, P439)",
+                        and_list(&seats.iter().map(String::as_str).collect::<Vec<_>>()),
+                    ));
+                }
                 // Revoking all but one names only the ones kept that would then be signed under (P435).
                 let revoke = if keep.is_empty() {
                     String::new()
@@ -259,6 +321,10 @@ pub struct Beside {
     /// each stays live, and the client won't sign under it once the new one is the newest, as where an
     /// intent is made ready again (P399, P436).
     pub stays: Vec<KeyShare>,
+    /// The key's live shares with events left under other seats than the new one's: the new one supersedes
+    /// none of them, so while any is live the key is split by seat, unless the machine that runs it names
+    /// the seat it speaks for (P439).
+    pub others: Vec<KeyShare>,
     /// Each of the key's newest shares, of all it has held, that has run out or was cut, by an `unshare`, a
     /// charter's `ended/` entry or a block ending, carrying checks the new one wouldn't, with those checks, by
     /// id: the key's work goes under the new one from now on and carries none of them (P413, P421). Its
@@ -327,7 +393,33 @@ impl Reach {
         }
     }
 
-    /// Of these shares, those no other of them names, in the order given (P418).
+    /// Of these shares, those no other of them under the same seat names, in the order given (P418, P439): a
+    /// share under one seat never supersedes another seat's by naming it, so each seat's newest are among
+    /// them, whichever names which.
+    pub fn newest_by_seat(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
+        let words = self.bit.len().div_ceil(64);
+        let mut named: BTreeMap<Digest, Vec<u64>> = BTreeMap::new();
+        for s in shares {
+            if let Some(b) = self.bit.get(&s.id).and_then(|n| self.names.get(*n)) {
+                let acc = named.entry(s.seat).or_insert_with(|| vec![0; words]);
+                for (x, y) in acc.iter_mut().zip(b) {
+                    *x |= y;
+                }
+            }
+        }
+        shares
+            .iter()
+            .filter(|s| {
+                !self
+                    .bit
+                    .get(&s.id)
+                    .is_some_and(|n| named.get(&s.seat).is_some_and(|b| has(b, *n)))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Of these shares, those no other of them names, in the order given, whatever their seats (P418).
     pub fn newest(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
         let mut named = vec![0u64; self.bit.len().div_ceil(64)];
         for b in shares
@@ -677,15 +769,16 @@ impl State {
             if let Body::Share(s) = &l.event.body
                 && s.key == *key
                 && view.level(&l.id) == Some(kernel::Level::Full)
-                && self.ledger.grant(&l.id).is_some_and(|g| g.sound)
+                && let Some(g) = self.ledger.grant(&l.id).filter(|g| g.sound)
             {
                 let used = self.events.iter().filter(|e| e.event.under == l.id).count() as u64;
                 out.push(KeyShare {
                     id: l.id,
                     used,
                     max: s.max_events(),
-                    carries: self.carries(&l.id),
+                    carries: g.obligations.iter().map(|o| o.id).collect(),
                     live: view.live(&l.id),
+                    seat: g.seat,
                 });
             }
         }
@@ -784,11 +877,39 @@ impl State {
         self.reach(&[*later, *earlier]).names(later, earlier)
     }
 
-    /// Of a key's shares, the newest: those no other of them names, directly or through what it names, in
-    /// the order given (P418). Each of the rest is named by one of these. One walk.
+    /// Of a key's shares, the newest: those no other of them under the same seat names, directly or through
+    /// what it names, in the order given (P418, P439). Each of the rest is named by one of these under its
+    /// seat. One walk.
     pub fn newest(&self, shares: &[KeyShare]) -> Vec<KeyShare> {
         let ids: Vec<Digest> = shares.iter().map(|s| s.id).collect();
-        self.reach(&ids).newest(shares)
+        self.reach(&ids).newest_by_seat(shares)
+    }
+
+    /// The seat a key's seat setting names (P439): a seat of this ledger by name, from genesis or, for one
+    /// a charter block made, read off the grant of a share under it. None where no seat has the name.
+    pub fn seat_named(&self, name: &str) -> Option<Digest> {
+        if let Some(s) = self.charter.seats.iter().find(|s| s.name == name) {
+            return Some(s.id);
+        }
+        self.events
+            .iter()
+            .filter(|l| matches!(l.event.body, Body::Share(_)))
+            .filter_map(|l| self.ledger.grant(&l.id))
+            .find(|g| g.seat_name == name.as_bytes())
+            .map(|g| g.seat)
+    }
+
+    /// A seat's name, as a share under it reads it.
+    fn seat_text(&self, seat: &Digest) -> String {
+        self.charter.seat_name(seat).map_or_else(
+            || {
+                self.ledger.grant(seat).map_or_else(
+                    || format!("grant {}", hex::short(seat)),
+                    |g| String::from_utf8_lossy(&g.seat_name).into_owned(),
+                )
+            },
+            str::to_string,
+        )
     }
 
     /// Which of a key's shares the client signs under (P412, P418, P425): its newest live share, the one no
@@ -803,9 +924,27 @@ impl State {
     /// the one carrying them, the lowest id of several that are the same share in every respect. Then, where
     /// that one has run out it signs under none, never an older one; and where another live share with
     /// events left carries a check it doesn't, under none either, since the key's work under it would carry
-    /// none of it. No value a signer chooses, a claimed time or an id, decides.
+    /// none of it. No value a signer chooses, a claimed time or an id, decides. A share is newer only than
+    /// the shares under its own seat it names, so several seats' newest are each among the key's newest,
+    /// whichever names which (P439). This is the choice where the key names no seat it speaks for.
     pub fn key_choice(&self, view: &View, key: &kernel::PublicKey) -> KeyChoice {
-        self.choice_among(self.key_shares(view, key), true)
+        self.key_choice_as(view, key, None)
+    }
+
+    /// [`State::key_choice`] where the key's local config names the seat it speaks for (P439): among that
+    /// seat's live shares alone, every other seat's passed over, never signed under nor in the way. With
+    /// none, among every live share of the key.
+    pub fn key_choice_as(
+        &self,
+        view: &View,
+        key: &kernel::PublicKey,
+        seat: Option<&Digest>,
+    ) -> KeyChoice {
+        let mut shares = self.key_shares(view, key);
+        if let Some(seat) = seat {
+            shares.retain(|s| s.seat == *seat);
+        }
+        self.choice_among(shares, true)
     }
 
     /// [`State::key_choice`] among these live shares of one key. With `remedies`, a refusal's remedies of
@@ -857,6 +996,7 @@ impl State {
                         newest: out.clone(),
                         left,
                         wide,
+                        seats: self.seat_names(&tips),
                     };
                 } else {
                     let full: Vec<&KeyShare> = left
@@ -867,8 +1007,8 @@ impl State {
                     // Newest shares under different seats, whatever they carry: the one signed under decides
                     // whose voice the key's work is, so none is taken over another, as one carrying more
                     // would take a key from the seat that made it (D24 of K1's seventh round, P437).
-                    let seat = |s: &KeyShare| self.ledger.grant(&s.id).map(|g| g.seat);
-                    let seats: BTreeSet<Option<Digest>> = left.iter().map(|s| seat(s)).collect();
+                    let seats: BTreeSet<Digest> = left.iter().map(|s| s.seat).collect();
+                    let names = self.seat_names(&left.iter().copied().cloned().collect::<Vec<_>>());
                     if seats.len() > 1 && !full.is_empty() {
                         let ids: Vec<Digest> = left.iter().map(|s| s.id).collect();
                         let differs = self.shares_differ(&ids);
@@ -883,6 +1023,7 @@ impl State {
                             differs,
                             wide,
                             keep,
+                            seats: names,
                         };
                     }
                     if full.is_empty() {
@@ -897,6 +1038,7 @@ impl State {
                             differs: Vec::new(),
                             wide,
                             keep,
+                            seats: names,
                         };
                     }
                     let ids: Vec<Digest> = full.iter().map(|s| s.id).collect();
@@ -914,6 +1056,7 @@ impl State {
                             differs,
                             wide,
                             keep,
+                            seats: Vec::new(),
                         };
                     }
                     match full.into_iter().min_by_key(|s| s.id) {
@@ -926,7 +1069,12 @@ impl State {
         let others = shares.iter().filter(|s| s.id != newest.id).cloned();
         if !newest.left() {
             let left = others.filter(KeyShare::left).collect();
-            return KeyChoice::RunOut { newest, left, wide };
+            return KeyChoice::RunOut {
+                newest,
+                left,
+                wide,
+                seats: self.seat_names(&tips),
+            };
         }
         let beside: Vec<(KeyShare, BTreeSet<Digest>)> = others
             .filter(KeyShare::left)
@@ -946,6 +1094,17 @@ impl State {
                 alone,
             }
         }
+    }
+
+    /// The names of the seats these shares are under, where they are several; none where they are one.
+    fn seat_names(&self, shares: &[KeyShare]) -> Vec<String> {
+        let seats: BTreeSet<Digest> = shares.iter().map(|s| s.seat).collect();
+        if seats.len() < 2 {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = seats.iter().map(|s| self.seat_text(s)).collect();
+        names.sort();
+        names
     }
 
     /// What differs between shares carrying the same checks, each a phrase, none where they are the same
@@ -1017,20 +1176,27 @@ impl State {
             .collect()
     }
 
-    /// What a new share for a key would leave beside it, carrying these checks on its path (P413). The client
-    /// names every live share of the key in a share it signs, and the newest that were cut (P419, P426), so it
-    /// is after each one its signer holds, and the key's newest where none is made beside it. What the key's
-    /// work leaves behind is read from the newest of every share it has held, so each newest share that was
-    /// cut is noted as one run out is (P421).
+    /// What a new share for a key under a seat would leave beside it, carrying these checks on its path
+    /// (P413). The client names every live share of its key under that seat in a share it signs, and the
+    /// newest that were cut (P419, P426), so it is after each one its signer holds, and its seat's newest where
+    /// none is made beside it; a share under another seat it supersedes by naming nothing (P439), so only the
+    /// seat's own shares refuse it or stay live beside it, and the others' live ones with events left are
+    /// noted. What the key's work leaves behind is read from the newest of every share it has held, under every
+    /// seat, so each newest share that was cut is noted as one run out is (P421).
     pub fn beside(
         &self,
         view: &View,
         key: &kernel::PublicKey,
         carries: &BTreeSet<Digest>,
+        seat: &Digest,
     ) -> Beside {
         let ever = self.key_shares_ever(view, key);
         let mut out = Beside::default();
+        // Every seat's newest that ran out or was cut, by what anything names, as the client names each cut
+        // one: what the key's work leaves behind, whichever seat's share it was (P421, P426).
+        let ids: Vec<Digest> = ever.iter().map(|s| s.id).collect();
         for newest in self
+            .reach(&ids)
             .newest(&ever)
             .into_iter()
             .filter(|s| !s.live || !s.left())
@@ -1042,6 +1208,10 @@ impl State {
         }
         out.gone.sort_by_key(|(s, _)| s.id);
         for s in ever.into_iter().filter(|s| s.live && s.left()) {
+            if s.seat != *seat {
+                out.others.push(s);
+                continue;
+            }
             let missing: BTreeSet<Digest> = s.carries.difference(carries).copied().collect();
             if missing.is_empty() {
                 out.stays.push(s);
@@ -1166,6 +1336,22 @@ impl State {
             .into_iter()
             .filter(|g| self.ledger.grant(g).is_some_and(|x| x.key == *key) && view.live(g))
             .collect())
+    }
+
+    /// [`State::grants_above`] where the key speaks for a seat (P439): only its grants under that seat, so a
+    /// key never revokes under another seat's share.
+    pub fn grants_above_as(
+        &self,
+        view: &View,
+        key: &kernel::PublicKey,
+        share: &Digest,
+        seat: Option<&Digest>,
+    ) -> Result<Vec<Digest>> {
+        let mut out = self.grants_above(view, key, share)?;
+        if let Some(seat) = seat {
+            out.retain(|g| self.ledger.grant(g).is_some_and(|x| x.seat == *seat));
+        }
+        Ok(out)
     }
 
     /// The keys holding a share and no seat, as agents' keys do, each once.

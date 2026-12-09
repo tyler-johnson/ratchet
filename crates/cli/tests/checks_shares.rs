@@ -1449,3 +1449,135 @@ fn readying_an_intent_again_notes_that_its_old_share_stays_live() {
         "{out}"
     );
 }
+
+/// O127 end to end (K1's eighth round): dev/a makes the agent's key ready for ENG-9 with C1 and C2; dev/b,
+/// having synced, makes it ready for ENG-10, its share naming ENG-9's, as a client's share names the
+/// frontier it holds. That share was the key's newest, so the agent's ENG-9 work went under dev/b's share,
+/// dev/b's voice, and nothing said so. Now a share under another seat never supersedes the key's share by
+/// naming it: with no seat set the agent is refused, split by seat, the refusal naming `ratchet key seat`;
+/// set to dev/a on the agent's machine, its fix goes under ENG-9's share and carries C1 and C2; a member's
+/// machine naming the key's seat too notes dev/b's newer share once, at the sync that brings it, as one the
+/// key doesn't speak for; unset again, the agent is refused (P439).
+#[test]
+fn an_agent_key_speaks_for_the_seat_it_was_set_up_for() {
+    let t = Team::new(with_flow);
+    let (a, b) = (&t.a, &t.b);
+    let (agent, agent_key) = t.extra["agent"].clone();
+    common::write(&t.root.path().join("checks.md"), CHECKS);
+    let checks = t.root.path().join("checks.md");
+    let checks = checks.to_str().unwrap();
+    t.dev_a
+        .ok(a, &ready_args("ENG-9", &agent_key, "20", Some(checks)));
+    t.dev_b.ok(b, &["sync"]);
+    let out_b = t
+        .dev_b
+        .ok(b, &ready_args("ENG-10", &agent_key, "20", Some(checks)));
+    assert!(out_b.contains("signing share"), "{out_b}");
+    t.dev_a.ok(a, &["sync"]);
+    let refused = agent_tries(&t, "agent-try", "src/login.txt").unwrap_err();
+    assert!(
+        refused.contains("`ratchet key seat") && refused.contains("P439"),
+        "split by seat, naming the setting: {refused}"
+    );
+    let set = agent.ok(a, &["key", "seat", "dev/a"]);
+    assert!(set.contains("speaks for seat `dev/a`"), "{set}");
+    let shown = agent.ok(a, &["key", "seat"]);
+    assert!(shown.contains("speaks for seat `dev/a`"), "{shown}");
+    // dev/a's machine names the agent key's seat too, and dev/b makes ENG-10 ready again, a newer share:
+    // dev/a's sync brings in a share for the key from a seat it doesn't speak for.
+    let watched = t
+        .dev_a
+        .ok(a, &["key", "seat", "dev/a", "--public", &agent_key]);
+    assert!(watched.contains("speaks for seat `dev/a`"), "{watched}");
+    t.dev_b.ok(b, &["sync"]);
+    t.dev_b
+        .ok(b, &ready_args("ENG-10", &agent_key, "20", Some(checks)));
+    let synced = t.dev_a.ok(a, &["sync"]);
+    assert!(
+        synced.contains("from seat dev/b, which it doesn't speak for"),
+        "dev/a's sync notes dev/b's share: {synced}"
+    );
+    let again = t.dev_a.ok(a, &["sync"]);
+    assert!(
+        !again.contains("which it doesn't speak for"),
+        "once: {again}"
+    );
+    common::git(a, &["checkout", "--quiet", "main"]);
+    let p = agent_proposes(&t, &[]);
+    t.dev_a.ok(a, &["sync"]);
+    let status = t.dev_a.ok(a, &["status", &p]);
+    assert!(
+        status.contains("obligation C1") && status.contains("dev/a"),
+        "the fix goes under ENG-9's share, dev/a's voice: {status}"
+    );
+    agent.ok(a, &["key", "seat", "--unset"]);
+    let unset = agent_tries(&t, "agent-again", "src/other.txt").unwrap_err();
+    assert!(unset.contains("`ratchet key seat"), "{unset}");
+}
+
+/// P439's setting itself: `ratchet key seat` says the key names no seat, sets one, shows it, takes
+/// `RATCHET_SEAT` over the file, and unsets it. Set to dev/b, a seat the agent's key holds no share from, the
+/// agent signs nothing, saying so and naming dev/a, whose share it holds; a name that is no seat here is
+/// refused at signing, naming it.
+#[test]
+fn a_keys_seat_is_set_shown_and_unset_and_names_what_it_holds() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (agent, agent_key) = t.extra["agent"].clone();
+    let none = agent.ok(a, &["key", "seat"]);
+    assert!(none.contains("names no seat"), "{none}");
+    t.dev_a.ok(a, &ready_args("ENG-9", &agent_key, "20", None));
+    agent.ok(a, &["key", "seat", "dev/b"]);
+    let other = agent_tries(&t, "agent-b", "src/login.txt").unwrap_err();
+    assert!(
+        other.contains("speaks for seat `dev/b`")
+            && other.contains("no live share from it")
+            && other.contains("dev/a"),
+        "{other}"
+    );
+    let by_env = agent.with("RATCHET_SEAT", "dev/a");
+    let shown = by_env.ok(a, &["key", "seat"]);
+    assert!(
+        shown.contains("speaks for seat `dev/a`") && shown.contains("RATCHET_SEAT"),
+        "{shown}"
+    );
+    let stray = agent.with("RATCHET_SEAT", "nobody");
+    common::git(a, &["checkout", "--quiet", "-B", "agent-stray", "main"]);
+    let err = stray.fails(a, &["propose"]);
+    assert!(err.contains("`nobody`, which is no seat here"), "{err}");
+    agent.ok(a, &["key", "seat", "--unset"]);
+    let after = agent.ok(a, &["key", "seat"]);
+    assert!(after.contains("names no seat"), "{after}");
+    let fix = agent_tries(&t, "agent-fix", "src/login.txt");
+    assert!(fix.is_ok(), "one seat's share alone: {fix:?}");
+}
+
+/// P439: the cli sets a key's seat where it knows it. A member readying an agent key it holds locally sets
+/// that key's seat to the member's, and says so; `ratchet key new --seat` sets it for the new key; a member
+/// readying a key it doesn't hold sets nothing.
+#[test]
+fn readying_a_key_held_here_sets_the_seat_it_speaks_for() {
+    let t = Team::new(with_flow);
+    let (a, r) = (&t.a, t.root.path());
+    let made = t.dev_a.ok(r, &["key", "new", "--name", "bot"]);
+    let bot = made
+        .lines()
+        .find_map(|l| l.strip_prefix("public key: "))
+        .unwrap()
+        .trim()
+        .to_string();
+    let out = t.dev_a.ok(a, &ready_args("ENG-9", &bot, "20", None));
+    assert!(
+        out.contains("key `bot`") && out.contains("speaks for seat `dev/a`"),
+        "{out}"
+    );
+    let shown = t.dev_a.ok(a, &["key", "seat", "--name", "bot"]);
+    assert!(shown.contains("speaks for seat `dev/a`"), "{shown}");
+    let fresh = t
+        .dev_a
+        .ok(r, &["key", "new", "--name", "bot2", "--seat", "dev/b"]);
+    assert!(fresh.contains("speaks for seat `dev/b`"), "{fresh}");
+    let (_, agent_key) = t.extra["agent"].clone();
+    let other = t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
+    assert!(!other.contains("speaks for seat"), "{other}");
+}

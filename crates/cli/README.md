@@ -69,6 +69,7 @@ as `feedback = ["python", "plugins/ratchet_feedback.py"]`, and every plugin name
 ```
 ratchet key new                 # writes <config>/ratchet/keys/default.key and prints the public key
 ratchet key new --name ci       # CI's, made by whoever sets up CI
+ratchet key seat dev/a          # the seat this machine's key speaks for, where it holds shares from several (P439)
 ```
 
 The config directory is `RATCHET_CONFIG_DIR`, else `%APPDATA%\ratchet` on Windows, else `$XDG_CONFIG_HOME/ratchet` or
@@ -229,7 +230,8 @@ addressed. [Plugins](../../docs/plugins.md) §12 walks the whole flow.
 
 | Command | Does |
 | --- | --- |
-| `key new`, `key show` | Makes an Ed25519 key file in the config directory, prints the public key |
+| `key new`, `key show` | Makes an Ed25519 key file in the config directory, prints the public key; `--seat <seat>` names the seat the new key speaks for |
+| `key seat [<seat> \| --unset] [--name N \| --public P]` | Shows, sets or unsets the seat a key speaks for on this machine, in `<config>/seats.toml` by its public key (`RATCHET_SEAT` over it for the key a command signs with): the client then signs only under that seat's shares, and a sync notes another seat's share for it once (P439) |
 | `init --template`, `init [--new-nonce]` | Writes the default `ratchet.toml`; makes genesis and imports each commons through its domain |
 | `propose [<rev>] [--title T] [--if-missing]` | Proposes a revision against the commons' head, through its domain |
 | `approve`, `veto <p> [-m R]`, `waive <p> --obligation O`, `set-aside <event>` | Signs a ruling |
@@ -826,8 +828,9 @@ by default, so it starts under version 3, which is 2 with a share's obligations 
     key's new share, and the rest of `seen` comes from the frontier; only an intent naming a share records it; reach
     walks only the shares' own ancestry; capabilities compare as a set; a sync names only the checks nothing bound;
     each refusal names only remedies that free the key; a draft notes every older share it leaves live; and newest
-    shares under different seats split the key. A member's own
-    work still runs under no share (gap 37).
+    shares under different seats split the key. After round 8 (P439): a share supersedes only its own seat's shares,
+    and a key speaks for the seat its machine names (`ratchet key seat`), so no other seat's share takes it or holds
+    it. A member's own work still runs under no share (gap 37).
 18. **A key beside someone else's code.** A key in a process's environment, or in a file its user can read, is
     readable by any process of that user, so running a proposal's code (`evidence run`, `intent check`, `finding
     repro`) next to a key exposes it. `intent check` and `finding repro` refuse when the key came from the

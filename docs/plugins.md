@@ -145,9 +145,10 @@ checks a share at plan time and again at signing, in the same order (P368):
    share with events left (P411), that share carries no check this one wouldn't. What a share carries is every list on
    its grant's path, from the seat down, as the kernel reads it, so this one would carry its signer's path's checks and
    its own list (P409). One key may hold several shares, and a proposal carries the checks on its own share's path and
-   no other share's; this one names every live share of the key, and the newest it held that were cut (P419, P426), so it
-   is after each one its signer holds, and the key's newest live share unless another is made beside it, by a signer
-   holding neither (P418), so a second share for an
+   no other share's; this one names every live share of the key under its signer's seat, and the newest it held that
+   were cut (P419, P426, P439), so it is after each one its signer holds, and the key's newest live share under that
+   seat unless another is made beside it, by a signer holding neither (P418); a share under another seat supersedes
+   none of it by naming it (P439), so a second share for an
    agent's key that dropped the first's checks would let the agent's work shed them. The refusal says what works:
    a key of its own for this work; letting that share run out first, or revoking it with `ratchet unshare` (P420); or
    carrying its checks too, listing the same definitions, as making its intent ready again does. One that carries every check the older shares
@@ -408,10 +409,14 @@ landing. Each step names who signs.
    intent accept <draft>` is the freeze above, by a member holding `refine`, with any check they drop named in the
    intent ([ratchet-flow](../plugins/flow/README.md#drafts-checks-an-agent-wrote-frozen-by-a-member)).
 4. **The agent works.** It runs `ratchet propose` with its own key. The core finds the share: the key's newest live
-   share, the one no other live share of the key names, never by the time a share claims, and never an older one (P410,
-   P411). Of several newest, made beside one another, it takes the one with events left carrying every check the others
-   carry, where those with events left are under one seat, and refuses where they are under several, whatever they
-   carry, so no share takes a key from the seat that made another (P437), where none does, where one that has run out
+   share, the one no other live share of the key under the same seat names, never by the time a share claims, and never
+   an older one (P410, P411, P439). Where the agent's machine names the seat its key speaks for (`ratchet key seat
+   <seat>`, or `RATCHET_SEAT`; readying a share for a key held in the member's config sets it to the member's seat, and
+   `ratchet key new --seat` sets it for a new key), only that seat's shares are read, another seat's is never signed
+   under, and a member's sync whose machine names the key's seat notes such a share once. Of several newest, made beside
+   one another, it takes the one with events left carrying every check the others carry, where those with events left
+   are under one seat, and refuses where they are under several, whatever they carry and whichever names which, so no
+   share takes a key from the seat that made another, its refusal naming the seat setting first (P437, P439), where none does, where one that has run out
    carries a check none with events left does, or where several carry the same checks and differ in their capabilities,
    as a set, their `max-events` or block endings, whether they may share, the seat whose voice they are, or the intent
    their makers recorded for them, a closed list; the lowest id chooses only among shares the same in every respect
