@@ -1764,8 +1764,8 @@ fn prove(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     let state = core.load()?;
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
-    // A landed decision is proved from its first pin, if a charter block pins it, else its landing report,
-    // the kernel's; one that stands, from everything known here (P416).
+    // A landed decision is proved from the first pin at or above its block, if a charter block pins one,
+    // else its landing report, the kernel's; one that stands, from everything known here (P416, P422).
     let anchors: Vec<Digest> = match state.landed_anchor(&view, &chain, &p) {
         Some(anchor) => vec![anchor],
         None => {

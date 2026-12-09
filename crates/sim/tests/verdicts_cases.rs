@@ -3821,6 +3821,53 @@ fn prove_from_the_landing_answers_a_landed_decision_as_the_head_does() {
     );
 }
 
+/// A860 (P416, "at or above", P422): in A834's world, a report puts a block above P's, and a charter block
+/// pins main at that block, not at P's. A pin fixes its block and every block below, so the first pin at or
+/// above P's landing block is where `ratchet prove` anchors P's landed decision: a proof is made from it,
+/// and answers as the head does, as one from P's landing report does.
+#[test]
+fn prove_anchors_a_landed_decision_at_a_pin_above_its_block() {
+    use kernel::proof::{self, Question};
+    let (mut g, events, p, r_p, _, block) =
+        landed_beside_q(false).expect("no salt put Q's report lowest");
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let text = g.text();
+    // Main's second block, on P's, a report naming no proposal.
+    let two = made(&[("c", 1), ("d", 1)]).root(Root::Full);
+    let row = list(vec![b("d"), Value::Null, Digest::of(ENTRY, &[1]).value()]);
+    let body = fields([
+        (0, b("main")),
+        (1, int(2)),
+        (2, block.value()),
+        (3, list(vec![row])),
+        (4, two.value()),
+        (5, Value::Null),
+        (6, Value::Null),
+    ]);
+    let r_next = g.add(b_, "block", body, &[r_p]);
+    let above = g.ledger.report_of(&r_next).expect("a block above P's").0;
+    assert_ne!(above, block);
+    let state = client_state(&g, &[2, 3], &[events.clone(), vec![r_next]].concat());
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    assert_eq!(
+        state.landed_anchor(&view, &chain, &p),
+        Some(r_p),
+        "no pin yet: the landing report"
+    );
+    let (pin, _) = g.pinning(a, genesis, &text, None, above, &[r_next]);
+    let state = client_state(&g, &[2, 3], &[events, vec![r_next, pin]].concat());
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    let anchor = state.landed_anchor(&view, &chain, &p);
+    assert_eq!(anchor, Some(pin), "the first pin at or above P's block");
+    let head = proof::answer(&view, &Question::Decision(p)).unwrap();
+    let at = proof::answer(&g.ledger.reach(&[pin]).unwrap(), &Question::Decision(p)).unwrap();
+    assert!(proof::prove(&g.ledger, &[pin], &Question::Decision(p), &[]).is_ok());
+    assert_eq!(at.said, head.said, "proved as the head reads it");
+}
+
 /// A848: the summary's landed revision is read off P's landing report, not the block's lowest report, which
 /// names Q. A block's id covers the revision an outside system calls it, so every report of one block names
 /// the same one: the value shown is the same either way, and is read where the landing is (P416).
@@ -4395,4 +4442,125 @@ fn a_newest_share_revoked_is_named_beside_the_next_share_as_one_run_out_is() {
     let json = s.json();
     assert_eq!(json["key_shares"][0]["live"], false);
     assert_eq!(json["key_shares"][0]["beside"], false);
+}
+
+impl Group {
+    /// A report of a block on main at a height, on `prev`, making these changes, each a name, from and to,
+    /// so giving the manifest `after`, naming a proposal or none.
+    #[allow(clippy::too_many_arguments)]
+    fn report_on(
+        &mut self,
+        by: Digest,
+        height: i64,
+        prev: Digest,
+        rows: &[(&str, Option<u8>, Option<u8>)],
+        after: &[(&str, u8)],
+        p: Option<Digest>,
+        seen: &[Digest],
+    ) -> Digest {
+        let d = |v: Option<u8>| v.map_or(Value::Null, |v| Digest::of(ENTRY, &[v]).value());
+        let rows = rows
+            .iter()
+            .map(|(n, f, t)| list(vec![b(n), d(*f), d(*t)]))
+            .collect();
+        let body = fields([
+            (0, b("main")),
+            (1, int(height)),
+            (2, prev.value()),
+            (3, list(rows)),
+            (4, made(after).root(Root::Full).value()),
+            (5, Value::Null),
+            (6, p.map_or(Value::Null, |p| p.value())),
+        ]);
+        self.add(by, "block", body, seen)
+    }
+}
+
+/// P and Q make one change, c, each approved; Q's report lands it at main's block 1, under version 2 where
+/// `lacks` (the kernel implementing only 1). A report naming no proposal takes c out at block 2, and one
+/// naming P makes P's change again at block 3. The events, P, Q's report and the three blocks.
+fn carried_by_q_then_named(lacks: bool) -> (Group, Vec<Digest>, Digest, [Digest; 3], Digest) {
+    let seats = [("a", everything()), ("b", everything())];
+    let mut g = Group::new(
+        &seats,
+        vec![("rule/main", encode(&count(1)))],
+        vec![int(1), int(2)],
+        lacks.then_some(&[1][..]),
+    );
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let genesis = g.ledger.genesis().id;
+    let p = g.propose(a, &[("c", 1)], &[]);
+    let q = g.propose(b_, &[("c", 1)], &[]);
+    let yes_p = g.approve(b_, p, &[p]);
+    let yes_q = g.approve(a, q, &[q]);
+    let mut made = vec![p, q, yes_p, yes_q];
+    let mut seen_q = vec![yes_q];
+    if lacks {
+        let two = g.amend(b_, "kernel", encode(&int(2)), &[yes_q, yes_p]);
+        let yes_two = g.approve(a, two, &[two]);
+        let c = g
+            .charter(
+                b_,
+                genesis,
+                Some((two, "kernel", encode(&int(2)))),
+                &[yes_two],
+            )
+            .unwrap();
+        made.extend([two, yes_two, c]);
+        seen_q.push(c);
+    }
+    let r_q = g.land(a, q, &[("c", 1)], &seen_q);
+    let one = g.ledger.report_of(&r_q).unwrap().0;
+    let r2 = g.report_on(b_, 2, one, &[("c", Some(1), None)], &[], None, &[r_q]);
+    let two = g.ledger.report_of(&r2).unwrap().0;
+    let r3 = g.report_on(
+        a,
+        3,
+        two,
+        &[("c", None, Some(1))],
+        &[("c", 1)],
+        Some(p),
+        &[r2, yes_p],
+    );
+    let three = g.ledger.report_of(&r3).unwrap().0;
+    made.extend([r_q, r2, r3]);
+    (g, made, p, [one, two, three], r3)
+}
+
+/// A861, B14 of K1's fifth round (P422): a proposal is carried out once (judging §7): Q's matched block makes P's
+/// change, which P hadn't seen reported, so P's decision is closed from there, though no report names it.
+/// A later report naming P, at a block where P's change applies again, is then unmatched, so the landing
+/// walk passes over it, and P has no landing: the kernel's `View::landed` and the client's agree.
+#[test]
+fn a_proposal_carried_out_by_anothers_block_has_no_later_landing() {
+    let (g, made, p, [one, _, three], r3) = carried_by_q_then_named(false);
+    let view = g.ledger.reach(&[r3]).unwrap();
+    assert_eq!(view.status(&one), "matched", "Q's block carries c out");
+    assert!(!view.judge(&p).unwrap().open, "P is carried out, so closed");
+    assert_eq!(g.ledger.report_of(&r3).map(|r| r.1), Some(false));
+    assert_eq!(view.status(&three), "unmatched", "the report naming P");
+    assert_eq!(view.landed(&p), None, "no landing");
+    let state = client_state(&g, &[1, 2], &made);
+    let view = state.view().unwrap();
+    let chain = state.chain(&view, "main").unwrap();
+    assert!(
+        state.landed(&view, &chain, &p).is_none(),
+        "the client's, P400"
+    );
+}
+
+/// A862, B11 of K1's fifth round (P422): as B14's world, with Q's report made under version 2, which this kernel
+/// lacks. Q's block, below, is held, and doesn't name P; the judgment of P at the report naming it above
+/// reads it as held (P405), so that report is held, its block is held, and the landing walk stops there with
+/// none: P judges none, never a landing at the block above.
+#[test]
+fn a_report_above_a_held_block_is_held_and_the_walk_stops_with_none() {
+    let (g, _, p, [one, _, three], r3) = carried_by_q_then_named(true);
+    let view = g.ledger.reach(&[r3]).unwrap();
+    assert_eq!(view.status(&one), "held", "Q's block, below");
+    assert_eq!(g.ledger.report_of(&r3).map(|r| r.2), Some(true), "held");
+    assert_eq!(view.status(&three), "held", "the block naming P");
+    assert_eq!(view.landed(&p), None, "the walk stops there with none");
+    let j = view.judge(&p).unwrap();
+    assert!(!j.open && j.states.is_empty(), "judges none");
 }
