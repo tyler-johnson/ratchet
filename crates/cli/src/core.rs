@@ -1703,7 +1703,7 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
         )));
     }
     let mut notes = Vec::new();
-    if let Some((newest, missing)) = &beside.gone {
+    for (newest, missing) in &beside.gone {
         notes.push(format!(
             "note: the key's newest share, {}, {} carrying check(s) {} this share won't: the key's work \
              goes under this share from now on and carries none of them, so work left for that share's \
@@ -1713,7 +1713,7 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
             if newest.live {
                 "has run out"
             } else {
-                "was cut, by an `unshare`, a charter's `ended/` entry or a block ending,"
+                CUT
             },
             missing.iter().map(hex::short).collect::<Vec<_>>().join(", ")
         ));
@@ -1731,6 +1731,9 @@ fn key_beside(state: &State, me: &Me, draft: &Json, on: Option<&str>) -> Result<
     }
     Ok(notes)
 }
+
+/// How a draft's note and a member's sync word a share that isn't live (P421).
+const CUT: &str = "was cut, by an `unshare`, a charter's `ended/` entry or a block ending,";
 
 /// The one commons a share's capabilities name, on which its obligations are defined (P356). A share
 /// listing obligations whose capabilities span several commons, or every one, is refused: which commons

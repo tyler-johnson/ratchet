@@ -814,7 +814,10 @@ fn a_share_after_one_revoked_says_what_the_keys_work_no_longer_carries() {
     t.dev_a.ok(a, &["--push", "origin", "unshare", &nine]);
     let out = t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
     assert!(
-        out.contains(&format!("the key's newest share, {nine}, was cut")) && out.contains("P421"),
+        out.contains(&format!(
+            "the key's newest share, {nine}, was cut, by an `unshare`, a charter's `ended/` entry or a block \
+             ending, carrying"
+        )) && out.contains("P421"),
         "{out}"
     );
     agent_tries(&t, "agent-next", "docs/next.txt").unwrap();
@@ -822,7 +825,7 @@ fn a_share_after_one_revoked_says_what_the_keys_work_no_longer_carries() {
     assert!(!synced.contains("note: agent key"), "not stuck: {synced}");
     assert!(
         synced.contains("is bound to none of ENG-9's check(s) C1, C2")
-            && synced.contains("ended or was cut carrying them")
+            && synced.contains("was cut, by an `unshare`, a charter's `ended/` entry or a block ending, carrying them")
             && synced.contains("P421"),
         "{synced}"
     );

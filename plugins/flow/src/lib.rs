@@ -999,9 +999,10 @@ fn status_changed(p: &mut Plugin) -> Result<Json> {
         };
         let why = if !other.live {
             format!(
-                "it is under share {mine}, and its key's share before it, {whose} share {theirs}, ended or \
-                 was cut carrying them, so the key's work goes under {mine} and carries none of them: work \
-                 left for that intent needs a new share carrying them (decisions P413, P414, P421)"
+                "it is under share {mine}, and its key's share before it, {whose} share {theirs}, was cut, by \
+                 an `unshare`, a charter's `ended/` entry or a block ending, carrying them, so the key's work \
+                 goes under {mine} and carries none of them: work left for that intent needs a new share \
+                 carrying them (decisions P413, P414, P421)"
             )
         } else if other.left || other.newer || other.beside {
             format!(

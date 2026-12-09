@@ -3647,7 +3647,7 @@ fn a_share_after_one_run_out_says_what_the_keys_work_no_longer_carries() {
     let public = Signer::new(key).public();
     let beside = state.beside(&view, &public, &Default::default());
     assert!(beside.blocks.is_empty() && beside.stays.is_empty());
-    let (ran, missing) = beside.gone.expect("the newest ran out carrying T");
+    let [(ran, missing)] = <[_; 1]>::try_from(beside.gone).expect("the newest ran out carrying T");
     assert!(ran.live, "run out, not cut");
     assert_eq!(
         (ran.id, missing.into_iter().collect::<Vec<_>>()),
@@ -4438,7 +4438,7 @@ fn a_newest_share_revoked_is_named_beside_the_next_share_as_one_run_out_is() {
     let view = state.view().unwrap();
     let beside = state.beside(&view, &public, &Default::default());
     assert!(beside.blocks.is_empty() && beside.stays.is_empty());
-    let (gone, missing) = beside.gone.expect("the newest was cut carrying T");
+    let [(gone, missing)] = <[_; 1]>::try_from(beside.gone).expect("the newest was cut carrying T");
     assert_eq!(
         (gone.id, gone.live, missing.into_iter().collect::<Vec<_>>()),
         (first, false, vec![t])
@@ -5002,7 +5002,7 @@ fn what_a_share_leaves_behind_is_the_same_whatever_a_cut_one_claims() {
             .collect();
         let public = Signer::new(7950).public();
         let later = state.beside(&view, &public, &Default::default());
-        let gone = later.gone.as_ref().map(|(s, _)| s.id);
+        let gone = later.gone.first().map(|(s, _)| s.id);
         eprintln!(
             "C claimed {at}: N names {} events, C among them: {}; the summary lists {:?}; a later draft notes {:?}",
             seen.len(),
@@ -5078,5 +5078,51 @@ fn a_share_between_whose_key_holds_a_newer_share_revokes_under_the_one_above() {
             .unwrap()
             .is_empty(),
         "a cut grant is passed over"
+    );
+}
+
+/// A871 (D19 and B18 of K1's sixth round's blind build): P421 read the newest share a new one leaves behind
+/// as one, and the client noted only the first, by the order of a load. Of two newest made beside each other,
+/// a's listing T and b's listing R, each run out after its one event, and then b's also cut, a new share
+/// listing neither notes each, by id, saying which ran out and which was cut; the one both cut and run out
+/// is said to be cut (B19; P421, P428).
+#[test]
+fn a_new_share_notes_each_newest_share_it_leaves_behind() {
+    let (t, r) = (test_az(false), review_b());
+    let mut g = obliging(&[1, 2, 3], Some(3));
+    let (a, b_) = (g.seat("a"), g.seat("b"));
+    let key = 8100;
+    let sa = g.share_to(a, key, 1, Some(vec![t.clone()]));
+    let sb = g.share_to(b_, key, 1, Some(vec![r.clone()]));
+    let pa = g.propose(sa, &[("c", 1)], &[]);
+    let pb = g.propose(sb, &[("d", 1)], &[]);
+    let public = Signer::new(key).public();
+    let gone = |g: &Group, made: &[Digest]| {
+        let state = client_state(g, &[1, 2, 3], made);
+        let view = state.view().unwrap();
+        state
+            .beside(&view, &public, &Default::default())
+            .gone
+            .into_iter()
+            .map(|(s, m)| (s.id, s.live, m.into_iter().collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+    };
+    let mut want = vec![(sa, true, vec![id_of(&t)]), (sb, true, vec![id_of(&r)])];
+    want.sort();
+    assert_eq!(
+        gone(&g, &[sa, sb, pa, pb]),
+        want,
+        "both ran out: each is noted"
+    );
+    let cut = g.revoke(b_, sb, &[pb]);
+    for w in &mut want {
+        if w.0 == sb {
+            w.1 = false;
+        }
+    }
+    assert_eq!(
+        gone(&g, &[sa, sb, pa, pb, cut]),
+        want,
+        "b's, run out and cut, is said to be cut"
     );
 }

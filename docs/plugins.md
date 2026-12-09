@@ -151,9 +151,11 @@ checks a share at plan time and again at signing, in the same order (P368):
    agent's key that dropped the first's checks would let the agent's work shed them. The refusal says what works:
    a key of its own for this work; letting that share run out first, or revoking it with `ratchet unshare` (P420); or
    carrying its checks too, listing the same definitions, as making its intent ready again does. One that carries every check the older shares
-   do is signed, and the core says which stay live beside it, and, where the key's newest share, live or not, has run
+   do is signed, and the core says which stay live beside it, and, for each of the key's newest shares, live or not, that has run
    out or was cut carrying checks this one won't, that the key's work goes under this one from now on and carries none of them (P413,
-   P421).
+   P421). Last, when the share is signed, after the plan shows each draft, it is refused where the key's newest shares, live
+   and cut, are alone more than the 64 events an event may name, as it would be beside some of them; nothing of the call is
+   written (P419, P428).
 
 Then it shows each draft (`signing <kind> for <plugin> as <seat>: <body>`) and signs it with the user's key, or a
 source's own (section 9), and publishes it like any other event. **CI passes its key to the core (`--key-env`), never
@@ -421,7 +423,7 @@ landing. Each step names who signs.
    when an agent's proposal is bound to none of them, and CI runs each an `obligation` event put on the proposal (P357).
    Making it ready again leaves the old share live: the client signs only under the newest, and a member's sync says
    when a proposal is bound to none of the checks of another share of its key that it might have been meant for: a
-   live one newer than its own, beside it or with events left, or the newest before its own, run out or cut, whose
+   live one newer than its own, beside it or with events left, or each newest before its own, run out or cut, whose
    intent's work now goes under it (P399, P414, P421). A share for another intent of the key is refused while a live
    share of the key with events left carries a check the new one wouldn't: one key works one intent at a time, and
    where two members made it ready for two at once, before either synced, a member revokes one with `ratchet
