@@ -323,12 +323,12 @@ impl<'a> Core<'a> {
             .and_then(|mut f| {
                 use std::io::{Read as _, Seek as _};
                 let len = f.metadata()?.len();
-                let mut last = [b'\n'];
+                let mut last = *b"\n";
                 if let Some(at) = len.checked_sub(1) {
                     f.seek(std::io::SeekFrom::Start(at))?;
                     f.read_exact(&mut last)?;
                 }
-                let lead = if last == [b'\n'] { "" } else { "\n" };
+                let lead = if last == *b"\n" { "" } else { "\n" };
                 f.write_all(format!("{lead}{lines}").as_bytes())
             })
             .map_err(fail)
