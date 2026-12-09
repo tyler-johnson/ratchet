@@ -139,7 +139,7 @@ impl KeyChoice {
                      another, none naming another, and carry the same checks but differ in {}: the share signed \
                      under decides what the key may do and which intent and voice its work counts as, and neither \
                      the time a share claims nor its id chooses that, so the client signs under none. A member \
-                     revokes all but one of them with `ratchet unshare`, leaving that one to sign under; or makes \
+                     revokes all but one of them with `ratchet unshare`, leaving that one its newest (P412); or makes \
                      the key a new share, which names them and so is then its newest; or revokes one and gives its \
                      intent a key of its own (decisions P418, P420, P425)",
                     and_list(differs),
@@ -156,7 +156,7 @@ impl KeyChoice {
                      another, none naming another, and none of them carries every check the others with events \
                      left carry ({}): a proposal carries the checks on its own share's path and no other share's, \
                      and the time a share claims never chooses among them, so the client signs under none. A \
-                     member revokes all but one of them with `ratchet unshare`, leaving that one to sign under; or \
+                     member revokes all but one of them with `ratchet unshare`, leaving that one its newest (P412); or \
                      makes the key a new share carrying every check they carry, which names them and so is then \
                      its newest; or revokes one and gives its intent a key of its own (decisions P412, P418, P420)",
                     lacks.join("; "),
@@ -198,11 +198,11 @@ pub struct Beside {
     /// The key's live shares with events left carrying fewer checks, all of them the new one's: each stays
     /// live, and the client won't sign under it once the new one is the newest.
     pub stays: Vec<KeyShare>,
-    /// The key's newest share, of all it has held, where it has run out or is cut, by an `unshare`, a
-    /// charter's `ended/` entry or a block ending, carrying checks the new one wouldn't, with those checks:
-    /// the key's work goes under the new one from now on and carries none of them (P413, P421). Its `live`
-    /// says which: live, it ran out.
-    pub gone: Option<(KeyShare, BTreeSet<Digest>)>,
+    /// Each of the key's newest shares, of all it has held, that has run out or was cut, by an `unshare`, a
+    /// charter's `ended/` entry or a block ending, carrying checks the new one wouldn't, with those checks, by
+    /// id: the key's work goes under the new one from now on and carries none of them (P413, P421). Its
+    /// `live` says which: live, it ran out; one both cut and run out was cut.
+    pub gone: Vec<(KeyShare, BTreeSet<Digest>)>,
 }
 
 /// What an `unshare` the client signs honors on the chains under the share (P420, P423). A cut drops every
@@ -864,10 +864,11 @@ impl State {
             .filter(|s| !s.live || !s.left())
         {
             let missing: BTreeSet<Digest> = newest.carries.difference(carries).copied().collect();
-            if !missing.is_empty() && out.gone.is_none() {
-                out.gone = Some((newest, missing));
+            if !missing.is_empty() {
+                out.gone.push((newest, missing));
             }
         }
+        out.gone.sort_by_key(|(s, _)| s.id);
         for s in ever.into_iter().filter(|s| s.live && s.left()) {
             let missing: BTreeSet<Digest> = s.carries.difference(carries).copied().collect();
             if !missing.is_empty() {
