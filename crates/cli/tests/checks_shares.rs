@@ -881,6 +881,15 @@ fn loaded(t: &Team) -> client::state::State {
 /// tool's), and G's holder, misusing it, made `subs` sub-shares to throwaway keys, each signing one note.
 /// G's id, its sub-shares, and the notes under them.
 fn misused(t: &Team, subs: i64) -> (kernel::Digest, Vec<kernel::Digest>, Vec<kernel::Digest>) {
+    misused_by(t, subs, client::keys::Key::generate("g").unwrap())
+}
+
+/// [`misused`], G held by this key.
+fn misused_by(
+    t: &Team,
+    subs: i64,
+    g_key: client::keys::Key,
+) -> (kernel::Digest, Vec<kernel::Digest>, Vec<kernel::Digest>) {
     use kernel::cbor::Value;
     let (_, agent_key) = t.extra["agent"].clone();
     t.dev_a
@@ -918,7 +927,6 @@ fn misused(t: &Team, subs: i64) -> (kernel::Digest, Vec<kernel::Digest>, Vec<ker
     let lid = state.lid();
     drop(state);
     let mut time = common::ledger::now_ms() - 1_000_000;
-    let g_key = client::keys::Key::generate("g").unwrap();
     let (g, item) = signed_raw(
         lid,
         &key_a,
@@ -1507,7 +1515,7 @@ fn an_agent_key_speaks_for_the_seat_it_was_set_up_for() {
     t.dev_a.ok(a, &["sync"]);
     let status = t.dev_a.ok(a, &["status", &p]);
     assert!(
-        status.contains("obligation C1") && status.contains("dev/a"),
+        status.contains("obligation C1") && status.contains("obligation C2") && status.contains("dev/a"),
         "the fix goes under ENG-9's share, dev/a's voice: {status}"
     );
     agent.ok(a, &["key", "seat", "--unset"]);
@@ -1581,4 +1589,33 @@ fn readying_a_key_held_here_sets_the_seat_it_speaks_for() {
     let (_, agent_key) = t.extra["agent"].clone();
     let other = t.dev_a.ok(a, &ready_args("ENG-10", &agent_key, "20", None));
     assert!(!other.contains("speaks for seat"), "{other}");
+}
+
+/// UNSHARESEAT of K1's ninth-round compare (P454): under a seat setting, `ratchet unshare` reads only the
+/// key's grants under that seat, and where it held one above the share only under another seat, it said the
+/// key "isn't above share, and holds no live grant that is", which is false. Here member a made the agent's
+/// key G, a `may_share` share, and the agent made a sub-share S under it. With its setting naming dev/b, the
+/// agent's unshare of S is refused naming its setting and dev/a, the seat its grant above S is under; with
+/// it naming dev/a, the unshare is signed.
+#[test]
+fn an_unshare_under_another_seats_setting_names_the_seat_its_grant_is_under() {
+    let t = Team::new(with_flow);
+    let a = &t.a;
+    let (agent, _) = t.extra["agent"].clone();
+    let holder = client::keys::Key::parse(&agent.key_text(), "agent").unwrap();
+    let (_, subs, _) = misused_by(&t, 1, holder);
+    let short = client::hex::short(&subs[0]);
+    let refused = agent
+        .with("RATCHET_SEAT", "dev/b")
+        .run(a, &["unshare", &short])
+        .unwrap_err();
+    eprintln!("set to dev/b: {refused}");
+    assert!(
+        refused.contains("speaks for seat `dev/b`")
+            && refused.contains("under seat(s) dev/a")
+            && !refused.contains("holds no live grant that is"),
+        "{refused}"
+    );
+    let signed = agent.with("RATCHET_SEAT", "dev/a").run(a, &["unshare", &short]);
+    assert!(signed.is_ok(), "set to dev/a: {signed:?}");
 }

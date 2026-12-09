@@ -2105,6 +2105,33 @@ fn unshare(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     {
         Some(grant) => Me::under(&state, key, *grant)?,
         None => {
+            // Under a setting, the key's grants above the share under other seats, which it may not sign
+            // under here: named, so the refusal never says it holds none (P439, P454).
+            let elsewhere: Vec<String> = match seat {
+                Some(_) => {
+                    let mut seats: Vec<String> = state
+                        .grants_above(&view, &public, &share)?
+                        .iter()
+                        .map(|g| state.who(g))
+                        .collect();
+                    seats.sort();
+                    seats.dedup();
+                    seats
+                }
+                None => Vec::new(),
+            };
+            if let (Some(seat), false) = (seat, elsewhere.is_empty()) {
+                return Err(Error::new(format!(
+                    "key `{}` speaks for seat `{}` on this ledger (its seat setting), and holds no live grant \
+                     above share {} under it: its grants above the share are under seat(s) {}, and the client \
+                     signs the key's work, an `unshare` too, only under the seat it speaks for. `ratchet key \
+                     seat <seat>`, or `RATCHET_SEAT`, names another (decisions P427, P439, P454)",
+                    key.name(),
+                    state.who(&seat),
+                    hex::short(&share),
+                    elsewhere.join(", ")
+                )));
+            }
             let who = core
                 .me(&state)
                 .map_or_else(|_| format!("key `{}`", key.name()), |m| m.label(&state));
