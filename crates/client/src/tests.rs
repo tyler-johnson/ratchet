@@ -8,7 +8,7 @@
 )]
 
 use crate::constitution::{Charter, Toml, template};
-use crate::{hex, hmac, json, keys, protocol, rules, schema, state, store};
+use crate::{hex, hmac, json, keys, protocol, reverts, rules, schema, state, store};
 use kernel::cbor::Value;
 use kernel::rule::Seats;
 use kernel::{Genesis, Rule};
@@ -364,4 +364,45 @@ fn a_variable_is_found_by_its_name_and_on_windows_in_any_case() {
     assert_eq!(env.var("EMPTY"), None);
     assert_eq!(env.var("PATH"), cfg!(windows).then_some("/bin"));
     assert_eq!(crate::same_var("PATH", "Path"), cfg!(windows));
+}
+
+#[test]
+fn a_change_is_put_back_where_a_later_block_restores_what_it_replaced() {
+    let v = |s: &str| Some(kernel::Digest::of(kernel::id::EVENT, s.as_bytes()));
+    let c = |n: &str, from: &str, to: &str| {
+        let opt = |s: &str| if s.is_empty() { None } else { v(s) };
+        (n.as_bytes().to_vec(), opt(from), opt(to))
+    };
+    let blocks: Vec<Vec<kernel::event::Change>> = vec![
+        // 0 adds a and b; 1 changes a; 2 puts a back and changes b onward; 3 removes the file 0 added.
+        vec![c("a", "", "a1"), c("b", "", "b1")],
+        vec![c("a", "a1", "a2")],
+        vec![c("a", "a2", "a1"), c("b", "b1", "b2")],
+        vec![c("b", "b2", "b1")],
+        // 4 brings a back to what 1 made it: undoing 2's revert puts back 2, not 0 or 1.
+        vec![c("a", "a1", "a2")],
+    ];
+    let refs: Vec<&[kernel::event::Change]> = blocks.iter().map(Vec::as_slice).collect();
+    let found = reverts::put_back(&refs);
+    let names = |p: &reverts::PutBack| {
+        p.names
+            .iter()
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(found[0].is_empty(), "nothing set a or b back to absent");
+    assert_eq!(found[1].len(), 1);
+    assert_eq!(
+        (found[1][0].by, names(&found[1][0])),
+        (2, vec!["a".to_string()])
+    );
+    assert_eq!(
+        (found[2][0].by, names(&found[2][0])),
+        (3, vec!["b".to_string()])
+    );
+    assert_eq!(
+        (found[2][1].by, names(&found[2][1])),
+        (4, vec!["a".to_string()])
+    );
+    assert!(found[3].is_empty() && found[4].is_empty());
 }

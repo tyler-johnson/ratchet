@@ -250,6 +250,7 @@ hears it was addressed. [Plugins](../../docs/plugins.md) §12 walks the whole fl
 | `land <p> [--checkpoint] [--local] [--ff-only] [--no-check]` | The block when open, with what the domain moves, pushed atomically; then the domain applies it. Onto a head that moved since the proposal, when no name it changes moved (below) |
 | `check-landed [<block>] [-- <cmd...>]` | Runs the commons' `check_after_land` on a landed tree, the head's by default, and records the outcome; fails when the check does |
 | `observe [<rev>]`, `checkpoint`, `log [--all]` | A block for where the commons is; a pin; the chain |
+| `log --reverts [--json]` | Landings a later block put back, counted by whether someone other than the author approved them |
 | `charter [diff]`, `charter propose`, `charter status [<p>]`, `charter land <p>` | What `ratchet.toml` changes in the charter in force; that change proposed; the charter's proposals and what each lacks; one carried out as a charter block, pushed ([below](#changing-the-charter)) |
 | `prove <p>`, `check-proof <file>` | A proof `kernel::proof::Checker` accepts; checking one |
 | `sync [<remote>] [--pull-only]` | Fetches, joins and pushes the events |

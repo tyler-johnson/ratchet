@@ -37,6 +37,7 @@ Core commands:
   charter [diff] | charter propose [-m R]  what ratchet.toml changes in the charter in force; propose it
   charter status [<p>] | charter land <p>  the charter's proposals and what each lacks; carry one out
   log [--all]                              the chain of blocks
+  log --reverts [--json]                   landings a later block put back, by whether someone approved them
   prove <proposal> [--out F]               write a proof of the decision that proof::Checker accepts
   check-proof <file> [--ledger ID]         check a proof without the ledger
   sync [<remote>] [--pull-only]            fetch the remote's events, join them, push
@@ -1328,12 +1329,15 @@ fn check_landed(ctx: &mut Ctx, mut a: Args) -> Result<()> {
     }
 }
 fn log(ctx: &mut Ctx, a: Args) -> Result<()> {
-    a.only(&["all"])?;
+    a.only(&["all", "reverts", "json"])?;
     let mut core = Core::open(ctx, &a)?;
     let commons = core.commons(&a);
     let state = core.load()?;
     let view = state.view()?;
     let chain = state.chain(&view, &commons)?;
+    if a.has("reverts") {
+        return reverts(&mut core, &state, &view, &chain, &commons, a.has("json"));
+    }
     let mut out = vec![format!("ledger {}", hex::digest(&state.lid()))];
     for b in chain.iter().rev() {
         if b.height == 0 {
@@ -1375,6 +1379,133 @@ fn log(ctx: &mut Ctx, a: Args) -> Result<()> {
             out.push(format!("  not here: {path}: {why}"));
         }
     }
+    for line in out {
+        core.say(line)?;
+    }
+    Ok(())
+}
+
+/// The landings a later block put back (`client::reverts`), counted by whether someone other than the
+/// author approved them, so a team can see what dropping a review cost (decisions O131).
+fn reverts(
+    core: &mut Core,
+    state: &State,
+    view: &kernel::View,
+    chain: &[BlockInfo],
+    commons: &str,
+    as_json: bool,
+) -> Result<()> {
+    let changes: Vec<&[kernel::event::Change]> = chain
+        .iter()
+        .map(|b| b.report.as_ref().map_or(&[][..], |r| r.change.as_slice()))
+        .collect();
+    let found = client::reverts::put_back(&changes);
+    let at = |j: usize| chain.get(j);
+    let block_json = |b: &BlockInfo| json!({ "block": hex::digest(&b.id), "height": b.height, "revision": b.revision });
+    // landed, put back whole, put back in part: approved, then not.
+    let mut counts = [[0usize; 3]; 2];
+    let mut landings = Vec::new();
+    let mut lines = Vec::new();
+    for (b, put) in chain.iter().zip(&found) {
+        let Some(report) = &b.report else { continue };
+        let Some(p) = report.proposal else { continue };
+        if report.change.is_empty() || state.proposal(&p).is_none() {
+            continue;
+        }
+        let approved = Summary::of(state, view, chain, commons, &p)?
+            .rulings
+            .iter()
+            .any(|r| r.action == "approve" && !r.author);
+        let names: std::collections::BTreeSet<&[u8]> = put
+            .iter()
+            .flat_map(|x| x.names.iter().map(Vec::as_slice))
+            .collect();
+        let whole = names.len() == report.change.len();
+        let group = counts
+            .get_mut(usize::from(!approved))
+            .ok_or_else(|| Error::new("no group"))?;
+        let [landed, back, part] = group;
+        *landed += 1;
+        if names.is_empty() {
+            continue;
+        }
+        if whole {
+            *back += 1;
+        } else {
+            *part += 1;
+        }
+        let by: Vec<&BlockInfo> = put.iter().filter_map(|x| at(x.by)).collect();
+        lines.push(format!(
+            "  #{} block {}  {}  proposal {}, landed {}: {} of {} name(s) put back by {}",
+            b.height,
+            hex::short(&b.id),
+            b.revision.as_deref().map_or("?", short_rev),
+            hex::short(&p),
+            if approved {
+                "with an approval"
+            } else {
+                "with none"
+            },
+            names.len(),
+            report.change.len(),
+            by.iter()
+                .map(|x| format!(
+                    "#{} ({})",
+                    x.height,
+                    x.revision.as_deref().map_or("?", short_rev)
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+        landings.push(json!({
+            "block": hex::digest(&b.id),
+            "height": b.height,
+            "revision": b.revision,
+            "proposal": hex::digest(&p),
+            "approved": approved,
+            "changed": report.change.len(),
+            "whole": whole,
+            "put_back": put.iter().filter_map(|x| {
+                let by = at(x.by)?;
+                let mut j = block_json(by);
+                if let Some(o) = j.as_object_mut() {
+                    o.insert("names".into(), x.names.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect());
+                }
+                Some(j)
+            }).collect::<Vec<_>>(),
+        }));
+    }
+    let rule = state.charter.rules.get(commons).map(client::rules::display);
+    let [approved, unapproved] = counts;
+    if as_json {
+        let group = |[landed, back, part]: [usize; 3]| json!({ "landed": landed, "put_back": back, "in_part": part });
+        return core.say(
+            json!({
+                "commons": commons,
+                "rule": rule,
+                "approved": group(approved),
+                "unapproved": group(unapproved),
+                "landings": landings,
+            })
+            .to_string(),
+        );
+    }
+    let row = |label: &str, [landed, back, part]: [usize; 3]| {
+        let rate = (back * 100)
+            .checked_div(landed)
+            .map(|r| format!(" ({r}%)"))
+            .unwrap_or_default();
+        format!("  landed {label:<17} {landed:>4}, {back} put back{rate}, {part} in part")
+    };
+    let mut out = vec![
+        format!(
+            "landings on `{commons}` a later block put back, its rule now {}",
+            rule.as_deref().unwrap_or("none")
+        ),
+        row("with an approval", approved),
+        row("with none", unapproved),
+    ];
+    out.extend(lines);
     for line in out {
         core.say(line)?;
     }

@@ -34,8 +34,9 @@ Anything can be built by defining event types and reading the kernel's state. Ou
   changes. Do it only where the obligations are real, and only by decision.
 - **Don't automate a loop you don't trust.** Running agents unattended multiplies whatever the
   obligations let through.
-- **Count what comes back.** A landing reverted later is one a gate let through. Count reverts by the
-  rule they landed under before you loosen a rule.
+- **Count what comes back.** A landing reverted later is one a gate let through. Before you loosen a
+  rule, `ratchet log --reverts` counts the landings a later block put back, those someone approved apart
+  from those that landed on evidence alone.
 
 ## Choosing manifest names
 
