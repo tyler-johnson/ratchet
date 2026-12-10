@@ -22,6 +22,7 @@ pub mod keys;
 pub mod plugin;
 pub mod protocol;
 pub mod publish;
+pub mod reverts;
 pub mod rules;
 pub mod schema;
 pub mod sign;
