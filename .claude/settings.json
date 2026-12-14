@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "d=\"${CLAUDE_PROJECT_DIR:-.}\"; f=\"$d/scripts/trim-targets.py\"; [ -f \"$f\" ] || exit 0; for p in python3 python; do if \"$p\" -c \"import sys; sys.exit(sys.version_info < (3, 8))\" >/dev/null 2>&1; then \"$p\" \"$f\" --hook; exit 0; fi; done; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
