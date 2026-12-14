@@ -11,7 +11,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use client::host::InProcess;
 use client::plugin::Io;

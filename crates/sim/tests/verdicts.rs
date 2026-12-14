@@ -8,7 +8,7 @@
 //! every block's marks, and whether each live seat or share is permitted to act.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-mod worlds;
+use crate::worlds;
 
 use serde_json::Value as J;
 use worlds::{Defs, Tally, check};

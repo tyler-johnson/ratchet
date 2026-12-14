@@ -13,7 +13,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use client::state::State;
 use client::store::GitRefs;

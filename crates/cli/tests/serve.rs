@@ -12,9 +12,8 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 #[cfg(feature = "iroh")]
-#[path = "serve/over_iroh.rs"]
 mod over_iroh;
 
 use cli::serve::peer::Session;

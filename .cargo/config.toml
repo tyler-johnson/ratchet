@@ -1,0 +1,10 @@
+# The quick loop: the workspace without the iroh transport, about 260 crates fewer, aws-lc's C among them.
+# The tests of iroh (`crates/cli/tests/serve/over_iroh.rs`) need it, and plain `cargo test` and CI build it.
+[alias]
+qt = "test --workspace --no-default-features"
+qc = "clippy --workspace --all-targets --no-default-features -- -D warnings"
+
+# LLVM's linker, which ships with the toolchain: faster than link.exe and lighter on memory, where a test binary
+# links the whole CLI.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

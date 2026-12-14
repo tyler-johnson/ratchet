@@ -756,7 +756,7 @@ kernel's waiting set and `arrange` ([formats](../../docs/formats.md) §3); a ker
   machine at 50,000 events: a load through the cache from 3.2 s to 1.8 s, `status` from 4.5 s to 2.6 s, `status
   <p>` from 4.4 s to 2.4 s and `approve` from 5.1 s to 2.8 s; at 10,000, `status` from 1.4 s to 0.74 s and
   `approve` from 1.7 s to 1.1 s. What is left is reading the store and the rest of admission, so the memo and the
-  advance within a process stay. `cargo test --release -p cli --test scale -- --ignored --nocapture` measures it.
+  advance within a process stay. `cargo test --release -p cli --test all -- --ignored --nocapture scale::` measures it.
 - **No strength report, no verdicts**; one line followed. Charter amendments are the difference `ratchet.toml`
   makes, proposed whole: there is no replay of past blocks under the new text yet, the amendment's evidence that
   [the constitution](../../docs/constitution.md) describes.

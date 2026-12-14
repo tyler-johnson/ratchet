@@ -12,7 +12,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Who, items, serve_http, sourced_with, with_source};
 use ratchet_http::{Http, Response};

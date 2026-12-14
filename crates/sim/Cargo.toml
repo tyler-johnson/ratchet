@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# One test binary, tests/all.rs, for every file in tests/ but waiting_memory.rs, whose counting allocator is
+# the whole process's and must see only its own tests.
+autotests = false
 
 [dependencies]
 kernel.workspace = true
@@ -17,3 +20,11 @@ curve25519-dalek.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2.workspace = true
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "waiting_memory"
+path = "tests/waiting_memory.rs"

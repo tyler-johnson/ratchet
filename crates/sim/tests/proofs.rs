@@ -12,7 +12,7 @@
     clippy::arithmetic_side_effects
 )]
 
-mod worlds;
+use crate::worlds;
 
 use kernel::cbor::{Map, Value, decode, encode};
 use kernel::genesis::seat_id;

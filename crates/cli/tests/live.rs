@@ -17,7 +17,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Team, Who};
 use std::os::unix::fs::PermissionsExt;

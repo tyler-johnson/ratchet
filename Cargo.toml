@@ -33,6 +33,11 @@ expect_used = "warn"
 panic = "warn"
 arithmetic_side_effects = "warn"
 
-# Signature checks are slow unoptimized, and tests do many.
+# Full debug info made each test binary's debug file about 355 MB on Windows. Lines are enough for a backtrace.
+[profile.dev]
+debug = "line-tables-only"
+
+# Signature checks are slow unoptimized, and tests do many. Nobody steps through a dependency.
 [profile.dev.package."*"]
 opt-level = 3
+debug = false

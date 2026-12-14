@@ -11,7 +11,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Team, python, repo_root, write};
 use std::process::Command;

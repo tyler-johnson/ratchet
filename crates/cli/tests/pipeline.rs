@@ -20,7 +20,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Buffer, Team, Who, git, python, write};
 use serde_json::{Value as Json, json};

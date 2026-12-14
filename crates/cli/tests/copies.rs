@@ -12,7 +12,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use client::store::{GitRefs, Listing, Pushed, Store};
 use common::{Team, Who, git, id_after, write};

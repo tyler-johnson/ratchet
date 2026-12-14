@@ -16,7 +16,7 @@
     reason = "tests and a benchmark"
 )]
 
-mod common;
+use crate::common;
 
 use client::state::{Advanced, State};
 use client::store::{GitRefs, Listing, Store};

@@ -5,7 +5,7 @@
 //! ways, where we stand, at each landing and at each charter block.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-mod worlds;
+use crate::worlds;
 
 use serde_json::Value as J;
 use worlds::{Defs, Tally, check};

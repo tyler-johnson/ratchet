@@ -10,7 +10,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Team, Who, binary, git, write};
 use std::path::Path;

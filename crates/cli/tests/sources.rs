@@ -10,7 +10,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{binary, items, serve_http, sourced, with_source};
 use serde_json::json;

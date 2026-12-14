@@ -16,7 +16,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Team, Who, git, write};
 use ratchet_http::{Http, Log, Request, Response};

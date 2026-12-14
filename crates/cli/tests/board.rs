@@ -12,7 +12,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use cli::board::http::{Options, Runner, Server};
 use client::host::{InProcess, Serve};

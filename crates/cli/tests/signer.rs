@@ -13,7 +13,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use cli::serve::peer::Session;
 use client::constitution::fields;

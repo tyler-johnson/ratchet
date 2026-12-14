@@ -13,7 +13,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use client::cache::{Cached, Checks};
 use client::state::State;

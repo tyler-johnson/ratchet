@@ -6,9 +6,11 @@
 #   scripts/equiv.sh <old-tree> <new-tree> [seeds] [max-size]
 #
 # Seeds run from 1. Sizes double from 20 up to max-size, seed by seed, with some jitter. EQUIV_JOBS sets how
-# many seeds run at once (every core by default), EQUIV_WORK where builds and dumps go (a new temporary
-# directory by default) and EQUIV_TARGET the cargo target directory (one in EQUIV_WORK by default). Dumps
-# that agree are deleted; the rest are kept and named. Exits 1 if any dump differs or any orders disagree.
+# many seeds run at once (every core by default), EQUIV_WORK where dumps and results go (a new temporary
+# directory by default), EQUIV_CACHE where the builds stay between runs (~/.cache/ratchet/equiv by default)
+# and EQUIV_TARGET the cargo target directory (one in EQUIV_CACHE by default). Dumps that agree are deleted,
+# and the dumpers too when all agree; the rest are kept and named. Exits 1 if any dump differs or any orders
+# disagree.
 set -euo pipefail
 
 if [ "${1:-}" = "--one" ]; then
@@ -49,13 +51,16 @@ max=${4:-2000}
 here=$(cd "$(dirname "$0")/.." && pwd)
 export EQUIV_WORK=${EQUIV_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/equiv.XXXXXX")}
 jobs=${EQUIV_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}
-target=${EQUIV_TARGET:-$EQUIV_WORK/target}
+# The builds stay between runs, at the same paths each time, so a run rebuilds only the two kernels and the
+# sim, not their dependencies, and leaves nothing new behind. Two runs at once need EQUIV_CACHE apart.
+cache=${EQUIV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ratchet/equiv}
+target=${EQUIV_TARGET:-$cache/target}
 mkdir -p "$EQUIV_WORK/out"
 rm -f "$EQUIV_WORK"/out/*
 
 # A workspace of the tree's own manifest, lock file and kernel, and this tree's sim.
 build() {
-    local tree=$1 name=$2 dir=$EQUIV_WORK/build-$2
+    local tree=$1 name=$2 dir=$cache/build-$2
     rm -rf "$dir"
     mkdir -p "$dir/crates/sim"
     cp "$tree/Cargo.toml" "$dir/Cargo.toml"
@@ -128,4 +133,6 @@ if [ "$differ" -gt 0 ]; then
     echo "dumps: $EQUIV_WORK/out/old-$seed.txt $EQUIV_WORK/out/new-$seed.txt"
     status=1
 fi
+# Agreeing, the dumpers have nothing left to show; the results and the coverage stay.
+if [ $status -eq 0 ]; then rm -f "$EQUIV_WORK/dump-old" "$EQUIV_WORK/dump-new"; fi
 exit $status

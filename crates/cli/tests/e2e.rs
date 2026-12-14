@@ -11,7 +11,7 @@
     reason = "tests"
 )]
 
-mod common;
+use crate::common;
 
 use common::{Team, copy_dir, git, id_after, write};
 use kernel::proof::{Checker, Outcome, Said, Side};
