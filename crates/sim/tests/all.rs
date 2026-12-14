@@ -1,7 +1,6 @@
 //! Every test file here as a module of one binary, but `waiting_memory.rs`, whose counting allocator is the
 //! whole process's: it stays a binary of its own (`Cargo.toml`).
 
-mod worlds;
 mod admission;
 mod cbor;
 mod charter;
@@ -23,3 +22,4 @@ mod waiting;
 mod waiting_attacks;
 mod waiting_round3;
 mod waiting_round4;
+mod worlds;

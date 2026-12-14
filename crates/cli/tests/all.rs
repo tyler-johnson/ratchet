@@ -1,7 +1,7 @@
-//! Every test file here as a module of one binary: each binary links the whole CLI, so one is far cheaper
-//! than one per file. `Cargo.toml` turns off cargo's binary per file (`autotests = false`).
+//! Every test file here as a module of one binary, but the daemons' (`daemons.rs`): each binary links the
+//! whole CLI, so one is far cheaper than one per file. `Cargo.toml` turns off cargo's binary per file
+//! (`autotests = false`).
 
-mod common;
 mod agents;
 mod approvals;
 mod attacks;
@@ -10,6 +10,7 @@ mod charter;
 mod checks;
 mod ci_jobs;
 mod cli;
+mod common;
 mod copies;
 mod decisions;
 mod e2e;
@@ -33,8 +34,6 @@ mod recurring;
 mod reverts;
 mod review;
 mod scale;
-mod serve;
-mod serve_batches;
 mod session;
 mod signals;
 mod signals_base;
